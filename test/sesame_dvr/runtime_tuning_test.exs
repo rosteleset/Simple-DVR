@@ -30,7 +30,6 @@ defmodule SesameDvr.RuntimeTuningTest do
       "SESAME_DVR_NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT",
       "SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED",
       "SESAME_DVR_LIVE_BUFFER_MODE",
-      "SESAME_DVR_LIVE_BUFFER_TMPFS_ROOT",
       "SESAME_DVR_LIVE_BUFFER_SEGMENT_DURATION_MS",
       "SESAME_DVR_LIVE_BUFFER_SEGMENT_COUNT",
       "SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK",
@@ -740,15 +739,12 @@ defmodule SesameDvr.RuntimeTuningTest do
     refute reset_snapshot.resetAvailable
   end
 
-  test "patches live buffer app-env settings including tmpfs mountpoint" do
-    tmpfs_root = Path.join(System.tmp_dir!(), "sesame-live-buffer-tmpfs")
-
+  test "patches live buffer app-env settings" do
     assert {:ok, snapshot} =
              RuntimeTuning.update(%{
                "values" => %{
                  "liveBuffer" => %{
                    "live_buffer_mode" => "memory",
-                   "live_buffer_tmpfs_root" => tmpfs_root,
                    "live_segment_duration_ms" => "2000",
                    "live_segment_count" => 8
                  }
@@ -756,15 +752,13 @@ defmodule SesameDvr.RuntimeTuningTest do
              })
 
     assert Application.get_env(:sesame_dvr, :live_buffer_mode) == "memory"
-    assert Application.get_env(:sesame_dvr, :live_buffer_tmpfs_root) == tmpfs_root
     assert Application.get_env(:sesame_dvr, :live_buffer_segment_duration_ms) == 2_000
     assert Application.get_env(:sesame_dvr, :live_buffer_segment_count) == 8
 
     assert %{value: "memory", source: "runtime_app_env"} =
              field(snapshot, "liveBuffer", "live_buffer_mode")
 
-    assert %{value: ^tmpfs_root, source: "runtime_app_env"} =
-             field(snapshot, "liveBuffer", "live_buffer_tmpfs_root")
+    assert is_nil(field(snapshot, "liveBuffer", "live_buffer_tmpfs_root"))
   end
 
   test "patches native IO gateway env settings" do

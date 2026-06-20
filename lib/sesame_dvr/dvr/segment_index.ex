@@ -751,7 +751,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   @impl true
   def handle_cast({:segment_created, full_path, metadata}, %{refresh_in_progress: true} = state) do
-    {:noreply, put_pending_segment_path(state, full_path, metadata)}
+    {:noreply, state |> put_pending_segment_path(full_path, metadata) |> schedule_segment_apply()}
   end
 
   @impl true
@@ -767,7 +767,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         {:segment_created, full_path, metadata},
         %{reconciliation_in_progress: true} = state
       ) do
-    {:noreply, put_pending_segment_path(state, full_path, metadata)}
+    {:noreply, state |> put_pending_segment_path(full_path, metadata) |> schedule_segment_apply()}
   end
 
   @impl true
@@ -940,12 +940,12 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   @impl true
   def handle_info(:apply_pending_segment_paths, %{refresh_in_progress: true} = state) do
-    {:noreply, %{state | segment_apply_scheduled: false}}
+    {:noreply, defer_segment_apply(state)}
   end
 
   @impl true
   def handle_info(:apply_pending_segment_paths, %{reconciliation_in_progress: true} = state) do
-    {:noreply, %{state | segment_apply_scheduled: false}}
+    {:noreply, defer_segment_apply(state)}
   end
 
   @impl true
@@ -1230,36 +1230,48 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp live_playlist_reply_with_state(%{native_resource: resource} = state, window, opts)
        when not is_nil(resource) do
-    case catalog_live_playlist(state, window, opts) do
+    case hls_passthrough_hot_live_playlist(state, window, opts) do
       {:ok, playlist, state} ->
         {{:ok, playlist}, state}
 
       :error ->
-        reply =
-          case NativeSegmentIndex.live_playlist(
-                 resource,
-                 state.camera.name,
-                 [],
-                 window,
-                 state.segment_duration
-               ) do
-            {:ok, playlist} -> {:ok, playlist}
-            _other -> :error
-          end
+        case catalog_live_playlist(state, window, opts) do
+          {:ok, playlist, state} ->
+            {{:ok, playlist}, state}
 
-        {reply, state}
+          :error ->
+            reply =
+              case NativeSegmentIndex.live_playlist(
+                     resource,
+                     state.camera.name,
+                     [],
+                     window,
+                     state.segment_duration
+                   ) do
+                {:ok, playlist} -> {:ok, playlist}
+                _other -> :error
+              end
+
+            {reply, state}
+        end
     end
   end
 
   defp live_playlist_reply_with_state(state, window, opts) do
-    case catalog_live_playlist(state, window, opts) do
-      {:ok, playlist, state} -> {{:ok, playlist}, state}
-      :error -> {:error, state}
+    case hls_passthrough_hot_live_playlist(state, window, opts) do
+      {:ok, playlist, state} ->
+        {{:ok, playlist}, state}
+
+      :error ->
+        case catalog_live_playlist(state, window, opts) do
+          {:ok, playlist, state} -> {{:ok, playlist}, state}
+          :error -> {:error, state}
+        end
     end
   end
 
   defp hot_live_playlist_snapshot_reply_with_state(
-         %{catalog_storage_mode: true, total_count: total_count} = state,
+         %{total_count: total_count} = state,
          window,
          opts
        )
@@ -1279,6 +1291,39 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp hot_live_playlist_snapshot_reply_with_state(state, _window, _opts), do: {:error, state}
+
+  defp hls_passthrough_hot_live_playlist(%{camera: camera} = state, window, opts) do
+    if hls_passthrough_camera?(camera) do
+      with %Config{} = config <- Store.get(),
+           {{:ok, entries, media_sequence, segment_duration, base_time_us, fragment_sequence},
+            state} <-
+             hot_live_playlist_snapshot_reply_with_state(state, window, opts),
+           true <- hls_passthrough_playlist?(entries),
+           {:ok, playlist} <-
+             build_live_playlist(
+               config,
+               state.camera.name,
+               entries,
+               media_sequence,
+               segment_duration,
+               base_time_us,
+               fragment_sequence,
+               opts
+             ) do
+        {:ok, playlist, state}
+      else
+        _other -> :error
+      end
+    else
+      :error
+    end
+  end
+
+  defp hls_passthrough_camera?(%{source_type: source_type}) do
+    source_type in [:hls_passthrough, "hls_passthrough"]
+  end
+
+  defp hls_passthrough_camera?(_camera), do: false
 
   defp catalog_live_playlist_snapshot_reply_with_state(state, entries, total_count, window, opts)
        when is_list(entries) and is_integer(total_count) do
@@ -1483,6 +1528,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
              config,
              reader_opts
            ),
+         hls_passthrough? <- hls_passthrough_playlist?(entries),
          {media_sequence, state} <- assign_live_media_sequence(state, entries, total_count),
          {base_time_us, fragment_sequence, state} <-
            assign_live_hls_timeline(state, entries, live_opts),
@@ -1508,7 +1554,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
              playlist_entries,
              :live,
              state.segment_duration,
-             media_sequence
+             media_sequence,
+             live_playlist_builder_opts(hls_passthrough?)
            ) do
       {:ok, playlist, state}
     else
@@ -1794,6 +1841,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
          fragment_sequence,
          opts
        ) do
+    hls_passthrough? = hls_passthrough_playlist?(entries)
+
     with true <- is_list(entries),
          playlist_entries <-
            live_playlist_entries(
@@ -1809,7 +1858,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
              playlist_entries,
              :live,
              segment_duration,
-             media_sequence
+             media_sequence,
+             live_playlist_builder_opts(hls_passthrough?)
            ) do
       {:ok, playlist}
     else
@@ -1818,6 +1868,28 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp live_playlist_entries(config, camera_name, entries, base_time_us, fragment_sequence, opts) do
+    if hls_passthrough_playlist?(entries) do
+      PlaylistEntries.build(config, camera_name, entries, hydrate_media_metadata: false)
+    else
+      live_fmp4_playlist_entries(
+        config,
+        camera_name,
+        entries,
+        base_time_us,
+        fragment_sequence,
+        opts
+      )
+    end
+  end
+
+  defp live_fmp4_playlist_entries(
+         config,
+         camera_name,
+         entries,
+         base_time_us,
+         fragment_sequence,
+         opts
+       ) do
     # Live fMP4 has two timelines that are easy to confuse:
     #
     #   * the native writer timeline, committed into archive files once so archive
@@ -1838,6 +1910,22 @@ defmodule SesameDvr.DVR.SegmentIndex do
       self_initializing_fmp4_hls_session: Keyword.get(opts, :live_hls_session),
       self_initializing_fmp4_rewrite_query: true
     )
+  end
+
+  defp hls_passthrough_playlist?([_ | _] = entries) do
+    Enum.all?(entries, fn entry ->
+      Map.get(entry, :layout) == :hls_passthrough or Map.get(entry, "layout") == :hls_passthrough or
+        Map.get(entry, "layout") == "hls_passthrough"
+    end)
+  end
+
+  defp hls_passthrough_playlist?(_entries), do: false
+
+  defp live_playlist_builder_opts(true), do: [native_builder: &elixir_hls_playlist_builder/4]
+  defp live_playlist_builder_opts(false), do: []
+
+  defp elixir_hls_playlist_builder(entries, mode, segment_duration, media_sequence) do
+    {:ok, PlaylistBuilder.build_entries(entries, mode, segment_duration, media_sequence)}
   end
 
   defp live_hls_fallback_base_time_us(media_sequence, segment_duration)
@@ -3369,6 +3457,9 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp apply_full_refresh(state, data) do
+    state = sync_recent_hour_entries(state)
+    recent_hour_entries = merge_refresh_recent_hour_entries(data.recent_hour_entries, state)
+
     combined =
       Profiling.span(
         "dvr.segment_index.apply_full_refresh",
@@ -3376,14 +3467,14 @@ defmodule SesameDvr.DVR.SegmentIndex do
           %{
             camera: state.camera.name,
             historical_entries_count: length(data.historical_entries),
-            recent_hour_count: map_size(data.recent_hour_entries)
+            recent_hour_count: map_size(recent_hour_entries)
           }
         end,
         fn ->
           combine_entries_and_ranges(
             data.historical_entries,
             data.historical_ranges,
-            data.recent_hour_entries,
+            recent_hour_entries,
             state.segment_duration
           )
         end
@@ -3393,7 +3484,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       state
       | historical_ranges: data.historical_ranges,
         historical_entries: data.historical_entries,
-        recent_hour_entries: data.recent_hour_entries,
+        recent_hour_entries: recent_hour_entries,
         recent_hour_entries_dirty: false,
         recent_hour_keys: data.recent_hour_keys,
         hour_metadata: current_hour_metadata(state.camera_path),
@@ -3410,6 +3501,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp apply_incremental_refresh(state, data) do
     state = sync_recent_hour_entries(state)
+    recent_hour_entries = merge_refresh_recent_hour_entries(data.recent_hour_entries, state)
 
     dropped_hour_entries =
       Profiling.span(
@@ -3445,14 +3537,14 @@ defmodule SesameDvr.DVR.SegmentIndex do
           %{
             camera: state.camera.name,
             historical_entries_count: length(historical_entries),
-            recent_hour_count: map_size(data.recent_hour_entries)
+            recent_hour_count: map_size(recent_hour_entries)
           }
         end,
         fn ->
           combine_entries_and_ranges(
             historical_entries,
             historical_ranges,
-            data.recent_hour_entries,
+            recent_hour_entries,
             state.segment_duration
           )
         end
@@ -3462,7 +3554,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
       state
       | historical_ranges: historical_ranges,
         historical_entries: historical_entries,
-        recent_hour_entries: data.recent_hour_entries,
+        recent_hour_entries: recent_hour_entries,
         recent_hour_entries_dirty: false,
         recent_hour_keys: data.recent_hour_keys,
         entries_array: combined.entries_array,
@@ -3471,6 +3563,14 @@ defmodule SesameDvr.DVR.SegmentIndex do
         ranges: combined.ranges
     }
     |> maybe_rebuild_native_resource()
+  end
+
+  defp merge_refresh_recent_hour_entries(refreshed_entries, state) do
+    current_entries = Map.take(state.recent_hour_entries, state.recent_hour_keys)
+
+    Map.merge(refreshed_entries, current_entries, fn _hour_key, refreshed, current ->
+      merge_sorted_entries(refreshed, current)
+    end)
   end
 
   defp rebuild_from_entries(state, entries) do
@@ -3593,6 +3693,14 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp schedule_segment_apply_message(state, _delay_ms) do
     send_segment_index_message(state, :apply_pending_segment_paths)
   end
+
+  defp defer_segment_apply(%{pending_segment_paths: pending_segment_paths} = state)
+       when map_size(pending_segment_paths) > 0 do
+    schedule_segment_index_message(state, :apply_pending_segment_paths, 25)
+    %{state | segment_apply_scheduled: true}
+  end
+
+  defp defer_segment_apply(state), do: %{state | segment_apply_scheduled: false}
 
   defp segment_apply_reply(%{pending_segment_paths: pending_segment_paths} = state)
        when map_size(pending_segment_paths) > 0 do

@@ -1003,7 +1003,7 @@ defmodule SesameDvr.Web.Router do
     rewritten = rewrite_dvr_media_chunk(conn, payload, chunk, path_parts)
 
     conn
-    |> put_dvr_memory_content_headers()
+    |> put_dvr_memory_content_headers(entry)
     |> put_resp_header("accept-ranges", "bytes")
     |> maybe_put_dvr_content_range(content_range)
     |> put_resp_header("content-length", Integer.to_string(byte_size(rewritten)))
@@ -1043,7 +1043,7 @@ defmodule SesameDvr.Web.Router do
 
   defp send_dvr_memory_response(conn, body, entry, content_range, status) do
     conn
-    |> put_dvr_memory_content_headers()
+    |> put_dvr_memory_content_headers(entry)
     |> put_resp_header("accept-ranges", "bytes")
     |> maybe_put_dvr_content_range(content_range)
     |> put_resp_header("content-length", Integer.to_string(byte_size(body)))
@@ -1193,6 +1193,26 @@ defmodule SesameDvr.Web.Router do
     |> put_resp_header("content-encoding", "identity")
     |> put_resp_header("cache-control", "no-cache")
   end
+
+  defp put_dvr_memory_content_headers(conn, %{layout: :hls_passthrough}) do
+    conn
+    |> put_resp_content_type("video/mp2t", nil)
+    |> put_resp_header("content-encoding", "identity")
+    |> put_resp_header("cache-control", "no-cache")
+  end
+
+  defp put_dvr_memory_content_headers(conn, %{relative: relative}) when is_binary(relative) do
+    if String.ends_with?(relative, ".ts") do
+      conn
+      |> put_resp_content_type("video/mp2t", nil)
+      |> put_resp_header("content-encoding", "identity")
+      |> put_resp_header("cache-control", "no-cache")
+    else
+      put_dvr_memory_content_headers(conn)
+    end
+  end
+
+  defp put_dvr_memory_content_headers(conn, _entry), do: put_dvr_memory_content_headers(conn)
 
   defp maybe_put_dvr_memory_cache_control(conn, _entry) do
     put_resp_header(conn, "cache-control", "no-cache")

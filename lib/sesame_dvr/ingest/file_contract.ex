@@ -7,6 +7,7 @@ defmodule SesameDvr.Ingest.FileContract do
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.MP4SegmentInfo
+  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
@@ -60,11 +61,13 @@ defmodule SesameDvr.Ingest.FileContract do
 
   def hls_passthrough_segment_target(
         %Config{} = config,
-        %Camera{name: camera_name},
+        %Camera{name: camera_name} = camera,
         unix_ms,
         opts \\ []
       )
       when is_binary(camera_name) and is_integer(unix_ms) and unix_ms >= 0 do
+    opts = maybe_put_hls_live_buffer_volume(config, camera, opts)
+
     with {:ok, target_parts} <- StorageLayout.hls_passthrough_target_parts_for_unix_ms(unix_ms),
          {:ok, %Volume{} = volume} <- write_volume(config, camera_name, opts) do
       archive_segment_target_for_volume(
@@ -80,6 +83,21 @@ defmodule SesameDvr.Ingest.FileContract do
       _other -> {:error, :archive_target_failed}
     end
   end
+
+  defp maybe_put_hls_live_buffer_volume(
+         %Config{} = config,
+         %Camera{archive_enabled: false} = camera,
+         opts
+       ) do
+    if LiveBuffer.memory_mode?() and not Camera.static_image?(camera) and
+         not Keyword.has_key?(opts, :volume) do
+      Keyword.put(opts, :volume, LiveBuffer.memory_volume(config))
+    else
+      opts
+    end
+  end
+
+  defp maybe_put_hls_live_buffer_volume(_config, _camera, opts), do: opts
 
   defp archive_segment_target_for_volume(
          layout,

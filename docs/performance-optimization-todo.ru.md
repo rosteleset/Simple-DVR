@@ -732,17 +732,15 @@ Live-only buffer optimizations for `archiveEnabled=false`:
 
 - [ ] `P0`: добавить отдельные runtime/env настройки для live-only buffer:
   - `live_buffer_mode`: `disk` или `memory`;
-  - `live_buffer_tmpfs_root`: mount-point заранее смонтированного tmpfs для
-    `memory` режима; DVR не монтирует tmpfs сам, это делает root/install;
   - `live_segment_duration_ms`: длительность live-only segment-а отдельно от
     архивного `segment_duration`;
   - `live_segment_count`: число segment-ов в live ring.
   Для `archiveEnabled=false + disk live-buffer` эти настройки управляют
   текущей записью временных fMP4 segment-ов на диск. Для
-  `archiveEnabled=false + memory live-buffer` native пишет обычные fMP4
-  segment files в tmpfs-backed pseudo-volume, а HLS/read path отдаёт их через
-  стандартный `/dvr/v/...` route. После restart memory live-buffer пустой до
-  новых segment-ов; filesystem scan для восстановления memory live не нужен.
+  `archiveEnabled=false + memory live-buffer` native пишет fMP4 segment payload
+  в память `SegmentIndex` через memory AVIO, а HLS/read path отдаёт payload из
+  hot-entry без tmpfs-файлов. После restart memory live-buffer пустой до новых
+  segment-ов; filesystem scan для восстановления memory live не нужен.
 - [ ] `P1`: добавить опцию тонких настроек `reuse live-buffer files instead of
   delete` для disk live-buffer. Для stale segment-а, который уже удалён из
   `SegmentIndex`/playlist, допустима схема `old final -> new final -> truncate

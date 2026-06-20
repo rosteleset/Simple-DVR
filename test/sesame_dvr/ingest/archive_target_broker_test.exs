@@ -7,10 +7,13 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Store
+  alias SesameDvr.DVR.SegmentIndex
+  alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.Ingest.ArchiveCommitQueue
   alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.ArchiveTargetBroker
   alias SesameDvr.Ingest.FileContract
+  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexMaterializer
@@ -273,6 +276,224 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
            ] = hour_index.segments
   end
 
+  test "does not write archive indexes for live-only hls passthrough commits" do
+    root = tmp_dir()
+
+    camera = %Camera{
+      name: "live-hls",
+      source_type: "hls_passthrough",
+      source: "https://example.invalid/live.m3u8",
+      archive_enabled: false
+    }
+
+    config = %Config{dvr_root: root, cameras: [camera], segment_duration: 4, live_window: 2}
+    old_config = Store.get()
+    previous_mode = Application.fetch_env(:sesame_dvr, :live_buffer_mode)
+    unix_ms = DateTime.to_unix(~U[2026-05-10 07:24:00Z], :millisecond)
+
+    on_exit(fn ->
+      restore_app_env(:live_buffer_mode, previous_mode)
+      _ = ArchiveIndexQueue.flush()
+      :sys.replace_state(Store, fn _state -> old_config end)
+      File.rm_rf(root)
+    end)
+
+    Application.put_env(:sesame_dvr, :live_buffer_mode, "disk")
+    ensure_archive_target_broker!()
+    ensure_archive_index_queue!()
+    :ok = ArchiveIndexQueue.flush()
+    :sys.replace_state(Store, fn _state -> config end)
+    clear_archive_target_broker_cache()
+
+    assert {:ok, target} = FileContract.hls_passthrough_segment_target(config, camera, unix_ms)
+    File.mkdir_p!(Path.dirname(target.segment_path))
+    File.write!(target.segment_path, "ts-segment")
+    processed_before = Map.get(ArchiveCommitQueue.stats(), :processed, 0)
+
+    send(
+      ArchiveTargetBroker.pid(),
+      {:sesame_dvr_archive_segment_committed, camera.name, target.volume_id, target.segment_path,
+       target.relative, target.hour_key, unix_ms, 4.0, %{layout: :hls_passthrough, bytes: 10}}
+    )
+
+    :sys.get_state(ArchiveTargetBroker)
+    wait_for_commit_queue_processed(processed_before + 1)
+    :ok = ArchiveIndexQueue.flush()
+
+    assert File.exists?(target.segment_path)
+    assert HourIndex.load(target.hour_path) == :error
+    assert CameraIndex.load(%Volume{id: target.volume_id, root: root}, camera.name) == :error
+    assert VolumeIndex.load(%Volume{id: target.volume_id, root: root}) == :error
+  end
+
+  test "keeps live-only hls passthrough memory commits off disk and out of archive indexes" do
+    root = tmp_dir()
+
+    camera = %Camera{
+      name: "memory-hls",
+      source_type: "hls_passthrough",
+      source: "https://example.invalid/live.m3u8",
+      archive_enabled: false
+    }
+
+    config = %Config{
+      dvr_root: root,
+      cameras: [camera],
+      segment_duration: 4,
+      live_window: 2,
+      storage: %Storage{
+        volumes: [%Volume{id: "default", root: root}],
+        write_policy: %WritePolicy{type: "single", volume_id: "default"}
+      }
+    }
+
+    old_config = Store.get()
+    previous_mode = Application.fetch_env(:sesame_dvr, :live_buffer_mode)
+    unix_ms = System.system_time(:millisecond)
+    payload = "ts-live-segment"
+
+    on_exit(fn ->
+      restore_app_env(:live_buffer_mode, previous_mode)
+      _ = ArchiveIndexQueue.flush()
+      :sys.replace_state(Store, fn _state -> old_config end)
+      File.rm_rf(root)
+    end)
+
+    Application.put_env(:sesame_dvr, :live_buffer_mode, "memory")
+    :sys.replace_state(Store, fn _state -> config end)
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_index_idle(pid)
+
+    context =
+      config
+      |> ArchiveTargetBroker.build_config_context()
+      |> Map.put(:segment_index_pids_by_name, %{camera.name => pid})
+
+    assert {:ok, target} = FileContract.hls_passthrough_segment_target(config, camera, unix_ms)
+    assert target.volume_id == LiveBuffer.memory_volume_id()
+    refute File.exists?(target.segment_path)
+
+    assert {:ok, _live_buffer_segments} =
+             ArchiveTargetBroker.register_committed_segment(
+               context,
+               camera.name,
+               target.volume_id,
+               target.segment_path,
+               target.relative,
+               target.hour_key,
+               unix_ms,
+               4.0,
+               %{
+                 layout: :hls_passthrough,
+                 payload: payload,
+                 bytes: byte_size(payload),
+                 duration: 4.0,
+                 duration_exact: true
+               },
+               %{}
+             )
+
+    refute File.exists?(target.segment_path)
+
+    assert {:ok, %{payload: ^payload, layout: :hls_passthrough}} =
+             wait_for_hot_payload(camera.name, target.relative)
+
+    assert {:ok, playlist} = GenServer.call(pid, {:live_playlist, 2, []})
+    assert playlist =~ "/dvr/v/#{LiveBuffer.memory_volume_id()}/#{camera.name}/#{target.relative}"
+    assert playlist =~ "#EXTINF:4.000"
+    refute playlist =~ "#EXT-X-MAP"
+
+    assert HourIndex.load(target.hour_path) == :error
+    assert CameraIndex.load(target.volume, camera.name) == :error
+    assert VolumeIndex.load(target.volume) == :error
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
+  test "prunes memory AVIO live-buffer payloads without delete queue" do
+    root = tmp_dir()
+    File.rm_rf(root)
+
+    camera = %Camera{
+      name: "live-memory",
+      source: "rtsp://example.invalid",
+      archive_enabled: false
+    }
+
+    config = %Config{dvr_root: root, cameras: [camera], segment_duration: 4, live_window: 1}
+    old_config = Store.get()
+    previous_mode = Application.fetch_env(:sesame_dvr, :live_buffer_mode)
+    delete_queue_state = ensure_delete_queue!()
+    base_unix_ms = System.system_time(:millisecond)
+
+    on_exit(fn ->
+      restore_app_env(:live_buffer_mode, previous_mode)
+      replace_delete_queue_state(delete_queue_state)
+      :sys.replace_state(Store, fn _state -> old_config end)
+      File.rm_rf(root)
+    end)
+
+    Application.put_env(:sesame_dvr, :live_buffer_mode, "memory")
+    :sys.replace_state(Store, fn _state -> config end)
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_index_idle(pid)
+
+    context =
+      config
+      |> ArchiveTargetBroker.build_config_context()
+      |> Map.put(:segment_index_pids_by_name, %{camera.name => pid})
+
+    {first_path, first_relative, first_hour_key} =
+      memory_live_segment_path(camera.name, base_unix_ms)
+
+    first_payload = "init-first-media"
+
+    assert {:ok, live_buffer_segments} =
+             ArchiveTargetBroker.register_committed_segment(
+               context,
+               camera.name,
+               LiveBuffer.memory_volume_id(),
+               first_path,
+               first_relative,
+               first_hour_key,
+               base_unix_ms,
+               4.0,
+               memory_avio_metadata(first_payload),
+               %{}
+             )
+
+    assert {:ok, %{payload: ^first_payload}} =
+             wait_for_hot_payload(camera.name, first_relative)
+
+    {second_path, second_relative, second_hour_key} =
+      memory_live_segment_path(camera.name, base_unix_ms + 4_000)
+
+    second_payload = "init-second-media"
+
+    assert {:ok, _live_buffer_segments} =
+             ArchiveTargetBroker.register_committed_segment(
+               context,
+               camera.name,
+               LiveBuffer.memory_volume_id(),
+               second_path,
+               second_relative,
+               second_hour_key,
+               base_unix_ms + 4_000,
+               4.0,
+               memory_avio_metadata(second_payload),
+               live_buffer_segments
+             )
+
+    assert :error = wait_for_hot_payload_missing(camera.name, first_relative)
+
+    assert {:ok, %{payload: ^second_payload}} =
+             wait_for_hot_payload(camera.name, second_relative)
+
+    assert %{pending: 0, enqueuedFiles: 0, enqueuedDirs: 0} = DeleteQueue.stats()
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "keeps a safety live buffer for static image streams" do
     root = tmp_dir()
     image_path = Path.join(root, "static-sources/stub.jpg")
@@ -390,6 +611,23 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     )
   end
 
+  defp memory_live_segment_path(camera_name, unix_ms) do
+    assert {:ok, %{relative: relative, hour_key: hour_key}} =
+             StorageLayout.archive_fmp4_target_parts_for_unix_ms(unix_ms)
+
+    path = Path.join([LiveBuffer.tmpfs_root(), "segments", camera_name, relative])
+    {path, relative, hour_key}
+  end
+
+  defp memory_avio_metadata(payload) when is_binary(payload) do
+    %{
+      payload: payload,
+      bytes: byte_size(payload),
+      init_byterange: %{offset: 0, length: 4},
+      segment_byterange: %{offset: 4, length: max(byte_size(payload) - 4, 1)}
+    }
+  end
+
   defp ensure_archive_index_queue! do
     if Process.whereis(ArchiveIndexQueue) do
       :ok
@@ -466,6 +704,9 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     :exit, _reason -> :ok
   end
 
+  defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)
+  defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)
+
   defp clear_archive_target_broker_cache do
     :sys.replace_state(ArchiveTargetBroker, &%{&1 | config_cache: nil})
 
@@ -539,6 +780,56 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
       wait_for_path_missing(path, attempts - 1)
     else
       true
+    end
+  end
+
+  defp wait_for_index_idle(pid, attempts \\ 40)
+
+  defp wait_for_index_idle(_pid, 0), do: :timeout
+
+  defp wait_for_index_idle(pid, attempts) do
+    state = :sys.get_state(pid)
+
+    if state.refresh_in_progress == false and state.reconciliation_in_progress == false and
+         state.reconcile_current == nil and state.reconcile_queue == [] do
+      :ok
+    else
+      Process.sleep(25)
+      wait_for_index_idle(pid, attempts - 1)
+    end
+  end
+
+  defp wait_for_hot_payload(camera_name, relative, attempts \\ 40)
+
+  defp wait_for_hot_payload(camera_name, relative, 0) do
+    SegmentIndex.hot_segment_payload(camera_name, LiveBuffer.memory_volume_id(), relative)
+  end
+
+  defp wait_for_hot_payload(camera_name, relative, attempts) do
+    case SegmentIndex.hot_segment_payload(camera_name, LiveBuffer.memory_volume_id(), relative) do
+      {:ok, _entry} = ok ->
+        ok
+
+      :error ->
+        Process.sleep(25)
+        wait_for_hot_payload(camera_name, relative, attempts - 1)
+    end
+  end
+
+  defp wait_for_hot_payload_missing(camera_name, relative, attempts \\ 40)
+
+  defp wait_for_hot_payload_missing(camera_name, relative, 0) do
+    SegmentIndex.hot_segment_payload(camera_name, LiveBuffer.memory_volume_id(), relative)
+  end
+
+  defp wait_for_hot_payload_missing(camera_name, relative, attempts) do
+    case SegmentIndex.hot_segment_payload(camera_name, LiveBuffer.memory_volume_id(), relative) do
+      :error ->
+        :error
+
+      {:ok, _entry} ->
+        Process.sleep(25)
+        wait_for_hot_payload_missing(camera_name, relative, attempts - 1)
     end
   end
 end

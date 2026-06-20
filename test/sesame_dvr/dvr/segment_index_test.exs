@@ -607,6 +607,71 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "builds live playlists for hls passthrough hot entries without fmp4 rewrite", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    root = Path.dirname(dvr_root)
+
+    camera = %{
+      camera
+      | source_type: "hls_passthrough",
+        source: "https://example.invalid/live.m3u8",
+        archive_enabled: false
+    }
+
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "volume-a")}
+    unix_ms = System.system_time(:millisecond)
+
+    assert {:ok, %{relative: relative, hour_key: hour_key}} =
+             SesameDvr.DVR.StorageLayout.hls_passthrough_target_parts_for_unix_ms(unix_ms)
+
+    config = %Config{
+      dvr_root: root,
+      segment_duration: 4,
+      live_window: 6,
+      cleanup_interval_minutes: 5,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    :sys.replace_state(Store, fn _old_state -> config end)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    segment_path = Path.join([volume.root, "segments", camera.name, relative])
+
+    File.mkdir_p!(Path.dirname(segment_path))
+    File.write!(segment_path, "ts-segment")
+
+    SegmentIndex.segment_created_pid(pid, segment_path, %{
+      relative: relative,
+      volume_id: volume.id,
+      layout: :hls_passthrough,
+      duration: 5.12,
+      duration_exact: true,
+      unix_ms: unix_ms,
+      hour_key: hour_key
+    })
+
+    wait_for_total_count(camera.name, 1)
+
+    assert %{entries: [%{layout: :hls_passthrough, relative: ^relative}], total_count: 1} =
+             SegmentIndex.live_entries(camera.name, 6)
+
+    assert {:ok, playlist} = SegmentIndex.live_playlist(camera.name, 6, live_hls_session: "test")
+    assert playlist =~ "/dvr/v/#{volume.id}/#{camera.name}/#{relative}"
+    assert playlist =~ "#EXTINF:5.120"
+    refute playlist =~ "#EXT-X-MAP"
+    refute playlist =~ "#EXT-X-BYTERANGE"
+    refute playlist =~ "hls_session="
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "drops retention-deleted explicit storage hot entries", %{
     dvr_root: dvr_root,
     camera: camera

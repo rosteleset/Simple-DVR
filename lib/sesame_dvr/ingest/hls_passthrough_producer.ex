@@ -9,6 +9,7 @@ defmodule SesameDvr.Ingest.HlsPassthroughProducer do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Ingest.ArchiveCommitQueue
   alias SesameDvr.Ingest.FileContract
+  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.LogRedactor
 
   @behaviour SesameDvr.Ingest.Producer
@@ -201,24 +202,13 @@ defmodule SesameDvr.Ingest.HlsPassthroughProducer do
 
     with {:ok, target} <-
            FileContract.hls_passthrough_segment_target(state.config, state.camera, unix_ms),
-         {:ok, _target} <-
-           FileContract.write_archive_segment_direct(target, body,
-             register_index: false,
-             io_lane: :archive_write,
-             io_volume: target.volume
-           ),
+         metadata <- hls_segment_metadata(target, body, duration, uri),
+         :ok <- maybe_write_hls_segment(target, body),
          :ok <-
            ArchiveCommitQueue.enqueue(
              {:sesame_dvr_archive_segment_committed, state.camera.name, target.volume_id,
               target.segment_path, target.relative, target.hour_key, unix_ms,
-              duration || @default_segment_duration,
-              %{
-                layout: :hls_passthrough,
-                bytes: byte_size(body),
-                duration: duration || @default_segment_duration,
-                duration_exact: true,
-                source_uri: uri
-              }}
+              duration || @default_segment_duration, metadata}
            ) do
       state
       |> update_stats(byte_size(body), unix_ms)
@@ -233,6 +223,47 @@ defmodule SesameDvr.Ingest.HlsPassthroughProducer do
   end
 
   defp write_segment(_segment, _body, state), do: put_error(state, "bad_segment")
+
+  defp hls_segment_metadata(target, body, duration, uri) do
+    target
+    |> base_hls_segment_metadata(body, duration, uri)
+    |> maybe_put_memory_payload(target, body)
+  end
+
+  defp base_hls_segment_metadata(_target, body, duration, uri) do
+    %{
+      layout: :hls_passthrough,
+      bytes: byte_size(body),
+      duration: duration || @default_segment_duration,
+      duration_exact: true,
+      source_uri: uri
+    }
+  end
+
+  defp maybe_put_memory_payload(metadata, %{volume_id: volume_id}, body) when is_binary(body) do
+    if volume_id == LiveBuffer.memory_volume_id() do
+      Map.put(metadata, :payload, body)
+    else
+      metadata
+    end
+  end
+
+  defp maybe_put_memory_payload(metadata, _target, _body), do: metadata
+
+  defp maybe_write_hls_segment(%{volume_id: volume_id} = target, body) do
+    if volume_id == LiveBuffer.memory_volume_id() do
+      :ok
+    else
+      case FileContract.write_archive_segment_direct(target, body,
+             register_index: false,
+             io_lane: :archive_write,
+             io_volume: target.volume
+           ) do
+        {:ok, _target} -> :ok
+        {:error, _reason} = error -> error
+      end
+    end
+  end
 
   defp segment_unix_ms(state, pdt_ms, _duration) when is_integer(pdt_ms) and pdt_ms >= 0,
     do: {pdt_ms, %{state | generated_unix_ms: pdt_ms}}

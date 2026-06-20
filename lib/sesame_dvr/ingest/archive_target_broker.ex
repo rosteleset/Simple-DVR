@@ -688,28 +688,48 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       unix_ms: target.unix_ms,
       volume_id: target.volume_id,
       volume_root: target.volume.root,
+      memory_avio: live_buffer_memory_avio_entry?(target, segment_metadata),
       bytes: byterange_length(Map.get(segment_metadata, :segment_byterange))
     }
+  end
+
+  defp live_buffer_memory_avio_entry?(%{volume_id: volume_id}, segment_metadata) do
+    volume_id == LiveBuffer.memory_volume_id() and is_binary(Map.get(segment_metadata, :payload))
   end
 
   defp enqueue_live_buffer_ring_deletes([]), do: new_live_buffer_ring_prune_result()
 
   defp enqueue_live_buffer_ring_deletes(entries) do
+    {memory_entries, file_entries} =
+      Enum.split_with(entries, &Map.get(&1, :memory_avio, false))
+
+    result = mark_live_buffer_ring_pruned(memory_entries, new_live_buffer_ring_prune_result())
+
+    enqueue_live_buffer_file_deletes(file_entries, result)
+  end
+
+  defp enqueue_live_buffer_file_deletes([], result), do: result
+
+  defp enqueue_live_buffer_file_deletes(entries, result) do
     tasks = Enum.map(entries, &live_buffer_delete_queue_task/1)
 
     case DeleteQueue.enqueue_many_async(tasks, bypass_queue_limits?: true) do
       :ok ->
-        Enum.reduce(entries, new_live_buffer_ring_prune_result(), fn entry, result ->
-          Map.update!(result, :deleted_segment_paths, &MapSet.put(&1, entry.segment_path))
-        end)
+        mark_live_buffer_ring_pruned(entries, result)
 
       {:error, reason} ->
         Logger.warning(
           "Archive target broker failed to enqueue live-buffer deletes count=#{length(tasks)} reason=#{inspect(reason)}"
         )
 
-        new_live_buffer_ring_prune_result()
+        result
     end
+  end
+
+  defp mark_live_buffer_ring_pruned(entries, result) do
+    Enum.reduce(entries, result, fn entry, result ->
+      Map.update!(result, :deleted_segment_paths, &MapSet.put(&1, entry.segment_path))
+    end)
   end
 
   defp live_buffer_delete_queue_task(entry) do

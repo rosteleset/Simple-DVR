@@ -7,6 +7,7 @@ defmodule SesameDvr.Ingest.FileContractTest do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Ingest.FileContract
+  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.HourIndex
@@ -218,6 +219,44 @@ defmodule SesameDvr.Ingest.FileContractTest do
     refute File.exists?(target.tmp_path)
 
     on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "routes live-only hls passthrough segments to memory live buffer when enabled" do
+    root = tmp_dir()
+    tmpfs_root = Path.join(root, "live-buffer")
+    previous_mode = Application.fetch_env(:sesame_dvr, :live_buffer_mode)
+    previous_root = Application.fetch_env(:sesame_dvr, :live_buffer_tmpfs_root)
+
+    on_exit(fn ->
+      restore_app_env(:live_buffer_mode, previous_mode)
+      restore_app_env(:live_buffer_tmpfs_root, previous_root)
+      File.rm_rf(root)
+    end)
+
+    Application.put_env(:sesame_dvr, :live_buffer_mode, "memory")
+    Application.put_env(:sesame_dvr, :live_buffer_tmpfs_root, tmpfs_root)
+
+    config = %Config{dvr_root: Path.join(root, "legacy")}
+
+    camera = %Camera{
+      name: "cam1",
+      source_type: "hls_passthrough",
+      source: "https://example.invalid/live.m3u8",
+      archive_enabled: false
+    }
+
+    unix_ms = DateTime.to_unix(~U[2024-06-15 14:30:00Z], :millisecond)
+
+    assert {:ok, target} =
+             FileContract.hls_passthrough_segment_target(config, camera, unix_ms,
+               tmp_suffix: "writer"
+             )
+
+    assert target.volume_id == LiveBuffer.memory_volume_id()
+    assert target.volume.root == tmpfs_root
+
+    assert target.segment_path ==
+             Path.join(tmpfs_root, "segments/cam1/2024/06/15/14/1718461800000.ts")
   end
 
   test "can defer archive index writes and register committed segments in a batch" do
@@ -485,4 +524,7 @@ defmodule SesameDvr.Ingest.FileContractTest do
     size = 8 + IO.iodata_length(payload)
     [<<size::32, type::binary-size(4)>>, payload]
   end
+
+  defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)
+  defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)
 end

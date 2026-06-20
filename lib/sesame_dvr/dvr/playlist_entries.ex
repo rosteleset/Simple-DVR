@@ -146,7 +146,7 @@ defmodule SesameDvr.DVR.PlaylistEntries do
         opts
       )
     else
-      nil
+      playlist_entry
     end
   end
 

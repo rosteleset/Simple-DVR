@@ -275,14 +275,6 @@ defmodule SesameDvr.RuntimeTuning do
       apply: :app_env
     },
     %{
-      key: "live_buffer_tmpfs_root",
-      label: "Memory live buffer mount-point",
-      type: :string,
-      default: "/run/sesame-dvr/live-buffer",
-      env_name: "SESAME_DVR_LIVE_BUFFER_TMPFS_ROOT",
-      apply: :app_env
-    },
-    %{
       key: "live_segment_duration_ms",
       label: "Live segment duration, ms",
       type: :integer,
@@ -1278,9 +1270,7 @@ defmodule SesameDvr.RuntimeTuning do
     "directArchive.native_direct_archive_hidx_enabled" =>
       "Включает синхронную native запись .hidx при закрытии direct archive segment. Выключать кратковременно для A/B диагностики: сегменты вернутся в async ArchiveIndexQueue, а direct segment close перестанет ждать native hidx append.",
     "liveBuffer.live_buffer_mode" =>
-      "Режим live-buffer для камер без архива. disk пишет короткое live-окно на обычные storage volumes; memory пишет его в заранее смонтированный tmpfs mount-point.",
-    "liveBuffer.live_buffer_tmpfs_root" =>
-      "Mount-point tmpfs для memory live-buffer. DVR не монтирует tmpfs сам: root/installer должен создать и смонтировать этот путь заранее.",
+      "Режим live-buffer для камер без архива. disk пишет короткое live-окно на обычные storage volumes; memory держит live-segment payload в памяти SegmentIndex и отдаёт его без tmpfs-файлов.",
     "liveBuffer.live_segment_duration_ms" =>
       "Длительность live-only сегмента для камер без архива. 0 использует обычную длительность сегмента потока.",
     "liveBuffer.live_segment_count" =>
