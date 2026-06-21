@@ -40,6 +40,7 @@ site.
 curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
   | sudo bash -s -- \
       --license-key SDVR-TRIAL-DTAQC-CCDR6-GTZB4-QEH3J \
+      --locale ru \
       --publish-service \
       --publish-server-name dvr.example.com \
       --publish-acme \
@@ -57,9 +58,15 @@ curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-i
 curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
   | sudo bash -s -- \
       --license-key SDVR-TRIAL-DTAQC-CCDR6-GTZB4-QEH3J \
+      --locale ru \
       --publish-service \
       --publish-server-name dvr.example.com
 ```
+
+Параметр `--locale` задаёт начальный язык web-интерфейса в `config.json`
+через поле `interfaceLanguage`. Если параметр не передан, используется default
+Sesame DVR. Поддерживаются языки: `ru`, `en`, `de`, `fr`, `es`, `it`, `pt`,
+`bg`, `pl`, `zh`, `ja`, `ko`, `ar`, `hy`.
 
 ## Что делает инсталлятор
 

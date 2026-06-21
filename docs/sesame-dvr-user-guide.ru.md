@@ -86,6 +86,7 @@ license-панели. Команда содержит activation key и пара
 curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-protected-install.sh \
   | sudo bash -s -- \
       --license-key '<activation-key>' \
+      --locale ru \
       --server-name "$(hostname -f)" \
       --publish-service \
       --publish-server-name dvr.example.com \
@@ -105,10 +106,14 @@ curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-protect
 curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-protected-install.sh \
   | sudo bash -s -- \
       --license-key '<activation-key>' \
+      --locale ru \
       --server-name "$(hostname -f)" \
       --publish-service \
       --publish-server-name dvr.example.com
 ```
+
+`--locale` задаёт начальный язык web-интерфейса (`interfaceLanguage` в
+`config.json`). Если параметр не передан, используется язык по умолчанию.
 
 ### Что делает инсталлятор
 

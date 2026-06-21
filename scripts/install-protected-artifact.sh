@@ -34,6 +34,7 @@ CONFIG_PATH=""
 ENV_FILE=""
 TMP_DIR="/var/dvr/tmp"
 DVR_ROOT="/var/dvr"
+INSTALL_LOCALE="${SESAME_DVR_INSTALL_LOCALE:-${SESAME_DVR_LOCALE:-}}"
 SERVICE_USER="sesame-dvr"
 SERVICE_GROUP="sesame-dvr"
 SERVICE_USER_EXPLICIT=0
@@ -178,6 +179,9 @@ Options:
   --env-file <path>          Default: <state-dir>/sesame-dvr.env.
   --tmp-dir <path>           Default: /var/dvr/tmp.
   --dvr-root <path>          Default: /var/dvr.
+  --locale LOCALE            Set initial web UI language in config.json.
+                             Supported: ru, en, de, fr, es, it, pt, bg,
+                             pl, zh, ja, ko, ar, hy.
   --user <name>              Service user. Default: sesame-dvr.
   --group <name>             Service group. Default: sesame-dvr.
 
@@ -316,6 +320,19 @@ require_arg() {
   if [[ -z "$value" ]]; then
     die "$name requires a value"
   fi
+}
+
+normalize_locale() {
+  local value="$1"
+  value="${value,,}"
+  case "$value" in
+    ru|en|de|fr|es|it|pt|bg|pl|zh|ja|ko|ar|hy)
+      printf '%s\n' "$value"
+      ;;
+    *)
+      die "unsupported locale: ${1:-<empty>}; supported: ru, en, de, fr, es, it, pt, bg, pl, zh, ja, ko, ar, hy"
+      ;;
+  esac
 }
 
 require_nonnegative_integer_setting() {
@@ -516,6 +533,11 @@ while [[ $# -gt 0 ]]; do
       DVR_ROOT="$2"
       shift 2
       ;;
+    --locale|--language)
+      require_arg "$1" "${2:-}"
+      INSTALL_LOCALE="$(normalize_locale "$2")"
+      shift 2
+      ;;
     --user)
       require_arg "$1" "${2:-}"
       SERVICE_USER="$2"
@@ -711,6 +733,10 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ -n "$INSTALL_LOCALE" ]]; then
+  INSTALL_LOCALE="$(normalize_locale "$INSTALL_LOCALE")"
+fi
 
 abs_existing_file() {
   local path="$1"
@@ -1652,6 +1678,38 @@ write_default_config_if_missing() {
   "agentCameras": []
 }
 EOF
+  install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$tmp_config" "$CONFIG_PATH"
+  rm -f "$tmp_config"
+}
+
+apply_config_locale() {
+  [[ -n "$INSTALL_LOCALE" ]] || return 0
+  [[ -e "$CONFIG_PATH" ]] || return 0
+
+  local config_dir tmp_config
+  config_dir="$(dirname "$CONFIG_PATH")"
+  tmp_config="$config_dir/.config.json.locale-$TS-$$"
+
+  INSTALL_LOCALE="$INSTALL_LOCALE" python3 - "$CONFIG_PATH" "$tmp_config" <<'PY'
+import json
+import os
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1])
+target = Path(sys.argv[2])
+locale = os.environ["INSTALL_LOCALE"]
+
+with source.open("r", encoding="utf-8") as handle:
+    config = json.load(handle)
+
+if not isinstance(config, dict):
+    raise SystemExit("config.json must contain a JSON object")
+
+config["interfaceLanguage"] = locale
+target.write_text(json.dumps(config, ensure_ascii=False, indent=2, sort_keys=False) + "\n", encoding="utf-8")
+PY
+
   install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$tmp_config" "$CONFIG_PATH"
   rm -f "$tmp_config"
 }
@@ -3188,6 +3246,7 @@ install_state_files() {
   install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0750 "$STATE_DIR/crash"
   install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" -m 0755 "$DVR_ROOT" "$DVR_ROOT/segments"
   write_default_config_if_missing
+  apply_config_locale
   install -m 0640 -o "$SERVICE_USER" -g "$SERVICE_GROUP" "$WORK_LICENSE" "$STATE_DIR/license.json"
 
   if [[ -n "$WORK_LICENSE_LEASE" && -f "$WORK_LICENSE_LEASE" ]]; then

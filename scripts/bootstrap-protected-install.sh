@@ -40,6 +40,7 @@ PUBLISH_SERVICE=0
 PUBLISH_ACME=0
 BOOTSTRAP_POLICY_REQUIRED=0
 BOOTSTRAP_POLICY_DISABLED=0
+INSTALL_LOCALE="${SESAME_DVR_INSTALL_LOCALE:-${SESAME_DVR_LOCALE:-}}"
 INSTALLER_ARGS=()
 
 ARTIFACT_INDEX_URL_EXPLICIT=0
@@ -101,6 +102,9 @@ Options:
                                 sesame-dvr-storage, and
                                 sesame-dvr-offline-install.
   --tmp-dir PATH                Default: /var/dvr/tmp.
+  --locale LOCALE               Set initial web UI language in config.json.
+                                Supported: ru, en, de, fr, es, it, pt, bg,
+                                pl, zh, ja, ko, ar, hy.
   --install-profile NAME        Apply installer defaults: standard, rbt, video-server, onvif.
   --install-system-deps         Install required Debian/Ubuntu packages with apt-get.
   --no-install-system-deps      Do not install system packages.
@@ -164,6 +168,19 @@ require_arg() {
   if [[ -z "$value" ]]; then
     die "$name requires a value"
   fi
+}
+
+normalize_locale() {
+  local value="$1"
+  value="${value,,}"
+  case "$value" in
+    ru|en|de|fr|es|it|pt|bg|pl|zh|ja|ko|ar|hy)
+      printf '%s\n' "$value"
+      ;;
+    *)
+      die "unsupported locale: ${1:-<empty>}; supported: ru, en, de, fr, es, it, pt, bg, pl, zh, ja, ko, ar, hy"
+      ;;
+  esac
 }
 
 append_installer_arg() {
@@ -308,6 +325,12 @@ while [[ $# -gt 0 ]]; do
       TMP_DIR="$2"
       shift 2
       ;;
+    --locale|--language)
+      require_arg "$1" "${2:-}"
+      INSTALL_LOCALE="$(normalize_locale "$2")"
+      append_installer_arg "--locale" "$INSTALL_LOCALE"
+      shift 2
+      ;;
     --install-profile|--profile)
       require_arg "$1" "${2:-}"
       apply_install_profile "$2"
@@ -355,6 +378,10 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ -n "$INSTALL_LOCALE" ]]; then
+  INSTALL_LOCALE="$(normalize_locale "$INSTALL_LOCALE")"
+fi
 
 normalize_activation_defaults() {
   EXPECTED_ARTIFACT_CHANNEL="${EXPECTED_ARTIFACT_CHANNEL:-protected}"
@@ -1409,7 +1436,7 @@ PY
 
 run_installer() {
   log "installing SesameDVR protected artifact"
-  "$DOWNLOADED_INSTALLER" \
+  SESAME_DVR_INSTALL_LOCALE="$INSTALL_LOCALE" "$DOWNLOADED_INSTALLER" \
     --artifact-dir "$ARTIFACT_DIR" \
     --tmp-dir "$TMP_DIR" \
     --license-server-url "$LICENSE_SERVER_URL" \
