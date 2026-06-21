@@ -38,10 +38,17 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
   defp native_plan_allowed?(_camera, _output_mode), do: false
 
   defp build_from_policy(%Config{} = config, %Camera{name: camera_name} = camera, output_mode) do
-    if LiveBuffer.memory_target?(config, camera, @live_buffer_archive_mode) do
-      build_single_plan({LiveBuffer.memory_volume(config), nil}, output_mode)
-    else
-      build_from_storage_policy(config, camera_name, output_mode)
+    cond do
+      LiveBuffer.memory_target?(config, camera, @live_buffer_archive_mode) ->
+        build_single_plan({LiveBuffer.memory_volume(config), nil}, output_mode)
+
+      LiveBuffer.disk_target?(config, camera, @live_buffer_archive_mode) ->
+        config
+        |> build_from_storage_policy(camera_name, output_mode)
+        |> put_disk_live_buffer_volumes()
+
+      true ->
+        build_from_storage_policy(config, camera_name, output_mode)
     end
   end
 
@@ -192,4 +199,21 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
       Map.put(entry, "hourIndexWriterId", HourIndex.writer_id_for_volume(volume))
     end
   end
+
+  defp put_disk_live_buffer_volumes(%{"volumes" => volumes} = plan) when is_list(volumes) do
+    volumes =
+      Enum.map(volumes, fn
+        %{"id" => id, "root" => root} = volume when is_binary(id) and is_binary(root) ->
+          volume
+          |> Map.put("id", LiveBuffer.disk_volume_id(id))
+          |> Map.put("root", Path.join(root, LiveBuffer.disk_root_dir()))
+
+        other ->
+          other
+      end)
+
+    Map.put(plan, "volumes", volumes)
+  end
+
+  defp put_disk_live_buffer_volumes(plan), do: plan
 end

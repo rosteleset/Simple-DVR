@@ -322,8 +322,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
 
     assert File.exists?(target.segment_path)
     assert HourIndex.load(target.hour_path) == :error
-    assert CameraIndex.load(%Volume{id: target.volume_id, root: root}, camera.name) == :error
-    assert VolumeIndex.load(%Volume{id: target.volume_id, root: root}) == :error
+    assert CameraIndex.load(target.volume, camera.name) == :error
+    assert VolumeIndex.load(target.volume) == :error
   end
 
   test "keeps live-only hls passthrough memory commits off disk and out of archive indexes" do
@@ -592,6 +592,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     File.mkdir_p!(Path.dirname(preview_path))
     File.write!(preview_path, "preview")
 
+    assert :ok = DeleteQueue.flush(5_000)
     assert wait_for_path_missing(first.segment_path)
     assert wait_for_path_missing(second.segment_path)
     assert File.exists?(third.segment_path)
@@ -691,7 +692,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
       drain_budget: nil,
       inflight: %{},
       worker_monitors: %{},
-      flush_waiters: []
+      flush_waiters: [],
+      index_feedback_pending: false
     })
   end
 

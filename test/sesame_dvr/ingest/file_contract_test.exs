@@ -259,6 +259,72 @@ defmodule SesameDvr.Ingest.FileContractTest do
              Path.join(tmpfs_root, "segments/cam1/2024/06/15/14/1718461800000.ts")
   end
 
+  test "routes live-only hls passthrough segments to disk live buffer when configured" do
+    root = tmp_dir()
+    previous_mode = Application.fetch_env(:sesame_dvr, :live_buffer_mode)
+
+    on_exit(fn ->
+      restore_app_env(:live_buffer_mode, previous_mode)
+      File.rm_rf(root)
+    end)
+
+    Application.put_env(:sesame_dvr, :live_buffer_mode, "disk")
+
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+
+    config = %Config{
+      dvr_root: Path.join(root, "legacy"),
+      storage: %Storage{
+        mode: "single_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    camera = %Camera{
+      name: "cam1",
+      source_type: "hls_passthrough",
+      source: "https://example.invalid/live.m3u8",
+      archive_enabled: false
+    }
+
+    unix_ms = DateTime.to_unix(~U[2024-06-15 14:30:00Z], :millisecond)
+
+    assert {:ok, target} =
+             FileContract.hls_passthrough_segment_target(config, camera, unix_ms,
+               tmp_suffix: "writer"
+             )
+
+    assert target.volume_id == LiveBuffer.disk_volume_id(volume)
+    assert target.volume.root == Path.join(volume.root, "live-buffer")
+
+    assert target.segment_path ==
+             Path.join(volume.root, "live-buffer/segments/cam1/2024/06/15/14/1718461800000.ts")
+  end
+
+  test "cleans disk live buffer roots without touching archive segments" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    live_buffer_file = Path.join(volume.root, "live-buffer/segments/cam1/old.ts")
+    archive_file = Path.join(volume.root, "segments/cam1/current.ts")
+
+    File.mkdir_p!(Path.dirname(live_buffer_file))
+    File.mkdir_p!(Path.dirname(archive_file))
+    File.write!(live_buffer_file, "stale")
+    File.write!(archive_file, "archive")
+
+    config = %Config{
+      dvr_root: Path.join(root, "legacy"),
+      storage: %Storage{mode: "multi_volume", volumes: [volume]}
+    }
+
+    assert :ok = LiveBuffer.cleanup_disk_dirs(config)
+    refute File.exists?(Path.join(volume.root, "live-buffer"))
+    assert File.read!(archive_file) == "archive"
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "can defer archive index writes and register committed segments in a batch" do
     root = tmp_dir()
     config = %Config{dvr_root: Path.join(root, "legacy")}

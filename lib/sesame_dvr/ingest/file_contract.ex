@@ -41,8 +41,15 @@ defmodule SesameDvr.Ingest.FileContract do
     end
   end
 
-  def archive_segment_target(%Config{} = config, %Camera{name: camera_name}, unix_ms, opts \\ [])
+  def archive_segment_target(
+        %Config{} = config,
+        %Camera{name: camera_name} = camera,
+        unix_ms,
+        opts \\ []
+      )
       when is_binary(camera_name) and is_integer(unix_ms) and unix_ms >= 0 do
+    opts = maybe_put_live_buffer_volume(config, camera, opts)
+
     with {:ok, target_parts} <- StorageLayout.archive_fmp4_target_parts_for_unix_ms(unix_ms),
          {:ok, %Volume{} = volume} <- write_volume(config, camera_name, opts) do
       archive_segment_target_for_volume(
@@ -66,7 +73,7 @@ defmodule SesameDvr.Ingest.FileContract do
         opts \\ []
       )
       when is_binary(camera_name) and is_integer(unix_ms) and unix_ms >= 0 do
-    opts = maybe_put_hls_live_buffer_volume(config, camera, opts)
+    opts = maybe_put_live_buffer_volume(config, camera, opts)
 
     with {:ok, target_parts} <- StorageLayout.hls_passthrough_target_parts_for_unix_ms(unix_ms),
          {:ok, %Volume{} = volume} <- write_volume(config, camera_name, opts) do
@@ -84,20 +91,45 @@ defmodule SesameDvr.Ingest.FileContract do
     end
   end
 
-  defp maybe_put_hls_live_buffer_volume(
+  defp maybe_put_live_buffer_volume(
          %Config{} = config,
          %Camera{archive_enabled: false} = camera,
          opts
        ) do
-    if LiveBuffer.memory_mode?() and not Camera.static_image?(camera) and
-         not Keyword.has_key?(opts, :volume) do
-      Keyword.put(opts, :volume, LiveBuffer.memory_volume(config))
-    else
-      opts
+    cond do
+      Camera.static_image?(camera) ->
+        opts
+
+      LiveBuffer.memory_mode?() ->
+        Keyword.put(opts, :volume, LiveBuffer.memory_volume(config))
+
+      match?(%Volume{id: id} when is_binary(id), Keyword.get(opts, :volume)) and
+          LiveBuffer.disk_volume?(Keyword.fetch!(opts, :volume).id) ->
+        opts
+
+      true ->
+        case live_buffer_base_volume(config, camera, opts) do
+          {:ok, %Volume{} = volume} -> Keyword.put(opts, :volume, LiveBuffer.disk_volume(volume))
+          {:error, _reason} -> opts
+        end
     end
   end
 
-  defp maybe_put_hls_live_buffer_volume(_config, _camera, opts), do: opts
+  defp maybe_put_live_buffer_volume(_config, _camera, opts), do: opts
+
+  defp live_buffer_base_volume(%Config{} = config, %Camera{} = camera, opts) do
+    case Keyword.get(opts, :volume) do
+      %Volume{} = volume -> {:ok, volume}
+      _other -> write_volume(config, camera.name, opts)
+    end
+  end
+
+  defp live_buffer_base_volume(_config, _camera, opts) do
+    case Keyword.get(opts, :volume) do
+      %Volume{} = volume -> {:ok, volume}
+      _other -> :error
+    end
+  end
 
   defp archive_segment_target_for_volume(
          layout,

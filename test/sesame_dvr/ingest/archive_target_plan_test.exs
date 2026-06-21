@@ -103,6 +103,52 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlanTest do
     end)
   end
 
+  test "routes live-only disk buffer plan to per-volume live-buffer roots" do
+    root = tmp_dir()
+
+    config =
+      config(root,
+        write_policy: %WritePolicy{
+          type: "weighted_round_robin",
+          scope: "camera_segment",
+          volume_id: "hdd01"
+        },
+        volumes: [
+          %Volume{id: "hdd01", root: Path.join(root, "hdd01"), weight: 1},
+          %Volume{id: "hdd02", root: Path.join(root, "hdd02"), weight: 2}
+        ]
+      )
+
+    camera = %Camera{
+      name: "cam-live-only",
+      source: "rtsp://example.invalid/live",
+      archive_enabled: false
+    }
+
+    with_live_buffer_app_env("disk", Path.join(root, "tmpfs-live"), fn ->
+      assert %{"mode" => "round_robin", "volumes" => volumes} =
+               ArchiveTargetPlan.build(config, camera, "archive_fmp4_live_buffer")
+
+      assert Enum.map(volumes, &Map.take(&1, ["id", "root"])) == [
+               %{
+                 "id" => "live-buffer-disk:hdd01",
+                 "root" => Path.join(root, "hdd01/live-buffer")
+               },
+               %{
+                 "id" => "live-buffer-disk:hdd02",
+                 "root" => Path.join(root, "hdd02/live-buffer")
+               },
+               %{
+                 "id" => "live-buffer-disk:hdd02",
+                 "root" => Path.join(root, "hdd02/live-buffer")
+               }
+             ]
+
+      refute Enum.any?(volumes, &Map.has_key?(&1, "hourIndexWriterId"))
+      refute Enum.any?(volumes, &Map.get(&1, "memoryAvio"))
+    end)
+  end
+
   test "does not build native plan for canary/temp/static modes" do
     root = tmp_dir()
     config = config(root)

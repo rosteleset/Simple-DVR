@@ -66,6 +66,7 @@ defmodule SesameDvr.Application do
       {SesameDvr.ReconciliationProfiler, []},
       {SesameDvr.Archive.Orphans, []},
       {SesameDvr.Storage.VolumeManager, []},
+      {SesameDvr.Ingest.LiveBufferStartupCleanup, []},
       {SesameDvr.Storage.VolumeIndexCache, []},
       {SesameDvr.Storage.HourIndexCache, []},
       {SesameDvr.Storage.CameraIndexDirtyJournal, []},

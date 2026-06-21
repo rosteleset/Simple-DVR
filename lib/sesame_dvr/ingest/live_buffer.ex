@@ -5,14 +5,18 @@ defmodule SesameDvr.Ingest.LiveBuffer do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.RuntimeEnv
+  alias SesameDvr.Storage.RawFileIO
 
   @memory_volume_id "live-buffer-memory"
+  @disk_volume_prefix "live-buffer-disk:"
+  @disk_root_dir "live-buffer"
   @default_mode "disk"
   @default_tmpfs_root "/run/sesame-dvr/live-buffer"
   @default_segment_duration_ms 0
   @default_segment_count 0
 
   def memory_volume_id, do: @memory_volume_id
+  def disk_root_dir, do: @disk_root_dir
 
   def mode do
     :live_buffer_mode
@@ -39,8 +43,52 @@ defmodule SesameDvr.Ingest.LiveBuffer do
     }
   end
 
+  def disk_target?(%Config{}, %Camera{} = camera, output_mode)
+      when is_binary(output_mode) do
+    mode() == "disk" and live_only_camera?(camera) and output_mode == "archive_fmp4_live_buffer" and
+      not Camera.static_image?(camera)
+  end
+
+  def disk_target?(_config, _camera, _output_mode), do: false
+
+  def disk_volume_id(%Volume{id: id}) when is_binary(id), do: disk_volume_id(id)
+
+  def disk_volume_id(id) when is_binary(id), do: @disk_volume_prefix <> id
+
+  def disk_volume?(id) when is_binary(id), do: String.starts_with?(id, @disk_volume_prefix)
+  def disk_volume?(_id), do: false
+
+  def base_disk_volume_id(id) when is_binary(id) do
+    if disk_volume?(id), do: String.replace_prefix(id, @disk_volume_prefix, ""), else: id
+  end
+
+  def base_disk_volume_id(id), do: id
+
+  def disk_root(%Volume{root: root}) when is_binary(root) do
+    Path.join(root, @disk_root_dir)
+  end
+
+  def disk_volume(%Volume{} = volume) do
+    %Volume{
+      volume
+      | id: disk_volume_id(volume),
+        root: disk_root(volume),
+        role: "live_buffer"
+    }
+  end
+
   def volume(%Config{} = config, @memory_volume_id) do
     if memory_mode?(), do: memory_volume(config), else: nil
+  end
+
+  def volume(%Config{} = config, volume_id) when is_binary(volume_id) do
+    with true <- disk_volume?(volume_id),
+         base_id <- base_disk_volume_id(volume_id),
+         %Volume{} = base_volume <- Config.storage_volume(config, base_id) do
+      disk_volume(base_volume)
+    else
+      _other -> nil
+    end
   end
 
   def volume(_config, _volume_id), do: nil
@@ -52,6 +100,26 @@ defmodule SesameDvr.Ingest.LiveBuffer do
   end
 
   def memory_target?(_config, _camera, _output_mode), do: false
+
+  def cleanup_disk_dirs(%Config{} = config) do
+    config
+    |> Config.storage_volumes()
+    |> Enum.map(&cleanup_disk_dir/1)
+    |> Enum.find(:ok, fn
+      :ok -> false
+      :missing -> false
+      {:error, _reason} -> true
+    end)
+    |> case do
+      :missing -> :ok
+      other -> other
+    end
+  end
+
+  defp cleanup_disk_dir(%Volume{} = volume) do
+    path = disk_root(volume)
+    RawFileIO.rm_rf(path, io_lane: :live_buffer_delete_dir, io_volume: volume)
+  end
 
   def segment_duration(%Config{} = config, %Camera{} = camera) do
     if live_only_media_camera?(camera) do
