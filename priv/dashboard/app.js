@@ -122,6 +122,9 @@
     historyDiskIoDeleteDirsOpsCurrent: document.getElementById("history-disk-io-delete-dirs-ops-current"),
     historyDiskIoIndexRunCurrent: document.getElementById("history-disk-io-index-run-current"),
     historyDiskIoIndexAvgCurrent: document.getElementById("history-disk-io-index-avg-current"),
+    historyKernelIoDirtyCurrent: document.getElementById("history-kernel-io-dirty-current"),
+    historyKernelIoWritebackCurrent: document.getElementById("history-kernel-io-writeback-current"),
+    historyKernelIoAwaitCurrent: document.getElementById("history-kernel-io-await-current"),
     historyHourIndexHidxAppendCurrent: document.getElementById("history-hour-index-hidx-append-current"),
     historyHourIndexHidxRewriteCurrent: document.getElementById("history-hour-index-hidx-rewrite-current"),
     historyHourIndexHidxPatchCurrent: document.getElementById("history-hour-index-hidx-patch-current"),
@@ -177,6 +180,7 @@
     historyDiskIoThroughputNote: document.getElementById("history-disk-io-throughput-note"),
     historyDiskIoOpsNote: document.getElementById("history-disk-io-ops-note"),
     historyDiskIoIndexRunNote: document.getElementById("history-disk-io-index-run-note"),
+    historyKernelIoNote: document.getElementById("history-kernel-io-note"),
     historyHourIndexHidxNote: document.getElementById("history-hour-index-hidx-note"),
     historyCameraIndexCidxNote: document.getElementById("history-camera-index-cidx-note"),
     historyDiskIoPressureNote: document.getElementById("history-disk-io-pressure-note"),
@@ -212,6 +216,7 @@
     diskIoThroughputHistoryChart: document.getElementById("disk-io-throughput-history-chart"),
     diskIoOpsHistoryChart: document.getElementById("disk-io-ops-history-chart"),
     diskIoIndexRunHistoryChart: document.getElementById("disk-io-index-run-history-chart"),
+    kernelIoHistoryChart: document.getElementById("kernel-io-history-chart"),
     hourIndexHidxHistoryChart: document.getElementById("hour-index-hidx-history-chart"),
     cameraIndexCidxHistoryChart: document.getElementById("camera-index-cidx-history-chart"),
     diskIoPressureHistoryChart: document.getElementById("disk-io-pressure-history-chart"),
@@ -2138,6 +2143,9 @@
     setText(els.historyDiskIoDeleteDirsOpsCurrent, formatOpsRate(latest.diskIoDeleteDirsPerSecond));
     setText(els.historyDiskIoIndexRunCurrent, formatMsPerSecond(historyDiskIoIndexRunMsRate(latest)));
     setText(els.historyDiskIoIndexAvgCurrent, formatMs(historyDiskIoIndexAvgRunMs(latest)));
+    setText(els.historyKernelIoDirtyCurrent, formatBytes(latest.kernelIoDirtyBytes));
+    setText(els.historyKernelIoWritebackCurrent, formatBytes(latest.kernelIoWritebackBytes));
+    setText(els.historyKernelIoAwaitCurrent, formatMs(latest.kernelIoMaxWriteAwaitMs));
     setText(
       els.historyHourIndexHidxAppendCurrent,
       formatOpsRate(
@@ -2209,6 +2217,7 @@
     setText(els.historyDiskIoThroughputNote, historyDiskIoThroughputNote(latest));
     setText(els.historyDiskIoOpsNote, historyDiskIoOpsNote(latest));
     setText(els.historyDiskIoIndexRunNote, historyDiskIoIndexRunNote(latest));
+    setText(els.historyKernelIoNote, historyKernelIoNote(latest));
     setText(els.historyHourIndexHidxNote, historyIndexFormatNote(latest, historyHourIndexHidxSeries()));
     setText(els.historyCameraIndexCidxNote, historyIndexFormatNote(latest, historyCameraIndexCidxSeries()));
     setText(els.historyDiskIoPressureNote, historyDiskIoPressureNote(latest));
@@ -2279,6 +2288,12 @@
     drawTimeChart(els.diskIoIndexRunHistoryChart, samples, {
       unit: "ms/s",
       series: historyDiskIoIndexRunSeries()
+    });
+    drawTimeChart(els.kernelIoHistoryChart, samples, {
+      unit: "MB / ms",
+      series: historyKernelIoSeries(),
+      tooltipSeries: historyKernelIoTooltipSeries(),
+      tooltipSort: "desc"
     });
     drawTimeChart(els.hourIndexHidxHistoryChart, samples, {
       unit: "ops/s",
@@ -3624,6 +3639,15 @@
     const text = value == null ? "-" : String(value);
     if (text.length <= 72) return text;
     return `...${text.slice(-69)}`;
+  }
+
+  function shortenMiddle(value, maxLength) {
+    const text = value == null ? "" : String(value);
+    if (!Number.isFinite(maxLength) || maxLength <= 0 || text.length <= maxLength) return text;
+    if (maxLength <= 3) return ".".repeat(maxLength);
+    const head = Math.ceil((maxLength - 3) / 2);
+    const tail = Math.floor((maxLength - 3) / 2);
+    return `${text.slice(0, head)}...${text.slice(text.length - tail)}`;
   }
 
   function renderTimelapseWorkflow(snapshot) {
@@ -5347,6 +5371,26 @@
       { key: "ingestAvgDirectMuxReorderFallbackCpuMsPerSecond", label: "fallback cpu", color: "#8b949e", format: formatMsPerSecond },
       { key: "ingestAvgDirectOutputWriteMsPerSecond", label: "movenc write", color: "#7c5cff", format: formatMsPerSecond },
       {
+        key: "ingestAvgDirectOutputWriteSelfMsPerSecond",
+        label: "movenc self",
+        color: "#805ad5",
+        format: formatMsPerSecond,
+        dash: [3, 3]
+      },
+      {
+        key: "ingestAvgDirectOutputWriteFileMsPerSecond",
+        label: "file write",
+        color: "#5b84ff",
+        format: formatMsPerSecond
+      },
+      {
+        key: "ingestAvgDirectOutputWriteGatewayWaitMsPerSecond",
+        label: "gateway wait",
+        color: "#b96500",
+        format: formatMsPerSecond,
+        dash: [2, 4]
+      },
+      {
         key: "ingestAvgArchiveFmp4DirectWriteMsPerSecond",
         label: "archive write/stream",
         color: "#5b84ff",
@@ -5409,10 +5453,104 @@
         marker: false
       },
       {
+        key: "ingestArchiveFmp4DirectWriteSelfTotalMsPerSecond",
+        label: "archive self total",
+        color: "#805ad5",
+        format: formatMsPerSecond,
+        marker: false
+      },
+      {
+        key: "ingestArchiveFmp4DirectWriteFileTotalMsPerSecond",
+        label: "archive file total",
+        color: "#5b84ff",
+        format: formatMsPerSecond,
+        marker: false
+      },
+      {
+        key: "ingestArchiveFmp4DirectWriteGatewayWaitTotalMsPerSecond",
+        label: "archive gateway wait",
+        color: "#b96500",
+        format: formatMsPerSecond,
+        marker: false
+      },
+      {
         key: "ingestArchiveFmp4LiveBufferWriteTotalMsPerSecond",
         label: "live write total",
         color: "#7c5cff",
         format: formatMsPerSecond,
+        marker: false
+      },
+      {
+        key: "ingestArchiveFmp4LiveBufferWriteSelfTotalMsPerSecond",
+        label: "live self total",
+        color: "#805ad5",
+        format: formatMsPerSecond,
+        marker: false
+      },
+      {
+        key: "ingestArchiveFmp4LiveBufferWriteFileTotalMsPerSecond",
+        label: "live file total",
+        color: "#5b84ff",
+        format: formatMsPerSecond,
+        marker: false
+      },
+      {
+        key: "ingestArchiveFmp4LiveBufferWriteGatewayWaitTotalMsPerSecond",
+        label: "live gateway wait",
+        color: "#b96500",
+        format: formatMsPerSecond,
+        marker: false
+      },
+      {
+        key: "ingestAvgDirectOutputWriteAvioCallbacksPerSecond",
+        label: "avio cb/stream",
+        color: "#8b949e",
+        format: formatOpsRate,
+        marker: false
+      },
+      {
+        key: "ingestAvgDirectOutputWriteAvioBytesPerSecond",
+        label: "avio bytes/stream",
+        color: "#2aa876",
+        scale: bytesToMb,
+        format: formatRate,
+        marker: false
+      },
+      {
+        key: "ingestAvgDirectOutputWriteAvioAvgBytes",
+        label: "avio avg bytes",
+        color: "#8b949e",
+        format: formatBytes,
+        marker: false,
+        tooltipSortValue: false
+      },
+      {
+        key: "ingestAvgDirectOutputWriteAvioCallbacksPerCall",
+        label: "avio cb/call",
+        color: "#8b949e",
+        format: formatNumber,
+        marker: false,
+        tooltipSortValue: false
+      },
+      {
+        key: "ingestAvgDirectOutputWriteSlowCallsPerSecond",
+        label: "slow calls/stream",
+        color: "#d6534a",
+        format: formatOpsRate,
+        marker: false
+      },
+      {
+        key: "ingestDirectOutputWriteMaxMs",
+        label: "max write call",
+        color: "#d6534a",
+        format: formatMs,
+        marker: false
+      },
+      {
+        key: "ingestDirectOutputWriteP95Ms",
+        label: "p95 write call",
+        color: "#b96500",
+        format: formatMs,
         marker: false
       }
     ];
@@ -5647,6 +5785,86 @@
     ];
   }
 
+  function historyKernelIoSeries() {
+    return [
+      { key: "kernelIoDirtyBytes", label: "dirty", color: "#5b84ff", scale: bytesToMb, format: formatBytes },
+      {
+        key: "kernelIoWritebackBytes",
+        label: "writeback",
+        color: "#e06b2f",
+        scale: bytesToMb,
+        format: formatBytes
+      },
+      {
+        key: "kernelIoWritebackTmpBytes",
+        label: "writeback tmp",
+        color: "#b96500",
+        scale: bytesToMb,
+        format: formatBytes,
+        dash: [5, 4]
+      },
+      { key: "kernelIoMaxWriteAwaitMs", label: "max w_await", color: "#d6534a", format: formatMs },
+      { key: "kernelIoMaxAquSz", label: "max aqu-sz", color: "#2aa876", format: formatNumber, dash: [3, 3] },
+      { key: "kernelIoMaxUtilPercent", label: "max util", color: "#7c5cff", format: formatPercent, dash: [2, 4] }
+    ];
+  }
+
+  function historyKernelIoTooltipSeries() {
+    return [
+      {
+        key: "kernelIoWriteBytesPerSecond",
+        label: "kernel write",
+        color: "#5b84ff",
+        scale: bytesToMb,
+        format: formatRate,
+        marker: false
+      },
+      {
+        key: "kernelIoWritesPerSecond",
+        label: "kernel writes",
+        color: "#8b949e",
+        format: formatOpsRate,
+        marker: false
+      },
+      {
+        key: "kernelIoNrDirtiedPerSecond",
+        label: "nr dirtied",
+        color: "#2aa876",
+        format: (value) => `${formatNumber(value)} pages/s`,
+        marker: false
+      },
+      {
+        key: "kernelIoNrWrittenPerSecond",
+        label: "nr written",
+        color: "#b96500",
+        format: (value) => `${formatNumber(value)} pages/s`,
+        marker: false
+      },
+      {
+        key: "kernelIoPressureSomeMsPerSecond",
+        label: "io pressure some",
+        color: "#d6534a",
+        format: formatMsPerSecond,
+        marker: false
+      },
+      {
+        key: "kernelIoPressureFullMsPerSecond",
+        label: "io pressure full",
+        color: "#805ad5",
+        format: formatMsPerSecond,
+        marker: false
+      },
+      {
+        key: "kernelIoPressureVolumes",
+        label: "pressure volumes",
+        color: "#8b949e",
+        format: formatCount,
+        marker: false,
+        tooltipSortValue: false
+      }
+    ];
+  }
+
   function historyHourIndexHidxSeries() {
     return [
       {
@@ -5816,6 +6034,37 @@
     return parts.length > 0 ? parts.join(" · ") : "-";
   }
 
+  function historyKernelIoNote(row) {
+    if (!row) return "-";
+
+    const parts = [];
+    const dirty = numberOrNull(row.kernelIoDirtyBytes);
+    const writeback = numberOrNull(row.kernelIoWritebackBytes);
+    const tmp = numberOrNull(row.kernelIoWritebackTmpBytes);
+    const write = numberOrNull(row.kernelIoWriteBytesPerSecond);
+    const writes = numberOrNull(row.kernelIoWritesPerSecond);
+    const awaitMs = numberOrNull(row.kernelIoMaxWriteAwaitMs);
+    const aqu = numberOrNull(row.kernelIoMaxAquSz);
+    const util = numberOrNull(row.kernelIoMaxUtilPercent);
+    const some = numberOrNull(row.kernelIoPressureSomeMsPerSecond);
+    const full = numberOrNull(row.kernelIoPressureFullMsPerSecond);
+    const volumes = numberOrNull(row.kernelIoPressureVolumes);
+
+    if (dirty != null) parts.push(`dirty ${formatBytes(dirty)}`);
+    if (writeback != null) parts.push(`writeback ${formatBytes(writeback)}`);
+    if (tmp != null && tmp > 0) parts.push(`tmp ${formatBytes(tmp)}`);
+    if (write != null) parts.push(`write ${formatRate(write)}`);
+    if (writes != null) parts.push(`${formatOpsRate(writes)}`);
+    if (awaitMs != null) parts.push(`w_await ${formatMs(awaitMs)}`);
+    if (aqu != null) parts.push(`aqu ${formatNumber(aqu)}`);
+    if (util != null) parts.push(`util ${formatPercent(util)}`);
+    if (some != null && some > 0) parts.push(`psi some ${formatMsPerSecond(some)}`);
+    if (full != null && full > 0) parts.push(`psi full ${formatMsPerSecond(full)}`);
+    if (volumes != null) parts.push(`pressure volumes ${formatCount(volumes)}`);
+
+    return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
   function historyIndexFormatNote(row, series) {
     const parts = series
       .map((item) => {
@@ -5925,13 +6174,25 @@
     const liveMuxTotal = numberOrNull(row.ingestArchiveFmp4LiveBufferMuxTotalMsPerSecond);
     const archiveWriteTotal = numberOrNull(row.ingestArchiveFmp4DirectWriteTotalMsPerSecond);
     const liveWriteTotal = numberOrNull(row.ingestArchiveFmp4LiveBufferWriteTotalMsPerSecond);
+    const archiveWriteSelfTotal = numberOrNull(row.ingestArchiveFmp4DirectWriteSelfTotalMsPerSecond);
+    const archiveWriteFileTotal = numberOrNull(row.ingestArchiveFmp4DirectWriteFileTotalMsPerSecond);
+    const archiveWriteGatewayTotal = numberOrNull(row.ingestArchiveFmp4DirectWriteGatewayWaitTotalMsPerSecond);
+    const liveWriteSelfTotal = numberOrNull(row.ingestArchiveFmp4LiveBufferWriteSelfTotalMsPerSecond);
+    const liveWriteFileTotal = numberOrNull(row.ingestArchiveFmp4LiveBufferWriteFileTotalMsPerSecond);
+    const liveWriteGatewayTotal = numberOrNull(row.ingestArchiveFmp4LiveBufferWriteGatewayWaitTotalMsPerSecond);
 
     if (archiveStreams != null) parts.push(`archive streams ${formatCount(archiveStreams)}`);
     if (liveStreams != null) parts.push(`live streams ${formatCount(liveStreams)}`);
     if (archiveMuxTotal != null) parts.push(`archive mux total ${formatMsPerSecond(archiveMuxTotal)}`);
     if (liveMuxTotal != null) parts.push(`live mux total ${formatMsPerSecond(liveMuxTotal)}`);
     if (archiveWriteTotal != null) parts.push(`archive write total ${formatMsPerSecond(archiveWriteTotal)}`);
+    if (archiveWriteSelfTotal != null) parts.push(`archive self total ${formatMsPerSecond(archiveWriteSelfTotal)}`);
+    if (archiveWriteFileTotal != null) parts.push(`archive file total ${formatMsPerSecond(archiveWriteFileTotal)}`);
+    if (archiveWriteGatewayTotal != null) parts.push(`archive gateway total ${formatMsPerSecond(archiveWriteGatewayTotal)}`);
     if (liveWriteTotal != null) parts.push(`live write total ${formatMsPerSecond(liveWriteTotal)}`);
+    if (liveWriteSelfTotal != null) parts.push(`live self total ${formatMsPerSecond(liveWriteSelfTotal)}`);
+    if (liveWriteFileTotal != null) parts.push(`live file total ${formatMsPerSecond(liveWriteFileTotal)}`);
+    if (liveWriteGatewayTotal != null) parts.push(`live gateway total ${formatMsPerSecond(liveWriteGatewayTotal)}`);
 
     return parts.length > 0 ? parts.join(" · ") : "-";
   }
@@ -8299,18 +8560,72 @@
     const bytesPerSecond = numberOrNull(summary && summary.totalDirectOutputWriteBytesPerSecond);
     const callsPerSecond = numberOrNull(summary && summary.totalDirectOutputWriteCallsPerSecond);
     const avgBytes = numberOrNull(summary && summary.totalDirectOutputWriteAvgBytes);
+    const selfMsPerSecond = numberOrNull(summary && summary.totalDirectOutputWriteSelfMsPerSecond);
+    const fileMsPerSecond = numberOrNull(summary && summary.totalDirectOutputWriteFileMsPerSecond);
+    const gatewayWaitMsPerSecond = numberOrNull(summary && summary.totalDirectOutputWriteGatewayWaitMsPerSecond);
+    const avioCallbacksPerSecond = numberOrNull(summary && summary.totalDirectOutputWriteAvioCallbacksPerSecond);
+    const avioBytesPerSecond = numberOrNull(summary && summary.totalDirectOutputWriteAvioBytesPerSecond);
+    const avioAvgBytes = numberOrNull(summary && summary.totalDirectOutputWriteAvioAvgBytes);
+    const avioCallbacksPerCall = numberOrNull(summary && summary.totalDirectOutputWriteAvioCallbacksPerCall);
+    const slowCallsPerSecond = numberOrNull(summary && summary.totalDirectOutputWriteSlowCallsPerSecond);
+    const maxWriteMs = numberOrNull(summary && summary.directOutputWriteMaxMs);
+    const p95WriteMs = numberOrNull(summary && summary.directOutputWriteP95Ms);
     const cpuMsPerSecond = numberOrNull(summary && summary.totalDirectOutputWriteCpuMsPerSecond);
     const cpuRatio = numberOrNull(summary && summary.totalDirectOutputWriteCpuRatio);
     const cpuProfileStreams = numberOrNull(summary && summary.directOutputWriteCpuProfileStreams);
+    const topSlowStreams = directWriteTopSlowStreamsText(summary && summary.topDirectOutputWriteSlowStreams);
 
     if (bytesPerSecond != null) parts.push(formatRate(bytesPerSecond));
     if (callsPerSecond != null) parts.push(`${formatNumber(callsPerSecond)} calls/s`);
     if (avgBytes != null) parts.push(`${formatBytes(avgBytes)}/write`);
+    if (selfMsPerSecond != null && selfMsPerSecond > 0) parts.push(`self ${formatMsPerSecond(selfMsPerSecond)}`);
+    if (fileMsPerSecond != null && fileMsPerSecond > 0) parts.push(`file ${formatMsPerSecond(fileMsPerSecond)}`);
+    if (gatewayWaitMsPerSecond != null && gatewayWaitMsPerSecond > 0) {
+      parts.push(`gateway ${formatMsPerSecond(gatewayWaitMsPerSecond)}`);
+    }
+    if (avioCallbacksPerSecond != null && avioCallbacksPerSecond > 0) {
+      parts.push(`avio ${formatNumber(avioCallbacksPerSecond)} cb/s`);
+    }
+    if (avioBytesPerSecond != null && avioBytesPerSecond > 0) {
+      parts.push(`avio ${formatRate(avioBytesPerSecond)}`);
+    }
+    if (avioAvgBytes != null && avioAvgBytes > 0) parts.push(`avio ${formatBytes(avioAvgBytes)}/cb`);
+    if (avioCallbacksPerCall != null && avioCallbacksPerCall > 0) {
+      parts.push(`avio ${formatNumber(avioCallbacksPerCall)} cb/call`);
+    }
+    if (slowCallsPerSecond != null && slowCallsPerSecond > 0) {
+      parts.push(`slow ${formatNumber(slowCallsPerSecond)}/s`);
+    }
+    if (maxWriteMs != null && maxWriteMs > 0) parts.push(`max ${formatMs(maxWriteMs)}`);
+    if (p95WriteMs != null && p95WriteMs > 0) parts.push(`p95 ${formatMs(p95WriteMs)}`);
+    if (topSlowStreams) parts.push(`top ${topSlowStreams}`);
     if (cpuMsPerSecond != null && cpuMsPerSecond > 0) parts.push(`cpu ${formatMsPerSecond(cpuMsPerSecond)}`);
     if (cpuRatio != null) parts.push(`cpu/wall ${formatPercent(cpuRatio * 100)}`);
     if (cpuProfileStreams != null && cpuProfileStreams > 0) parts.push(`${formatCount(cpuProfileStreams)} cpu-profiled`);
 
     return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function directWriteTopSlowStreamsText(streams) {
+    if (!Array.isArray(streams) || streams.length === 0) return null;
+
+    const entries = streams
+      .map((stream) => {
+        const name = stream && stream.name ? String(stream.name) : null;
+        if (!name) return null;
+        const slow = numberOrNull(stream.slowCallsPerSecond);
+        const p95Ms = numberOrNull(stream.p95Ms);
+        const maxMs = numberOrNull(stream.maxMs);
+        const parts = [shortenMiddle(name, 32)];
+        if (slow != null && slow > 0) parts.push(`${formatNumber(slow)}/s`);
+        if (p95Ms != null && p95Ms > 0) parts.push(`p95 ${formatMs(p95Ms)}`);
+        if (maxMs != null && maxMs > 0) parts.push(`max ${formatMs(maxMs)}`);
+        return parts.join(" ");
+      })
+      .filter(Boolean)
+      .slice(0, 3);
+
+    return entries.length > 0 ? entries.join(" | ") : null;
   }
 
   function directVideoTimelineRepairText(row) {
@@ -8369,11 +8684,17 @@
       const parts = [`${key} ${formatCount(item.streams || 0)}`];
       const mux = numberOrNull(item.directMuxTotalMsPerSecond);
       const write = numberOrNull(item.directOutputWriteMsPerSecond);
+      const writeSelf = numberOrNull(item.directOutputWriteSelfMsPerSecond);
+      const writeFile = numberOrNull(item.directOutputWriteFileMsPerSecond);
+      const gatewayWait = numberOrNull(item.directOutputWriteGatewayWaitMsPerSecond);
       const fileBytes = numberOrNull(item.directFileWriteBytesPerSecond);
       const fileCalls = numberOrNull(item.directFileWriteCallsPerSecond);
 
       if (mux != null) parts.push(`mux ${formatMsPerSecond(mux)}`);
       if (write != null) parts.push(`write ${formatMsPerSecond(write)}`);
+      if (writeSelf != null && writeSelf > 0) parts.push(`self ${formatMsPerSecond(writeSelf)}`);
+      if (writeFile != null && writeFile > 0) parts.push(`file wait ${formatMsPerSecond(writeFile)}`);
+      if (gatewayWait != null && gatewayWait > 0) parts.push(`gw ${formatMsPerSecond(gatewayWait)}`);
       if (fileBytes != null) parts.push(`file ${formatRate(fileBytes)}`);
       if (fileCalls != null) parts.push(`${formatNumber(fileCalls)} writes/s`);
 
@@ -8507,6 +8828,16 @@
     const bytesPerSecond = numberOrNull(row.directOutputWriteBytesPerSecond);
     const callsPerSecond = numberOrNull(row.directOutputWriteCallsPerSecond);
     const avgBytes = numberOrNull(row.directOutputWriteAvgBytes);
+    const selfMsPerSecond = numberOrNull(row.directOutputWriteSelfMsPerSecond);
+    const fileMsPerSecond = numberOrNull(row.directOutputWriteFileMsPerSecond);
+    const gatewayWriteWait = numberOrNull(row.directOutputWriteGatewayWaitMsPerSecond);
+    const avioCallbacksPerSecond = numberOrNull(row.directOutputWriteAvioCallbacksPerSecond);
+    const avioBytesPerSecond = numberOrNull(row.directOutputWriteAvioBytesPerSecond);
+    const avioAvgBytes = numberOrNull(row.directOutputWriteAvioAvgBytes);
+    const avioCallbacksPerCall = numberOrNull(row.directOutputWriteAvioCallbacksPerCall);
+    const slowCallsPerSecond = numberOrNull(row.directOutputWriteSlowCallsPerSecond);
+    const p95WriteMs = numberOrNull(row.directOutputWriteP95Ms);
+    const maxWriteMs = numberOrNull(row.directOutputWriteMaxMs);
     const cpuRatio = numberOrNull(row.directOutputWriteCpuRatio);
     const fileBytesPerSecond = numberOrNull(row.directFileWriteBytesPerSecond);
     const fileCallsPerSecond = numberOrNull(row.directFileWriteCallsPerSecond);
@@ -8525,6 +8856,22 @@
       parts.push(`${formatNumber(callsPerSecond)} calls/s`);
     }
     if (avgBytes != null && avgBytes > 0) parts.push(`${formatBytes(avgBytes)}/write`);
+    if (selfMsPerSecond != null && selfMsPerSecond > 0) parts.push(`self ${formatMsPerSecond(selfMsPerSecond)}`);
+    if (fileMsPerSecond != null && fileMsPerSecond > 0) parts.push(`file ${formatMsPerSecond(fileMsPerSecond)}`);
+    if (gatewayWriteWait != null && gatewayWriteWait > 0) parts.push(`write gw ${formatMsPerSecond(gatewayWriteWait)}`);
+    if (avioCallbacksPerSecond != null && avioCallbacksPerSecond > 0) {
+      parts.push(`avio ${formatNumber(avioCallbacksPerSecond)} cb/s`);
+    }
+    if (avioBytesPerSecond != null && avioBytesPerSecond > 0) parts.push(`avio ${formatRate(avioBytesPerSecond)}`);
+    if (avioAvgBytes != null && avioAvgBytes > 0) parts.push(`avio ${formatBytes(avioAvgBytes)}/cb`);
+    if (avioCallbacksPerCall != null && avioCallbacksPerCall > 0) {
+      parts.push(`avio ${formatNumber(avioCallbacksPerCall)} cb/call`);
+    }
+    if (slowCallsPerSecond != null && slowCallsPerSecond > 0) {
+      parts.push(`slow ${formatNumber(slowCallsPerSecond)}/s`);
+    }
+    if (p95WriteMs != null && p95WriteMs > 0) parts.push(`p95 ${formatMs(p95WriteMs)}`);
+    if (maxWriteMs != null && maxWriteMs > 0) parts.push(`max ${formatMs(maxWriteMs)}`);
     if (fileBytesPerSecond != null && fileBytesPerSecond > 0) parts.push(`file ${formatRate(fileBytesPerSecond)}`);
     if (fileCallsPerSecond != null && fileCallsPerSecond > 0) parts.push(`${formatNumber(fileCallsPerSecond)} file writes/s`);
     if (fileAvgBytes != null && fileAvgBytes > 0) parts.push(`${formatBytes(fileAvgBytes)}/file write`);

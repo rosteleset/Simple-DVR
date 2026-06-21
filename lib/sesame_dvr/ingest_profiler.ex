@@ -438,6 +438,42 @@ defmodule SesameDvr.IngestProfiler do
     direct_output_write_cpu_ms_per_second =
       stage_rate(stats, previous_stats, :directOutputWriteThreadCpuNs, elapsed_seconds)
 
+    direct_output_write_self_ms_per_second =
+      stage_rate(stats, previous_stats, :directOutputWriteSelfNs, elapsed_seconds)
+
+    direct_output_write_file_ms_per_second =
+      stage_rate(stats, previous_stats, :directOutputWriteFileNs, elapsed_seconds)
+
+    direct_output_write_gateway_wait_ms_per_second =
+      stage_rate(stats, previous_stats, :directOutputWriteGatewayWaitNs, elapsed_seconds)
+
+    direct_output_write_avio_callbacks_per_second =
+      counter_rate(
+        stats.directOutputWriteAvioCallbacks,
+        Map.get(previous_stats, :directOutputWriteAvioCallbacks),
+        elapsed_seconds
+      )
+
+    direct_output_write_avio_bytes_per_second =
+      counter_rate(
+        stats.directOutputWriteAvioBytes,
+        Map.get(previous_stats, :directOutputWriteAvioBytes),
+        elapsed_seconds
+      )
+
+    direct_output_write_slow_calls_per_second =
+      counter_rate(
+        stats.directOutputWriteSlowCalls,
+        Map.get(previous_stats, :directOutputWriteSlowCalls),
+        elapsed_seconds
+      )
+
+    direct_output_write_duration_bucket_deltas =
+      histogram_deltas(
+        stats.directOutputWriteDurationBuckets,
+        Map.get(previous_stats, :directOutputWriteDurationBuckets)
+      )
+
     direct_output_write_single_stream_ms_per_second =
       stage_rate(stats, previous_stats, :directOutputWriteSingleStreamNs, elapsed_seconds)
 
@@ -868,6 +904,38 @@ defmodule SesameDvr.IngestProfiler do
         ratio_from_rates(direct_output_write_cpu_ms_per_second, direct_output_write_ms_per_second),
       directOutputWriteCpuMsPerPacket:
         avg_from_rates(direct_output_write_cpu_ms_per_second, packets_per_second),
+      directOutputWriteSelfMsPerSecond: direct_output_write_self_ms_per_second,
+      directOutputWriteFileMsPerSecond: direct_output_write_file_ms_per_second,
+      directOutputWriteGatewayWaitMsPerSecond: direct_output_write_gateway_wait_ms_per_second,
+      directOutputWriteAvioCallbacksPerSecond: direct_output_write_avio_callbacks_per_second,
+      directOutputWriteAvioBytesPerSecond: direct_output_write_avio_bytes_per_second,
+      directOutputWriteAvioAvgBytes:
+        avg_delta(
+          stats.directOutputWriteAvioBytes,
+          Map.get(previous_stats, :directOutputWriteAvioBytes),
+          stats.directOutputWriteAvioCallbacks,
+          Map.get(previous_stats, :directOutputWriteAvioCallbacks)
+        ),
+      directOutputWriteAvioCallbacksPerCall:
+        avg_from_rates(
+          direct_output_write_avio_callbacks_per_second,
+          counter_rate(
+            stats.directOutputWriteCalls,
+            Map.get(previous_stats, :directOutputWriteCalls),
+            elapsed_seconds
+          )
+        ),
+      directOutputWriteSlowCallsPerSecond: direct_output_write_slow_calls_per_second,
+      directOutputWriteP95Ms:
+        histogram_percentile_ms(
+          direct_output_write_duration_bucket_deltas,
+          stats.directOutputWriteDurationBucketUpperBoundsNs,
+          0.95
+        ),
+      directOutputWriteMaxMs: ns_to_ms(stats.directOutputWriteMaxNs),
+      directOutputWriteDurationBucketUpperBoundsNs:
+        stats.directOutputWriteDurationBucketUpperBoundsNs,
+      directOutputWriteDurationBucketDeltas: direct_output_write_duration_bucket_deltas,
       directOutputWriteSingleStreamMsPerSecond: direct_output_write_single_stream_ms_per_second,
       directOutputWriteSingleStreamCpuMsPerSecond:
         direct_output_write_single_stream_cpu_ms_per_second,
@@ -1062,9 +1130,26 @@ defmodule SesameDvr.IngestProfiler do
       |> Enum.reduce(base_summary_totals(), &count_sample(&2, &1))
       |> add_stream_totals(streams)
 
+    stream_stats = stream_stats_from_streams(streams)
+
+    direct_output_write_bucket_deltas =
+      aggregate_histogram_deltas(streams, :directOutputWriteDurationBucketDeltas)
+
+    direct_output_write_bucket_bounds =
+      histogram_bucket_bounds(streams, :directOutputWriteDurationBucketUpperBoundsNs)
+
     totals
     |> summary_map()
-    |> Map.put(:streamStats, stream_stats_from_streams(streams))
+    |> Map.put(:streamStats, stream_stats)
+    |> Map.put(
+      :directOutputWriteP95Ms,
+      histogram_percentile_ms(
+        direct_output_write_bucket_deltas,
+        direct_output_write_bucket_bounds,
+        0.95
+      )
+    )
+    |> Map.put(:topDirectOutputWriteSlowStreams, top_direct_output_write_slow_streams(streams))
   end
 
   defp summary_from_samples(samples, previous, total_delta, logical_cores, elapsed_seconds) do
@@ -1329,6 +1414,54 @@ defmodule SesameDvr.IngestProfiler do
             elapsed_seconds
           )
         )
+        |> add_total(
+          :totalDirectOutputWriteSelfMsPerSecond,
+          stage_rate(stats, previous_stats, :directOutputWriteSelfNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectOutputWriteFileMsPerSecond,
+          stage_rate(stats, previous_stats, :directOutputWriteFileNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectOutputWriteGatewayWaitMsPerSecond,
+          stage_rate(stats, previous_stats, :directOutputWriteGatewayWaitNs, elapsed_seconds)
+        )
+        |> add_total(
+          :totalDirectOutputWriteAvioCallbacksPerSecond,
+          counter_rate(
+            stats.directOutputWriteAvioCallbacks,
+            Map.get(previous_stats, :directOutputWriteAvioCallbacks),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
+          :totalDirectOutputWriteAvioBytesPerSecond,
+          counter_rate(
+            stats.directOutputWriteAvioBytes,
+            Map.get(previous_stats, :directOutputWriteAvioBytes),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
+          :totalDirectOutputWriteSlowCallsPerSecond,
+          counter_rate(
+            stats.directOutputWriteSlowCalls,
+            Map.get(previous_stats, :directOutputWriteSlowCalls),
+            elapsed_seconds
+          )
+        )
+        |> add_histogram_deltas(
+          :directOutputWriteDurationBucketDeltas,
+          histogram_deltas(
+            stats.directOutputWriteDurationBuckets,
+            Map.get(previous_stats, :directOutputWriteDurationBuckets)
+          )
+        )
+        |> put_histogram_bounds(
+          :directOutputWriteDurationBucketUpperBoundsNs,
+          stats.directOutputWriteDurationBucketUpperBoundsNs
+        )
+        |> add_max(:directOutputWriteMaxMs, ns_to_ms(stats.directOutputWriteMaxNs))
         |> add_total(
           :totalDirectFileWriteMsPerSecond,
           stage_rate(stats, previous_stats, :directFileWriteNs, elapsed_seconds)
@@ -1661,7 +1794,12 @@ defmodule SesameDvr.IngestProfiler do
         )
       end)
 
-    summary_map(totals)
+    totals
+    |> summary_map()
+    |> Map.put(
+      :topDirectOutputWriteSlowStreams,
+      top_direct_output_write_slow_samples(samples, previous, elapsed_seconds)
+    )
   end
 
   defp summary_map(totals) do
@@ -1761,6 +1899,32 @@ defmodule SesameDvr.IngestProfiler do
           totals.totalDirectOutputWriteBytesPerSecond,
           totals.totalDirectOutputWriteCallsPerSecond
         ),
+      totalDirectOutputWriteSelfMsPerSecond: totals.totalDirectOutputWriteSelfMsPerSecond,
+      totalDirectOutputWriteFileMsPerSecond: totals.totalDirectOutputWriteFileMsPerSecond,
+      totalDirectOutputWriteGatewayWaitMsPerSecond:
+        totals.totalDirectOutputWriteGatewayWaitMsPerSecond,
+      totalDirectOutputWriteAvioCallbacksPerSecond:
+        totals.totalDirectOutputWriteAvioCallbacksPerSecond,
+      totalDirectOutputWriteAvioBytesPerSecond: totals.totalDirectOutputWriteAvioBytesPerSecond,
+      totalDirectOutputWriteAvioAvgBytes:
+        avg_from_rates(
+          totals.totalDirectOutputWriteAvioBytesPerSecond,
+          totals.totalDirectOutputWriteAvioCallbacksPerSecond
+        ),
+      totalDirectOutputWriteAvioCallbacksPerCall:
+        avg_from_rates(
+          totals.totalDirectOutputWriteAvioCallbacksPerSecond,
+          totals.totalDirectOutputWriteCallsPerSecond
+        ),
+      totalDirectOutputWriteSlowCallsPerSecond: totals.totalDirectOutputWriteSlowCallsPerSecond,
+      directOutputWriteP95Ms:
+        Map.get(totals, :directOutputWriteP95Ms) ||
+          histogram_percentile_ms(
+            Map.get(totals, :directOutputWriteDurationBucketDeltas),
+            Map.get(totals, :directOutputWriteDurationBucketUpperBoundsNs),
+            0.95
+          ),
+      directOutputWriteMaxMs: totals.directOutputWriteMaxMs,
       totalDirectFileWriteMsPerSecond: totals.totalDirectFileWriteMsPerSecond,
       totalDirectFileWriteCallsPerSecond: totals.totalDirectFileWriteCallsPerSecond,
       totalDirectFileWriteBytesPerSecond: totals.totalDirectFileWriteBytesPerSecond,
@@ -2008,6 +2172,31 @@ defmodule SesameDvr.IngestProfiler do
         :totalDirectOutputWriteBytesPerSecond,
         Map.get(stream, :directOutputWriteBytesPerSecond)
       )
+      |> add_total(
+        :totalDirectOutputWriteSelfMsPerSecond,
+        Map.get(stream, :directOutputWriteSelfMsPerSecond)
+      )
+      |> add_total(
+        :totalDirectOutputWriteFileMsPerSecond,
+        Map.get(stream, :directOutputWriteFileMsPerSecond)
+      )
+      |> add_total(
+        :totalDirectOutputWriteGatewayWaitMsPerSecond,
+        Map.get(stream, :directOutputWriteGatewayWaitMsPerSecond)
+      )
+      |> add_total(
+        :totalDirectOutputWriteAvioCallbacksPerSecond,
+        Map.get(stream, :directOutputWriteAvioCallbacksPerSecond)
+      )
+      |> add_total(
+        :totalDirectOutputWriteAvioBytesPerSecond,
+        Map.get(stream, :directOutputWriteAvioBytesPerSecond)
+      )
+      |> add_total(
+        :totalDirectOutputWriteSlowCallsPerSecond,
+        Map.get(stream, :directOutputWriteSlowCallsPerSecond)
+      )
+      |> add_max(:directOutputWriteMaxMs, Map.get(stream, :directOutputWriteMaxMs))
       |> add_total(:totalDirectFileWriteMsPerSecond, Map.get(stream, :directFileWriteMsPerSecond))
       |> add_total(
         :totalDirectFileWriteCallsPerSecond,
@@ -2259,6 +2448,13 @@ defmodule SesameDvr.IngestProfiler do
       totalDirectOutputWriteMsPerSecond: 0,
       totalDirectOutputWriteCallsPerSecond: 0,
       totalDirectOutputWriteBytesPerSecond: 0,
+      totalDirectOutputWriteSelfMsPerSecond: 0,
+      totalDirectOutputWriteFileMsPerSecond: 0,
+      totalDirectOutputWriteGatewayWaitMsPerSecond: 0,
+      totalDirectOutputWriteAvioCallbacksPerSecond: 0,
+      totalDirectOutputWriteAvioBytesPerSecond: 0,
+      totalDirectOutputWriteSlowCallsPerSecond: 0,
+      directOutputWriteMaxMs: 0,
       totalDirectFileWriteMsPerSecond: 0,
       totalDirectFileWriteCallsPerSecond: 0,
       totalDirectFileWriteBytesPerSecond: 0,
@@ -2411,6 +2607,18 @@ defmodule SesameDvr.IngestProfiler do
 
   defp add_max(totals, _key, _value), do: totals
 
+  defp add_histogram_deltas(totals, key, values) when is_list(values) do
+    Map.update(totals, key, values, &sum_histogram_deltas(values, &1))
+  end
+
+  defp add_histogram_deltas(totals, _key, _values), do: totals
+
+  defp put_histogram_bounds(totals, key, bounds) when is_list(bounds) and bounds != [] do
+    Map.put_new(totals, key, bounds)
+  end
+
+  defp put_histogram_bounds(totals, _key, _bounds), do: totals
+
   defp uptime_min(%{ffmpegUptimeMinSeconds: value}) when is_number(value), do: value
   defp uptime_min(_totals), do: nil
 
@@ -2467,6 +2675,21 @@ defmodule SesameDvr.IngestProfiler do
       directOutputWriteCpuMsPerSecond: metric_stats(streams, :directOutputWriteCpuMsPerSecond),
       directOutputWriteCpuRatio: metric_stats(streams, :directOutputWriteCpuRatio),
       directOutputWriteCpuMsPerPacket: metric_stats(streams, :directOutputWriteCpuMsPerPacket),
+      directOutputWriteSelfMsPerSecond: metric_stats(streams, :directOutputWriteSelfMsPerSecond),
+      directOutputWriteFileMsPerSecond: metric_stats(streams, :directOutputWriteFileMsPerSecond),
+      directOutputWriteGatewayWaitMsPerSecond:
+        metric_stats(streams, :directOutputWriteGatewayWaitMsPerSecond),
+      directOutputWriteAvioCallbacksPerSecond:
+        metric_stats(streams, :directOutputWriteAvioCallbacksPerSecond),
+      directOutputWriteAvioBytesPerSecond:
+        metric_stats(streams, :directOutputWriteAvioBytesPerSecond),
+      directOutputWriteAvioAvgBytes: metric_stats(streams, :directOutputWriteAvioAvgBytes),
+      directOutputWriteAvioCallbacksPerCall:
+        metric_stats(streams, :directOutputWriteAvioCallbacksPerCall),
+      directOutputWriteSlowCallsPerSecond:
+        metric_stats(streams, :directOutputWriteSlowCallsPerSecond),
+      directOutputWriteP95Ms: metric_stats(streams, :directOutputWriteP95Ms),
+      directOutputWriteMaxMs: metric_stats(streams, :directOutputWriteMaxMs),
       directMuxGuardChecksPerSecond: metric_stats(streams, :directMuxGuardChecksPerSecond),
       directMuxGuardAdjustmentsPerSecond:
         metric_stats(streams, :directMuxGuardAdjustmentsPerSecond),
@@ -2527,14 +2750,25 @@ defmodule SesameDvr.IngestProfiler do
       values ->
         count = length(values)
         total = Enum.sum(values)
+        sorted = Enum.sort(values)
 
         %{
           count: count,
           avg: total / count,
-          min: Enum.min(values),
-          max: Enum.max(values)
+          min: hd(sorted),
+          max: List.last(sorted),
+          p95: percentile(sorted, 0.95)
         }
     end
+  end
+
+  defp percentile([], _percentile), do: nil
+
+  defp percentile(sorted_values, percentile)
+       when is_list(sorted_values) and is_number(percentile) do
+    count = length(sorted_values)
+    index = max(0, min(count - 1, ceil(count * percentile) - 1))
+    Enum.at(sorted_values, index)
   end
 
   defp metric_value(stream, keys) when is_list(keys) do
@@ -2550,6 +2784,197 @@ defmodule SesameDvr.IngestProfiler do
   end
 
   defp metric_value(stream, key), do: Map.get(stream, key)
+
+  defp histogram_deltas(current, previous) when is_list(current) do
+    previous = if is_list(previous), do: previous, else: []
+
+    current
+    |> Enum.with_index()
+    |> Enum.map(fn {value, index} ->
+      previous_value = Enum.at(previous, index, 0)
+
+      cond do
+        not is_number(value) ->
+          0
+
+        not is_number(previous_value) or value < previous_value ->
+          value
+
+        true ->
+          value - previous_value
+      end
+    end)
+  end
+
+  defp histogram_deltas(_current, _previous), do: []
+
+  defp aggregate_histogram_deltas(streams, key) when is_list(streams) do
+    streams
+    |> Enum.map(&Map.get(&1, key))
+    |> Enum.filter(&is_list/1)
+    |> Enum.reduce([], &sum_histogram_deltas/2)
+  end
+
+  defp aggregate_histogram_deltas(_streams, _key), do: []
+
+  defp sum_histogram_deltas(values, acc) do
+    max_size = max(length(values), length(acc))
+
+    if max_size > 0 do
+      Enum.map(0..(max_size - 1), fn index ->
+        number_or_zero(Enum.at(acc, index)) + number_or_zero(Enum.at(values, index))
+      end)
+    else
+      []
+    end
+  end
+
+  defp histogram_bucket_bounds(streams, key) when is_list(streams) do
+    streams
+    |> Enum.find_value(fn stream ->
+      case Map.get(stream, key) do
+        bounds when is_list(bounds) and bounds != [] -> bounds
+        _other -> nil
+      end
+    end)
+    |> case do
+      bounds when is_list(bounds) -> bounds
+      _other -> []
+    end
+  end
+
+  defp histogram_bucket_bounds(_streams, _key), do: []
+
+  defp histogram_percentile_ms(bucket_counts, bucket_upper_bounds_ns, percentile)
+       when is_list(bucket_counts) and is_list(bucket_upper_bounds_ns) and is_number(percentile) do
+    total = Enum.reduce(bucket_counts, 0, &(number_or_zero(&1) + &2))
+
+    if total > 0 do
+      target = max(1, ceil(total * percentile))
+
+      bucket_counts
+      |> Enum.with_index()
+      |> Enum.reduce_while(0, fn {count, index}, seen ->
+        seen = seen + number_or_zero(count)
+
+        if seen >= target do
+          {:halt, ns_to_ms(Enum.at(bucket_upper_bounds_ns, index, 0))}
+        else
+          {:cont, seen}
+        end
+      end)
+    end
+  end
+
+  defp histogram_percentile_ms(_bucket_counts, _bucket_upper_bounds_ns, _percentile), do: nil
+
+  defp top_direct_output_write_slow_streams(streams) when is_list(streams) do
+    streams
+    |> Enum.map(&direct_output_write_slow_stream/1)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.sort_by(fn entry ->
+      {
+        -number_for_sort(Map.get(entry, :slowCallsPerSecond)),
+        -number_for_sort(Map.get(entry, :p95Ms)),
+        -number_for_sort(Map.get(entry, :maxMs)),
+        -number_for_sort(Map.get(entry, :writeMsPerSecond))
+      }
+    end)
+    |> Enum.take(5)
+  end
+
+  defp top_direct_output_write_slow_streams(_streams), do: []
+
+  defp top_direct_output_write_slow_samples(samples, previous, elapsed_seconds)
+       when is_list(samples) do
+    samples
+    |> Enum.map(fn sample ->
+      previous_sample = previous_sample(previous, sample.source_id)
+      previous_stats = if previous_sample, do: previous_sample.stats, else: %{}
+      stats = sample.stats
+
+      duration_bucket_deltas =
+        histogram_deltas(
+          stats.directOutputWriteDurationBuckets,
+          Map.get(previous_stats, :directOutputWriteDurationBuckets)
+        )
+
+      %{
+        name: sample.name,
+        sourceKind: sample.source_kind,
+        outputMode: stats.outputMode,
+        directOutputWriteSlowCallsPerSecond:
+          counter_rate(
+            stats.directOutputWriteSlowCalls,
+            Map.get(previous_stats, :directOutputWriteSlowCalls),
+            elapsed_seconds
+          ),
+        directOutputWriteP95Ms:
+          histogram_percentile_ms(
+            duration_bucket_deltas,
+            stats.directOutputWriteDurationBucketUpperBoundsNs,
+            0.95
+          ),
+        directOutputWriteMaxMs: ns_to_ms(stats.directOutputWriteMaxNs),
+        directOutputWriteMsPerSecond:
+          stage_rate(stats, previous_stats, :directOutputWriteNs, elapsed_seconds),
+        directOutputWriteSelfMsPerSecond:
+          stage_rate(stats, previous_stats, :directOutputWriteSelfNs, elapsed_seconds),
+        directOutputWriteFileMsPerSecond:
+          stage_rate(stats, previous_stats, :directOutputWriteFileNs, elapsed_seconds),
+        directOutputWriteGatewayWaitMsPerSecond:
+          stage_rate(stats, previous_stats, :directOutputWriteGatewayWaitNs, elapsed_seconds),
+        directOutputWriteAvioCallbacksPerSecond:
+          counter_rate(
+            stats.directOutputWriteAvioCallbacks,
+            Map.get(previous_stats, :directOutputWriteAvioCallbacks),
+            elapsed_seconds
+          ),
+        directOutputWriteAvioAvgBytes:
+          avg_delta(
+            stats.directOutputWriteAvioBytes,
+            Map.get(previous_stats, :directOutputWriteAvioBytes),
+            stats.directOutputWriteAvioCallbacks,
+            Map.get(previous_stats, :directOutputWriteAvioCallbacks)
+          )
+      }
+    end)
+    |> top_direct_output_write_slow_streams()
+  end
+
+  defp top_direct_output_write_slow_samples(_samples, _previous, _elapsed_seconds), do: []
+
+  defp direct_output_write_slow_stream(stream) when is_map(stream) do
+    slow_calls = number_or_zero(Map.get(stream, :directOutputWriteSlowCallsPerSecond))
+    max_ms = number_or_zero(Map.get(stream, :directOutputWriteMaxMs))
+    p95_ms = number_or_zero(Map.get(stream, :directOutputWriteP95Ms))
+    write_ms = number_or_zero(Map.get(stream, :directOutputWriteMsPerSecond))
+
+    if slow_calls > 0 or p95_ms > 0 or max_ms > 0 or write_ms > 0 do
+      %{
+        name: Map.get(stream, :name),
+        sourceKind: Map.get(stream, :sourceKind),
+        outputMode: Map.get(stream, :outputMode),
+        slowCallsPerSecond: slow_calls,
+        p95Ms: p95_ms,
+        maxMs: max_ms,
+        writeMsPerSecond: write_ms,
+        selfMsPerSecond: Map.get(stream, :directOutputWriteSelfMsPerSecond),
+        fileMsPerSecond: Map.get(stream, :directOutputWriteFileMsPerSecond),
+        gatewayWaitMsPerSecond: Map.get(stream, :directOutputWriteGatewayWaitMsPerSecond),
+        avioCallbacksPerSecond: Map.get(stream, :directOutputWriteAvioCallbacksPerSecond),
+        avioAvgBytes: Map.get(stream, :directOutputWriteAvioAvgBytes)
+      }
+    end
+  end
+
+  defp direct_output_write_slow_stream(_stream), do: nil
+
+  defp number_for_sort(value) when is_number(value), do: value
+  defp number_for_sort(_value), do: 0
+
+  defp number_or_zero(value) when is_number(value), do: value
+  defp number_or_zero(_value), do: 0
 
   defp add_direct_mux_mode(totals, %{stats: %{directMuxMode: mode}}) do
     case normalize_direct_mux_mode(mode) do
@@ -2709,6 +3134,31 @@ defmodule SesameDvr.IngestProfiler do
           Map.get(previous_stats, :directOutputWriteCalls),
           elapsed_seconds
         ),
+      directOutputWriteSelfMsPerSecond:
+        stage_rate(stats, previous_stats, :directOutputWriteSelfNs, elapsed_seconds),
+      directOutputWriteFileMsPerSecond:
+        stage_rate(stats, previous_stats, :directOutputWriteFileNs, elapsed_seconds),
+      directOutputWriteGatewayWaitMsPerSecond:
+        stage_rate(stats, previous_stats, :directOutputWriteGatewayWaitNs, elapsed_seconds),
+      directOutputWriteAvioCallbacksPerSecond:
+        counter_rate(
+          stats.directOutputWriteAvioCallbacks,
+          Map.get(previous_stats, :directOutputWriteAvioCallbacks),
+          elapsed_seconds
+        ),
+      directOutputWriteAvioBytesPerSecond:
+        counter_rate(
+          stats.directOutputWriteAvioBytes,
+          Map.get(previous_stats, :directOutputWriteAvioBytes),
+          elapsed_seconds
+        ),
+      directOutputWriteSlowCallsPerSecond:
+        counter_rate(
+          stats.directOutputWriteSlowCalls,
+          Map.get(previous_stats, :directOutputWriteSlowCalls),
+          elapsed_seconds
+        ),
+      directOutputWriteMaxMs: ns_to_ms(stats.directOutputWriteMaxNs),
       directMuxGuardChecksPerSecond:
         counter_rate(
           stats.directMuxGuardChecks,
@@ -2761,6 +3211,18 @@ defmodule SesameDvr.IngestProfiler do
       directOutputWriteCpuMsPerSecond: Map.get(stream, :directOutputWriteCpuMsPerSecond),
       directOutputWriteCpuMsPerPacket: Map.get(stream, :directOutputWriteCpuMsPerPacket),
       directOutputWriteBytesPerSecond: Map.get(stream, :directOutputWriteBytesPerSecond),
+      directOutputWriteSelfMsPerSecond: Map.get(stream, :directOutputWriteSelfMsPerSecond),
+      directOutputWriteFileMsPerSecond: Map.get(stream, :directOutputWriteFileMsPerSecond),
+      directOutputWriteGatewayWaitMsPerSecond:
+        Map.get(stream, :directOutputWriteGatewayWaitMsPerSecond),
+      directOutputWriteAvioCallbacksPerSecond:
+        Map.get(stream, :directOutputWriteAvioCallbacksPerSecond),
+      directOutputWriteAvioBytesPerSecond: Map.get(stream, :directOutputWriteAvioBytesPerSecond),
+      directOutputWriteAvioAvgBytes: Map.get(stream, :directOutputWriteAvioAvgBytes),
+      directOutputWriteAvioCallbacksPerCall:
+        Map.get(stream, :directOutputWriteAvioCallbacksPerCall),
+      directOutputWriteSlowCallsPerSecond: Map.get(stream, :directOutputWriteSlowCallsPerSecond),
+      directOutputWriteMaxMs: Map.get(stream, :directOutputWriteMaxMs),
       directSegmentOpenMsPerSecond: Map.get(stream, :directSegmentOpenMsPerSecond),
       directOutputOpenMsPerSecond: Map.get(stream, :directOutputOpenMsPerSecond),
       directWriteHeaderMsPerSecond: Map.get(stream, :directWriteHeaderMsPerSecond),
@@ -2860,6 +3322,13 @@ defmodule SesameDvr.IngestProfiler do
       :packetProcessCpuMsPerSecond,
       :directOutputWriteCpuMsPerSecond,
       :directOutputWriteBytesPerSecond,
+      :directOutputWriteSelfMsPerSecond,
+      :directOutputWriteFileMsPerSecond,
+      :directOutputWriteGatewayWaitMsPerSecond,
+      :directOutputWriteAvioCallbacksPerSecond,
+      :directOutputWriteAvioBytesPerSecond,
+      :directOutputWriteSlowCallsPerSecond,
+      :directOutputWriteMaxMs,
       :directSegmentOpenMsPerSecond,
       :directOutputOpenMsPerSecond,
       :directWriteHeaderMsPerSecond,
@@ -2934,6 +3403,20 @@ defmodule SesameDvr.IngestProfiler do
         |> Map.put(
           :directOutputWriteCpuMsPerPacket,
           avg_from_rates(Map.get(entry, :directOutputWriteCpuMsPerSecond), packets)
+        )
+        |> Map.put(
+          :directOutputWriteAvioAvgBytes,
+          avg_from_rates(
+            Map.get(entry, :directOutputWriteAvioBytesPerSecond),
+            Map.get(entry, :directOutputWriteAvioCallbacksPerSecond)
+          )
+        )
+        |> Map.put(
+          :directOutputWriteAvioCallbacksPerCall,
+          avg_from_rates(
+            Map.get(entry, :directOutputWriteAvioCallbacksPerSecond),
+            Map.get(entry, :directOutputWriteCallsPerSecond)
+          )
         )
         |> Map.put(
           :directFileWriteAvgBytes,
@@ -3248,6 +3731,16 @@ defmodule SesameDvr.IngestProfiler do
       directOutputWriteCalls: stat_int(stats, :directOutputWriteCalls),
       directOutputWriteBytes: stat_int(stats, :directOutputWriteBytes),
       directOutputWriteThreadCpuNs: stat_int(stats, :directOutputWriteThreadCpuNs),
+      directOutputWriteSelfNs: stat_int(stats, :directOutputWriteSelfNs),
+      directOutputWriteFileNs: stat_int(stats, :directOutputWriteFileNs),
+      directOutputWriteGatewayWaitNs: stat_int(stats, :directOutputWriteGatewayWaitNs),
+      directOutputWriteAvioCallbacks: stat_int(stats, :directOutputWriteAvioCallbacks),
+      directOutputWriteAvioBytes: stat_int(stats, :directOutputWriteAvioBytes),
+      directOutputWriteSlowCalls: stat_int(stats, :directOutputWriteSlowCalls),
+      directOutputWriteMaxNs: stat_int(stats, :directOutputWriteMaxNs),
+      directOutputWriteDurationBucketUpperBoundsNs:
+        stat_int_list(stats, :directOutputWriteDurationBucketUpperBoundsNs),
+      directOutputWriteDurationBuckets: stat_int_list(stats, :directOutputWriteDurationBuckets),
       directOutputWriteSingleStreamNs: stat_int(stats, :directOutputWriteSingleStreamNs),
       directOutputWriteSingleStreamThreadCpuNs:
         stat_int(stats, :directOutputWriteSingleStreamThreadCpuNs),
@@ -3416,6 +3909,16 @@ defmodule SesameDvr.IngestProfiler do
     end
   end
 
+  defp stat_int_list(stats, key) do
+    case get_stat(stats, key) do
+      values when is_list(values) -> Enum.map(values, &normalize_non_negative_int/1)
+      _other -> []
+    end
+  end
+
+  defp normalize_non_negative_int(value) when is_integer(value) and value >= 0, do: value
+  defp normalize_non_negative_int(_value), do: 0
+
   defp stat_string(stats, key), do: stats |> get_stat(key) |> normalize_direct_mux_mode()
 
   defp source_scheme(source) when is_binary(source) do
@@ -3557,6 +4060,9 @@ defmodule SesameDvr.IngestProfiler do
       :writePacketMsPerSecond,
       :directMuxSelfMsPerSecond,
       :directOutputWriteMsPerSecond,
+      :directOutputWriteSelfMsPerSecond,
+      :directOutputWriteFileMsPerSecond,
+      :directOutputWriteGatewayWaitMsPerSecond,
       :directFileWriteMsPerSecond,
       :directFileFlushMsPerSecond,
       :directFileSeekMsPerSecond,

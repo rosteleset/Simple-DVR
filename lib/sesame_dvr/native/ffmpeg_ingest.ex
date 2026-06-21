@@ -1897,6 +1897,19 @@ defmodule SesameDvr.Native.FFmpegIngest do
       directOutputWriteBytes: non_negative_int(get_stat(stats, "directOutputWriteBytes")),
       directOutputWriteThreadCpuNs:
         non_negative_int(get_stat(stats, "directOutputWriteThreadCpuNs")),
+      directOutputWriteSelfNs: non_negative_int(get_stat(stats, "directOutputWriteSelfNs")),
+      directOutputWriteFileNs: non_negative_int(get_stat(stats, "directOutputWriteFileNs")),
+      directOutputWriteGatewayWaitNs:
+        non_negative_int(get_stat(stats, "directOutputWriteGatewayWaitNs")),
+      directOutputWriteAvioCallbacks:
+        non_negative_int(get_stat(stats, "directOutputWriteAvioCallbacks")),
+      directOutputWriteAvioBytes: non_negative_int(get_stat(stats, "directOutputWriteAvioBytes")),
+      directOutputWriteSlowCalls: non_negative_int(get_stat(stats, "directOutputWriteSlowCalls")),
+      directOutputWriteMaxNs: non_negative_int(get_stat(stats, "directOutputWriteMaxNs")),
+      directOutputWriteDurationBucketUpperBoundsNs:
+        non_negative_int_list(get_stat(stats, "directOutputWriteDurationBucketUpperBoundsNs")),
+      directOutputWriteDurationBuckets:
+        non_negative_int_list(get_stat(stats, "directOutputWriteDurationBuckets")),
       directOutputWriteSingleStreamNs:
         non_negative_int(get_stat(stats, "directOutputWriteSingleStreamNs")),
       directOutputWriteSingleStreamThreadCpuNs:
@@ -2102,6 +2115,12 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   defp non_negative_int(value) when is_integer(value) and value >= 0, do: value
   defp non_negative_int(_value), do: 0
+
+  defp non_negative_int_list(values) when is_list(values) do
+    Enum.map(values, &non_negative_int/1)
+  end
+
+  defp non_negative_int_list(_values), do: []
 
   defp zero_to_nil(value) when is_integer(value) and value > 0, do: value
   defp zero_to_nil(_value), do: nil

@@ -396,6 +396,24 @@ defmodule SesameDvr.IngestProfilerTest do
         directOutputWriteCalls: 3,
         directOutputWriteBytes: 3_000,
         directOutputWriteThreadCpuNs: 2_000_000,
+        directOutputWriteSelfNs: 2_000_000,
+        directOutputWriteFileNs: 3_000_000,
+        directOutputWriteGatewayWaitNs: 1_000_000,
+        directOutputWriteAvioCallbacks: 3,
+        directOutputWriteAvioBytes: 3_000,
+        directOutputWriteSlowCalls: 1,
+        directOutputWriteMaxNs: 4_000_000,
+        directOutputWriteDurationBucketUpperBoundsNs: [
+          100_000,
+          250_000,
+          500_000,
+          1_000_000,
+          2_000_000,
+          5_000_000,
+          10_000_000,
+          20_000_000
+        ],
+        directOutputWriteDurationBuckets: [0, 0, 0, 0, 1, 2, 0, 0],
         directOutputWriteSingleStreamNs: 1_000_000,
         directOutputWriteSingleStreamThreadCpuNs: 400_000,
         directOutputWriteFastMultiStreamNs: 1_000_000,
@@ -481,6 +499,24 @@ defmodule SesameDvr.IngestProfilerTest do
         directOutputWriteCalls: 8,
         directOutputWriteBytes: 11_000,
         directOutputWriteThreadCpuNs: 5_000_000,
+        directOutputWriteSelfNs: 6_000_000,
+        directOutputWriteFileNs: 8_000_000,
+        directOutputWriteGatewayWaitNs: 2_000_000,
+        directOutputWriteAvioCallbacks: 8,
+        directOutputWriteAvioBytes: 11_000,
+        directOutputWriteSlowCalls: 3,
+        directOutputWriteMaxNs: 12_000_000,
+        directOutputWriteDurationBucketUpperBoundsNs: [
+          100_000,
+          250_000,
+          500_000,
+          1_000_000,
+          2_000_000,
+          5_000_000,
+          10_000_000,
+          20_000_000
+        ],
+        directOutputWriteDurationBuckets: [0, 0, 0, 0, 1, 2, 1, 4],
         directOutputWriteSingleStreamNs: 3_000_000,
         directOutputWriteSingleStreamThreadCpuNs: 1_000_000,
         directOutputWriteFastMultiStreamNs: 3_000_000,
@@ -561,6 +597,21 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.totalDirectOutputWriteCallsPerSecond > 0
     assert profile.summary.totalDirectOutputWriteBytesPerSecond > 0
     assert_in_delta profile.summary.totalDirectOutputWriteAvgBytes, 1_600.0, 0.001
+    assert profile.summary.totalDirectOutputWriteSelfMsPerSecond > 0
+    assert profile.summary.totalDirectOutputWriteFileMsPerSecond > 0
+    assert profile.summary.totalDirectOutputWriteGatewayWaitMsPerSecond > 0
+    assert profile.summary.totalDirectOutputWriteAvioCallbacksPerSecond > 0
+    assert profile.summary.totalDirectOutputWriteAvioBytesPerSecond > 0
+    assert_in_delta profile.summary.totalDirectOutputWriteAvioAvgBytes, 1_600.0, 0.001
+    assert_in_delta profile.summary.totalDirectOutputWriteAvioCallbacksPerCall, 1.0, 0.001
+    assert profile.summary.totalDirectOutputWriteSlowCallsPerSecond > 0
+    assert_in_delta profile.summary.directOutputWriteP95Ms, 20.0, 0.001
+    assert_in_delta profile.summary.directOutputWriteMaxMs, 12.0, 0.001
+    camera_name = camera.name
+
+    assert [%{name: ^camera_name, p95Ms: 20.0, maxMs: 12.0} | _] =
+             profile.summary.topDirectOutputWriteSlowStreams
+
     assert profile.summary.totalDirectOutputWriteCpuMsPerSecond > 0
     assert_in_delta profile.summary.totalDirectOutputWriteCpuRatio, 0.3, 0.001
     assert profile.summary.totalDirectFileWriteMsPerSecond > 0

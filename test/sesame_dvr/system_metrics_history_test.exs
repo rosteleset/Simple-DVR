@@ -145,6 +145,16 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           totalDirectOutputWriteMsPerSecond: 100.0,
           totalDirectOutputWriteCallsPerSecond: 250.0,
           totalDirectOutputWriteBytesPerSecond: 12_500_000.0,
+          totalDirectOutputWriteSelfMsPerSecond: 10.0,
+          totalDirectOutputWriteFileMsPerSecond: 70.0,
+          totalDirectOutputWriteGatewayWaitMsPerSecond: 20.0,
+          totalDirectOutputWriteAvioCallbacksPerSecond: 500.0,
+          totalDirectOutputWriteAvioBytesPerSecond: 12_500_000.0,
+          totalDirectOutputWriteAvioAvgBytes: 25_000.0,
+          totalDirectOutputWriteAvioCallbacksPerCall: 2.0,
+          totalDirectOutputWriteSlowCallsPerSecond: 3.0,
+          directOutputWriteP95Ms: 20.0,
+          directOutputWriteMaxMs: 40.0,
           totalDirectOutputWriteCpuMsPerSecond: 25.0,
           totalDirectOutputWriteCpuRatio: 0.25,
           totalDirectMuxSingleStreamMsPerSecond: 110.0,
@@ -164,12 +174,22 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
               streams: 8,
               directMuxTotalMsPerSecond: 64.0,
               directOutputWriteMsPerSecond: 80.0,
+              directOutputWriteSelfMsPerSecond: 8.0,
+              directOutputWriteFileMsPerSecond: 60.0,
+              directOutputWriteGatewayWaitMsPerSecond: 12.0,
+              directOutputWriteAvioCallbacksPerSecond: 400.0,
+              directOutputWriteAvioBytesPerSecond: 10_000_000.0,
               directFileWriteBytesPerSecond: 8_000_000.0
             },
             "archive_fmp4_live_buffer" => %{
               streams: 2,
               directMuxTotalMsPerSecond: 26.0,
               directOutputWriteMsPerSecond: 20.0,
+              directOutputWriteSelfMsPerSecond: 2.0,
+              directOutputWriteFileMsPerSecond: 10.0,
+              directOutputWriteGatewayWaitMsPerSecond: 8.0,
+              directOutputWriteAvioCallbacksPerSecond: 100.0,
+              directOutputWriteAvioBytesPerSecond: 2_500_000.0,
               directFileWriteBytesPerSecond: 4_000_000.0
             }
           }
@@ -233,6 +253,28 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
         %{path: "/", usedBytes: 10, totalBytes: 100},
         %{path: "/var/dvr", usedBytes: 25, totalBytes: 100}
       ],
+      kernelIo: %{
+        status: "ok",
+        memory: %{dirtyBytes: 1_000, writebackBytes: 2_000, writebackTmpBytes: 3_000},
+        vm: %{
+          dirtyBytes: 4_000,
+          writebackBytes: 5_000,
+          nrDirtiedPerSecond: 6.0,
+          nrWrittenPerSecond: 7.0
+        },
+        totals: %{
+          writeBytesPerSecond: 8.0,
+          writesPerSecond: 9.0,
+          maxWriteAwaitMs: 10.0,
+          maxAquSz: 11.0,
+          maxUtilPercent: 12.0,
+          pressureVolumes: 13
+        },
+        pressure: %{
+          some: %{msPerSecond: 14.0},
+          full: %{msPerSecond: 15.0}
+        }
+      },
       diskFlow: %{
         writtenBytes: 3_000,
         deletedBytes: 900,
@@ -466,6 +508,21 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.diskDeletedBytes == 900
     assert sample.diskWriteBytesPerSecond == 1_000.0
     assert sample.diskDeleteBytesPerSecond == 300.0
+    assert sample.kernelIoDirtyBytes == 1_000
+    assert sample.kernelIoWritebackBytes == 2_000
+    assert sample.kernelIoWritebackTmpBytes == 3_000
+    assert sample.kernelIoVmDirtyBytes == 4_000
+    assert sample.kernelIoVmWritebackBytes == 5_000
+    assert sample.kernelIoNrDirtiedPerSecond == 6.0
+    assert sample.kernelIoNrWrittenPerSecond == 7.0
+    assert sample.kernelIoWriteBytesPerSecond == 8.0
+    assert sample.kernelIoWritesPerSecond == 9.0
+    assert sample.kernelIoMaxWriteAwaitMs == 10.0
+    assert sample.kernelIoMaxAquSz == 11.0
+    assert sample.kernelIoMaxUtilPercent == 12.0
+    assert sample.kernelIoPressureVolumes == 13
+    assert sample.kernelIoPressureSomeMsPerSecond == 14.0
+    assert sample.kernelIoPressureFullMsPerSecond == 15.0
     assert sample.storageArchiveWrittenBytes == 2_600
     assert sample.storageArchiveSegments == 10
     assert sample.storageArchiveWriteBytesPerSecond == 800.0
@@ -611,24 +668,56 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.ingestAvgDirectOutputWriteMsPerSecond == 10.0
     assert sample.ingestAvgDirectOutputWriteCallsPerSecond == 25.0
     assert sample.ingestAvgDirectOutputWriteBytesPerSecond == 1_250_000.0
+    assert sample.ingestAvgDirectOutputWriteSelfMsPerSecond == 1.0
+    assert sample.ingestAvgDirectOutputWriteFileMsPerSecond == 7.0
+    assert sample.ingestAvgDirectOutputWriteGatewayWaitMsPerSecond == 2.0
+    assert sample.ingestAvgDirectOutputWriteAvioCallbacksPerSecond == 50.0
+    assert sample.ingestAvgDirectOutputWriteAvioBytesPerSecond == 1_250_000.0
+    assert sample.ingestAvgDirectOutputWriteAvioAvgBytes == 25_000.0
+    assert sample.ingestAvgDirectOutputWriteAvioCallbacksPerCall == 2.0
+    assert sample.ingestAvgDirectOutputWriteSlowCallsPerSecond == 0.3
+    assert sample.ingestDirectOutputWriteP95Ms == 20.0
+    assert sample.ingestDirectOutputWriteMaxMs == 40.0
     assert sample.ingestAvgDirectOutputWriteCpuMsPerSecond == 2.5
     assert sample.ingestDirectOutputWriteCallsPerSecond == 250.0
     assert sample.ingestDirectOutputWriteBytesPerSecond == 12_500_000.0
+    assert sample.ingestDirectOutputWriteSelfMsPerSecond == 10.0
+    assert sample.ingestDirectOutputWriteFileMsPerSecond == 70.0
+    assert sample.ingestDirectOutputWriteGatewayWaitMsPerSecond == 20.0
+    assert sample.ingestDirectOutputWriteAvioCallbacksPerSecond == 500.0
+    assert sample.ingestDirectOutputWriteAvioBytesPerSecond == 12_500_000.0
+    assert sample.ingestDirectOutputWriteSlowCallsPerSecond == 3.0
     assert sample.ingestDirectOutputWriteCpuMsPerSecond == 25.0
     assert sample.ingestDirectOutputWriteCpuRatio == 0.25
     assert sample.ingestAvgDirectMuxTotalMsPerSecond == 9.0
     assert sample.ingestAvgArchiveFmp4DirectMuxMsPerSecond == 8.0
     assert sample.ingestAvgArchiveFmp4DirectWriteMsPerSecond == 10.0
+    assert sample.ingestAvgArchiveFmp4DirectWriteSelfMsPerSecond == 1.0
+    assert sample.ingestAvgArchiveFmp4DirectWriteFileMsPerSecond == 7.5
+    assert sample.ingestAvgArchiveFmp4DirectWriteGatewayWaitMsPerSecond == 1.5
+    assert sample.ingestAvgArchiveFmp4DirectAvioCallbacksPerSecond == 50.0
+    assert sample.ingestAvgArchiveFmp4DirectAvioBytesPerSecond == 1_250_000.0
     assert sample.ingestAvgArchiveFmp4DirectFileWriteBytesPerSecond == 1_000_000.0
     assert sample.ingestArchiveFmp4DirectStreams == 8
     assert sample.ingestArchiveFmp4DirectMuxTotalMsPerSecond == 64.0
     assert sample.ingestArchiveFmp4DirectWriteTotalMsPerSecond == 80.0
+    assert sample.ingestArchiveFmp4DirectWriteSelfTotalMsPerSecond == 8.0
+    assert sample.ingestArchiveFmp4DirectWriteFileTotalMsPerSecond == 60.0
+    assert sample.ingestArchiveFmp4DirectWriteGatewayWaitTotalMsPerSecond == 12.0
     assert sample.ingestAvgArchiveFmp4LiveBufferMuxMsPerSecond == 13.0
     assert sample.ingestAvgArchiveFmp4LiveBufferWriteMsPerSecond == 10.0
+    assert sample.ingestAvgArchiveFmp4LiveBufferWriteSelfMsPerSecond == 1.0
+    assert sample.ingestAvgArchiveFmp4LiveBufferWriteFileMsPerSecond == 5.0
+    assert sample.ingestAvgArchiveFmp4LiveBufferWriteGatewayWaitMsPerSecond == 4.0
+    assert sample.ingestAvgArchiveFmp4LiveBufferAvioCallbacksPerSecond == 50.0
+    assert sample.ingestAvgArchiveFmp4LiveBufferAvioBytesPerSecond == 1_250_000.0
     assert sample.ingestAvgArchiveFmp4LiveBufferFileWriteBytesPerSecond == 2_000_000.0
     assert sample.ingestArchiveFmp4LiveBufferStreams == 2
     assert sample.ingestArchiveFmp4LiveBufferMuxTotalMsPerSecond == 26.0
     assert sample.ingestArchiveFmp4LiveBufferWriteTotalMsPerSecond == 20.0
+    assert sample.ingestArchiveFmp4LiveBufferWriteSelfTotalMsPerSecond == 2.0
+    assert sample.ingestArchiveFmp4LiveBufferWriteFileTotalMsPerSecond == 10.0
+    assert sample.ingestArchiveFmp4LiveBufferWriteGatewayWaitTotalMsPerSecond == 8.0
     assert sample.ingestAvgDirectMuxSelfMsPerSecond == 3.0
     assert sample.ingestAvgDirectMuxSingleStreamMsPerSecond == 11.0
     assert sample.ingestAvgDirectMuxSingleStreamSelfMsPerSecond == 3.1

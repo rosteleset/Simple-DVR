@@ -861,6 +861,29 @@
                 <div class="chart-card">
                   <div class="chart-card-head">
                     <div class="chart-title">
+                      <span class="chart-icon is-disk">⇥</span>
+                      <h3>Kernel IO</h3>
+                    </div>
+                    <div class="chart-values">
+                      <span class="chart-value is-disk-write"><strong id="history-kernel-io-dirty-current">-</strong><small>dirty</small></span>
+                      <span class="chart-value is-disk-delete"><strong id="history-kernel-io-writeback-current">-</strong><small>writeback</small></span>
+                      <span class="chart-value is-retention-logical"><strong id="history-kernel-io-await-current">-</strong><small>w_await</small></span>
+                    </div>
+                  </div>
+                  <canvas id="kernel-io-history-chart" class="history-chart" height="170"></canvas>
+                  <div class="chart-legend">
+                    <span class="legend-item is-disk-write">dirty</span>
+                    <span class="legend-item is-disk-delete">writeback</span>
+                    <span class="legend-item is-retention-logical">max w_await</span>
+                    <span class="legend-item is-catalog-flush-camera">aqu-sz</span>
+                    <span class="legend-item is-write-target-wait">util</span>
+                  </div>
+                  <div class="chart-note" id="history-kernel-io-note">-</div>
+                </div>
+
+                <div class="chart-card">
+                  <div class="chart-card-head">
+                    <div class="chart-title">
                       <span class="chart-icon is-write-queue">⇢</span>
                       <h3>Disk IO operations</h3>
                     </div>
