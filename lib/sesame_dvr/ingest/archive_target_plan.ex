@@ -108,6 +108,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
           "version" => @version,
           "mode" => "round_robin",
           "initialCursor" => :erlang.phash2(camera_name, length(volumes)),
+          "nativeCidxMaterializer" => native_cidx_materializer_enabled?(),
           "volumes" => volumes
         }
     end
@@ -118,6 +119,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
       "version" => @version,
       "mode" => "single",
       "initialCursor" => 0,
+      "nativeCidxMaterializer" => native_cidx_materializer_enabled?(),
       "volumes" => [volume_entry(volume, output_mode)]
     }
   end
@@ -216,4 +218,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
   end
 
   defp put_disk_live_buffer_volumes(plan), do: plan
+
+  defp native_cidx_materializer_enabled? do
+    Application.get_env(:sesame_dvr, :native_cidx_materializer_enabled, true) != false
+  end
 end

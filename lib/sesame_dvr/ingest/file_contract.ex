@@ -349,6 +349,8 @@ defmodule SesameDvr.Ingest.FileContract do
 
     with {:ok, hour_index} <-
            native_or_upsert_hour_index(target, segment_metadata, registrations, index_opts) do
+      index_opts = maybe_put_native_cidx_already_enqueued(index_opts, hour_index)
+
       HourIndexCache.put_latest(
         volume.id,
         target.hour_path,
@@ -409,10 +411,16 @@ defmodule SesameDvr.Ingest.FileContract do
       generation: map_get(index, :generation),
       created_at_unix: map_get(index, :created_at_unix),
       updated_at_unix: map_get(index, :updated_at_unix),
+      native_cidx_enqueued?: map_get(index, :native_cidx_enqueued) == true,
       folder_fingerprint: normalize_native_fingerprint(map_get(index, :folder_fingerprint, %{})),
       summary: summary
     }
   end
+
+  defp maybe_put_native_cidx_already_enqueued(opts, %{native_cidx_enqueued?: true}),
+    do: Keyword.put(opts, :native_cidx_already_enqueued, true)
+
+  defp maybe_put_native_cidx_already_enqueued(opts, _hour_index), do: opts
 
   defp normalize_native_summary(summary) when is_map(summary) do
     %{

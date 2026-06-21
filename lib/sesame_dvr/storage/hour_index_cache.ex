@@ -777,10 +777,15 @@ defmodule SesameDvr.Storage.HourIndexCache do
   end
 
   defp maybe_enqueue_native_cidx_intent(entry, opts) when is_map(entry) do
-    if Keyword.get(opts, :native_cidx_materializer, native_cidx_materializer_enabled?()) do
-      CameraIndexCidx.enqueue_native_intent(entry)
-    else
-      :unavailable
+    cond do
+      Keyword.get(opts, :native_cidx_already_enqueued, false) ->
+        :ok
+
+      Keyword.get(opts, :native_cidx_materializer, native_cidx_materializer_enabled?()) ->
+        CameraIndexCidx.enqueue_native_intent(entry)
+
+      true ->
+        :unavailable
     end
   end
 

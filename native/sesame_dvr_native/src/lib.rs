@@ -2293,6 +2293,7 @@ mod atoms {
         length,
         mtime,
         native_hour_index,
+        native_cidx_enqueued,
         offset,
         payload,
         ranges,
@@ -2336,6 +2337,7 @@ struct ArchiveTargetPlan {
     mode: ArchiveTargetPlanMode,
     volumes: Vec<ArchiveTargetPlanVolume>,
     cursor: Arc<AtomicUsize>,
+    native_cidx_materializer: bool,
 }
 
 #[derive(Clone)]
@@ -2355,11 +2357,15 @@ struct ArchiveTargetPlanVolume {
 #[derive(Clone)]
 struct ArchiveTarget {
     volume_id: String,
+    volume_root: String,
+    writer_id: String,
     tmp_path: String,
     segment_path: String,
     relative: String,
     hour_key: String,
     hidx_path: Option<String>,
+    cidx_path: Option<String>,
+    native_cidx_materializer: bool,
     memory_avio: bool,
 }
 
@@ -2381,6 +2387,7 @@ struct HidxSummaryIndex {
     to_unix_ms: Option<i64>,
     bytes_total: u64,
     ranges: Vec<HidxRange>,
+    native_cidx_enqueued: bool,
 }
 
 #[derive(Clone)]
@@ -6129,11 +6136,15 @@ fn nif_resolve_archive_target(
         let result = if ok {
             Ok(ArchiveTarget {
                 volume_id,
+                volume_root: String::new(),
+                writer_id: String::new(),
                 tmp_path,
                 segment_path,
                 relative,
                 hour_key,
                 hidx_path: None,
+                cidx_path: None,
+                native_cidx_materializer: false,
                 memory_avio: false,
             })
         } else {
@@ -6162,6 +6173,10 @@ fn archive_target_plan_from_json(raw: &str) -> Result<Option<ArchiveTargetPlan>,
         Some(other) => return Err(format!("unsupported_mode:{other}")),
         None => return Err("missing_mode".to_string()),
     };
+    let native_cidx_materializer = value
+        .get("nativeCidxMaterializer")
+        .and_then(|enabled| enabled.as_bool())
+        .unwrap_or(true);
 
     let volumes_value = value
         .get("volumes")
@@ -6225,6 +6240,7 @@ fn archive_target_plan_from_json(raw: &str) -> Result<Option<ArchiveTargetPlan>,
         mode,
         volumes,
         cursor: Arc::new(AtomicUsize::new(initial_cursor)),
+        native_cidx_materializer,
     }))
 }
 
@@ -6266,10 +6282,20 @@ fn archive_target_from_plan(
     segment_path.push(&filename);
 
     let tmp_filename = format!(".{filename}.native-{request_index}.tmp");
+    let writer_id = volume.hour_index_writer_id.clone().unwrap_or_default();
     let hidx_path = if config.output_mode.writes_native_hidx() {
         Some(archive_target_hidx_path(
             &hour_path,
             &volume.hour_index_writer_id,
+        )?)
+    } else {
+        None
+    };
+    let cidx_path = if config.output_mode.writes_native_hidx() && plan.native_cidx_materializer {
+        Some(archive_target_cidx_path(
+            &volume.root,
+            &config.camera_name,
+            &writer_id,
         )?)
     } else {
         None
@@ -6279,11 +6305,15 @@ fn archive_target_from_plan(
 
     Ok(ArchiveTarget {
         volume_id: volume.id.clone(),
+        volume_root: volume.root.clone(),
+        writer_id,
         tmp_path: path_to_string(tmp_path)?,
         segment_path: path_to_string(segment_path)?,
         relative,
         hour_key,
         hidx_path: hidx_path.map(path_to_string).transpose()?,
+        cidx_path: cidx_path.map(path_to_string).transpose()?,
+        native_cidx_materializer: plan.native_cidx_materializer,
         memory_avio: volume.memory_avio,
     })
 }
@@ -6302,6 +6332,29 @@ fn archive_target_hidx_path(
     }
 
     Ok(hour_path.join(filename))
+}
+
+fn archive_target_cidx_path(
+    volume_root: &str,
+    camera_name: &str,
+    writer_id: &str,
+) -> Result<PathBuf, String> {
+    let filename = if writer_id.is_empty() {
+        ".camera_index.cidx".to_string()
+    } else {
+        format!(".camera_index.{writer_id}.cidx")
+    };
+
+    if filename.contains('/') || filename.contains('\0') || camera_name.contains('\0') {
+        return Err("archive_target_invalid_cidx_filename".to_string());
+    }
+
+    let mut path = PathBuf::from(volume_root);
+    path.push("segments");
+    path.push(camera_name);
+    path.push(filename);
+
+    Ok(path)
 }
 
 fn archive_target_plan_volume(
@@ -6597,6 +6650,7 @@ fn hidx_summary_index_term<'a>(env: Env<'a>, index: &HidxSummaryIndex) -> NifRes
         .map_put(atoms::generation(), index.generation)?
         .map_put(atoms::created_at_unix(), index.created_at_unix)?
         .map_put(atoms::updated_at_unix(), index.updated_at_unix)?
+        .map_put(atoms::native_cidx_enqueued(), index.native_cidx_enqueued)?
         .map_put(atoms::folder_fingerprint(), folder_fingerprint)?
         .map_put(atoms::summary(), summary)
 }
@@ -6630,12 +6684,68 @@ fn maybe_append_native_hidx(
         duration,
         mp4_info,
     ) {
-        Ok(index) => Some(index),
+        Ok(mut index) => {
+            index.native_cidx_enqueued = maybe_enqueue_native_cidx_from_hidx(target, &index);
+            Some(index)
+        }
         Err(_reason) => {
             NATIVE_HIDX_FALLBACKS.fetch_add(1, Ordering::Relaxed);
             None
         }
     }
+}
+
+fn maybe_enqueue_native_cidx_from_hidx(target: &ArchiveTarget, index: &HidxSummaryIndex) -> bool {
+    if !target.native_cidx_materializer || target.volume_root.is_empty() {
+        return false;
+    }
+
+    let Some(path) = target.cidx_path.as_ref() else {
+        return false;
+    };
+
+    let update = cidx_update_from_hidx(index);
+    let intent: CidxNativeIntent = (
+        (
+            path.clone(),
+            target.volume_id.clone(),
+            target.volume_root.clone(),
+            index.camera.clone(),
+            target.writer_id.clone(),
+        ),
+        (false, 0),
+        Vec::new(),
+        vec![update],
+    );
+
+    cidx_intent_enqueue_owned(intent);
+    true
+}
+
+fn cidx_update_from_hidx(index: &HidxSummaryIndex) -> CidxNativeUpdate {
+    let ranges = index
+        .ranges
+        .iter()
+        .filter(|range| range.duration > 0)
+        .map(|range| (range.from as f64, range.duration as f64))
+        .collect::<Vec<_>>();
+    let count = u32::try_from(index.live_count).unwrap_or(u32::MAX);
+    let from_unix_ms = index.from_unix_ms.unwrap_or(CIDX_NIL_I64);
+    let to_unix_ms = index.to_unix_ms.unwrap_or(CIDX_NIL_I64);
+
+    (
+        index.hour_key.clone(),
+        (
+            index.generation,
+            from_unix_ms,
+            to_unix_ms,
+            to_unix_ms,
+            count,
+            index.bytes_total,
+            false,
+            ranges,
+        ),
+    )
 }
 
 fn native_hidx_append_segment(
@@ -6886,6 +6996,7 @@ fn hidx_header_to_summary_index(
         to_unix_ms: header.to_unix_ms,
         bytes_total: header.bytes_total,
         ranges: hidx_ranges_from_coverage_bitmap(hour_key, &header.coverage_bitmap),
+        native_cidx_enqueued: false,
     }
 }
 

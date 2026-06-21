@@ -160,6 +160,27 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlanTest do
     assert ArchiveTargetPlan.build(config, static_camera, "static_image_live") == nil
   end
 
+  test "passes native cidx materializer flag to native plan" do
+    previous = Application.fetch_env(:sesame_dvr, :native_cidx_materializer_enabled)
+    root = tmp_dir()
+    config = config(root)
+    camera = %Camera{name: "cam-a", source: "rtsp://example.invalid/live"}
+
+    try do
+      Application.put_env(:sesame_dvr, :native_cidx_materializer_enabled, true)
+
+      assert %{"nativeCidxMaterializer" => true} =
+               ArchiveTargetPlan.build(config, camera, "archive_fmp4_direct")
+
+      Application.put_env(:sesame_dvr, :native_cidx_materializer_enabled, false)
+
+      assert %{"nativeCidxMaterializer" => false} =
+               ArchiveTargetPlan.build(config, camera, "archive_fmp4_direct")
+    after
+      restore_app_env(:native_cidx_materializer_enabled, previous)
+    end
+  end
+
   defp config(root, opts \\ []) do
     volumes =
       Keyword.get(opts, :volumes, [
