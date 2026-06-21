@@ -607,6 +607,64 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "drops disk live-buffer paths from hot entries when pruned", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    root = Path.dirname(dvr_root)
+    volume = %Volume{id: "live-buffer-disk:dvr-a", root: Path.join(root, "dvr-a/live-buffer")}
+    segment_unix = 1_778_342_400
+    {:ok, relative} = SesameDvr.DVR.StorageLayout.archive_fmp4_relative_for_unix(segment_unix)
+
+    config = %Config{
+      dvr_root: root,
+      segment_duration: 4,
+      live_window: 6,
+      cleanup_interval_minutes: 5,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    :sys.replace_state(Store, fn _old_state -> config end)
+
+    pid = start_supervised!({SegmentIndex, camera})
+    segment_path = Path.join([volume.root, "segments", camera.name, relative])
+
+    File.mkdir_p!(Path.dirname(segment_path))
+    File.write!(segment_path, valid_fmp4())
+
+    SegmentIndex.segment_created_pid(pid, segment_path, %{
+      relative: relative,
+      volume_id: volume.id,
+      layout: :archive_fmp4,
+      duration: 4,
+      duration_exact: true,
+      writer_committed: true,
+      init_byterange: %{offset: 0, length: 16},
+      segment_byterange: %{offset: 16, length: 32}
+    })
+
+    wait_for_total_count(camera.name, 1)
+
+    assert %{total_count: 1, entries: [%{relative: ^relative}]} =
+             SegmentIndex.live_entries(camera.name, 6)
+
+    File.rm!(segment_path)
+
+    SegmentIndex.retention_deleted(camera.name, %{
+      segment_paths: [segment_path]
+    })
+
+    wait_for_total_count(camera.name, 0)
+    assert %{total_count: 0, entries: []} = SegmentIndex.live_entries(camera.name, 6)
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "builds live playlists for hls passthrough hot entries without fmp4 rewrite", %{
     dvr_root: dvr_root,
     camera: camera

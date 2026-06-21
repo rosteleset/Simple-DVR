@@ -2733,7 +2733,9 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
     next_state =
       if removed_count > 0 do
-        rebuild_from_entries(state, after_entries)
+        state
+        |> rebuild_from_entries(after_entries)
+        |> maybe_rebuild_native_resource()
       else
         state
       end
@@ -2969,12 +2971,17 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp retention_live_buffer_relative(camera_path, segment_path) do
     camera_name = Path.basename(camera_path)
-    marker = "/segments/#{camera_name}/"
 
-    case String.split(segment_path, marker, parts: 2) do
-      [_prefix, relative] when relative != "" -> relative
-      _other -> nil
-    end
+    [
+      "/segments/#{camera_name}/",
+      "/#{LiveBuffer.disk_root_dir()}/segments/#{camera_name}/"
+    ]
+    |> Enum.find_value(fn marker ->
+      case String.split(segment_path, marker, parts: 2) do
+        [_prefix, relative] when relative != "" -> relative
+        _other -> nil
+      end
+    end)
   end
 
   defp drop_retention_deleted_pending_segments(state, hour_keys, segment_relatives) do
