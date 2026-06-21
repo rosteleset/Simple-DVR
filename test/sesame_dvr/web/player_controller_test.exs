@@ -187,6 +187,7 @@ defmodule SesameDvr.Web.PlayerControllerTest do
              "stream" => "cam1",
              "live" => %{"hls" => true, "running" => true},
              "archive" => %{"enabled" => true},
+             "preview" => %{"enabled" => true},
              "webrtc" => %{
                "available" => true,
                "running" => true,
@@ -267,6 +268,23 @@ defmodule SesameDvr.Web.PlayerControllerTest do
 
     assert conn.status == 200
     assert %{"archive" => %{"enabled" => false}} = Jason.decode!(conn.resp_body)
+  end
+
+  test "playback info hides preview for HLS passthrough streams" do
+    :sys.replace_state(Store, fn config ->
+      camera = %{
+        hd(config.cameras)
+        | source_type: "hls_passthrough",
+          source: "hls://example.test/live.m3u8"
+      }
+
+      %{config | cameras: [camera]}
+    end)
+
+    conn = conn(:get, "/cam1/playback_info.json") |> Router.call([])
+
+    assert conn.status == 200
+    assert %{"preview" => %{"enabled" => false}} = Jason.decode!(conn.resp_body)
   end
 
   test "serves ONVIF motion intervals for embed player timeline" do

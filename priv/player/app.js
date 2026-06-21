@@ -756,6 +756,7 @@
   function initialPreviewAllowed() {
     return Boolean(
       els.previewCanvas &&
+        previewAvailable() &&
         !state.autoplay &&
         !state.requestedStart &&
         !els.video.src &&
@@ -864,6 +865,14 @@
     if (info.archiveEnabled === false) return false;
     const archive = info.archive;
     if (archive && typeof archive === "object" && archive.enabled === false) return false;
+    return true;
+  }
+
+  function previewAvailable() {
+    const info = state.playbackInfo;
+    if (!info || typeof info !== "object") return true;
+    const preview = info.preview;
+    if (preview && typeof preview === "object" && preview.enabled === false) return false;
     return true;
   }
 

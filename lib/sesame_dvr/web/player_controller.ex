@@ -127,6 +127,9 @@ defmodule SesameDvr.Web.PlayerController do
       archive: %{
         enabled: camera.archive_enabled != false
       },
+      preview: %{
+        enabled: preview_available?(camera)
+      },
       timelapse: %{
         enabled: camera.timelapse_enabled == true,
         framesPerHour: TimelapseGenerator.frames_per_hour(config, camera),
@@ -165,6 +168,9 @@ defmodule SesameDvr.Web.PlayerController do
   defp static_image_live_only?(%Camera{} = camera) do
     camera.archive_enabled == false and Camera.static_image?(camera)
   end
+
+  defp preview_available?(%Camera{source_type: "hls_passthrough"}), do: false
+  defp preview_available?(%Camera{}), do: true
 
   defp log_playback_warning(conn, camera) do
     params = conn.query_params || %{}
