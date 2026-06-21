@@ -1404,12 +1404,11 @@
   }
 
   function forceRangeRefreshForKey(key) {
-    return (
-      state.mode === "live" ||
-      state.liveFollow ||
-      rangeViewContainsArchiveHead(key) ||
-      rangeViewRefreshDue(key)
-    );
+    // The range timer runs often to keep UI state responsive, but the backend
+    // ranges request should only bypass the local cache when the visible window
+    // is due for revalidation. The live head is grown optimistically between
+    // these refreshes.
+    return rangeViewRefreshDue(key);
   }
 
   function rangeViewRefreshDue(key) {
