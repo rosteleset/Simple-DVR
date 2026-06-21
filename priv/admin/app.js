@@ -7125,7 +7125,7 @@
   }
 
   function sourceFallbackSupportedBySourceType(value = selectedSourceType()) {
-    return value === "direct";
+    return value === "direct" || value === "hls_passthrough";
   }
 
   function sourceFallbackLicensed() {
@@ -7826,8 +7826,8 @@
           : "name and source are required"
       );
     }
-    if (payload.fallbackSource && payload.sourceType !== "direct") {
-      throw new Error("fallback source is supported only for direct streams");
+    if (payload.fallbackSource && !sourceFallbackSupportedBySourceType(payload.sourceType)) {
+      throw new Error("fallback source is not supported for this source type");
     }
     if (payload.sourceType === "push" && (!payload.push || !payload.push.publisherKind)) {
       throw new Error("push publisher is required");

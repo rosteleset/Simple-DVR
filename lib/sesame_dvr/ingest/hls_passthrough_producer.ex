@@ -32,7 +32,7 @@ defmodule SesameDvr.Ingest.HlsPassthroughProducer do
         {:ok,
          %{
            pid: pid,
-           args: ["hls_passthrough", "--source", camera.source || ""],
+           args: producer_args(camera),
            started_at_unix: start_unix
          }}
 
@@ -117,17 +117,20 @@ defmodule SesameDvr.Ingest.HlsPassthroughProducer do
   @impl true
   def init({%Config{} = config, %Camera{} = camera, start_unix}) do
     _ = Application.ensure_all_started(:inets)
+    source = normalize_source(camera.source)
+    fallback_source = normalize_source(camera.fallback_source)
 
     state = %{
       config: config,
       camera: camera,
-      source: normalize_source(camera.source),
+      source: source,
+      fallback_source: fallback_source,
       started_at_unix: start_unix,
       seen: MapSet.new(),
       seen_order: :queue.new(),
       generated_unix_ms: nil,
       last_error: nil,
-      stats: empty_stats(),
+      stats: empty_stats(fallback_source),
       timer_ref: nil
     }
 
@@ -146,25 +149,81 @@ defmodule SesameDvr.Ingest.HlsPassthroughProducer do
   def handle_info(:stop, state), do: {:stop, :normal, state}
   def handle_info(_message, state), do: {:noreply, state}
 
-  defp poll_once(%{source: nil} = state) do
+  defp poll_once(%{source: nil, fallback_source: nil} = state) do
     put_error(state, "missing_hls_source")
   end
 
   defp poll_once(%{source: source} = state) do
+    source
+    |> fetch_media_playlist()
+    |> consume_source_result(state, source, false)
+  end
+
+  defp fetch_media_playlist(source) do
     case http_get(source) do
       {:ok, playlist} ->
         case media_playlist(source, playlist) do
           {:ok, media_source, media_playlist} ->
-            state
-            |> clear_error()
-            |> consume_playlist(media_playlist, media_source)
+            {:ok, media_source, media_playlist}
 
           {:error, reason} ->
-            put_error(state, "playlist_fetch_failed:#{inspect(reason)}")
+            {:error, reason}
         end
 
       {:error, reason} ->
-        put_error(state, "playlist_fetch_failed:#{inspect(reason)}")
+        {:error, reason}
+    end
+  end
+
+  defp consume_source_result(
+         {:ok, media_source, media_playlist},
+         state,
+         _source,
+         fallback_active?
+       ) do
+    state
+    |> set_fallback_active(fallback_active?)
+    |> clear_error()
+    |> consume_playlist(media_playlist, media_source)
+  end
+
+  defp consume_source_result(
+         {:error, reason},
+         %{fallback_source: fallback_source} = state,
+         _source,
+         false
+       )
+       when is_binary(fallback_source) do
+    state = increment_fallback_attempts(state)
+
+    fallback_source
+    |> fetch_media_playlist()
+    |> case do
+      {:ok, _media_source, _media_playlist} = result ->
+        consume_source_result(result, state, fallback_source, true)
+
+      {:error, fallback_reason} ->
+        state
+        |> set_fallback_active(false)
+        |> put_error(
+          "playlist_fetch_failed:primary=#{inspect(reason)} fallback=#{inspect(fallback_reason)}"
+        )
+    end
+  end
+
+  defp consume_source_result({:error, reason}, state, _source, _fallback_active?) do
+    state
+    |> set_fallback_active(false)
+    |> put_error("playlist_fetch_failed:#{inspect(reason)}")
+  end
+
+  defp producer_args(%Camera{} = camera) do
+    args = ["hls_passthrough", "--source", camera.source || ""]
+
+    case normalize_source(camera.fallback_source) do
+      nil -> args
+      "" -> args
+      fallback_source -> args ++ ["--fallback-source", fallback_source]
     end
   end
 
@@ -420,7 +479,14 @@ defmodule SesameDvr.Ingest.HlsPassthroughProducer do
   defp normalize_source(nil), do: nil
   defp normalize_source("hls://" <> rest) when rest != "", do: "https://" <> rest
   defp normalize_source("HLS://" <> rest) when rest != "", do: "https://" <> rest
-  defp normalize_source(source) when is_binary(source), do: String.trim(source)
+
+  defp normalize_source(source) when is_binary(source) do
+    case String.trim(source) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
   defp normalize_source(_source), do: nil
 
   defp remember_seen(%{seen: seen, seen_order: order} = state, uri) do
@@ -459,6 +525,14 @@ defmodule SesameDvr.Ingest.HlsPassthroughProducer do
     end)
   end
 
+  defp increment_fallback_attempts(state) do
+    update_in(state.stats.sourceFallbackAttempts, &((&1 || 0) + 1))
+  end
+
+  defp set_fallback_active(state, active?) do
+    put_in(state.stats.sourceFallbackActive, active?)
+  end
+
   defp clear_error(state), do: %{state | last_error: nil}
 
   defp put_error(state, reason) do
@@ -467,12 +541,15 @@ defmodule SesameDvr.Ingest.HlsPassthroughProducer do
     %{state | last_error: reason}
   end
 
-  defp empty_stats do
+  defp empty_stats(fallback_source) do
     %{
       packetsTotal: 0,
       bytesIn: 0,
       writePacketNs: 0,
-      lastPacketUnixMs: nil
+      lastPacketUnixMs: nil,
+      sourceFallbackConfigured: is_binary(fallback_source) and fallback_source != "",
+      sourceFallbackAttempts: 0,
+      sourceFallbackActive: false
     }
   end
 end

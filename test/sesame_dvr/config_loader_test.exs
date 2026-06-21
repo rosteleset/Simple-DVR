@@ -442,6 +442,7 @@ defmodule SesameDvr.Config.LoaderTest do
                    "name" => "raw-hls-cam",
                    "sourceType" => "hls_passthrough",
                    "source" => "hls://example.invalid/live/index.m3u8",
+                   "fallbackSource" => "hls://backup.example.invalid/live/index.m3u8",
                    "timelapseEnabled" => true,
                    "eventArchiveRetentionEnabled" => true
                  }
@@ -453,6 +454,7 @@ defmodule SesameDvr.Config.LoaderTest do
                name: "raw-hls-cam",
                source_type: "hls_passthrough",
                source: "https://example.invalid/live/index.m3u8",
+               fallback_source: "https://backup.example.invalid/live/index.m3u8",
                archive_enabled: true,
                timelapse_enabled: false,
                event_archive_retention_enabled: false,
@@ -505,7 +507,7 @@ defmodule SesameDvr.Config.LoaderTest do
            ] = config.cameras
   end
 
-  test "rejects fallback source for non-direct stream config" do
+  test "rejects fallback source for stream types without fallback support" do
     assert {:error, {:invalid_camera, 0, :fallback_source_not_supported}} =
              Loader.from_map(%{
                "cameras" => [
@@ -513,6 +515,20 @@ defmodule SesameDvr.Config.LoaderTest do
                    "name" => "multicast-cam",
                    "sourceType" => "udp_multicast",
                    "source" => "udp://@239.10.10.10:5000",
+                   "fallbackSource" => "rtsp://backup.example.invalid/stream"
+                 }
+               ]
+             })
+  end
+
+  test "rejects RTSP fallback source for HLS passthrough stream config" do
+    assert {:error, {:invalid_camera, 0, :invalid_fallback_source}} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "raw-hls-cam",
+                   "sourceType" => "hls_passthrough",
+                   "source" => "https://primary.example.invalid/live.m3u8",
                    "fallbackSource" => "rtsp://backup.example.invalid/stream"
                  }
                ]

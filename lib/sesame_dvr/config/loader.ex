@@ -660,6 +660,14 @@ defmodule SesameDvr.Config.Loader do
     end
   end
 
+  defp validate_fallback_source_value("hls_passthrough", source) do
+    if http_hls_source?(source) do
+      :ok
+    else
+      {:error, :invalid_fallback_source}
+    end
+  end
+
   defp validate_fallback_source_value(_source_type, _source),
     do: {:error, :fallback_source_not_supported}
 

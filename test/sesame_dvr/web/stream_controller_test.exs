@@ -1023,6 +1023,39 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert camera.fallback_source == "https://backup.example.invalid/live.m3u8"
   end
 
+  test "creates HLS passthrough stream with licensed fallback source" do
+    with_license_features(["source_fallback_url"])
+    name = "fallback_hls_cam_#{System.unique_integer([:positive])}"
+
+    conn =
+      conn(
+        :post,
+        "/api/streams",
+        Jason.encode!(%{
+          "name" => name,
+          "sourceType" => "hls_passthrough",
+          "source" => "https://primary.example.invalid/live.m3u8",
+          "fallbackSource" => "hls://backup.example.invalid/live.m3u8",
+          "enabled" => false
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 201
+
+    assert %{
+             "name" => ^name,
+             "sourceType" => "hls_passthrough",
+             "source" => "https://primary.example.invalid/live.m3u8",
+             "fallbackSource" => "https://backup.example.invalid/live.m3u8"
+           } = Jason.decode!(conn.resp_body)
+
+    assert {:ok, camera} = Store.fetch_camera(name)
+    assert camera.source_type == "hls_passthrough"
+    assert camera.fallback_source == "https://backup.example.invalid/live.m3u8"
+  end
+
   test "delete stream with purge removes archive files", %{camera: camera} do
     config = Store.get()
     camera_segments_dir = Config.segment_camera_path(config, camera.name)
