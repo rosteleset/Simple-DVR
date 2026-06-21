@@ -8291,8 +8291,16 @@ fn input_with_dictionary_interrupt(
         match res {
             0 => {
                 discard_input_streams_for_config(ps, config);
+                let probe_discards = if skip_hls_audio_stream_info_probe(config) {
+                    temporarily_discard_audio_streams(ps)
+                } else {
+                    Vec::new()
+                };
 
-                match ffi::avformat_find_stream_info(ps, ptr::null_mut()) {
+                let stream_info_result = ffi::avformat_find_stream_info(ps, ptr::null_mut());
+                restore_input_stream_discards(ps, probe_discards);
+
+                match stream_info_result {
                     r if r >= 0 => Ok(format::context::Input::wrap(ps)),
                     e => {
                         ffi::avformat_close_input(&mut ps);
@@ -8305,6 +8313,77 @@ fn input_with_dictionary_interrupt(
                 Err(ffmpeg::Error::from(e))
             }
         }
+    }
+}
+
+fn skip_hls_audio_stream_info_probe(config: &IngestConfig) -> bool {
+    hls_playlist_source(&config.source) && transcode_audio_to_aac(config)
+}
+
+unsafe fn temporarily_discard_audio_streams(
+    ps: *mut ffi::AVFormatContext,
+) -> Vec<(usize, ffi::AVDiscard)> {
+    if ps.is_null() {
+        return Vec::new();
+    }
+
+    let stream_count = (*ps).nb_streams as usize;
+    let streams = (*ps).streams;
+
+    if streams.is_null() {
+        return Vec::new();
+    }
+
+    let mut saved = Vec::new();
+
+    for index in 0..stream_count {
+        let stream = *streams.add(index);
+
+        if stream.is_null() || (*stream).codecpar.is_null() {
+            continue;
+        }
+
+        let parameters = (*stream).codecpar;
+        let medium = media::Type::from((*parameters).codec_type);
+
+        if medium != media::Type::Audio {
+            continue;
+        }
+
+        saved.push((index, (*stream).discard));
+        (*stream).discard = ffi::AVDiscard::AVDISCARD_ALL;
+    }
+
+    saved
+}
+
+unsafe fn restore_input_stream_discards(
+    ps: *mut ffi::AVFormatContext,
+    saved: Vec<(usize, ffi::AVDiscard)>,
+) {
+    if ps.is_null() || saved.is_empty() {
+        return;
+    }
+
+    let stream_count = (*ps).nb_streams as usize;
+    let streams = (*ps).streams;
+
+    if streams.is_null() {
+        return;
+    }
+
+    for (index, discard) in saved {
+        if index >= stream_count {
+            continue;
+        }
+
+        let stream = *streams.add(index);
+
+        if stream.is_null() {
+            continue;
+        }
+
+        (*stream).discard = discard;
     }
 }
 
