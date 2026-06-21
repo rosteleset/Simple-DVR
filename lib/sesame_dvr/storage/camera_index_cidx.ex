@@ -98,6 +98,8 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     end
   end
 
+  def empty_native_intent_stats, do: native_intent_stats_map(:empty)
+
   def stats do
     table = ensure_metrics_table()
 
@@ -966,25 +968,99 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
        ) do
     now_ms = System.monotonic_time(:millisecond)
 
-    %{
+    native_intent_stats_with_counters(%{
       pending_groups: max(pending_groups, 0),
       pending_hours: max(pending_hours, 0),
       pending_upserts: max(pending_upserts, 0),
       pending_deletes: max(pending_deletes, 0),
       oldest_queued_ms: normalize_oldest_queued_ms(oldest_queued_ms),
       oldest_age_ms: oldest_age_ms(now_ms, oldest_queued_ms)
+    })
+  end
+
+  defp native_intent_stats_map(
+         {pending_groups, pending_hours, pending_upserts, pending_deletes, oldest_queued_ms,
+          enqueue_calls, enqueued_groups, enqueued_upserts, enqueued_deletes, coalesced_groups,
+          replaced_upserts, flush_calls, flushed_groups, flushed_upserts, flushed_deletes,
+          failed_groups}
+       ) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    %{
+      pending_groups: max(pending_groups, 0),
+      pending_hours: max(pending_hours, 0),
+      pending_upserts: max(pending_upserts, 0),
+      pending_deletes: max(pending_deletes, 0),
+      oldest_queued_ms: normalize_oldest_queued_ms(oldest_queued_ms),
+      oldest_age_ms: oldest_age_ms(now_ms, oldest_queued_ms),
+      enqueue_calls: max(enqueue_calls, 0),
+      enqueued_groups: max(enqueued_groups, 0),
+      enqueued_upserts: max(enqueued_upserts, 0),
+      enqueued_deletes: max(enqueued_deletes, 0),
+      coalesced_groups: max(coalesced_groups, 0),
+      replaced_upserts: max(replaced_upserts, 0),
+      flush_calls: max(flush_calls, 0),
+      flushed_groups: max(flushed_groups, 0),
+      flushed_upserts: max(flushed_upserts, 0),
+      flushed_deletes: max(flushed_deletes, 0),
+      failed_groups: max(failed_groups, 0)
     }
   end
 
+  defp native_intent_stats_map(
+         {{pending_groups, pending_hours, pending_upserts, pending_deletes, oldest_queued_ms},
+          {enqueue_calls, enqueued_groups, enqueued_upserts, enqueued_deletes, coalesced_groups,
+           replaced_upserts},
+          {flush_calls, flushed_groups, flushed_upserts, flushed_deletes, failed_groups}}
+       ) do
+    native_intent_stats_map({
+      pending_groups,
+      pending_hours,
+      pending_upserts,
+      pending_deletes,
+      oldest_queued_ms,
+      enqueue_calls,
+      enqueued_groups,
+      enqueued_upserts,
+      enqueued_deletes,
+      coalesced_groups,
+      replaced_upserts,
+      flush_calls,
+      flushed_groups,
+      flushed_upserts,
+      flushed_deletes,
+      failed_groups
+    })
+  end
+
   defp native_intent_stats_map(_other) do
-    %{
+    native_intent_stats_with_counters(%{
       pending_groups: 0,
       pending_hours: 0,
       pending_upserts: 0,
       pending_deletes: 0,
       oldest_queued_ms: nil,
       oldest_age_ms: 0
-    }
+    })
+  end
+
+  defp native_intent_stats_with_counters(stats) when is_map(stats) do
+    Map.merge(
+      %{
+        enqueue_calls: 0,
+        enqueued_groups: 0,
+        enqueued_upserts: 0,
+        enqueued_deletes: 0,
+        coalesced_groups: 0,
+        replaced_upserts: 0,
+        flush_calls: 0,
+        flushed_groups: 0,
+        flushed_upserts: 0,
+        flushed_deletes: 0,
+        failed_groups: 0
+      },
+      stats
+    )
   end
 
   defp normalize_oldest_queued_ms(value) when is_integer(value) and value > 0, do: value

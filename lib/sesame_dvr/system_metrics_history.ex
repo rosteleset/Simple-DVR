@@ -501,7 +501,21 @@ defmodule SesameDvr.SystemMetricsHistory do
     retention = map_value(snapshot, :retention)
     delete_queue = map_value(retention, :deleteQueue)
     camera_index_materializer = map_value(retention, :cameraIndexMaterializer)
+    native_cidx_queue = map_value(camera_index_materializer, :nativeCidxQueue)
     cidx_intent_flusher = map_value(camera_index_materializer, :cidxIntentFlusher)
+    cidx_native_flushes = native_cidx_flushes(native_cidx_queue, cidx_intent_flusher)
+    cidx_native_requests = native_cidx_requests(native_cidx_queue, cidx_intent_flusher)
+
+    cidx_native_received_intents =
+      native_cidx_received_intents(native_cidx_queue, cidx_intent_flusher)
+
+    cidx_native_replaced_intents =
+      native_cidx_replaced_intents(native_cidx_queue, cidx_intent_flusher)
+
+    cidx_native_written_patches =
+      native_cidx_written_patches(native_cidx_queue, cidx_intent_flusher)
+
+    cidx_native_errors = native_cidx_errors(native_cidx_queue, cidx_intent_flusher)
     volume_index_materializer = map_value(retention, :volumeIndexMaterializer)
     streams = map_value(snapshot, :streams)
     network_totals = network_totals(network)
@@ -1543,53 +1557,50 @@ defmodule SesameDvr.SystemMetricsHistory do
           unix_ms
         ),
       cameraIndexCidxPatchBatchAvgMs: index_format_op_number(camera_index_cidx, :patch, :avgMs),
-      cameraIndexCidxNativeFlushes: integer_value(map_value(cidx_intent_flusher, :flushes)),
+      cameraIndexCidxNativeFlushes: cidx_native_flushes,
       cameraIndexCidxNativeFlushesPerSecond:
         sample_counter_rate(
-          integer_value(map_value(cidx_intent_flusher, :flushes)),
+          cidx_native_flushes,
           previous_sample,
           :cameraIndexCidxNativeFlushes,
           unix_ms
         ),
-      cameraIndexCidxNativeRequests: integer_value(map_value(cidx_intent_flusher, :requests)),
+      cameraIndexCidxNativeRequests: cidx_native_requests,
       cameraIndexCidxNativeRequestsPerSecond:
         sample_counter_rate(
-          integer_value(map_value(cidx_intent_flusher, :requests)),
+          cidx_native_requests,
           previous_sample,
           :cameraIndexCidxNativeRequests,
           unix_ms
         ),
-      cameraIndexCidxNativeReceivedIntents:
-        integer_value(map_value(cidx_intent_flusher, :receivedIntents)),
+      cameraIndexCidxNativeReceivedIntents: cidx_native_received_intents,
       cameraIndexCidxNativeReceivedIntentsPerSecond:
         sample_counter_rate(
-          integer_value(map_value(cidx_intent_flusher, :receivedIntents)),
+          cidx_native_received_intents,
           previous_sample,
           :cameraIndexCidxNativeReceivedIntents,
           unix_ms
         ),
-      cameraIndexCidxNativeReplacedIntents:
-        integer_value(map_value(cidx_intent_flusher, :replacedIntents)),
+      cameraIndexCidxNativeReplacedIntents: cidx_native_replaced_intents,
       cameraIndexCidxNativeReplacedIntentsPerSecond:
         sample_counter_rate(
-          integer_value(map_value(cidx_intent_flusher, :replacedIntents)),
+          cidx_native_replaced_intents,
           previous_sample,
           :cameraIndexCidxNativeReplacedIntents,
           unix_ms
         ),
-      cameraIndexCidxNativeWrittenPatches:
-        integer_value(map_value(cidx_intent_flusher, :writtenPatches)),
+      cameraIndexCidxNativeWrittenPatches: cidx_native_written_patches,
       cameraIndexCidxNativeWrittenPatchesPerSecond:
         sample_counter_rate(
-          integer_value(map_value(cidx_intent_flusher, :writtenPatches)),
+          cidx_native_written_patches,
           previous_sample,
           :cameraIndexCidxNativeWrittenPatches,
           unix_ms
         ),
-      cameraIndexCidxNativeErrors: integer_value(map_value(cidx_intent_flusher, :errors)),
+      cameraIndexCidxNativeErrors: cidx_native_errors,
       cameraIndexCidxNativeErrorsPerSecond:
         sample_counter_rate(
-          integer_value(map_value(cidx_intent_flusher, :errors)),
+          cidx_native_errors,
           previous_sample,
           :cameraIndexCidxNativeErrors,
           unix_ms
@@ -3485,6 +3496,73 @@ defmodule SesameDvr.SystemMetricsHistory do
 
     if is_integer(flushes) and flushes > 0 and is_number(total_ms) do
       total_ms / flushes
+    end
+  end
+
+  defp native_cidx_flushes(native_queue, legacy_flusher),
+    do: native_or_legacy_counter(native_queue, :flush_calls, legacy_flusher, :flushes)
+
+  defp native_cidx_requests(native_queue, legacy_flusher),
+    do: native_or_legacy_counter(native_queue, :enqueue_calls, legacy_flusher, :requests)
+
+  defp native_cidx_received_intents(native_queue, legacy_flusher) do
+    native_sum_or_legacy_counter(
+      native_queue,
+      [:enqueued_upserts, :enqueued_deletes],
+      legacy_flusher,
+      :receivedIntents
+    )
+  end
+
+  defp native_cidx_replaced_intents(native_queue, legacy_flusher),
+    do:
+      native_or_legacy_counter(native_queue, :replaced_upserts, legacy_flusher, :replacedIntents)
+
+  defp native_cidx_written_patches(native_queue, legacy_flusher) do
+    native_sum_or_legacy_counter(
+      native_queue,
+      [:flushed_upserts, :flushed_deletes],
+      legacy_flusher,
+      :writtenPatches
+    )
+  end
+
+  defp native_cidx_errors(native_queue, legacy_flusher),
+    do: native_or_legacy_counter(native_queue, :failed_groups, legacy_flusher, :errors)
+
+  defp native_or_legacy_counter(native_queue, native_key, legacy_flusher, legacy_key) do
+    native = integer_value(map_value(native_queue, native_key))
+
+    cond do
+      is_integer(native) and native > 0 ->
+        native
+
+      is_integer(native) and native == 0 ->
+        integer_value(map_value(legacy_flusher, legacy_key)) || 0
+
+      true ->
+        integer_value(map_value(legacy_flusher, legacy_key))
+    end
+  end
+
+  defp native_sum_or_legacy_counter(native_queue, native_keys, legacy_flusher, legacy_key) do
+    values =
+      Enum.map(native_keys, fn key ->
+        integer_value(map_value(native_queue, key))
+      end)
+
+    cond do
+      Enum.any?(values, &is_integer/1) ->
+        sum = Enum.reduce(values, 0, fn value, acc -> acc + (value || 0) end)
+
+        if sum > 0 do
+          sum
+        else
+          integer_value(map_value(legacy_flusher, legacy_key)) || 0
+        end
+
+      true ->
+        integer_value(map_value(legacy_flusher, legacy_key))
     end
   end
 

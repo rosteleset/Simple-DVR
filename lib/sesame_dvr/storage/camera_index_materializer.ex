@@ -422,6 +422,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       lastCursor: public_cursor(state.last_cursor),
       dirtyJournalReplayedCameras: Map.get(state, :dirty_journal_replayed_cameras, 0),
       dirtyJournalReplayedHours: Map.get(state, :dirty_journal_replayed_hours, 0),
+      nativeCidxQueue: native_intent_public_stats(),
       cidxIntentFlusher: CameraIndexIntentFlusher.stats()
     }
   end
@@ -531,6 +532,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     |> Map.put(:pendingCameras, pending.pending_cameras + native_pending.pending_groups)
     |> Map.put(:pendingUpserts, pending.pending_upserts + native_pending.pending_upserts)
     |> Map.put(:pendingDeletes, pending.pending_deletes + native_pending.pending_deletes)
+    |> Map.put(:nativeCidxQueue, native_intent_public_stats())
     |> Map.put(
       :oldestPendingAgeMs,
       max(pending.oldest_pending_age_ms, native_pending.oldest_age_ms)
@@ -736,6 +738,13 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
           pending_deletes: 0,
           oldest_age_ms: 0
         }
+    end
+  end
+
+  defp native_intent_public_stats do
+    case CameraIndexCidx.native_intent_stats() do
+      {:ok, stats} -> stats
+      _other -> CameraIndexCidx.empty_native_intent_stats()
     end
   end
 

@@ -1239,6 +1239,17 @@ struct CidxIntentGroup {
 #[derive(Default)]
 struct CidxIntentQueue {
     groups: HashMap<String, CidxIntentGroup>,
+    enqueue_calls: u64,
+    enqueued_groups: u64,
+    enqueued_upserts: u64,
+    enqueued_deletes: u64,
+    coalesced_groups: u64,
+    replaced_upserts: u64,
+    flush_calls: u64,
+    flushed_groups: u64,
+    flushed_upserts: u64,
+    flushed_deletes: u64,
+    failed_groups: u64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1248,6 +1259,17 @@ struct CidxIntentStats {
     pending_upserts: usize,
     pending_deletes: usize,
     oldest_queued_ms: i64,
+    enqueue_calls: u64,
+    enqueued_groups: u64,
+    enqueued_upserts: u64,
+    enqueued_deletes: u64,
+    coalesced_groups: u64,
+    replaced_upserts: u64,
+    flush_calls: u64,
+    flushed_groups: u64,
+    flushed_upserts: u64,
+    flushed_deletes: u64,
+    failed_groups: u64,
 }
 
 static CIDX_INTENT_QUEUE: Lazy<Mutex<CidxIntentQueue>> =
@@ -1319,60 +1341,81 @@ fn cidx_intent_enqueue_owned(intent: CidxNativeIntent) {
     ) = intent;
 
     let key = cidx_intent_key(&path, &volume_id, &camera, &writer_id);
+    let incoming_deletes = deleted_hour_keys.len() as u64;
+    let incoming_upserts = updates.len() as u64;
     let mut queue = CIDX_INTENT_QUEUE.lock().unwrap();
-    let group = queue.groups.entry(key).or_insert_with(|| CidxIntentGroup {
-        meta: CidxIntentMeta {
-            path: path.clone(),
-            volume_id: volume_id.clone(),
-            volume_root: volume_root.clone(),
-            camera: camera.clone(),
-            writer_id: writer_id.clone(),
-            skip_volume_index,
-            queued_ms,
-        },
-        deleted: HashMap::new(),
-        updates: HashMap::new(),
-    });
-
-    group.meta.skip_volume_index = group.meta.skip_volume_index && skip_volume_index;
-    group.meta.queued_ms = cidx_min_positive_ms(group.meta.queued_ms, queued_ms);
-    if !group.meta.volume_root.is_empty() && volume_root.is_empty() {
-        // Keep the existing root.
+    let new_group = !queue.groups.contains_key(&key);
+    queue.enqueue_calls = queue.enqueue_calls.saturating_add(1);
+    queue.enqueued_upserts = queue.enqueued_upserts.saturating_add(incoming_upserts);
+    queue.enqueued_deletes = queue.enqueued_deletes.saturating_add(incoming_deletes);
+    if new_group {
+        queue.enqueued_groups = queue.enqueued_groups.saturating_add(1);
     } else {
-        group.meta.volume_root = volume_root;
+        queue.coalesced_groups = queue.coalesced_groups.saturating_add(1);
     }
 
-    for hour_key in deleted_hour_keys {
-        group.updates.remove(&hour_key);
-        group
-            .deleted
-            .entry(hour_key)
-            .and_modify(|existing| *existing = cidx_min_positive_ms(*existing, queued_ms))
-            .or_insert(queued_ms);
-    }
+    let mut replaced_upserts = 0_u64;
 
-    for update in updates {
-        let hour_key = update.0.clone();
-        group.deleted.remove(&hour_key);
+    {
+        let group = queue.groups.entry(key).or_insert_with(|| CidxIntentGroup {
+            meta: CidxIntentMeta {
+                path: path.clone(),
+                volume_id: volume_id.clone(),
+                volume_root: volume_root.clone(),
+                camera: camera.clone(),
+                writer_id: writer_id.clone(),
+                skip_volume_index,
+                queued_ms,
+            },
+            deleted: HashMap::new(),
+            updates: HashMap::new(),
+        });
 
-        match group.updates.get(&hour_key) {
-            Some((existing, existing_queued_ms))
-                if cidx_update_generation(existing) > cidx_update_generation(&update) =>
-            {
-                let queued = cidx_min_positive_ms(*existing_queued_ms, queued_ms);
-                if let Some((_existing, existing_queued_ms)) = group.updates.get_mut(&hour_key) {
-                    *existing_queued_ms = queued;
+        group.meta.skip_volume_index = group.meta.skip_volume_index && skip_volume_index;
+        group.meta.queued_ms = cidx_min_positive_ms(group.meta.queued_ms, queued_ms);
+        if !group.meta.volume_root.is_empty() && volume_root.is_empty() {
+            // Keep the existing root.
+        } else {
+            group.meta.volume_root = volume_root;
+        }
+
+        for hour_key in deleted_hour_keys {
+            group.updates.remove(&hour_key);
+            group
+                .deleted
+                .entry(hour_key)
+                .and_modify(|existing| *existing = cidx_min_positive_ms(*existing, queued_ms))
+                .or_insert(queued_ms);
+        }
+
+        for update in updates {
+            let hour_key = update.0.clone();
+            group.deleted.remove(&hour_key);
+
+            match group.updates.get(&hour_key) {
+                Some((existing, existing_queued_ms))
+                    if cidx_update_generation(existing) > cidx_update_generation(&update) =>
+                {
+                    let queued = cidx_min_positive_ms(*existing_queued_ms, queued_ms);
+                    if let Some((_existing, existing_queued_ms)) =
+                        group.updates.get_mut(&hour_key)
+                    {
+                        *existing_queued_ms = queued;
+                    }
                 }
-            }
-            Some((_existing, existing_queued_ms)) => {
-                let queued = cidx_min_positive_ms(*existing_queued_ms, queued_ms);
-                group.updates.insert(hour_key, (update, queued));
-            }
-            None => {
-                group.updates.insert(hour_key, (update, queued_ms));
+                Some((_existing, existing_queued_ms)) => {
+                    let queued = cidx_min_positive_ms(*existing_queued_ms, queued_ms);
+                    group.updates.insert(hour_key, (update, queued));
+                    replaced_upserts = replaced_upserts.saturating_add(1);
+                }
+                None => {
+                    group.updates.insert(hour_key, (update, queued_ms));
+                }
             }
         }
     }
+
+    queue.replaced_upserts = queue.replaced_upserts.saturating_add(replaced_upserts);
 }
 
 fn cidx_intent_flush_owned(
@@ -1383,6 +1426,7 @@ fn cidx_intent_flush_owned(
 ) {
     let groups = {
         let mut queue = CIDX_INTENT_QUEUE.lock().unwrap();
+        queue.flush_calls = queue.flush_calls.saturating_add(1);
         queue.pop_oldest(max_groups)
     };
 
@@ -1392,21 +1436,37 @@ fn cidx_intent_flush_owned(
 
     let mut results = Vec::with_capacity(groups.len());
     let mut failed = Vec::new();
+    let mut flushed_groups = 0_u64;
+    let mut flushed_upserts = 0_u64;
+    let mut flushed_deletes = 0_u64;
+    let mut failed_groups = 0_u64;
 
     for group in groups {
+        let group_upserts = group.updates.len() as u64;
+        let group_deletes = group.deleted.len() as u64;
         let meta = cidx_intent_meta_term(&group);
         let request = cidx_intent_request(&group);
         let result = cidx_patch_one_owned(request);
 
         if result.is_err() {
+            failed_groups = failed_groups.saturating_add(1);
             failed.push(group);
+        } else {
+            flushed_groups = flushed_groups.saturating_add(1);
+            flushed_upserts = flushed_upserts.saturating_add(group_upserts);
+            flushed_deletes = flushed_deletes.saturating_add(group_deletes);
         }
 
         results.push((meta, result));
     }
 
-    if !failed.is_empty() {
+    if !failed.is_empty() || flushed_groups > 0 {
         let mut queue = CIDX_INTENT_QUEUE.lock().unwrap();
+        queue.flushed_groups = queue.flushed_groups.saturating_add(flushed_groups);
+        queue.flushed_upserts = queue.flushed_upserts.saturating_add(flushed_upserts);
+        queue.flushed_deletes = queue.flushed_deletes.saturating_add(flushed_deletes);
+        queue.failed_groups = queue.failed_groups.saturating_add(failed_groups);
+
         for group in failed {
             queue.merge_group(group);
         }
@@ -1488,6 +1548,17 @@ impl CidxIntentQueue {
     fn stats(&self) -> CidxIntentStats {
         let mut stats = CidxIntentStats {
             pending_groups: self.groups.len(),
+            enqueue_calls: self.enqueue_calls,
+            enqueued_groups: self.enqueued_groups,
+            enqueued_upserts: self.enqueued_upserts,
+            enqueued_deletes: self.enqueued_deletes,
+            coalesced_groups: self.coalesced_groups,
+            replaced_upserts: self.replaced_upserts,
+            flush_calls: self.flush_calls,
+            flushed_groups: self.flushed_groups,
+            flushed_upserts: self.flushed_upserts,
+            flushed_deletes: self.flushed_deletes,
+            failed_groups: self.failed_groups,
             ..Default::default()
         };
 
@@ -2337,7 +2408,6 @@ struct ArchiveTargetPlan {
     mode: ArchiveTargetPlanMode,
     volumes: Vec<ArchiveTargetPlanVolume>,
     cursor: Arc<AtomicUsize>,
-    native_cidx_materializer: bool,
 }
 
 #[derive(Clone)]
@@ -4900,13 +4970,36 @@ fn raw_file_io_result_term<'a>(env: Env<'a>, result: std::io::Result<()>) -> Ter
     }
 }
 
-fn cidx_intent_stats_term(stats: CidxIntentStats) -> (usize, usize, usize, usize, i64) {
+fn cidx_intent_stats_term(
+    stats: CidxIntentStats,
+) -> (
+    (usize, usize, usize, usize, i64),
+    (u64, u64, u64, u64, u64, u64),
+    (u64, u64, u64, u64, u64),
+) {
     (
-        stats.pending_groups,
-        stats.pending_hours,
-        stats.pending_upserts,
-        stats.pending_deletes,
-        stats.oldest_queued_ms,
+        (
+            stats.pending_groups,
+            stats.pending_hours,
+            stats.pending_upserts,
+            stats.pending_deletes,
+            stats.oldest_queued_ms,
+        ),
+        (
+            stats.enqueue_calls,
+            stats.enqueued_groups,
+            stats.enqueued_upserts,
+            stats.enqueued_deletes,
+            stats.coalesced_groups,
+            stats.replaced_upserts,
+        ),
+        (
+            stats.flush_calls,
+            stats.flushed_groups,
+            stats.flushed_upserts,
+            stats.flushed_deletes,
+            stats.failed_groups,
+        ),
     )
 }
 
@@ -6173,11 +6266,6 @@ fn archive_target_plan_from_json(raw: &str) -> Result<Option<ArchiveTargetPlan>,
         Some(other) => return Err(format!("unsupported_mode:{other}")),
         None => return Err("missing_mode".to_string()),
     };
-    let native_cidx_materializer = value
-        .get("nativeCidxMaterializer")
-        .and_then(|enabled| enabled.as_bool())
-        .unwrap_or(true);
-
     let volumes_value = value
         .get("volumes")
         .and_then(|volumes| volumes.as_array())
@@ -6240,7 +6328,6 @@ fn archive_target_plan_from_json(raw: &str) -> Result<Option<ArchiveTargetPlan>,
         mode,
         volumes,
         cursor: Arc::new(AtomicUsize::new(initial_cursor)),
-        native_cidx_materializer,
     }))
 }
 
@@ -6291,7 +6378,8 @@ fn archive_target_from_plan(
     } else {
         None
     };
-    let cidx_path = if config.output_mode.writes_native_hidx() && plan.native_cidx_materializer {
+    let native_cidx_materializer = config.output_mode.writes_native_hidx();
+    let cidx_path = if native_cidx_materializer {
         Some(archive_target_cidx_path(
             &volume.root,
             &config.camera_name,
@@ -6313,7 +6401,7 @@ fn archive_target_from_plan(
         hour_key,
         hidx_path: hidx_path.map(path_to_string).transpose()?,
         cidx_path: cidx_path.map(path_to_string).transpose()?,
-        native_cidx_materializer: plan.native_cidx_materializer,
+        native_cidx_materializer,
         memory_avio: volume.memory_avio,
     })
 }
