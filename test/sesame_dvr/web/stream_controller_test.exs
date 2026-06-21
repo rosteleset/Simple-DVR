@@ -1381,6 +1381,37 @@ defmodule SesameDvr.Web.StreamControllerTest do
            end)
   end
 
+  test "archive mode changes restart ingest", %{camera: camera} do
+    EventLogStore.clear()
+    assert camera.archive_enabled == true
+
+    update_conn =
+      conn(
+        :patch,
+        "/api/streams/#{camera.name}",
+        Jason.encode!(%{"archiveEnabled" => false})
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert update_conn.status == 200
+
+    assert %{
+             "archiveEnabled" => false,
+             "supervisorRunning" => false
+           } = Jason.decode!(update_conn.resp_body)
+
+    assert {:ok, updated} = Store.fetch_camera(camera.name)
+    assert updated.archive_enabled == false
+
+    events = EventLogStore.list(20)
+
+    assert Enum.any?(events, fn entry ->
+             entry.event == "stream_modified" and entry.camera == camera.name and
+               entry.restartIngest == true
+           end)
+  end
+
   test "requires confirmation before changing failover peer identity", %{camera: camera} do
     old_peer = "https://master-a.example.invalid/api/failover/streams/cam-a?token=old"
     new_peer = "https://master-b.example.invalid/api/failover/streams/cam-b?token=new"

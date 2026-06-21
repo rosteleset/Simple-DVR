@@ -162,6 +162,7 @@ defmodule SesameDvr.Streams do
     :source_type,
     :push,
     :enabled,
+    :archive_enabled,
     :disable_audio,
     :audio_codec,
     :direct_archive_video_timeline_repair_mode,
