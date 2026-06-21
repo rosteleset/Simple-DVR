@@ -8235,10 +8235,8 @@ fn discard_audio_stream_for_config(config: &IngestConfig, codec_id: codec::Id) -
         return true;
     }
 
-    matches!(
-        config.audio_codec,
-        AudioCodecMode::Copy | AudioCodecMode::Aac
-    ) && hls_playlist_source(&config.source)
+    matches!(config.audio_codec, AudioCodecMode::Copy)
+        && hls_playlist_source(&config.source)
         && !hls_audio_codec_compatible(codec_id)
 }
 
@@ -20021,13 +20019,13 @@ mod tests {
     }
 
     #[test]
-    fn hls_input_discards_unsafe_audio_before_aac_transcode_probe() {
+    fn hls_input_keeps_audio_for_aac_transcode() {
         let mut config = ingest_config("https://example.test/live.m3u8", true);
         config.copy_audio = true;
         config.audio_codec = AudioCodecMode::Aac;
 
-        assert!(discard_audio_stream_for_config(&config, codec::Id::MP2));
-        assert!(discard_audio_stream_for_config(&config, codec::Id::MP3));
+        assert!(!discard_audio_stream_for_config(&config, codec::Id::MP2));
+        assert!(!discard_audio_stream_for_config(&config, codec::Id::MP3));
         assert!(!discard_audio_stream_for_config(&config, codec::Id::AAC));
     }
 
