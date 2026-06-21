@@ -4,11 +4,14 @@ defmodule SesameDvr.Previews.Generator do
   require Logger
 
   alias SesameDvr.Config
+  alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Store
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.Timestamps
+  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Profiling
   alias SesameDvr.Storage.ArchiveStorage
@@ -44,6 +47,22 @@ defmodule SesameDvr.Previews.Generator do
     end)
   end
 
+  def preview_key(%Camera{archive_enabled: false} = camera, %{relative: relative} = entry)
+      when is_binary(relative) do
+    cond do
+      Camera.static_image?(camera) ->
+        nil
+
+      StorageLayout.self_initializing?(relative) ->
+        live_buffer_preview_key(entry)
+
+      true ->
+        preview_key(entry)
+    end
+  end
+
+  def preview_key(_camera, entry), do: preview_key(entry)
+
   def preview_key(%{relative: relative, unix: unix})
       when is_binary(relative) and is_integer(unix) do
     if StorageLayout.self_initializing?(relative) do
@@ -59,7 +78,27 @@ defmodule SesameDvr.Previews.Generator do
 
   def preview_path(%Config{} = config, camera_name, entry, format)
       when is_binary(camera_name) and format in [:mp4, :jpg] do
-    ArchiveStorage.preview_path_for_entry(config, camera_name, entry, format)
+    live_buffer_preview_path(config, camera_name, entry, format) ||
+      ArchiveStorage.preview_path_for_entry(config, camera_name, entry, format)
+  end
+
+  def live_buffer_preview_path(%Config{} = config, camera_name, entry, format)
+      when is_binary(camera_name) and format in [:mp4, :jpg] do
+    with %Camera{} = camera <- camera_by_name(config, camera_name) do
+      live_buffer_preview_path(config, camera, entry, format)
+    end
+  end
+
+  def live_buffer_preview_path(%Config{} = config, %Camera{} = camera, entry, format)
+      when format in [:mp4, :jpg] do
+    with true <- live_buffer_preview_camera?(camera),
+         %{relative: relative} when is_binary(relative) <- entry,
+         true <- StorageLayout.self_initializing?(relative),
+         %Volume{} = volume <- live_buffer_preview_volume(config, entry) do
+      Path.join([volume.root, "previews", camera.name, "latest_preview.#{format}"])
+    else
+      _other -> nil
+    end
   end
 
   defp do_generate(camera_name) do
@@ -103,6 +142,14 @@ defmodule SesameDvr.Previews.Generator do
     end
   end
 
+  defp live_buffer_preview_key(%{relative: relative}) when is_binary(relative), do: relative
+
+  defp live_buffer_preview_key(%{unix_ms: unix_ms}) when is_integer(unix_ms),
+    do: "live/#{unix_ms}"
+
+  defp live_buffer_preview_key(%{unix: unix}) when is_integer(unix), do: "live/#{unix}"
+  defp live_buffer_preview_key(_entry), do: nil
+
   def jpeg_preview_width(%Config{preview_jpeg_scale: preview_jpeg_scale}) do
     jpeg_preview_width(preview_jpeg_scale)
   end
@@ -115,6 +162,7 @@ defmodule SesameDvr.Previews.Generator do
 
   defp generate_self_initializing_previews(config, camera_name, segment_path, entry, formats) do
     formats = MapSet.new(formats)
+    live_buffer_preview? = live_buffer_preview_entry?(config, camera_name, entry)
 
     mp4_path =
       if MapSet.member?(formats, :mp4) and config.preview_mp4_cache_enabled do
@@ -143,7 +191,8 @@ defmodule SesameDvr.Previews.Generator do
               config,
               camera_name,
               segment_path,
-              jpg_path
+              jpg_path,
+              overwrite?: live_buffer_preview?
             )
           else
             :ok
@@ -155,14 +204,17 @@ defmodule SesameDvr.Previews.Generator do
               camera_name,
               config.preview_duration,
               segment_path,
-              mp4_path
+              mp4_path,
+              overwrite?: live_buffer_preview?
             )
           else
             :ok
           end
 
-        maybe_index_preview(config, camera_name, entry, :jpg, jpg_path, jpg_result)
-        maybe_index_preview(config, camera_name, entry, :mp4, mp4_path, mp4_result)
+        unless live_buffer_preview? do
+          maybe_index_preview(config, camera_name, entry, :jpg, jpg_path, jpg_result)
+          maybe_index_preview(config, camera_name, entry, :mp4, mp4_path, mp4_result)
+        end
 
         combined_result([mp4_result, jpg_result])
       end
@@ -221,6 +273,46 @@ defmodule SesameDvr.Previews.Generator do
     end)
   end
 
+  defp live_buffer_preview_entry?(%Config{} = config, camera_name, entry) do
+    is_binary(live_buffer_preview_path(config, camera_name, entry, :mp4))
+  end
+
+  defp camera_by_name(%Config{cameras: cameras}, camera_name) when is_list(cameras) do
+    Enum.find(cameras, &match?(%Camera{name: ^camera_name}, &1))
+  end
+
+  defp camera_by_name(_config, _camera_name), do: nil
+
+  defp live_buffer_preview_camera?(%Camera{archive_enabled: false} = camera) do
+    not Camera.static_image?(camera)
+  end
+
+  defp live_buffer_preview_camera?(_camera), do: false
+
+  defp live_buffer_preview_volume(%Config{} = config, %{volume_id: volume_id})
+       when is_binary(volume_id) do
+    case LiveBuffer.volume(config, volume_id) do
+      %Volume{} = volume ->
+        volume
+
+      _other ->
+        cond do
+          LiveBuffer.disk_volume?(volume_id) ->
+            nil
+
+          match?(%Volume{}, Config.storage_volume(config, volume_id)) ->
+            config
+            |> Config.storage_volume(volume_id)
+            |> LiveBuffer.disk_volume()
+
+          true ->
+            nil
+        end
+    end
+  end
+
+  defp live_buffer_preview_volume(_config, _entry), do: nil
+
   defp combined_result(results) do
     if Enum.all?(results, &(&1 == :ok)), do: :ok, else: :error
   end
@@ -229,16 +321,18 @@ defmodule SesameDvr.Previews.Generator do
          camera_name,
          preview_duration,
          segment_path,
-         preview_path
+         preview_path,
+         opts
        ) do
-    if RawFileIO.exists?(preview_path) do
+    if not Keyword.get(opts, :overwrite?, false) and RawFileIO.exists?(preview_path) do
       :ok
     else
       run_self_initializing_preview_ffmpeg(
         camera_name,
         preview_duration,
         segment_path,
-        preview_path
+        preview_path,
+        opts
       )
     end
   end
@@ -247,12 +341,19 @@ defmodule SesameDvr.Previews.Generator do
          config,
          camera_name,
          segment_path,
-         preview_path
+         preview_path,
+         opts
        ) do
-    if RawFileIO.exists?(preview_path) do
+    if not Keyword.get(opts, :overwrite?, false) and RawFileIO.exists?(preview_path) do
       :ok
     else
-      run_self_initializing_preview_jpeg_ffmpeg(config, camera_name, segment_path, preview_path)
+      run_self_initializing_preview_jpeg_ffmpeg(
+        config,
+        camera_name,
+        segment_path,
+        preview_path,
+        opts
+      )
     end
   end
 
@@ -260,25 +361,71 @@ defmodule SesameDvr.Previews.Generator do
          camera_name,
          preview_duration,
          segment_path,
-         preview_path
+         preview_path,
+         opts
        ) do
-    run_mp4_export(
-      camera_name,
-      segment_path,
-      segment_path,
-      preview_path,
-      preview_duration
-    )
+    output_path = output_path_for_preview(preview_path, opts)
+
+    result =
+      run_mp4_export(
+        camera_name,
+        segment_path,
+        segment_path,
+        output_path,
+        preview_duration
+      )
+
+    finalize_preview_output(result, output_path, preview_path, opts)
   end
 
-  defp run_self_initializing_preview_jpeg_ffmpeg(config, camera_name, segment_path, preview_path) do
-    run_jpeg_export(
-      camera_name,
-      segment_path,
-      segment_path,
-      preview_path,
-      jpeg_preview_width(config)
-    )
+  defp run_self_initializing_preview_jpeg_ffmpeg(
+         config,
+         camera_name,
+         segment_path,
+         preview_path,
+         opts
+       ) do
+    output_path = output_path_for_preview(preview_path, opts)
+
+    result =
+      run_jpeg_export(
+        camera_name,
+        segment_path,
+        segment_path,
+        output_path,
+        jpeg_preview_width(config)
+      )
+
+    finalize_preview_output(result, output_path, preview_path, opts)
+  end
+
+  defp output_path_for_preview(preview_path, opts) do
+    if Keyword.get(opts, :overwrite?, false) do
+      preview_path <> ".#{System.unique_integer([:positive, :monotonic])}.tmp"
+    else
+      preview_path
+    end
+  end
+
+  defp finalize_preview_output(:ok, output_path, preview_path, opts) do
+    if Keyword.get(opts, :overwrite?, false) do
+      case RawFileIO.rename(output_path, preview_path) do
+        :ok ->
+          :ok
+
+        {:error, reason} ->
+          Logger.debug("preview atomic rename failed for #{preview_path}: #{inspect(reason)}")
+          _ = File.rm(output_path)
+          :error
+      end
+    else
+      :ok
+    end
+  end
+
+  defp finalize_preview_output(:error, output_path, _preview_path, opts) do
+    if Keyword.get(opts, :overwrite?, false), do: File.rm(output_path)
+    :error
   end
 
   defp run_mp4_export(

@@ -8,8 +8,10 @@ defmodule SesameDvr.Previews.GeneratorTest do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.DVR.SegmentIndex
+  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Previews.Generator
   alias SesameDvr.Storage.CatalogAudit
+  alias SesameDvr.Storage.PreviewCameraIndex
 
   test "builds stable preview keys per minute" do
     assert Generator.preview_key(%{
@@ -49,6 +51,89 @@ defmodule SesameDvr.Previews.GeneratorTest do
 
     assert Generator.preview_path(config, "cam2", entry, :jpg) ==
              "/mnt/archive-a/segments/cam2/2026/04/20/18/.previews/1776700864123_preview.jpg"
+  end
+
+  test "stores live-only source-shard preview as one latest file in live-buffer" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "volume-a")}
+    live_volume = LiveBuffer.disk_volume(volume)
+
+    camera = %Camera{
+      name: "cam-live-preview",
+      source: "rtsp://example.invalid/stream",
+      archive_enabled: false
+    }
+
+    unix_ms = 1_778_342_400_000
+
+    segment_path =
+      write_archive_fmp4_segment(live_volume.root, camera.name, "2026/05/09/12", unix_ms)
+
+    config = %Config{
+      dvr_root: Path.join(root, "legacy"),
+      segment_duration: 4,
+      preview_jpeg_enabled: false,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    entry = %{
+      relative: "2026/05/09/12/#{unix_ms}.fmp4",
+      full_path: segment_path,
+      hour_key: "2026/05/09/12",
+      unix: div(unix_ms, 1_000),
+      unix_ms: unix_ms,
+      layout: :archive_fmp4,
+      volume_id: live_volume.id
+    }
+
+    old_config = :sys.get_state(Store)
+    old_export_fun = Application.fetch_env(:sesame_dvr, :preview_mp4_export_fun)
+    test_pid = self()
+
+    on_exit(fn ->
+      restore_app_env(:preview_mp4_export_fun, old_export_fun)
+      :sys.replace_state(Store, fn _state -> old_config end)
+      File.rm_rf(root)
+    end)
+
+    Application.put_env(:sesame_dvr, :preview_mp4_export_fun, fn input_url,
+                                                                 output_path,
+                                                                 duration_seconds ->
+      send(test_pid, {:preview_export, input_url, output_path, duration_seconds})
+      File.mkdir_p!(Path.dirname(output_path))
+      File.write!(output_path, "live-preview")
+      :ok
+    end)
+
+    :sys.replace_state(Store, fn _state -> config end)
+
+    preview_path = Generator.preview_path(config, camera.name, entry, :mp4)
+
+    assert preview_path ==
+             Path.join([live_volume.root, "previews", camera.name, "latest_preview.mp4"])
+
+    assert Generator.preview_key(camera, entry) == entry.relative
+
+    assert :ok = Generator.generate(camera.name, entry, :mp4)
+    assert_receive {:preview_export, ^segment_path, tmp_path_1, _duration}
+    assert String.starts_with?(tmp_path_1, preview_path <> ".")
+    assert File.read!(preview_path) == "live-preview"
+
+    File.write!(preview_path, "stale-preview")
+
+    assert :ok = Generator.generate(camera.name, entry, :mp4)
+    assert_receive {:preview_export, ^segment_path, tmp_path_2, _duration}
+    assert String.starts_with?(tmp_path_2, preview_path <> ".")
+    assert tmp_path_2 != tmp_path_1
+    assert File.read!(preview_path) == "live-preview"
+
+    refute File.exists?(Path.join(Path.dirname(segment_path), ".previews"))
+    assert PreviewCameraIndex.paths(live_volume, camera.name) == []
   end
 
   test "regenerates missing source-shard preview from online fmp4 segment" do

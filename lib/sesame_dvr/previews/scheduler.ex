@@ -301,7 +301,7 @@ defmodule SesameDvr.Previews.Scheduler do
       |> Enum.reduce_while({[], 0, 0, false}, fn camera, {acc, inspected, count, _capped?} ->
         inspected = inspected + 1
 
-        case latest_preview_entry.(camera.name) do
+        case latest_preview_entry.(camera) do
           nil ->
             {:cont, {acc, inspected, count, false}}
 
@@ -350,10 +350,10 @@ defmodule SesameDvr.Previews.Scheduler do
 
   defp normalize_camera_cursor(_cursor, _total), do: 0
 
-  defp segment_index_latest_preview_entry(camera_name) do
+  defp segment_index_latest_preview_entry(%{name: camera_name} = camera) do
     case SegmentIndex.latest_entry(camera_name) do
       %{relative: _relative, unix: _unix, full_path: _full_path} = entry ->
-        case Generator.preview_key(entry) do
+        case Generator.preview_key(camera, entry) do
           nil -> nil
           latest_key -> {latest_key, entry}
         end
@@ -365,10 +365,10 @@ defmodule SesameDvr.Previews.Scheduler do
     :exit, _reason -> nil
   end
 
-  defp segment_index_hot_preview_entry(camera_name) do
+  defp segment_index_hot_preview_entry(%{name: camera_name} = camera) do
     case SegmentIndex.hot_latest_entry(camera_name, 100) do
       %{relative: _relative, unix: _unix, full_path: _full_path} = entry ->
-        case Generator.preview_key(entry) do
+        case Generator.preview_key(camera, entry) do
           nil -> nil
           latest_key -> {latest_key, entry}
         end
