@@ -155,6 +155,10 @@ defmodule SesameDvr.SystemMetrics do
       debug_diagnostics_available? and
         Keyword.get(opts, :include_retention_wal_debug, false)
 
+    kernel_io? =
+      debug_diagnostics? or
+        (debug_diagnostics_available? and Keyword.get(opts, :include_kernel_io, false))
+
     %{
       cache_ttl_ms: Keyword.get(opts, :cache_ttl_ms, @snapshot_cache_ttl_ms),
       include_process_samples: Keyword.get(opts, :include_process_samples, false),
@@ -166,6 +170,7 @@ defmodule SesameDvr.SystemMetrics do
       include_network_tuning: Keyword.get(opts, :include_network_tuning, false),
       debug_diagnostics_available: debug_diagnostics_available?,
       debug_diagnostics: debug_diagnostics?,
+      include_kernel_io: kernel_io?,
       include_timing: Keyword.get(opts, :include_timing, false),
       include_retention_wal_debug: retention_wal_debug?,
       include_retention_details:
@@ -217,8 +222,8 @@ defmodule SesameDvr.SystemMetrics do
     {opts.debug_diagnostics_available, opts.debug_diagnostics, opts.include_process_samples,
      opts.include_os_processes, opts.include_beam_processes, opts.include_beam_state_size,
      opts.include_archive_orphans, opts.include_disks, opts.include_network_tuning,
-     opts.include_timing, opts.include_retention_details, opts.include_retention_wal_debug,
-     opts.include_write_queue_details, opts.disk_cache_ttl_ms}
+     opts.include_kernel_io, opts.include_timing, opts.include_retention_details,
+     opts.include_retention_wal_debug, opts.include_write_queue_details, opts.disk_cache_ttl_ms}
   end
 
   defp build_snapshot(opts) do
@@ -282,7 +287,7 @@ defmodule SesameDvr.SystemMetrics do
 
     {kernel_io, timings} =
       maybe_timed(opts, :kernel_io, timings, fn ->
-        debug_diagnostics_snapshot(opts, fn -> kernel_io_snapshot(disks) end)
+        kernel_io_diagnostics_snapshot(opts, fn -> kernel_io_snapshot(disks) end)
       end)
 
     {debug_trace_registry, timings} =
@@ -404,6 +409,11 @@ defmodule SesameDvr.SystemMetrics do
 
   defp debug_diagnostics_snapshot(%{debug_diagnostics: true}, snapshot_fun), do: snapshot_fun.()
   defp debug_diagnostics_snapshot(_opts, _snapshot_fun), do: %{status: "disabled"}
+
+  defp kernel_io_diagnostics_snapshot(%{include_kernel_io: true}, snapshot_fun),
+    do: snapshot_fun.()
+
+  defp kernel_io_diagnostics_snapshot(_opts, _snapshot_fun), do: %{status: "disabled"}
 
   defp cache_snapshot(retention) do
     %{

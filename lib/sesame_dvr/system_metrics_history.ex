@@ -1881,6 +1881,9 @@ defmodule SesameDvr.SystemMetricsHistory do
         include_beam_processes: false,
         include_beam_state_size: false,
         include_archive_orphans: false,
+        # Kernel IO reads cheap /proc counters. Keep it gated by runtime debug,
+        # but do not enable the full heavy debug diagnostics snapshot here.
+        include_kernel_io: SesameDvr.debug_enabled?(),
         include_network_tuning: false
       )
       |> maybe_put_ingest_profile()
