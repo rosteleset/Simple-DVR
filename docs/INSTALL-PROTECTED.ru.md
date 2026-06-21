@@ -32,8 +32,14 @@ discovery не включён. URL wrapper'а исторически содер�
 
 ```bash
 curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
-  | sudo bash -s -- --license-key '<activation-key>' --server-name "$(hostname -f)"
+  | sudo bash -s -- --license-key '<activation-key>' --server-name "$(hostname -f)" --locale ru
 ```
+
+`--locale <code>` задаёт начальный язык web-интерфейса в `config.json`
+(`interfaceLanguage`). Для русской trial-страницы передавайте `--locale ru`,
+для английской - `--locale en`. Если параметр не передан, используется default
+Sesame DVR. Поддерживаются: `ru`, `en`, `de`, `fr`, `es`, `it`, `pt`, `bg`,
+`pl`, `zh`, `ja`, `ko`, `ar`, `hy`.
 
 Если установщик должен сразу опубликовать сервис наружу, добавьте
 `--publish-service`. В этом режиме bootstrap ставит `nginx`, direct runtime
@@ -70,6 +76,7 @@ curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-i
 curl -fsSL https://license.sesameware.com/sesame-dvr-artifacts/bootstrap-trial-install.sh \
   | sudo bash -s -- \
       --license-key '<activation-key>' \
+      --locale ru \
       --publish-service \
       --publish-server-name dvr.example.com \
       --publish-acme \
