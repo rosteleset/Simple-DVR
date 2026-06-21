@@ -689,7 +689,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       volume_id: target.volume_id,
       volume_root: target.volume.root,
       memory_avio: live_buffer_memory_avio_entry?(target, segment_metadata),
-      bytes: byterange_length(Map.get(segment_metadata, :segment_byterange))
+      bytes: metadata_bytes(segment_metadata)
     }
   end
 
