@@ -163,6 +163,43 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> :unavailable
   end
 
+  def cidx_intent_enqueue(intent) do
+    case nif_cidx_intent_enqueue(intent) do
+      :ok -> :ok
+      {:ok, _result} -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def cidx_intent_flush(max_groups) when is_integer(max_groups) do
+    case nif_cidx_intent_flush(max_groups) do
+      {:ok, results, stats} when is_list(results) -> {:ok, results, stats}
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def cidx_intent_stats do
+    case nif_cidx_intent_stats() do
+      {:ok, stats} -> {:ok, stats}
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
   def raw_file_rename(source, target) when is_binary(source) and is_binary(target) do
     normalize_raw_file_result(nif_raw_file_rename(source, target))
   rescue
@@ -1262,6 +1299,15 @@ defmodule SesameDvr.Native.FFmpegIngest do
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_cidx_patch_batch(_requests),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_cidx_intent_enqueue(_intent),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_cidx_intent_flush(_max_groups),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_cidx_intent_stats,
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_raw_file_pwrite(_path, _writes),

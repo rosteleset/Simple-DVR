@@ -3,9 +3,12 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
 
   import Bitwise
 
+  alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Native.FFmpegIngest
+  alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndexCache
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.IndexNaming
   alias SesameDvr.Storage.IndexWriteBudget
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.RuntimeEnv
@@ -54,6 +57,44 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
       String.replace_suffix(path, @extension, @term_extension)
     else
       path
+    end
+  end
+
+  def enqueue_native_intent(entry) when is_map(entry) do
+    with {:ok, intent} <- native_intent_from_delta_entry(entry),
+         :ok <- FFmpegIngest.cidx_intent_enqueue(intent) do
+      :ok
+    else
+      :unavailable -> :unavailable
+      {:error, _reason} -> :unavailable
+      _other -> :unavailable
+    end
+  end
+
+  def enqueue_native_intent(_entry), do: :unavailable
+
+  def flush_native_intents(max_groups) when is_integer(max_groups) do
+    case FFmpegIngest.cidx_intent_flush(max(max_groups, 0)) do
+      {:ok, results, stats} ->
+        {:ok, Enum.map(results, &native_intent_result/1), native_intent_stats_map(stats)}
+
+      :unavailable ->
+        :unavailable
+
+      {:error, reason} ->
+        {:error, reason}
+
+      _other ->
+        :unavailable
+    end
+  end
+
+  def native_intent_stats do
+    case FFmpegIngest.cidx_intent_stats() do
+      {:ok, stats} -> {:ok, native_intent_stats_map(stats)}
+      :unavailable -> :unavailable
+      {:error, reason} -> {:error, reason}
+      _other -> :unavailable
     end
   end
 
@@ -818,6 +859,141 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
        do: written_bytes
 
   defp native_patch_written_bytes(_result), do: 0
+
+  defp native_intent_from_delta_entry(%{state: state} = entry)
+       when state in [:present, :deleted] do
+    with {:ok, path} <- native_intent_path(entry),
+         {:ok, deleted_hour_keys, updates} <- native_intent_changes(entry) do
+      {:ok,
+       {
+         {
+           path,
+           Map.get(entry, :volume_id),
+           Map.get(entry, :volume_root) || "",
+           Map.get(entry, :camera),
+           Map.get(entry, :writer_id) || ""
+         },
+         {
+           Map.get(entry, :skip_volume_index?, false) == true,
+           Map.get(entry, :queued_ms, System.monotonic_time(:millisecond))
+         },
+         deleted_hour_keys,
+         updates
+       }}
+    end
+  end
+
+  defp native_intent_from_delta_entry(_entry), do: :unavailable
+
+  defp native_intent_path(entry) do
+    with volume_id when is_binary(volume_id) <- Map.get(entry, :volume_id),
+         volume_root when is_binary(volume_root) <- Map.get(entry, :volume_root),
+         camera when is_binary(camera) <- Map.get(entry, :camera) do
+      writer_id = Map.get(entry, :writer_id) || ""
+      volume = %Volume{id: volume_id, root: volume_root}
+
+      term_filename =
+        IndexNaming.filename(".camera_index.term", ".camera_index.", ".term", writer_id)
+
+      {:ok,
+       volume
+       |> ArchiveStorage.camera_path(camera)
+       |> Path.join(term_filename)
+       |> path_for_term_path()}
+    else
+      _other -> :unavailable
+    end
+  end
+
+  defp native_intent_changes(%{state: :deleted, hour_key: hour_key})
+       when is_binary(hour_key),
+       do: {:ok, [hour_key], []}
+
+  defp native_intent_changes(%{state: :present, hour_key: hour_key, hour_index: hour_index})
+       when is_binary(hour_key) and is_map(hour_index) do
+    case native_patch_update(%{hour_key: hour_key, hour_index: hour_index}) do
+      :unavailable -> :unavailable
+      update -> {:ok, [], [update]}
+    end
+  end
+
+  defp native_intent_changes(_entry), do: :unavailable
+
+  defp native_intent_result({meta, result}) do
+    request = native_intent_request_meta(meta)
+
+    case native_patch_result(request, result) do
+      {:ok, patch_result} ->
+        {:ok,
+         patch_result
+         |> Map.put(:volume_id, Map.get(request, :volume_id))
+         |> Map.put(:volume_root, Map.get(request, :volume_root))
+         |> Map.put(:camera, Map.get(request, :camera))
+         |> Map.put(:writer_id, Map.get(request, :writer_id))
+         |> Map.put(:skip_volume_index?, Map.get(request, :skip_volume_index?, false))
+         |> Map.put(:queued_ms, Map.get(request, :queued_ms))
+         |> Map.put(:intent_upserts, Map.get(request, :intent_upserts, 0))
+         |> Map.put(:intent_deletes, Map.get(request, :intent_deletes, 0))}
+
+      {:error, reason} ->
+        {:error, request, reason}
+    end
+  end
+
+  defp native_intent_result(_other), do: {:error, %{}, :invalid_native_intent_result}
+
+  defp native_intent_request_meta(
+         {{path, volume_id, volume_root, camera, writer_id}, {skip_volume_index?, queued_ms},
+          {upsert_count, delete_count}}
+       ) do
+    %{
+      path: path,
+      volume_id: volume_id,
+      volume_root: volume_root,
+      camera: camera,
+      writer_id: writer_id,
+      skip_volume_index?: skip_volume_index? == true,
+      queued_ms: queued_ms,
+      intent_upserts: upsert_count,
+      intent_deletes: delete_count
+    }
+  end
+
+  defp native_intent_request_meta(_other), do: %{}
+
+  defp native_intent_stats_map(
+         {pending_groups, pending_hours, pending_upserts, pending_deletes, oldest_queued_ms}
+       ) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    %{
+      pending_groups: max(pending_groups, 0),
+      pending_hours: max(pending_hours, 0),
+      pending_upserts: max(pending_upserts, 0),
+      pending_deletes: max(pending_deletes, 0),
+      oldest_queued_ms: normalize_oldest_queued_ms(oldest_queued_ms),
+      oldest_age_ms: oldest_age_ms(now_ms, oldest_queued_ms)
+    }
+  end
+
+  defp native_intent_stats_map(_other) do
+    %{
+      pending_groups: 0,
+      pending_hours: 0,
+      pending_upserts: 0,
+      pending_deletes: 0,
+      oldest_queued_ms: nil,
+      oldest_age_ms: 0
+    }
+  end
+
+  defp normalize_oldest_queued_ms(value) when is_integer(value) and value > 0, do: value
+  defp normalize_oldest_queued_ms(_value), do: nil
+
+  defp oldest_age_ms(now_ms, queued_ms) when is_integer(queued_ms) and queued_ms > 0,
+    do: max(now_ms - queued_ms, 0)
+
+  defp oldest_age_ms(_now_ms, _queued_ms), do: 0
 
   defp native_patch_requests(requests) do
     requests

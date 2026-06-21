@@ -10,7 +10,9 @@ fn main() {
         panic!("libavcodec/bsf.h not found; cannot choose AVBSFContext ABI layout safely")
     });
     let codec_par_header = find_libavcodec_header("codec_par.h").unwrap_or_else(|| {
-        panic!("libavcodec/codec_par.h not found; cannot choose AVCodecParameters ABI layout safely")
+        panic!(
+            "libavcodec/codec_par.h not found; cannot choose AVCodecParameters ABI layout safely"
+        )
     });
 
     println!("cargo:rerun-if-changed={}", bsf_header.display());

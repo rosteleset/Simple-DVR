@@ -11,7 +11,7 @@ use rustler::types::tuple;
 use rustler::{Atom, Encoder, Env, Error, LocalPid, NifResult, OwnedEnv, ResourceArc, Term};
 use sha2::{Digest, Sha256};
 use std::backtrace::Backtrace;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::{Ordering as CmpOrdering, Reverse};
 use std::collections::{BinaryHeap, HashMap};
 use std::ffi::{CStr, CString};
@@ -72,6 +72,23 @@ const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_ENV: &str = "SESAME_DVR_DIRECT_ARCHIVE_AVI
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_DEFAULT: usize = 32 * 1024;
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_MIN: usize = 4 * 1024;
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_MAX: usize = 8 * 1024 * 1024;
+const DIRECT_OUTPUT_WRITE_SLOW_CALL_NS: u64 = 10_000_000;
+const DIRECT_OUTPUT_WRITE_DURATION_BUCKET_LIMITS_NS: [u64; 12] = [
+    100_000,
+    250_000,
+    500_000,
+    1_000_000,
+    2_000_000,
+    5_000_000,
+    10_000_000,
+    20_000_000,
+    50_000_000,
+    100_000_000,
+    250_000_000,
+    1_000_000_000,
+];
+const DIRECT_OUTPUT_WRITE_DURATION_BUCKET_COUNT: usize =
+    DIRECT_OUTPUT_WRITE_DURATION_BUCKET_LIMITS_NS.len();
 const HIDX_SUPERBLOCK_SIZE: usize = 4096;
 const HIDX_RECORDS_OFFSET: u64 = (HIDX_SUPERBLOCK_SIZE * 2) as u64;
 const HIDX_COVERAGE_SECONDS: usize = 3600;
@@ -459,6 +476,7 @@ impl NativeIoGateway {
             class: Some(class),
             volume_id,
             bytes,
+            wait_ns: wait_ns.unwrap_or(0),
             acquired_at: Some(Instant::now()),
         }
     }
@@ -647,11 +665,18 @@ struct NativeIoGatewayPermit<'a> {
     class: Option<NativeIoGatewayClass>,
     volume_id: String,
     bytes: usize,
+    wait_ns: u64,
     acquired_at: Option<Instant>,
 }
 
 struct NativeIoGatewayPermitResource {
     permit: Mutex<Option<NativeIoGatewayPermit<'static>>>,
+}
+
+impl NativeIoGatewayPermit<'_> {
+    fn wait_ns(&self) -> u64 {
+        self.wait_ns
+    }
 }
 
 impl Drop for NativeIoGatewayPermit<'_> {
@@ -1158,6 +1183,9 @@ const CIDX_NIL_I64: i64 = -1;
 const CIDX_STATE_EMPTY: u8 = 0;
 const CIDX_STATE_PRESENT: u8 = 1;
 const CIDX_STATE_DELETED: u8 = 2;
+const CIDX_DEFAULT_RETENTION_HOURS: u32 = 72;
+const CIDX_MAX_CAPACITY: u32 =
+    ((CIDX_HEADER_SIZE - CIDX_HEADER_PREFIX_BYTES - 4) / CIDX_TABLE_ENTRY_SIZE) as u32;
 const CIDX_HEADER_MAGIC: &[u8] = b"SESAME_CIDX_HDR1";
 const CIDX_BLOCK_MAGIC: &[u8] = b"SESAME_CIDX_BLK1";
 const CIDX_HEADER_PREFIX_BYTES: usize =
@@ -1176,6 +1204,54 @@ type CidxNativeRequest = (
     Vec<String>,
     Vec<CidxNativeUpdate>,
 );
+
+type CidxNativeIntent = (
+    (String, String, String, String, String),
+    (bool, i64),
+    Vec<String>,
+    Vec<CidxNativeUpdate>,
+);
+
+type CidxIntentMetaTerm = (
+    (String, String, String, String, String),
+    (bool, i64),
+    (u32, u32),
+);
+
+#[derive(Clone)]
+struct CidxIntentMeta {
+    path: String,
+    volume_id: String,
+    volume_root: String,
+    camera: String,
+    writer_id: String,
+    skip_volume_index: bool,
+    queued_ms: i64,
+}
+
+#[derive(Clone)]
+struct CidxIntentGroup {
+    meta: CidxIntentMeta,
+    deleted: HashMap<String, i64>,
+    updates: HashMap<String, (CidxNativeUpdate, i64)>,
+}
+
+#[derive(Default)]
+struct CidxIntentQueue {
+    groups: HashMap<String, CidxIntentGroup>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct CidxIntentStats {
+    pending_groups: usize,
+    pending_hours: usize,
+    pending_upserts: usize,
+    pending_deletes: usize,
+    oldest_queued_ms: i64,
+}
+
+static CIDX_INTENT_QUEUE: Lazy<Mutex<CidxIntentQueue>> =
+    Lazy::new(|| Mutex::new(CidxIntentQueue::default()));
 
 #[derive(Clone)]
 struct CidxHeader {
@@ -1230,6 +1306,248 @@ fn cidx_patch_batch_owned(requests: Vec<CidxNativeRequest>) -> Vec<Result<CidxPa
     requests.into_iter().map(cidx_patch_one_owned).collect()
 }
 
+fn cidx_intent_key(path: &str, volume_id: &str, camera: &str, writer_id: &str) -> String {
+    format!("{path}\0{volume_id}\0{camera}\0{writer_id}")
+}
+
+fn cidx_intent_enqueue_owned(intent: CidxNativeIntent) {
+    let (
+        (path, volume_id, volume_root, camera, writer_id),
+        (skip_volume_index, queued_ms),
+        deleted_hour_keys,
+        updates,
+    ) = intent;
+
+    let key = cidx_intent_key(&path, &volume_id, &camera, &writer_id);
+    let mut queue = CIDX_INTENT_QUEUE.lock().unwrap();
+    let group = queue.groups.entry(key).or_insert_with(|| CidxIntentGroup {
+        meta: CidxIntentMeta {
+            path: path.clone(),
+            volume_id: volume_id.clone(),
+            volume_root: volume_root.clone(),
+            camera: camera.clone(),
+            writer_id: writer_id.clone(),
+            skip_volume_index,
+            queued_ms,
+        },
+        deleted: HashMap::new(),
+        updates: HashMap::new(),
+    });
+
+    group.meta.skip_volume_index = group.meta.skip_volume_index && skip_volume_index;
+    group.meta.queued_ms = cidx_min_positive_ms(group.meta.queued_ms, queued_ms);
+    if !group.meta.volume_root.is_empty() && volume_root.is_empty() {
+        // Keep the existing root.
+    } else {
+        group.meta.volume_root = volume_root;
+    }
+
+    for hour_key in deleted_hour_keys {
+        group.updates.remove(&hour_key);
+        group
+            .deleted
+            .entry(hour_key)
+            .and_modify(|existing| *existing = cidx_min_positive_ms(*existing, queued_ms))
+            .or_insert(queued_ms);
+    }
+
+    for update in updates {
+        let hour_key = update.0.clone();
+        group.deleted.remove(&hour_key);
+
+        match group.updates.get(&hour_key) {
+            Some((existing, existing_queued_ms))
+                if cidx_update_generation(existing) > cidx_update_generation(&update) =>
+            {
+                let queued = cidx_min_positive_ms(*existing_queued_ms, queued_ms);
+                if let Some((_existing, existing_queued_ms)) = group.updates.get_mut(&hour_key) {
+                    *existing_queued_ms = queued;
+                }
+            }
+            Some((_existing, existing_queued_ms)) => {
+                let queued = cidx_min_positive_ms(*existing_queued_ms, queued_ms);
+                group.updates.insert(hour_key, (update, queued));
+            }
+            None => {
+                group.updates.insert(hour_key, (update, queued_ms));
+            }
+        }
+    }
+}
+
+fn cidx_intent_flush_owned(
+    max_groups: usize,
+) -> (
+    Vec<(CidxIntentMetaTerm, Result<CidxPatchResult, Atom>)>,
+    CidxIntentStats,
+) {
+    let groups = {
+        let mut queue = CIDX_INTENT_QUEUE.lock().unwrap();
+        queue.pop_oldest(max_groups)
+    };
+
+    if groups.is_empty() {
+        return (Vec::new(), cidx_intent_stats_owned());
+    }
+
+    let mut results = Vec::with_capacity(groups.len());
+    let mut failed = Vec::new();
+
+    for group in groups {
+        let meta = cidx_intent_meta_term(&group);
+        let request = cidx_intent_request(&group);
+        let result = cidx_patch_one_owned(request);
+
+        if result.is_err() {
+            failed.push(group);
+        }
+
+        results.push((meta, result));
+    }
+
+    if !failed.is_empty() {
+        let mut queue = CIDX_INTENT_QUEUE.lock().unwrap();
+        for group in failed {
+            queue.merge_group(group);
+        }
+    }
+
+    let stats = cidx_intent_stats_owned();
+    (results, stats)
+}
+
+fn cidx_intent_stats_owned() -> CidxIntentStats {
+    let queue = CIDX_INTENT_QUEUE.lock().unwrap();
+    queue.stats()
+}
+
+impl CidxIntentQueue {
+    fn pop_oldest(&mut self, max_groups: usize) -> Vec<CidxIntentGroup> {
+        if max_groups == 0 || self.groups.is_empty() {
+            return Vec::new();
+        }
+
+        let mut keys = self
+            .groups
+            .iter()
+            .map(|(key, group)| (group.meta.queued_ms, key.clone()))
+            .collect::<Vec<_>>();
+        keys.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+
+        keys.into_iter()
+            .take(max_groups)
+            .filter_map(|(_queued_ms, key)| self.groups.remove(&key))
+            .collect()
+    }
+
+    fn merge_group(&mut self, group: CidxIntentGroup) {
+        let key = cidx_intent_key(
+            &group.meta.path,
+            &group.meta.volume_id,
+            &group.meta.camera,
+            &group.meta.writer_id,
+        );
+
+        match self.groups.get_mut(&key) {
+            Some(existing) => {
+                existing.meta.skip_volume_index =
+                    existing.meta.skip_volume_index && group.meta.skip_volume_index;
+                existing.meta.queued_ms =
+                    cidx_min_positive_ms(existing.meta.queued_ms, group.meta.queued_ms);
+
+                for (hour_key, queued_ms) in group.deleted {
+                    if !existing.updates.contains_key(&hour_key) {
+                        existing
+                            .deleted
+                            .entry(hour_key)
+                            .and_modify(|current| {
+                                *current = cidx_min_positive_ms(*current, queued_ms)
+                            })
+                            .or_insert(queued_ms);
+                    }
+                }
+
+                for (hour_key, update) in group.updates {
+                    match existing.updates.get(&hour_key) {
+                        Some((current, _queued_ms))
+                            if cidx_update_generation(current)
+                                >= cidx_update_generation(&update.0) => {}
+                        _other => {
+                            existing.deleted.remove(&hour_key);
+                            existing.updates.insert(hour_key, update);
+                        }
+                    }
+                }
+            }
+            None => {
+                self.groups.insert(key, group);
+            }
+        }
+    }
+
+    fn stats(&self) -> CidxIntentStats {
+        let mut stats = CidxIntentStats {
+            pending_groups: self.groups.len(),
+            ..Default::default()
+        };
+
+        for group in self.groups.values() {
+            stats.pending_upserts += group.updates.len();
+            stats.pending_deletes += group.deleted.len();
+            stats.pending_hours += group.updates.len() + group.deleted.len();
+            stats.oldest_queued_ms =
+                cidx_min_positive_ms(stats.oldest_queued_ms, group.meta.queued_ms);
+        }
+
+        stats
+    }
+}
+
+fn cidx_intent_request(group: &CidxIntentGroup) -> CidxNativeRequest {
+    let deleted_hour_keys = group.deleted.keys().cloned().collect::<Vec<_>>();
+    let updates = group
+        .updates
+        .values()
+        .map(|(update, _queued_ms)| update.clone())
+        .collect::<Vec<_>>();
+
+    (
+        group.meta.path.clone(),
+        group.meta.volume_id.clone(),
+        group.meta.camera.clone(),
+        group.meta.writer_id.clone(),
+        deleted_hour_keys,
+        updates,
+    )
+}
+
+fn cidx_intent_meta_term(group: &CidxIntentGroup) -> CidxIntentMetaTerm {
+    (
+        (
+            group.meta.path.clone(),
+            group.meta.volume_id.clone(),
+            group.meta.volume_root.clone(),
+            group.meta.camera.clone(),
+            group.meta.writer_id.clone(),
+        ),
+        (group.meta.skip_volume_index, group.meta.queued_ms),
+        (group.updates.len() as u32, group.deleted.len() as u32),
+    )
+}
+
+fn cidx_update_generation(update: &CidxNativeUpdate) -> u64 {
+    (update.1).0
+}
+
+fn cidx_min_positive_ms(left: i64, right: i64) -> i64 {
+    match (left > 0, right > 0) {
+        (true, true) => left.min(right),
+        (true, false) => left,
+        (false, true) => right,
+        (false, false) => 0,
+    }
+}
+
 struct CidxPatchResult {
     generation: u64,
     hour_count: u32,
@@ -1250,7 +1568,13 @@ struct CidxPatchResult {
 
 fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPatchResult, Atom> {
     let (path, _volume_id, _camera, _writer_id, deleted_hour_keys, updates) = request;
-    let mut header = cidx_read_header(&path).map_err(|_| atoms::einval())?;
+    let mut header = cidx_read_header_or_create(&path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            atoms::eio()
+        } else {
+            atoms::einval()
+        }
+    })?;
 
     let mut by_epoch: HashMap<i64, usize> = HashMap::new();
     for (slot, entry) in header.table.iter().enumerate() {
@@ -1330,10 +1654,27 @@ fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPatchResult, A
         CIDX_HEADER_B_OFFSET
     } as u64;
 
+    if let Some(parent) = PathBuf::from(&path).parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|_| atoms::eio())?;
+        }
+    }
+
     let mut file = fs::OpenOptions::new()
         .write(true)
+        .create(true)
         .open(&path)
         .map_err(|_| atoms::eio())?;
+
+    let logical_len = CIDX_BLOCKS_OFFSET as u64 + header.capacity as u64 * CIDX_BLOCK_SIZE as u64;
+
+    if file
+        .metadata()
+        .map(|metadata| metadata.len() < logical_len)
+        .unwrap_or(true)
+    {
+        file.set_len(logical_len).map_err(|_| atoms::eio())?;
+    }
 
     for (slot, payload) in blocks {
         raw_file_write_all_at(
@@ -1426,6 +1767,30 @@ fn cidx_read_header(path: &str) -> std::io::Result<CidxHeader> {
         .filter_map(|offset| cidx_decode_header_slot(&body[*offset..*offset + CIDX_HEADER_SIZE]))
         .max_by_key(|header| header.generation)
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid cidx"))
+}
+
+fn cidx_read_header_or_create(path: &str) -> std::io::Result<CidxHeader> {
+    match cidx_read_header(path) {
+        Ok(header) => Ok(header),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(cidx_empty_header()),
+        Err(error) => Err(error),
+    }
+}
+
+fn cidx_empty_header() -> CidxHeader {
+    let now = unix_now_seconds();
+    let capacity = CIDX_MAX_CAPACITY;
+
+    CidxHeader {
+        slot: 0,
+        generation: 0,
+        capacity,
+        retention_hours: CIDX_DEFAULT_RETENTION_HOURS,
+        created_at_unix: now,
+        updated_at_unix: now,
+        flags: 0,
+        table: (0..capacity).map(cidx_empty_table_entry).collect(),
+    }
 }
 
 fn cidx_decode_header_slot(input: &[u8]) -> Option<CidxHeader> {
@@ -1621,6 +1986,22 @@ fn cidx_deleted_table_entry(epoch_hour: i64, slot: u32) -> CidxTableEntry {
         state: CIDX_STATE_DELETED,
         block_index: slot,
         epoch_hour,
+        hour_generation: 0,
+        block_crc: 0,
+        from_unix_ms: CIDX_NIL_I64,
+        to_unix_ms: CIDX_NIL_I64,
+        latest_segment_unix_ms: CIDX_NIL_I64,
+        segment_count: 0,
+        retention_pending: false,
+        bytes: 0,
+    }
+}
+
+fn cidx_empty_table_entry(slot: u32) -> CidxTableEntry {
+    CidxTableEntry {
+        state: CIDX_STATE_EMPTY,
+        block_index: slot,
+        epoch_hour: CIDX_NIL_I64,
         hour_generation: 0,
         block_crc: 0,
         from_unix_ms: CIDX_NIL_I64,
@@ -2272,15 +2653,18 @@ unsafe extern "C" fn avio_file_write_packet(
     let data = std::slice::from_raw_parts(buf, buf_size as usize);
     match writer {
         AvioWriter::File(writer) => {
-            let _permit = NATIVE_IO_GATEWAY.acquire(
+            let permit = NATIVE_IO_GATEWAY.acquire(
                 NativeIoGatewayClass::ArchiveWrite,
                 &writer.volume_id,
                 data.len(),
                 writer.stats,
             );
+            let gateway_wait_ns = permit.wait_ns();
             let start = Instant::now();
 
             let result = writer.file.write_all(data);
+            let file_write_ns = duration_to_ns(start.elapsed());
+            record_avio_output_write(file_write_ns, gateway_wait_ns, data.len());
             if !writer.stats.is_null() {
                 let stats = &*writer.stats;
                 stats
@@ -2289,7 +2673,9 @@ unsafe extern "C" fn avio_file_write_packet(
                 stats
                     .direct_file_write_bytes
                     .fetch_add(data.len() as u64, Ordering::Relaxed);
-                add_elapsed_ns(&stats.direct_file_write_ns, start);
+                stats
+                    .direct_file_write_ns
+                    .fetch_add(file_write_ns, Ordering::Relaxed);
             }
 
             match result {
@@ -2297,10 +2683,14 @@ unsafe extern "C" fn avio_file_write_packet(
                 Err(error) => avio_error_code(&error),
             }
         }
-        AvioWriter::Memory(writer) => match writer.write(data) {
-            Ok(()) => buf_size,
-            Err(code) => code,
-        },
+        AvioWriter::Memory(writer) => {
+            let result = writer.write(data);
+            record_avio_output_write(0, 0, data.len());
+            match result {
+                Ok(()) => buf_size,
+                Err(code) => code,
+            }
+        }
     }
 }
 
@@ -2900,6 +3290,14 @@ struct IngestStats {
     direct_output_write_calls: AtomicU64,
     direct_output_write_bytes: AtomicU64,
     direct_output_write_thread_cpu_ns: AtomicU64,
+    direct_output_write_self_ns: AtomicU64,
+    direct_output_write_file_ns: AtomicU64,
+    direct_output_write_gateway_wait_ns: AtomicU64,
+    direct_output_write_avio_callbacks: AtomicU64,
+    direct_output_write_avio_bytes: AtomicU64,
+    direct_output_write_slow_calls: AtomicU64,
+    direct_output_write_max_ns: AtomicU64,
+    direct_output_write_duration_buckets: [AtomicU64; DIRECT_OUTPUT_WRITE_DURATION_BUCKET_COUNT],
     direct_output_write_single_stream_ns: AtomicU64,
     direct_output_write_single_stream_thread_cpu_ns: AtomicU64,
     direct_output_write_fast_multi_stream_ns: AtomicU64,
@@ -3061,6 +3459,14 @@ impl IngestStats {
             direct_output_write_calls: AtomicU64::new(0),
             direct_output_write_bytes: AtomicU64::new(0),
             direct_output_write_thread_cpu_ns: AtomicU64::new(0),
+            direct_output_write_self_ns: AtomicU64::new(0),
+            direct_output_write_file_ns: AtomicU64::new(0),
+            direct_output_write_gateway_wait_ns: AtomicU64::new(0),
+            direct_output_write_avio_callbacks: AtomicU64::new(0),
+            direct_output_write_avio_bytes: AtomicU64::new(0),
+            direct_output_write_slow_calls: AtomicU64::new(0),
+            direct_output_write_max_ns: AtomicU64::new(0),
+            direct_output_write_duration_buckets: std::array::from_fn(|_| AtomicU64::new(0)),
             direct_output_write_single_stream_ns: AtomicU64::new(0),
             direct_output_write_single_stream_thread_cpu_ns: AtomicU64::new(0),
             direct_output_write_fast_multi_stream_ns: AtomicU64::new(0),
@@ -3697,6 +4103,68 @@ static FFMPEG_INIT: Lazy<Result<(), String>> = Lazy::new(|| {
 
 thread_local! {
     static FFMPEG_LOG_STREAM_NAME: RefCell<Option<String>> = const { RefCell::new(None) };
+    static CURRENT_AVIO_OUTPUT_WRITE_COUNTERS: Cell<*mut AvioOutputWriteCounters> =
+        const { Cell::new(ptr::null_mut()) };
+}
+
+#[derive(Clone, Copy, Default)]
+struct AvioOutputWriteCounters {
+    file_write_ns: u64,
+    gateway_wait_ns: u64,
+    callbacks: u64,
+    bytes: u64,
+}
+
+struct AvioOutputWriteCountersScope;
+
+impl Drop for AvioOutputWriteCountersScope {
+    fn drop(&mut self) {
+        CURRENT_AVIO_OUTPUT_WRITE_COUNTERS.with(|slot| slot.set(ptr::null_mut()));
+    }
+}
+
+fn with_avio_output_write_counters<F, R>(fun: F) -> (R, AvioOutputWriteCounters)
+where
+    F: FnOnce() -> R,
+{
+    let mut counters = AvioOutputWriteCounters::default();
+    let counters_ptr = &mut counters as *mut AvioOutputWriteCounters;
+
+    // FFmpeg calls our custom AVIO write callback synchronously on the current
+    // ingest thread while av_write_frame runs. Keep this scoped TLS pointer only
+    // for that call so the callback can split mux wall time into movenc self,
+    // gateway wait and real file write without changing the write path.
+    CURRENT_AVIO_OUTPUT_WRITE_COUNTERS.with(|slot| slot.set(counters_ptr));
+    let _scope = AvioOutputWriteCountersScope;
+    let result = fun();
+
+    (result, counters)
+}
+
+fn record_avio_output_write(file_write_ns: u64, gateway_wait_ns: u64, bytes: usize) {
+    CURRENT_AVIO_OUTPUT_WRITE_COUNTERS.with(|slot| {
+        let counters = slot.get();
+        if counters.is_null() {
+            return;
+        }
+
+        unsafe {
+            (*counters).file_write_ns = (*counters).file_write_ns.saturating_add(file_write_ns);
+            (*counters).gateway_wait_ns =
+                (*counters).gateway_wait_ns.saturating_add(gateway_wait_ns);
+            (*counters).callbacks = (*counters).callbacks.saturating_add(1);
+            (*counters).bytes = (*counters).bytes.saturating_add(bytes as u64);
+        }
+    });
+}
+
+fn record_direct_output_write_duration(stats: &IngestStats, duration_ns: u64) {
+    let bucket_index = DIRECT_OUTPUT_WRITE_DURATION_BUCKET_LIMITS_NS
+        .iter()
+        .position(|limit| duration_ns <= *limit)
+        .unwrap_or(DIRECT_OUTPUT_WRITE_DURATION_BUCKET_COUNT - 1);
+
+    stats.direct_output_write_duration_buckets[bucket_index].fetch_add(1, Ordering::Relaxed);
 }
 
 struct FfmpegLogStreamScope;
@@ -4204,6 +4672,34 @@ fn nif_cidx_patch_batch<'a>(env: Env<'a>, requests: Vec<Term<'a>>) -> NifResult<
     Ok((atoms::ok(), results).encode(env))
 }
 
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_cidx_intent_enqueue(intent: Term) -> NifResult<Atom> {
+    let intent = cidx_decode_intent(intent)?;
+    cidx_intent_enqueue_owned(intent);
+    Ok(atoms::ok())
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_cidx_intent_flush<'a>(env: Env<'a>, max_groups: usize) -> NifResult<Term<'a>> {
+    let (results, stats) = cidx_intent_flush_owned(max_groups);
+
+    let results = results
+        .into_iter()
+        .map(|(meta, result)| (meta, cidx_patch_result_term(env, result)).encode(env))
+        .collect::<Vec<_>>();
+
+    Ok((atoms::ok(), results, cidx_intent_stats_term(stats)).encode(env))
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_cidx_intent_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    Ok((
+        atoms::ok(),
+        cidx_intent_stats_term(cidx_intent_stats_owned()),
+    )
+        .encode(env))
+}
+
 fn cidx_decode_patch_request(term: Term) -> NifResult<CidxNativeRequest> {
     let (path, volume_id, camera, writer_id, deleted_hour_keys, updates): (
         String,
@@ -4224,6 +4720,32 @@ fn cidx_decode_patch_request(term: Term) -> NifResult<CidxNativeRequest> {
         volume_id,
         camera,
         writer_id,
+        deleted_hour_keys,
+        updates,
+    ))
+}
+
+fn cidx_decode_intent(term: Term) -> NifResult<CidxNativeIntent> {
+    let (
+        (path, volume_id, volume_root, camera, writer_id),
+        (skip_volume_index, queued_ms),
+        deleted_hour_keys,
+        updates,
+    ): (
+        (String, String, String, String, String),
+        (bool, i64),
+        Vec<String>,
+        Vec<Term>,
+    ) = term.decode()?;
+
+    let updates = updates
+        .into_iter()
+        .map(cidx_decode_patch_update)
+        .collect::<NifResult<Vec<_>>>()?;
+
+    Ok((
+        (path, volume_id, volume_root, camera, writer_id),
+        (skip_volume_index, queued_ms),
         deleted_hour_keys,
         updates,
     ))
@@ -4369,6 +4891,16 @@ fn raw_file_io_result_term<'a>(env: Env<'a>, result: std::io::Result<()>) -> Ter
         Ok(()) => atoms::ok().encode(env),
         Err(error) => (atoms::error(), raw_file_error_atom(&error)).encode(env),
     }
+}
+
+fn cidx_intent_stats_term(stats: CidxIntentStats) -> (usize, usize, usize, usize, i64) {
+    (
+        stats.pending_groups,
+        stats.pending_hours,
+        stats.pending_upserts,
+        stats.pending_deletes,
+        stats.oldest_queued_ms,
+    )
 }
 
 fn cidx_patch_result_term<'a>(env: Env<'a>, result: Result<CidxPatchResult, Atom>) -> Term<'a> {
@@ -5250,6 +5782,50 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
             stats
                 .direct_output_write_thread_cpu_ns
                 .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteSelfNs",
+            stats.direct_output_write_self_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteFileNs",
+            stats.direct_output_write_file_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteGatewayWaitNs",
+            stats
+                .direct_output_write_gateway_wait_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteAvioCallbacks",
+            stats
+                .direct_output_write_avio_callbacks
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteAvioBytes",
+            stats.direct_output_write_avio_bytes.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteSlowCalls",
+            stats.direct_output_write_slow_calls.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteMaxNs",
+            stats.direct_output_write_max_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteDurationBucketUpperBoundsNs",
+            DIRECT_OUTPUT_WRITE_DURATION_BUCKET_LIMITS_NS.to_vec(),
+        )?
+        .map_put(
+            "directOutputWriteDurationBuckets",
+            stats
+                .direct_output_write_duration_buckets
+                .iter()
+                .map(|bucket| bucket.load(Ordering::Relaxed))
+                .collect::<Vec<_>>(),
         )?
         .map_put(
             "directOutputWriteSingleStreamNs",
@@ -15528,11 +16104,37 @@ fn write_direct_packet_to_output(
         None
     };
     let write_start = Instant::now();
-    let result = write_packet_to_output_raw(packet, octx, interleaved);
+    let (result, avio_counters) =
+        with_avio_output_write_counters(|| write_packet_to_output_raw(packet, octx, interleaved));
     let write_elapsed_ns = duration_to_ns(write_start.elapsed());
+    let write_self_ns = write_elapsed_ns
+        .saturating_sub(avio_counters.file_write_ns)
+        .saturating_sub(avio_counters.gateway_wait_ns);
     stats
         .direct_output_write_ns
         .fetch_add(write_elapsed_ns, Ordering::Relaxed);
+    stats
+        .direct_output_write_self_ns
+        .fetch_add(write_self_ns, Ordering::Relaxed);
+    stats
+        .direct_output_write_file_ns
+        .fetch_add(avio_counters.file_write_ns, Ordering::Relaxed);
+    stats
+        .direct_output_write_gateway_wait_ns
+        .fetch_add(avio_counters.gateway_wait_ns, Ordering::Relaxed);
+    stats
+        .direct_output_write_avio_callbacks
+        .fetch_add(avio_counters.callbacks, Ordering::Relaxed);
+    stats
+        .direct_output_write_avio_bytes
+        .fetch_add(avio_counters.bytes, Ordering::Relaxed);
+    record_direct_output_write_duration(stats, write_elapsed_ns);
+    update_atomic_max(&stats.direct_output_write_max_ns, write_elapsed_ns);
+    if write_elapsed_ns >= DIRECT_OUTPUT_WRITE_SLOW_CALL_NS {
+        stats
+            .direct_output_write_slow_calls
+            .fetch_add(1, Ordering::Relaxed);
+    }
     // Mux bucket CPU counters intentionally wrap this call. Bucketed output-write
     // counters let BEAM subtract the nested write cost from labels like
     // `fallbackCPU`, so reorder diagnostics do not blame FFmpeg/syscall writes.

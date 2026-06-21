@@ -5,7 +5,9 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   alias SesameDvr.Debug.TraceRegistry
   alias SesameDvr.RuntimeEnv
+  alias SesameDvr.Storage.CameraIndexCidx
   alias SesameDvr.Storage.CameraIndexDirtyJournal
+  alias SesameDvr.Storage.IndexNaming
 
   @table :sesame_dvr_storage_hour_index_cache
   @delta_table :sesame_dvr_storage_hour_index_cache_camera_delta
@@ -710,6 +712,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
           camera: camera,
           hour_key: hour_key,
           hour_path: hour_path,
+          writer_id: writer_id(opts),
           queued_ms: now_ms
         }
         |> maybe_put_delta_hour_index(hour_index)
@@ -733,6 +736,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
         camera: camera,
         hour_key: hour_key,
         hour_path: hour_path,
+        writer_id: writer_id(opts),
         queued_ms: now_ms
       }
 
@@ -750,9 +754,17 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
     case delta_for_entry(table, key, hour_key, entry, now_ms, ttl_ms) do
       {:ok, delta} ->
-        maybe_put_dirty_journal(Map.get(delta_entries(delta), hour_key), opts)
-        :ets.insert(table, {key, delta, now_ms})
-        prune_if_over_size(table, now_ms, ttl_ms, delta_max_size(opts))
+        entry = Map.get(delta_entries(delta), hour_key)
+        maybe_put_dirty_journal(entry, opts)
+
+        case maybe_enqueue_native_cidx_intent(entry, opts) do
+          :ok ->
+            :ok
+
+          _fallback ->
+            :ets.insert(table, {key, delta, now_ms})
+            prune_if_over_size(table, now_ms, ttl_ms, delta_max_size(opts))
+        end
 
       {:skip, :old_generation} ->
         increment_counter(:delta_skip_old_generation)
@@ -762,6 +774,20 @@ defmodule SesameDvr.Storage.HourIndexCache do
         increment_counter(:delta_skip_covered)
         :skip
     end
+  end
+
+  defp maybe_enqueue_native_cidx_intent(entry, opts) when is_map(entry) do
+    if Keyword.get(opts, :native_cidx_materializer, native_cidx_materializer_enabled?()) do
+      CameraIndexCidx.enqueue_native_intent(entry)
+    else
+      :unavailable
+    end
+  end
+
+  defp maybe_enqueue_native_cidx_intent(_entry, _opts), do: :unavailable
+
+  defp native_cidx_materializer_enabled? do
+    Application.get_env(:sesame_dvr, :native_cidx_materializer_enabled, true)
   end
 
   defp delta_for_entry(table, key, hour_key, entry, now_ms, ttl_ms) do
@@ -941,6 +967,23 @@ defmodule SesameDvr.Storage.HourIndexCache do
       %{root: root} when is_binary(root) -> root
       _other -> nil
     end
+  end
+
+  defp writer_id(opts) do
+    Keyword.get_lazy(opts, :hour_index_writer_id, fn ->
+      case Keyword.get(opts, :io_volume) do
+        %{root: root} = volume when is_binary(root) ->
+          volume
+          |> Map.put_new(:id, "volume")
+          |> IndexNaming.writer_id_for_volume()
+
+        %{id: _id} = volume ->
+          IndexNaming.writer_id_for_volume(volume)
+
+        _other ->
+          ""
+      end
+    end)
   end
 
   defp delta_rows(table) do

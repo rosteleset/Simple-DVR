@@ -14,6 +14,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexActualStateCache
+  alias SesameDvr.Storage.CameraIndexCidx
   alias SesameDvr.Storage.CameraIndexDirtyJournal
   alias SesameDvr.Storage.CameraIndexDurableStateCache
   alias SesameDvr.Storage.CameraIndexIntentFlusher
@@ -523,61 +524,116 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
   defp refresh_pending_stats(stats) do
     pending = CameraIndexActualStateCache.stats()
+    native_pending = native_intent_pending_stats()
 
     stats
-    |> Map.put(:pending, pending.pending_cameras)
-    |> Map.put(:pendingCameras, pending.pending_cameras)
-    |> Map.put(:pendingUpserts, pending.pending_upserts)
-    |> Map.put(:pendingDeletes, pending.pending_deletes)
-    |> Map.put(:oldestPendingAgeMs, pending.oldest_pending_age_ms)
+    |> Map.put(:pending, pending.pending_cameras + native_pending.pending_groups)
+    |> Map.put(:pendingCameras, pending.pending_cameras + native_pending.pending_groups)
+    |> Map.put(:pendingUpserts, pending.pending_upserts + native_pending.pending_upserts)
+    |> Map.put(:pendingDeletes, pending.pending_deletes + native_pending.pending_deletes)
+    |> Map.put(
+      :oldestPendingAgeMs,
+      max(pending.oldest_pending_age_ms, native_pending.oldest_age_ms)
+    )
   end
 
   defp flush_pending(state) do
     cycle = rotate_dirty_journal_cycle()
-    keys = CameraIndexActualStateCache.pending_keys(order: :oldest)
-    age_stats = CameraIndexActualStateCache.pending_key_age_stats(keys)
     started_ms = monotonic_ms()
     lag_ms = pending_lag_ms()
+    native_max = native_intent_flush_limit(:all)
 
-    case apply_delta_keys(keys, state) do
-      {:ok, stats, state} ->
-        finish_dirty_journal_cycle(cycle)
+    with {:ok, native_stats, state, native_slice} <- apply_native_intents(native_max, state) do
+      keys = CameraIndexActualStateCache.pending_keys(order: :oldest)
 
-        {:ok,
-         state
-         |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
-         |> record_slice_stats(
-           length(keys),
-           0,
-           last_key_cursor(keys),
-           cursor_window(keys, nil, keys),
-           age_stats
-         )}
+      age_stats =
+        merge_age_stats(CameraIndexActualStateCache.pending_key_age_stats(keys), native_slice)
 
-      {{:error, _reason} = error, stats, state} ->
+      case apply_delta_keys(keys, state) do
+        {:ok, stats, state} ->
+          finish_dirty_journal_cycle(cycle)
+
+          stats = merge_apply_stats(native_stats, stats)
+
+          {:ok,
+           state
+           |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
+           |> record_slice_stats(
+             native_slice.size + length(keys),
+             native_slice.remaining,
+             last_key_cursor(keys),
+             cursor_window(keys, nil, keys),
+             age_stats
+           )}
+
+        {{:error, _reason} = error, stats, state} ->
+          stats = merge_apply_stats(native_stats, stats)
+
+          {error,
+           state
+           |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
+           |> record_slice_stats(
+             native_slice.size + length(keys),
+             native_slice.remaining,
+             last_key_cursor(keys),
+             cursor_window(keys, nil, keys),
+             age_stats
+           )}
+      end
+    else
+      {{:error, _reason} = error, stats, state, native_slice} ->
         {error,
          state
          |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
-         |> record_slice_stats(
-           length(keys),
-           0,
-           last_key_cursor(keys),
-           cursor_window(keys, nil, keys),
-           age_stats
-         )}
+         |> record_slice_stats(native_slice.size, native_slice.remaining, nil, {nil, nil, 0}, %{
+           oldest_age_ms: native_slice.oldest_age_ms,
+           avg_age_ms: native_slice.avg_age_ms,
+           newest_age_ms: native_slice.newest_age_ms
+         })}
     end
   end
 
   defp materialize_slice(state) do
     cycle = rotate_dirty_journal_cycle()
+    started_ms = monotonic_ms()
+    lag_ms = pending_lag_ms()
+
+    case apply_native_intents(state.max_cameras_per_slice, state) do
+      {:ok, stats, state, native_slice} ->
+        if native_slice.size > 0 do
+          finish_dirty_journal_cycle(cycle)
+
+          {:ok,
+           state
+           |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
+           |> record_slice_stats(native_slice.size, native_slice.remaining, nil, {nil, nil, 0}, %{
+             oldest_age_ms: native_slice.oldest_age_ms,
+             avg_age_ms: native_slice.avg_age_ms,
+             newest_age_ms: native_slice.newest_age_ms
+           })}
+        else
+          materialize_beam_slice(state, cycle, started_ms, lag_ms)
+        end
+
+      {{:error, _reason} = error, stats, state, native_slice} ->
+        {error,
+         state
+         |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
+         |> record_slice_stats(native_slice.size, native_slice.remaining, nil, {nil, nil, 0}, %{
+           oldest_age_ms: native_slice.oldest_age_ms,
+           avg_age_ms: native_slice.avg_age_ms,
+           newest_age_ms: native_slice.newest_age_ms
+         })}
+    end
+  end
+
+  defp materialize_beam_slice(state, cycle, started_ms, lag_ms) do
     pending_keys = CameraIndexActualStateCache.pending_keys(order: :oldest)
 
     {batch, remaining, cursor_window} =
       materializer_slice(pending_keys, state.max_cameras_per_slice)
 
     age_stats = CameraIndexActualStateCache.pending_key_age_stats(batch)
-    started_ms = monotonic_ms()
-    lag_ms = pending_lag_ms()
 
     # materializer_slice/2 already spreads this batch across volumes. Repeating
     # that grouping here shows up in the hot path at 1000+ cameras without
@@ -610,6 +666,187 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
          )}
     end
   end
+
+  defp apply_native_intents(max_groups, state) do
+    case CameraIndexCidx.flush_native_intents(max_groups) do
+      {:ok, [], queue_stats} ->
+        {:ok, empty_apply_stats(), state, empty_native_slice(queue_stats)}
+
+      {:ok, results, queue_stats} ->
+        {stats, errors} =
+          Enum.reduce(results, {empty_apply_stats(), []}, fn
+            {:ok, result}, {stats, errors} ->
+              result_stats = native_intent_result_stats(result)
+
+              stats =
+                stats
+                |> merge_apply_stats(result_stats)
+                |> maybe_enqueue_volume_delta_from_native(result)
+
+              {stats, errors}
+
+            {:error, request, reason}, {stats, errors} ->
+              {stats, [{request, reason} | errors]}
+          end)
+
+        slice = native_slice_from_results(results, queue_stats)
+
+        if errors == [] do
+          {:ok, stats, state, slice}
+        else
+          {{:error, {:native_cidx_intent_failed, length(errors)}}, stats, state, slice}
+        end
+
+      :unavailable ->
+        {:ok, empty_apply_stats(), state, empty_native_slice()}
+
+      {:error, reason} ->
+        {{:error, reason}, empty_apply_stats(), state, empty_native_slice()}
+
+      _other ->
+        {:ok, empty_apply_stats(), state, empty_native_slice()}
+    end
+  end
+
+  defp native_intent_flush_limit(:all) do
+    case native_intent_pending_stats() do
+      %{pending_groups: pending_groups} when pending_groups > 0 -> pending_groups
+      _other -> 0
+    end
+  end
+
+  defp native_intent_flush_limit(limit) when is_integer(limit), do: max(limit, 0)
+
+  defp native_intent_pending_stats do
+    case CameraIndexCidx.native_intent_stats() do
+      {:ok, stats} ->
+        %{
+          pending_groups: Map.get(stats, :pending_groups, 0),
+          pending_hours: Map.get(stats, :pending_hours, 0),
+          pending_upserts: Map.get(stats, :pending_upserts, 0),
+          pending_deletes: Map.get(stats, :pending_deletes, 0),
+          oldest_age_ms: Map.get(stats, :oldest_age_ms, 0)
+        }
+
+      _other ->
+        %{
+          pending_groups: 0,
+          pending_hours: 0,
+          pending_upserts: 0,
+          pending_deletes: 0,
+          oldest_age_ms: 0
+        }
+    end
+  end
+
+  defp native_intent_result_stats(result) when is_map(result) do
+    %{
+      materialized_cameras: 1,
+      upserted_hours: Map.get(result, :upserted_hours, 0),
+      added_hours: Map.get(result, :added_hours, 0),
+      updated_hours: Map.get(result, :updated_hours, 0),
+      deleted_hours: Map.get(result, :deleted_hours, 0),
+      camera_summary: Map.get(result, :summary),
+      camera_index_apply_last_ms: 0,
+      camera_index_apply_ms_samples: []
+    }
+  end
+
+  defp maybe_enqueue_volume_delta_from_native(stats, result) when is_map(result) do
+    if Map.get(result, :skip_volume_index?, false) == true do
+      stats
+    else
+      volume_id = Map.get(result, :volume_id)
+      volume_root = Map.get(result, :volume_root)
+      camera = Map.get(result, :camera)
+      summary = Map.get(result, :summary)
+
+      cond do
+        not (is_binary(volume_id) and is_binary(volume_root) and is_binary(camera)) ->
+          stats
+
+        not native_volume_index_materialization_needed?(result) ->
+          stats
+
+        true ->
+          action = volume_index_delta_action(%{camera_summary: summary})
+
+          :ok =
+            CameraIndexDurableStateCache.mark_volume_index_pending(
+              volume_id,
+              camera,
+              volume_root,
+              volume_index_delta_opts(action, summary)
+            )
+
+          TraceRegistry.event_for_object(
+            %{volumeId: volume_id, camera: camera},
+            :volume_materializer_enqueued,
+            %{
+              action: action,
+              source: :native_camera_materializer,
+              cameraIndexFlushes: 1
+            }
+          )
+
+          Map.update(stats, :enqueued_volume_cameras, 1, &(&1 + 1))
+      end
+    end
+  end
+
+  defp maybe_enqueue_volume_delta_from_native(stats, _result), do: stats
+
+  defp native_volume_index_materialization_needed?(result) when is_map(result) do
+    Enum.any?(
+      [:upserted_hours, :added_hours, :updated_hours, :deleted_hours],
+      &(Map.get(result, &1, 0) > 0)
+    )
+  end
+
+  defp empty_native_slice(queue_stats \\ %{}) do
+    %{
+      size: 0,
+      remaining: Map.get(queue_stats, :pending_groups, 0),
+      oldest_age_ms: 0,
+      avg_age_ms: 0,
+      newest_age_ms: 0
+    }
+  end
+
+  defp native_slice_from_results(results, queue_stats) do
+    now_ms = monotonic_ms()
+
+    ages =
+      results
+      |> Enum.flat_map(fn
+        {:ok, result} -> [Map.get(result, :queued_ms)]
+        {:error, request, _reason} -> [Map.get(request, :queued_ms)]
+        _other -> []
+      end)
+      |> Enum.filter(&is_integer/1)
+      |> Enum.map(&max(now_ms - &1, 0))
+
+    %{
+      size: length(results),
+      remaining: Map.get(queue_stats, :pending_groups, 0),
+      oldest_age_ms: Enum.max(ages, fn -> 0 end),
+      avg_age_ms: avg_int(ages),
+      newest_age_ms: Enum.min(ages, fn -> 0 end)
+    }
+  end
+
+  defp merge_age_stats(beam_stats, native_slice) do
+    %{
+      oldest_age_ms:
+        max(Map.get(beam_stats, :oldest_age_ms, 0), Map.get(native_slice, :oldest_age_ms, 0)),
+      avg_age_ms: max(Map.get(beam_stats, :avg_age_ms, 0), Map.get(native_slice, :avg_age_ms, 0)),
+      newest_age_ms:
+        max(Map.get(beam_stats, :newest_age_ms, 0), Map.get(native_slice, :newest_age_ms, 0))
+    }
+  end
+
+  defp avg_int([]), do: 0
+  defp avg_int(values), do: div(Enum.sum(values), max(length(values), 1))
 
   defp apply_delta_keys(keys, state, opts \\ []) when is_list(keys) do
     config = Store.get()
