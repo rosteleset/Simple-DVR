@@ -60,6 +60,10 @@ defmodule SesameDvr.HotPatchTest do
              )
   end
 
+  test "default allowlist includes player controller hot patch target" do
+    assert "SesameDvr.Web.PlayerController" in HotPatch.status().allowedModules
+  end
+
   test "validates manifest and supports dry-run without loading beams" do
     dir = tmp_dir()
     beam = compile_module(dir, "SesameDvr.HotPatchTest.DryRunTarget", 1)

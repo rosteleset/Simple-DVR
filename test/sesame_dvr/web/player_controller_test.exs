@@ -140,6 +140,10 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     refute css_conn.resp_body =~ ".player-copyright"
   end
 
+  test "player controller hot patch smoke checks player assets" do
+    assert :ok = SesameDvr.Web.PlayerController.hot_patch_smoke()
+  end
+
   test "serves HLS mp4 alias for archived fmp4 segment files" do
     config = Store.get()
     relative = "2026/05/19/16/1779209139905.fmp4"

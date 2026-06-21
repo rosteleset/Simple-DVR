@@ -52,6 +52,18 @@ defmodule SesameDvr.Web.PlayerController do
     end
   end
 
+  def hot_patch_smoke do
+    Enum.reduce_while(["index.html" | Map.keys(@assets)], :ok, fn filename, :ok ->
+      path = HotPatch.static_asset_path("player", filename)
+
+      if RawFileIO.regular?(path) do
+        {:cont, :ok}
+      else
+        {:halt, {:error, {:missing_player_asset, filename}}}
+      end
+    end)
+  end
+
   def playback_info(conn, camera_name) do
     case ControllerHelpers.fetch_camera(camera_name) do
       {:ok, config, camera} ->
