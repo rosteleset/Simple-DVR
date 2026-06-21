@@ -3573,17 +3573,14 @@ impl AudioAacTranscoder {
         let input_time_base = ist.time_base();
         let input_parameters = ist.parameters();
         let decoder_codec_id = input_parameters.id();
-        let decoder_codec = codec::decoder::find(decoder_codec_id)
-            .ok_or_else(|| format!("aac_decoder_not_found:{decoder_codec_id:?}"))?;
         let mut decoder_builder =
             codec::context::Context::from_parameters(input_parameters.clone())
                 .map_err(|e| format!("aac_decoder_context_failed:{e}"))?
                 .decoder();
         decoder_builder.set_packet_time_base(input_time_base);
         let mut decoder = decoder_builder
-            .open_as(decoder_codec)
-            .and_then(|opened| opened.audio())
-            .map_err(|e| format!("aac_decoder_open_failed:{e}"))?;
+            .audio()
+            .map_err(|e| format!("aac_decoder_open_failed:{decoder_codec_id:?}:{e}"))?;
         decoder
             .set_parameters(input_parameters.clone())
             .map_err(|e| format!("aac_decoder_set_parameters_failed:{e}"))?;
