@@ -3585,8 +3585,7 @@ impl AudioAacTranscoder {
                 .decoder();
         decoder_builder.set_packet_time_base(input_time_base);
         let mut decoder = decoder_builder
-            .open()
-            .and_then(|opened| opened.audio())
+            .audio()
             .map_err(|e| format!("aac_decoder_open_failed:{decoder_codec_id:?}:{e}"))?;
 
         let input_channel_layout = audio_decoder_channel_layout(&decoder);
