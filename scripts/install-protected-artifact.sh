@@ -3836,8 +3836,8 @@ Storage=external
 Compress=yes
 ProcessSizeMax=64G
 ExternalSizeMax=64G
-MaxUse=96G
-KeepFree=16G
+MaxUse=48G
+KeepFree=64G
 CONF
   chmod 0644 "$conf_path"
 }

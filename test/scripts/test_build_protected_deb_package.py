@@ -172,7 +172,8 @@ class BuildProtectedDebPackageTest(unittest.TestCase):
             self.assertIn("$nrconf{override_rc}{qr(^sesame-dvr\\.service$)} = 0;", needrestart_conf)
             self.assertIn("ProcessSizeMax=64G", coredump_conf)
             self.assertIn("ExternalSizeMax=64G", coredump_conf)
-            self.assertIn("MaxUse=96G", coredump_conf)
+            self.assertIn("MaxUse=48G", coredump_conf)
+            self.assertIn("KeepFree=64G", coredump_conf)
             self.assertIn('"activation": "license-server"', packaged_contract)
             self.assertNotIn("must-not-be-packaged", packaged_contract)
 

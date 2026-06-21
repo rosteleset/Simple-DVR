@@ -2436,10 +2436,10 @@ struct DirectArchiveSegment {
     stream_start_ticks: Vec<Option<i64>>,
     last_mux_dts_by_stream: Vec<Option<i64>>,
     last_mux_duration_by_stream: Vec<Option<i64>>,
-    // movenc can abort in write_trailer() if its internal cluster DTS chain
-    // regresses. Keep the per-segment chain we actually handed to the muxer so
-    // a bad segment is discarded before libavformat can abort the BEAM process.
-    mux_dts_history_by_stream: Vec<Vec<i64>>,
+    // movenc can abort if its internal cluster DTS chain regresses. Keep the
+    // per-segment sample chain we actually handed to the muxer so a bad segment
+    // is discarded before libavformat can abort the BEAM process.
+    mux_dts_history_by_stream: Vec<Vec<DirectArchiveMuxSample>>,
     opened_at: Instant,
     started_unix_ms: u64,
     duration_seconds: f64,
@@ -2448,6 +2448,12 @@ struct DirectArchiveSegment {
 struct DirectArchiveOutput {
     octx: ManuallyDrop<format::context::Output>,
     io: Option<CustomAvioOutput>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DirectArchiveMuxSample {
+    dts: i64,
+    duration: i64,
 }
 
 impl DirectArchiveOutput {
@@ -12053,7 +12059,7 @@ fn validate_direct_archive_trailer_state(
     has_ready_packets: bool,
     last_mux_dts_by_stream: &[Option<i64>],
     last_mux_duration_by_stream: &[Option<i64>],
-    mux_dts_history_by_stream: &[Vec<i64>],
+    mux_dts_history_by_stream: &[Vec<DirectArchiveMuxSample>],
     max_sample_durations: &[Option<i64>],
 ) -> Result<(), String> {
     if has_pending_packets || has_ready_packets {
@@ -12092,33 +12098,65 @@ fn validate_direct_archive_trailer_state(
 }
 
 fn validate_direct_archive_mux_dts_history(
-    mux_dts_history_by_stream: &[Vec<i64>],
+    mux_dts_history_by_stream: &[Vec<DirectArchiveMuxSample>],
 ) -> Result<(), String> {
     for (stream, history) in mux_dts_history_by_stream.iter().enumerate() {
-        let mut previous = None;
+        let mut previous: Option<DirectArchiveMuxSample> = None;
 
         for current in history.iter().copied() {
-            if current < 0 {
+            if current.dts < 0 {
                 return Err(format!(
-                    "direct_archive_movenc_trailer_guard_negative_cluster_dts:stream={stream}:dts={current}"
+                    "direct_archive_movenc_trailer_guard_negative_cluster_dts:stream={stream}:dts={}",
+                    current.dts
                 ));
             }
 
-            let Some(previous_dts) = previous else {
+            if current.duration < 1 {
+                return Err(format!(
+                    "direct_archive_movenc_trailer_guard_bad_cluster_duration:stream={stream}:dts={}:duration={}",
+                    current.dts, current.duration
+                ));
+            }
+
+            if current.duration > DIRECT_ARCHIVE_MOVENC_MAX_DURATION_TICKS {
+                return Err(format!(
+                    "direct_archive_movenc_trailer_guard_cluster_duration_overflow:stream={stream}:dts={}:duration={}",
+                    current.dts, current.duration
+                ));
+            }
+
+            if current.dts > i64::MAX.saturating_sub(current.duration) {
+                return Err(format!(
+                    "direct_archive_movenc_trailer_guard_cluster_next_dts_overflow:stream={stream}:dts={}:duration={}",
+                    current.dts, current.duration
+                ));
+            }
+
+            let Some(previous_sample) = previous else {
                 previous = Some(current);
                 continue;
             };
 
-            if current < previous_dts {
+            if current.dts < previous_sample.dts {
                 return Err(format!(
-                    "direct_archive_movenc_trailer_guard_non_monotonic_cluster:stream={stream}:previous={previous_dts}:current={current}"
+                    "direct_archive_movenc_trailer_guard_non_monotonic_cluster:stream={stream}:previous={}:current={}",
+                    previous_sample.dts, current.dts
                 ));
             }
 
-            let duration = current.saturating_sub(previous_dts);
-            if duration > DIRECT_ARCHIVE_MOVENC_MAX_DURATION_TICKS {
+            let previous_next_dts = previous_sample.dts.saturating_add(previous_sample.duration);
+            if current.dts < previous_next_dts {
                 return Err(format!(
-                    "direct_archive_movenc_trailer_guard_cluster_duration_overflow:stream={stream}:previous={previous_dts}:current={current}:duration={duration}"
+                    "direct_archive_movenc_trailer_guard_overlapping_cluster:stream={stream}:previous={}:previous_duration={}:previous_next={}:current={}",
+                    previous_sample.dts, previous_sample.duration, previous_next_dts, current.dts
+                ));
+            }
+
+            let cluster_gap = current.dts.saturating_sub(previous_sample.dts);
+            if cluster_gap > DIRECT_ARCHIVE_MOVENC_MAX_DURATION_TICKS {
+                return Err(format!(
+                    "direct_archive_movenc_trailer_guard_cluster_gap_overflow:stream={stream}:previous={}:current={}:duration={cluster_gap}",
+                    previous_sample.dts, current.dts
                 ));
             }
 
@@ -15280,7 +15318,7 @@ fn write_direct_archive_packet_with_reorder(
     stats: &IngestStats,
     last_mux_dts_by_stream: &mut [Option<i64>],
     last_mux_duration_by_stream: &mut [Option<i64>],
-    mux_dts_history_by_stream: &mut [Vec<i64>],
+    mux_dts_history_by_stream: &mut [Vec<DirectArchiveMuxSample>],
     max_duration_multiplier: i64,
     max_duration: Option<i64>,
 ) -> Result<(), String> {
@@ -15442,7 +15480,7 @@ fn write_direct_archive_reorder_fallback_packet(
     stats: &IngestStats,
     last_mux_dts_by_stream: &mut [Option<i64>],
     last_mux_duration_by_stream: &mut [Option<i64>],
-    mux_dts_history_by_stream: &mut [Vec<i64>],
+    mux_dts_history_by_stream: &mut [Vec<DirectArchiveMuxSample>],
     max_duration_multiplier: i64,
     max_duration: Option<i64>,
 ) -> Result<(), String> {
@@ -15500,7 +15538,7 @@ fn write_direct_archive_fast_multi_stream_packet(
     stats: &IngestStats,
     last_mux_dts_by_stream: &mut [Option<i64>],
     last_mux_duration_by_stream: &mut [Option<i64>],
-    mux_dts_history_by_stream: &mut [Vec<i64>],
+    mux_dts_history_by_stream: &mut [Vec<DirectArchiveMuxSample>],
     max_duration_multiplier: i64,
     max_duration: Option<i64>,
 ) -> Result<(), String> {
@@ -15615,7 +15653,7 @@ fn write_direct_archive_single_stream_packet(
     stats: &IngestStats,
     last_mux_dts_by_stream: &mut [Option<i64>],
     last_mux_duration_by_stream: &mut [Option<i64>],
-    mux_dts_history_by_stream: &mut [Vec<i64>],
+    mux_dts_history_by_stream: &mut [Vec<DirectArchiveMuxSample>],
     max_duration_multiplier: i64,
     max_duration: Option<i64>,
 ) -> Result<(), String> {
@@ -15692,7 +15730,7 @@ fn drain_direct_archive_ready_packets(
     stats: &IngestStats,
     last_mux_dts_by_stream: &mut [Option<i64>],
     last_mux_duration_by_stream: &mut [Option<i64>],
-    mux_dts_history_by_stream: &mut [Vec<i64>],
+    mux_dts_history_by_stream: &mut [Vec<DirectArchiveMuxSample>],
     mux_bucket: DirectArchiveMuxBucket,
     force: bool,
 ) -> Result<(), String> {
@@ -15847,7 +15885,7 @@ fn flush_direct_archive_fast_packets(
     stats: &IngestStats,
     last_mux_dts_by_stream: &mut [Option<i64>],
     last_mux_duration_by_stream: &mut [Option<i64>],
-    mux_dts_history_by_stream: &mut [Vec<i64>],
+    mux_dts_history_by_stream: &mut [Vec<DirectArchiveMuxSample>],
     mux_bucket: DirectArchiveMuxBucket,
 ) -> Result<(), String> {
     if !ready_packets.is_empty() {
@@ -15928,7 +15966,7 @@ fn flush_direct_archive_reorder(
     stats: &IngestStats,
     last_mux_dts_by_stream: &mut [Option<i64>],
     last_mux_duration_by_stream: &mut [Option<i64>],
-    mux_dts_history_by_stream: &mut [Vec<i64>],
+    mux_dts_history_by_stream: &mut [Vec<DirectArchiveMuxSample>],
 ) -> Result<(), String> {
     for (mapped, pending_packet) in pending_packets.iter_mut().enumerate() {
         if let Some(packet) = pending_packet.take() {
@@ -16040,6 +16078,7 @@ fn enforce_direct_archive_muxer_monotonicity(
     packet: &mut ffmpeg::Packet,
     mapped: usize,
     last_mux_dts_by_stream: &mut [Option<i64>],
+    last_mux_duration_by_stream: &[Option<i64>],
     stats: Option<&IngestStats>,
     max_duration: Option<i64>,
 ) {
@@ -16065,12 +16104,18 @@ fn enforce_direct_archive_muxer_monotonicity(
 
     let max_timestamp = direct_archive_movenc_max_timestamp(packet, max_duration);
     let previous_dts = previous_dts.max(0).min(max_timestamp);
+    let previous_duration = last_mux_duration_by_stream
+        .get(mapped)
+        .copied()
+        .flatten()
+        .map(|duration| direct_archive_movenc_safe_duration(duration, max_duration))
+        .unwrap_or_else(|| direct_archive_mux_guard_step(packet, max_duration));
+    let minimum_dts = previous_dts
+        .saturating_add(previous_duration)
+        .min(max_timestamp);
 
-    if current_dts <= previous_dts {
-        let next_dts = previous_dts
-            .saturating_add(direct_archive_mux_guard_step(packet, max_duration))
-            .min(max_timestamp);
-        let shift = next_dts.saturating_sub(current_dts);
+    if current_dts < minimum_dts {
+        let shift = minimum_dts.saturating_sub(current_dts);
         if let Some(stats) = stats {
             let shift_ticks = shift.max(0) as u64;
             stats
@@ -16081,20 +16126,50 @@ fn enforce_direct_archive_muxer_monotonicity(
                 .fetch_add(shift_ticks, Ordering::Relaxed);
             update_atomic_max(&stats.direct_mux_guard_max_shift_ticks, shift_ticks);
         }
-        packet.set_dts(Some(next_dts));
+        packet.set_dts(Some(minimum_dts));
         packet.set_pts(Some(
             packet
                 .pts()
-                .map(|pts| pts.saturating_add(shift).max(next_dts))
-                .unwrap_or(next_dts),
+                .map(|pts| pts.saturating_add(shift).max(minimum_dts))
+                .unwrap_or(minimum_dts),
         ));
         sanitize_direct_archive_packet_for_movenc_with_limits(packet, max_duration);
-        let next_dts = packet.dts().unwrap_or(next_dts);
-        *last_mux_dts = Some(next_dts);
+        let dts = packet.dts().unwrap_or(minimum_dts);
+        *last_mux_dts = Some(dts);
         return;
     }
 
     *last_mux_dts = Some(current_dts);
+}
+
+fn validate_direct_archive_packet_for_movenc(
+    packet: &ffmpeg::Packet,
+    mapped: usize,
+    max_duration: Option<i64>,
+) -> Result<(), String> {
+    let dts = packet.dts().or_else(|| packet.pts()).unwrap_or(0);
+    let duration = direct_archive_movenc_safe_duration(packet.duration(), max_duration);
+
+    if dts < 0 {
+        return Err(format!(
+            "direct_archive_movenc_packet_guard_negative_dts:stream={mapped}:dts={dts}"
+        ));
+    }
+
+    if packet.pts().unwrap_or(dts) < dts {
+        return Err(format!(
+            "direct_archive_movenc_packet_guard_pts_before_dts:stream={mapped}:pts={}:dts={dts}",
+            packet.pts().unwrap_or(dts)
+        ));
+    }
+
+    if dts > i64::MAX.saturating_sub(duration) {
+        return Err(format!(
+            "direct_archive_movenc_packet_guard_next_dts_overflow:stream={mapped}:dts={dts}:duration={duration}"
+        ));
+    }
+
+    Ok(())
 }
 
 fn flush_pending_packets(
@@ -16139,9 +16214,10 @@ fn write_packet_to_output_raw(
 }
 
 fn record_direct_archive_mux_dts(
-    mux_dts_history_by_stream: &mut [Vec<i64>],
+    mux_dts_history_by_stream: &mut [Vec<DirectArchiveMuxSample>],
     mapped: usize,
     dts: Option<i64>,
+    duration: i64,
 ) {
     let Some(dts) = dts else {
         return;
@@ -16149,8 +16225,14 @@ fn record_direct_archive_mux_dts(
     let Some(history) = mux_dts_history_by_stream.get_mut(mapped) else {
         return;
     };
-    if history.last().copied() != Some(dts) {
-        history.push(dts);
+    let sample = DirectArchiveMuxSample {
+        dts,
+        duration: duration.max(1),
+    };
+    if history.last().map(|last| last.dts) != Some(dts) {
+        history.push(sample);
+    } else if let Some(last) = history.last_mut() {
+        *last = sample;
     }
 }
 
@@ -16161,7 +16243,7 @@ fn write_direct_packet_to_output(
     stats: &IngestStats,
     last_mux_dts_by_stream: &mut [Option<i64>],
     last_mux_duration_by_stream: &mut [Option<i64>],
-    mux_dts_history_by_stream: &mut [Vec<i64>],
+    mux_dts_history_by_stream: &mut [Vec<DirectArchiveMuxSample>],
     interleaved: bool,
     mux_bucket: Option<DirectArchiveMuxBucket>,
     max_duration: Option<i64>,
@@ -16189,6 +16271,7 @@ fn write_direct_packet_to_output(
             packet,
             mapped,
             last_mux_dts_by_stream,
+            last_mux_duration_by_stream,
             Some(stats),
             max_duration,
         );
@@ -16198,6 +16281,7 @@ fn write_direct_packet_to_output(
         // FFmpeg muxer hot path under production load.
         sanitize_direct_archive_packet_for_movenc_with_limits(packet, max_duration);
     }
+    validate_direct_archive_packet_for_movenc(packet, mapped, max_duration)?;
     // The guard/sanitize path above already applies the movenc barrier. Keep the
     // hot direct path on the raw writer so every packet is sanitized once, and
     // so directOutputWrite measures the FFmpeg write call instead of guard
@@ -16253,7 +16337,12 @@ fn write_direct_packet_to_output(
     }
 
     if result.is_ok() {
-        record_direct_archive_mux_dts(mux_dts_history_by_stream, mapped, packet.dts());
+        record_direct_archive_mux_dts(
+            mux_dts_history_by_stream,
+            mapped,
+            packet.dts(),
+            direct_archive_movenc_safe_duration(packet.duration(), max_duration),
+        );
         if let Some(last_duration) = last_mux_duration_by_stream.get_mut(mapped) {
             *last_duration = Some(packet.duration());
         }
@@ -18911,6 +19000,7 @@ mod tests {
     #[test]
     fn direct_archive_movenc_guard_keeps_written_dts_monotonic() {
         let mut last_mux_dts_by_stream = vec![Some(9000)];
+        let last_mux_duration_by_stream = vec![Some(3000)];
         let mut packet = Packet::empty();
         packet.set_dts(Some(8000));
         packet.set_pts(Some(8500));
@@ -18920,6 +19010,7 @@ mod tests {
             &mut packet,
             0,
             &mut last_mux_dts_by_stream,
+            &last_mux_duration_by_stream,
             None,
             None,
         );
@@ -18933,6 +19024,7 @@ mod tests {
     #[test]
     fn direct_archive_movenc_guard_is_per_stream() {
         let mut last_mux_dts_by_stream = vec![Some(9000), None];
+        let last_mux_duration_by_stream = vec![Some(3000), None];
         let mut packet = Packet::empty();
         packet.set_dts(Some(1000));
         packet.set_pts(Some(1000));
@@ -18942,6 +19034,7 @@ mod tests {
             &mut packet,
             1,
             &mut last_mux_dts_by_stream,
+            &last_mux_duration_by_stream,
             None,
             None,
         );
@@ -18987,7 +19080,10 @@ mod tests {
             false,
             &[Some(i64::MAX - 10)],
             &[Some(90_000)],
-            &[vec![i64::MAX - 10]],
+            &[vec![DirectArchiveMuxSample {
+                dts: i64::MAX - 10,
+                duration: 90_000,
+            }]],
             &[Some(90_000)],
         );
 
@@ -19003,7 +19099,16 @@ mod tests {
             false,
             &[Some(90)],
             &[Some(1)],
-            &[vec![100, 90]],
+            &[vec![
+                DirectArchiveMuxSample {
+                    dts: 100,
+                    duration: 1,
+                },
+                DirectArchiveMuxSample {
+                    dts: 90,
+                    duration: 1,
+                },
+            ]],
             &[Some(90_000)],
         );
 
@@ -19020,18 +19125,77 @@ mod tests {
             false,
             &[Some(too_large)],
             &[Some(1)],
-            &[vec![0, too_large]],
+            &[vec![
+                DirectArchiveMuxSample {
+                    dts: 0,
+                    duration: 1,
+                },
+                DirectArchiveMuxSample {
+                    dts: too_large,
+                    duration: 1,
+                },
+            ]],
             &[Some(90_000)],
         );
 
         assert!(
-            matches!(result, Err(reason) if reason.starts_with("direct_archive_movenc_trailer_guard_cluster_duration_overflow"))
+            matches!(result, Err(reason) if reason.starts_with("direct_archive_movenc_trailer_guard_cluster_gap_overflow"))
+        );
+    }
+
+    #[test]
+    fn direct_archive_movenc_guard_avoids_previous_sample_overlap() {
+        let mut last_mux_dts_by_stream = vec![Some(9000)];
+        let last_mux_duration_by_stream = vec![Some(3000)];
+        let mut packet = Packet::empty();
+        packet.set_dts(Some(10_000));
+        packet.set_pts(Some(10_000));
+        packet.set_duration(3000);
+
+        enforce_direct_archive_muxer_monotonicity(
+            &mut packet,
+            0,
+            &mut last_mux_dts_by_stream,
+            &last_mux_duration_by_stream,
+            None,
+            None,
+        );
+
+        assert_eq!(packet.dts(), Some(12_000));
+        assert_eq!(packet.pts(), Some(12_000));
+        assert_eq!(packet.duration(), 3000);
+        assert_eq!(last_mux_dts_by_stream[0], Some(12_000));
+    }
+
+    #[test]
+    fn direct_archive_trailer_guard_rejects_overlapping_cluster() {
+        let result = validate_direct_archive_trailer_state(
+            false,
+            false,
+            &[Some(10_000)],
+            &[Some(3_000)],
+            &[vec![
+                DirectArchiveMuxSample {
+                    dts: 9_000,
+                    duration: 3_000,
+                },
+                DirectArchiveMuxSample {
+                    dts: 10_000,
+                    duration: 3_000,
+                },
+            ]],
+            &[Some(90_000)],
+        );
+
+        assert!(
+            matches!(result, Err(reason) if reason.starts_with("direct_archive_movenc_trailer_guard_overlapping_cluster"))
         );
     }
 
     #[test]
     fn direct_archive_movenc_guard_caps_monotonic_shift_before_overflow() {
         let mut last_mux_dts_by_stream = vec![Some(i64::MAX - 2)];
+        let last_mux_duration_by_stream = vec![Some(90)];
         let mut packet = Packet::empty();
         packet.set_dts(Some(i64::MAX - 120));
         packet.set_pts(Some(i64::MAX - 120));
@@ -19041,6 +19205,7 @@ mod tests {
             &mut packet,
             0,
             &mut last_mux_dts_by_stream,
+            &last_mux_duration_by_stream,
             None,
             Some(90),
         );
