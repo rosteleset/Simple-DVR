@@ -647,9 +647,9 @@ systemctl is-active irqbalance
     `{volume,camera,hour}` в hidx materializer, а не пишет/переписывает `.hidx`
     напрямую из отдельного пути. Это устранит конкуренцию archive commit и
     retention за один hour-index.
-  - Если допустимый crash-loss в один segment станет неприемлемым, нужен
-    durable journal для hidx intents. Пока контракт сознательно допускает lag
-    порядка длины segment-а.
+  - Durable journal для hidx intents сознательно не делаем: контракт допускает
+    lag порядка длины segment-а и возможную потерю последнего ещё не
+    материализованного segment-а при crash.
 - Статус текущего implementation slice:
   - сделан безопасный partial fast path для hot-path `FileContract ->
     HourIndex.upsert_segments` после archive segment commit;

@@ -247,6 +247,7 @@ static NATIVE_HIDX_HEADER_PATCH_NS: AtomicU64 = AtomicU64::new(0);
 static NATIVE_HIDX_HEADER_PATCH_MAX_NS: AtomicU64 = AtomicU64::new(0);
 static NATIVE_HIDX_FAILURES: AtomicU64 = AtomicU64::new(0);
 static NATIVE_HIDX_FALLBACKS: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_INTENT_FLUSHER_RUNNING: AtomicBool = AtomicBool::new(false);
 static DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE: AtomicUsize =
     AtomicUsize::new(DirectArchiveVideoTimelineRepairMode::Auto as usize);
 static DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -1467,6 +1468,10 @@ struct CidxIntentStats {
 
 static CIDX_INTENT_QUEUE: Lazy<Mutex<CidxIntentQueue>> =
     Lazy::new(|| Mutex::new(CidxIntentQueue::default()));
+static HIDX_ACTUAL_HEADERS: Lazy<Mutex<HashMap<String, HidxHeader>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+static HIDX_INTENT_QUEUE: Lazy<Mutex<HidxIntentQueue>> =
+    Lazy::new(|| Mutex::new(HidxIntentQueue::default()));
 
 #[derive(Clone)]
 struct CidxHeader {
@@ -2823,6 +2828,77 @@ struct HidxHeader {
     flags: u32,
     layout: u16,
     coverage_bitmap: [u8; HIDX_COVERAGE_BITMAP_BYTES],
+}
+
+#[derive(Clone, Copy)]
+enum HidxWriteOpKind {
+    AppendRecord,
+    HeaderPatch,
+}
+
+#[derive(Clone)]
+struct HidxWriteOp {
+    offset: u64,
+    payload: Vec<u8>,
+    kind: HidxWriteOpKind,
+}
+
+#[derive(Clone)]
+struct HidxAppendIntent {
+    create_payload: Option<Vec<u8>>,
+    writes: Vec<HidxWriteOp>,
+    bytes: usize,
+}
+
+#[derive(Clone)]
+struct HidxIntentGroup {
+    path: String,
+    volume_id: String,
+    queued_ms: i64,
+    intents: Vec<HidxAppendIntent>,
+}
+
+struct HidxIntentFlushWork {
+    by_volume: HashMap<String, VecDeque<HidxIntentGroup>>,
+    volume_order: Vec<String>,
+    active_by_volume: HashMap<String, usize>,
+    remaining: usize,
+    max_workers_per_volume: usize,
+    cursor: usize,
+}
+
+#[derive(Default)]
+struct HidxIntentQueue {
+    groups: HashMap<String, HidxIntentGroup>,
+    enqueue_calls: u64,
+    enqueued_groups: u64,
+    enqueued_intents: u64,
+    coalesced_groups: u64,
+    flush_calls: u64,
+    flushed_groups: u64,
+    flushed_intents: u64,
+    failed_groups: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct HidxIntentStats {
+    pending_groups: usize,
+    pending_intents: usize,
+    oldest_queued_ms: i64,
+    enqueue_calls: u64,
+    enqueued_groups: u64,
+    enqueued_intents: u64,
+    coalesced_groups: u64,
+    flush_calls: u64,
+    flushed_groups: u64,
+    flushed_intents: u64,
+    failed_groups: u64,
+}
+
+struct HidxIntentFlushResult {
+    failed_group: Option<HidxIntentGroup>,
+    flushed_group: bool,
+    flushed_intents: u64,
 }
 
 struct OutputStreamTemplate {
@@ -5250,7 +5326,8 @@ fn nif_native_hour_index_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
             )?,
         )?
         .map_put("failures", NATIVE_HIDX_FAILURES.load(Ordering::Relaxed))?
-        .map_put("fallbacks", NATIVE_HIDX_FALLBACKS.load(Ordering::Relaxed))
+        .map_put("fallbacks", NATIVE_HIDX_FALLBACKS.load(Ordering::Relaxed))?
+        .map_put("intentQueue", native_hidx_intent_stats_term(env)?)
 }
 
 fn native_hidx_op_stats_term<'a>(
@@ -5275,6 +5352,26 @@ fn native_hidx_op_stats_term<'a>(
             native_hidx_ns_to_ms(native_hidx_safe_div(total_ns, count)),
         )?
         .map_put("maxMs", native_hidx_ns_to_ms(max_ns as f64))
+}
+
+fn native_hidx_intent_stats_term<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    let stats = hidx_intent_stats_owned();
+    Term::map_new(env)
+        .map_put("pendingGroups", stats.pending_groups as u64)?
+        .map_put("pendingIntents", stats.pending_intents as u64)?
+        .map_put("oldestQueuedMs", stats.oldest_queued_ms)?
+        .map_put("enqueueCalls", stats.enqueue_calls)?
+        .map_put("enqueuedGroups", stats.enqueued_groups)?
+        .map_put("enqueuedIntents", stats.enqueued_intents)?
+        .map_put("coalescedGroups", stats.coalesced_groups)?
+        .map_put("flushCalls", stats.flush_calls)?
+        .map_put("flushedGroups", stats.flushed_groups)?
+        .map_put("flushedIntents", stats.flushed_intents)?
+        .map_put("failedGroups", stats.failed_groups)?
+        .map_put(
+            "flusherRunning",
+            NATIVE_HIDX_INTENT_FLUSHER_RUNNING.load(Ordering::Relaxed),
+        )
 }
 
 fn native_hidx_record_op(
@@ -7463,8 +7560,9 @@ fn maybe_append_native_hidx(
         .file_name()
         .and_then(|filename| filename.to_str())?;
 
-    match native_hidx_append_segment(
+    match native_hidx_enqueue_append_segment(
         hidx_path,
+        &target.volume_id,
         &config.camera_name,
         &target.hour_key,
         filename,
@@ -7478,7 +7576,28 @@ fn maybe_append_native_hidx(
         }
         Err(_reason) => {
             NATIVE_HIDX_FALLBACKS.fetch_add(1, Ordering::Relaxed);
-            None
+            let _index_permit = NATIVE_IO_GATEWAY.acquire(
+                NativeIoGatewayClass::IndexWrite,
+                &target.volume_id,
+                64 * 1024,
+                ptr::null(),
+            );
+            match native_hidx_append_segment(
+                hidx_path,
+                &config.camera_name,
+                &target.hour_key,
+                filename,
+                unix_ms,
+                duration,
+                mp4_info,
+            ) {
+                Ok(mut index) => {
+                    index.native_cidx_enqueued =
+                        maybe_enqueue_native_cidx_from_hidx(target, &index);
+                    Some(index)
+                }
+                Err(_reason) => None,
+            }
         }
     }
 }
@@ -7534,6 +7653,543 @@ fn cidx_update_from_hidx(index: &HidxSummaryIndex) -> CidxNativeUpdate {
             ranges,
         ),
     )
+}
+
+fn hidx_intent_enqueue_owned(group: HidxIntentGroup) {
+    let intent_count = group.intents.len() as u64;
+    let mut queue = HIDX_INTENT_QUEUE.lock().unwrap();
+    let new_group = !queue.groups.contains_key(&group.path);
+    queue.enqueue_calls = queue.enqueue_calls.saturating_add(1);
+    queue.enqueued_intents = queue.enqueued_intents.saturating_add(intent_count);
+    if new_group {
+        queue.enqueued_groups = queue.enqueued_groups.saturating_add(1);
+    } else {
+        queue.coalesced_groups = queue.coalesced_groups.saturating_add(1);
+    }
+
+    match queue.groups.get_mut(&group.path) {
+        Some(existing) => {
+            existing.queued_ms = cidx_min_positive_ms(existing.queued_ms, group.queued_ms);
+            existing.intents.extend(group.intents);
+        }
+        None => {
+            queue.groups.insert(group.path.clone(), group);
+        }
+    }
+    drop(queue);
+
+    hidx_intent_maybe_spawn_flusher();
+}
+
+fn hidx_intent_maybe_spawn_flusher() {
+    if NATIVE_HIDX_INTENT_FLUSHER_RUNNING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+
+    if thread::Builder::new()
+        .name("sesame-hidx-intent-flusher".to_string())
+        .spawn(hidx_intent_flusher_loop)
+        .is_err()
+    {
+        NATIVE_HIDX_INTENT_FLUSHER_RUNNING.store(false, Ordering::Release);
+    }
+}
+
+fn hidx_intent_flusher_loop() {
+    const MAX_GROUPS_PER_DRAIN: usize = 512;
+    const MAX_WORKERS: usize = 8;
+    const MAX_WORKERS_PER_VOLUME: usize = 1;
+
+    loop {
+        let groups = {
+            let mut queue = HIDX_INTENT_QUEUE.lock().unwrap();
+            queue.flush_calls = queue.flush_calls.saturating_add(1);
+            queue.pop_oldest(MAX_GROUPS_PER_DRAIN)
+        };
+
+        if groups.is_empty() {
+            NATIVE_HIDX_INTENT_FLUSHER_RUNNING.store(false, Ordering::Release);
+            let has_more = !HIDX_INTENT_QUEUE.lock().unwrap().groups.is_empty();
+            if has_more
+                && NATIVE_HIDX_INTENT_FLUSHER_RUNNING
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                continue;
+            }
+            break;
+        }
+
+        let results = hidx_intent_flush_groups_owned(groups, MAX_WORKERS, MAX_WORKERS_PER_VOLUME);
+        let mut failed = Vec::new();
+        let mut flushed_groups = 0_u64;
+        let mut flushed_intents = 0_u64;
+        let mut failed_groups = 0_u64;
+
+        for result in results {
+            if result.flushed_group {
+                flushed_groups = flushed_groups.saturating_add(1);
+            }
+            flushed_intents = flushed_intents.saturating_add(result.flushed_intents);
+            if let Some(group) = result.failed_group {
+                failed_groups = failed_groups.saturating_add(1);
+                failed.push(group);
+            }
+        }
+
+        let mut queue = HIDX_INTENT_QUEUE.lock().unwrap();
+        queue.flushed_groups = queue.flushed_groups.saturating_add(flushed_groups);
+        queue.flushed_intents = queue.flushed_intents.saturating_add(flushed_intents);
+        queue.failed_groups = queue.failed_groups.saturating_add(failed_groups);
+        for group in failed {
+            queue.merge_group(group);
+        }
+    }
+}
+
+fn hidx_intent_flush_groups_owned(
+    groups: Vec<HidxIntentGroup>,
+    max_workers: usize,
+    max_workers_per_volume: usize,
+) -> Vec<HidxIntentFlushResult> {
+    if groups.is_empty() {
+        return Vec::new();
+    }
+
+    if max_workers <= 1 {
+        return groups
+            .into_iter()
+            .map(hidx_intent_flush_group_owned)
+            .collect();
+    }
+
+    let expected = groups.len();
+    let work = Arc::new(Mutex::new(HidxIntentFlushWork::new(
+        groups,
+        max_workers_per_volume,
+    )));
+    let (sender, receiver) = mpsc::channel();
+
+    thread::scope(|scope| {
+        for _worker_index in 0..max_workers.max(1) {
+            let work = Arc::clone(&work);
+            let sender = sender.clone();
+
+            scope.spawn(move || {
+                while let Some(group) = hidx_intent_flush_take_group(&work) {
+                    let volume_id = group.volume_id.clone();
+                    let result = hidx_intent_flush_group_owned(group);
+                    hidx_intent_flush_finish_group(&work, &volume_id);
+
+                    if sender.send(result).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
+        drop(sender);
+
+        let mut results = Vec::with_capacity(expected);
+        for result in receiver {
+            results.push(result);
+        }
+        results
+    })
+}
+
+fn hidx_intent_flush_group_owned(group: HidxIntentGroup) -> HidxIntentFlushResult {
+    let bytes = group
+        .intents
+        .iter()
+        .map(|intent| intent.bytes)
+        .sum::<usize>();
+    let _permit = NATIVE_IO_GATEWAY.acquire(
+        NativeIoGatewayClass::IndexWrite,
+        &group.volume_id,
+        bytes,
+        ptr::null(),
+    );
+
+    let mut flushed_intents = 0_u64;
+    for (index, intent) in group.intents.iter().enumerate() {
+        if hidx_apply_intent_owned(&group.path, intent).is_err() {
+            let mut failed_group = group.clone();
+            failed_group.intents = group.intents[index..].to_vec();
+            return HidxIntentFlushResult {
+                failed_group: Some(failed_group),
+                flushed_group: false,
+                flushed_intents,
+            };
+        }
+        flushed_intents = flushed_intents.saturating_add(1);
+    }
+
+    HidxIntentFlushResult {
+        failed_group: None,
+        flushed_group: true,
+        flushed_intents,
+    }
+}
+
+fn hidx_apply_intent_owned(path: &str, intent: &HidxAppendIntent) -> Result<(), String> {
+    let started = Instant::now();
+
+    if let Some(payload) = intent.create_payload.as_ref() {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .and_then(|mut file| file.write_all(payload))
+            .map_err(|e| format!("hidx_create_failed:{e}"))?;
+        native_hidx_record_op(
+            &NATIVE_HIDX_CREATE_COUNT,
+            &NATIVE_HIDX_CREATE_BYTES,
+            &NATIVE_HIDX_CREATE_NS,
+            &NATIVE_HIDX_CREATE_MAX_NS,
+            payload.len(),
+            duration_to_ns(started.elapsed()),
+        );
+    } else {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .map_err(|e| format!("hidx_open_failed:{e}"))?;
+
+        for write in &intent.writes {
+            let write_started = Instant::now();
+            raw_file_write_all_at(&mut file, write.offset, &write.payload)
+                .map_err(|e| format!("hidx_write_failed:{e}"))?;
+            match write.kind {
+                HidxWriteOpKind::AppendRecord => native_hidx_record_op(
+                    &NATIVE_HIDX_APPEND_RECORD_COUNT,
+                    &NATIVE_HIDX_APPEND_RECORD_BYTES,
+                    &NATIVE_HIDX_APPEND_RECORD_NS,
+                    &NATIVE_HIDX_APPEND_RECORD_MAX_NS,
+                    write.payload.len(),
+                    duration_to_ns(write_started.elapsed()),
+                ),
+                HidxWriteOpKind::HeaderPatch => native_hidx_record_op(
+                    &NATIVE_HIDX_HEADER_PATCH_COUNT,
+                    &NATIVE_HIDX_HEADER_PATCH_BYTES,
+                    &NATIVE_HIDX_HEADER_PATCH_NS,
+                    &NATIVE_HIDX_HEADER_PATCH_MAX_NS,
+                    write.payload.len(),
+                    duration_to_ns(write_started.elapsed()),
+                ),
+            }
+        }
+    }
+
+    native_hidx_record_op(
+        &NATIVE_HIDX_COMMIT_COUNT,
+        &NATIVE_HIDX_COMMIT_BYTES,
+        &NATIVE_HIDX_COMMIT_NS,
+        &NATIVE_HIDX_COMMIT_MAX_NS,
+        intent.bytes,
+        duration_to_ns(started.elapsed()),
+    );
+    Ok(())
+}
+
+fn hidx_intent_flush_take_group(work: &Arc<Mutex<HidxIntentFlushWork>>) -> Option<HidxIntentGroup> {
+    work.lock().unwrap().take_group()
+}
+
+fn hidx_intent_flush_finish_group(work: &Arc<Mutex<HidxIntentFlushWork>>, volume_id: &str) {
+    work.lock().unwrap().finish_group(volume_id);
+}
+
+fn hidx_intent_stats_owned() -> HidxIntentStats {
+    HIDX_INTENT_QUEUE.lock().unwrap().stats()
+}
+
+impl HidxIntentQueue {
+    fn pop_oldest(&mut self, max_groups: usize) -> Vec<HidxIntentGroup> {
+        if max_groups == 0 || self.groups.is_empty() {
+            return Vec::new();
+        }
+
+        let mut keys = self
+            .groups
+            .iter()
+            .map(|(key, group)| (group.queued_ms, key.clone()))
+            .collect::<Vec<_>>();
+        keys.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+
+        keys.into_iter()
+            .take(max_groups)
+            .filter_map(|(_queued_ms, key)| self.groups.remove(&key))
+            .collect()
+    }
+
+    fn merge_group(&mut self, group: HidxIntentGroup) {
+        match self.groups.get_mut(&group.path) {
+            Some(existing) => {
+                existing.queued_ms = cidx_min_positive_ms(existing.queued_ms, group.queued_ms);
+                existing.intents.extend(group.intents);
+            }
+            None => {
+                self.groups.insert(group.path.clone(), group);
+            }
+        }
+    }
+
+    fn stats(&self) -> HidxIntentStats {
+        let mut stats = HidxIntentStats {
+            pending_groups: self.groups.len(),
+            enqueue_calls: self.enqueue_calls,
+            enqueued_groups: self.enqueued_groups,
+            enqueued_intents: self.enqueued_intents,
+            coalesced_groups: self.coalesced_groups,
+            flush_calls: self.flush_calls,
+            flushed_groups: self.flushed_groups,
+            flushed_intents: self.flushed_intents,
+            failed_groups: self.failed_groups,
+            ..Default::default()
+        };
+
+        for group in self.groups.values() {
+            stats.pending_intents += group.intents.len();
+            stats.oldest_queued_ms = cidx_min_positive_ms(stats.oldest_queued_ms, group.queued_ms);
+        }
+
+        stats
+    }
+}
+
+impl HidxIntentFlushWork {
+    fn new(groups: Vec<HidxIntentGroup>, max_workers_per_volume: usize) -> Self {
+        let mut by_volume: HashMap<String, VecDeque<HidxIntentGroup>> = HashMap::new();
+        let mut volume_order = Vec::new();
+
+        for group in groups {
+            let volume_id = group.volume_id.clone();
+            if !by_volume.contains_key(&volume_id) {
+                volume_order.push(volume_id.clone());
+            }
+            by_volume.entry(volume_id).or_default().push_back(group);
+        }
+
+        let remaining = by_volume.values().map(VecDeque::len).sum();
+
+        Self {
+            by_volume,
+            volume_order,
+            active_by_volume: HashMap::new(),
+            remaining,
+            max_workers_per_volume: max_workers_per_volume.max(1),
+            cursor: 0,
+        }
+    }
+
+    fn take_group(&mut self) -> Option<HidxIntentGroup> {
+        if self.remaining == 0 || self.volume_order.is_empty() {
+            return None;
+        }
+
+        let volume_count = self.volume_order.len();
+        for offset in 0..volume_count {
+            let index = (self.cursor + offset) % volume_count;
+            let volume_id = self.volume_order[index].clone();
+            let active = *self.active_by_volume.get(&volume_id).unwrap_or(&0);
+            if active >= self.max_workers_per_volume {
+                continue;
+            }
+
+            let Some(queue) = self.by_volume.get_mut(&volume_id) else {
+                continue;
+            };
+            let Some(group) = queue.pop_front() else {
+                continue;
+            };
+
+            self.remaining = self.remaining.saturating_sub(1);
+            *self.active_by_volume.entry(volume_id).or_insert(0) += 1;
+            self.cursor = (index + 1) % volume_count;
+            return Some(group);
+        }
+
+        None
+    }
+
+    fn finish_group(&mut self, volume_id: &str) {
+        if let Some(active) = self.active_by_volume.get_mut(volume_id) {
+            *active = active.saturating_sub(1);
+        }
+    }
+}
+
+fn native_hidx_enqueue_append_segment(
+    path: &str,
+    volume_id: &str,
+    camera: &str,
+    hour_key: &str,
+    filename: &str,
+    unix_ms: u64,
+    duration: f64,
+    mp4_info: &DirectArchiveMp4Info,
+) -> Result<HidxSummaryIndex, String> {
+    if path.contains('\0') || camera.contains('\0') || hour_key.contains('\0') {
+        return Err("hidx_invalid_nul".to_string());
+    }
+
+    let mut headers = HIDX_ACTUAL_HEADERS.lock().unwrap();
+    let previous = match headers.get(path).cloned() {
+        Some(header) => Some(header),
+        None => native_hidx_load_header(path)?,
+    };
+
+    let (header, intent) = match previous {
+        Some(previous) => native_hidx_build_append_intent(
+            &previous, hour_key, filename, unix_ms, duration, mp4_info,
+        )?,
+        None => native_hidx_build_create_intent(
+            camera, hour_key, filename, unix_ms, duration, mp4_info,
+        )?,
+    };
+
+    headers.insert(path.to_string(), header.clone());
+    drop(headers);
+
+    let index = hidx_header_to_summary_index(header, camera, hour_key);
+    hidx_intent_enqueue_owned(HidxIntentGroup {
+        path: path.to_string(),
+        volume_id: volume_id.to_string(),
+        queued_ms: unix_now_milliseconds(),
+        intents: vec![intent],
+    });
+
+    Ok(index)
+}
+
+fn native_hidx_load_header(path: &str) -> Result<Option<HidxHeader>, String> {
+    let file = match fs::OpenOptions::new().read(true).open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("hidx_open_failed:{error}")),
+    };
+
+    let mut header_body = vec![0_u8; HIDX_RECORDS_OFFSET as usize];
+    raw_file_read_exact_at(&file, 0, &mut header_body)
+        .map_err(|e| format!("hidx_read_header_failed:{e}"))?;
+    let header =
+        hidx_decode_header_pair(&header_body).ok_or_else(|| "hidx_invalid_header".to_string())?;
+    Ok(Some(header))
+}
+
+fn native_hidx_build_append_intent(
+    previous_header: &HidxHeader,
+    hour_key: &str,
+    filename: &str,
+    unix_ms: u64,
+    duration: f64,
+    mp4_info: &DirectArchiveMp4Info,
+) -> Result<(HidxHeader, HidxAppendIntent), String> {
+    if (previous_header.flags & HIDX_HEADER_FLAG_HAS_DELETED_FILENAMES) != 0 {
+        return Err("hidx_deleted_filenames_present".to_string());
+    }
+
+    if previous_header.live_count > 0
+        && previous_header
+            .to_unix_ms
+            .map(|to_unix_ms| to_unix_ms >= unix_ms as i64)
+            .unwrap_or(true)
+    {
+        return Err("hidx_not_tail_append".to_string());
+    }
+
+    let segment_record = hidx_encode_segment_record(
+        hidx_segment_seq(previous_header.record_count + 1),
+        filename,
+        unix_ms,
+        duration,
+        mp4_info,
+    )?;
+    let committed_offset = previous_header
+        .committed_offset
+        .saturating_add(segment_record.len() as u64);
+    let header = hidx_fast_append_header(
+        previous_header,
+        hour_key,
+        unix_ms,
+        duration,
+        mp4_info,
+        committed_offset,
+    );
+    let superblock = hidx_encode_superblock(&header)?;
+    let bytes = segment_record.len() + superblock.len();
+    let intent = HidxAppendIntent {
+        create_payload: None,
+        writes: vec![
+            HidxWriteOp {
+                offset: previous_header.committed_offset,
+                payload: segment_record,
+                kind: HidxWriteOpKind::AppendRecord,
+            },
+            HidxWriteOp {
+                offset: hidx_superblock_offset(header.slot),
+                payload: superblock,
+                kind: HidxWriteOpKind::HeaderPatch,
+            },
+        ],
+        bytes,
+    };
+
+    Ok((header, intent))
+}
+
+fn native_hidx_build_create_intent(
+    camera: &str,
+    hour_key: &str,
+    filename: &str,
+    unix_ms: u64,
+    duration: f64,
+    mp4_info: &DirectArchiveMp4Info,
+) -> Result<(HidxHeader, HidxAppendIntent), String> {
+    let created_at_unix = (unix_ms / 1_000) as i64;
+    let metadata_record = hidx_encode_metadata_record(1, camera, hour_key, created_at_unix)?;
+    let segment_record = hidx_encode_segment_record(2, filename, unix_ms, duration, mp4_info)?;
+    let committed_offset =
+        HIDX_RECORDS_OFFSET + metadata_record.len() as u64 + segment_record.len() as u64;
+    let coverage_bitmap = hidx_coverage_bitmap(hour_key, unix_ms, duration)?;
+    let generation = hidx_generation_now();
+
+    let header = HidxHeader {
+        slot: 0,
+        generation,
+        committed_offset,
+        record_count: 2,
+        live_count: 1,
+        deleted_through_seq: 0,
+        created_at_unix,
+        updated_at_unix: created_at_unix,
+        from_unix_ms: Some(unix_ms as i64),
+        to_unix_ms: Some(unix_ms as i64),
+        latest_segment_unix_ms: Some(unix_ms as i64),
+        bytes_total: mp4_info.file_len,
+        flags: 0,
+        layout: HIDX_LAYOUT_ARCHIVE_FMP4,
+        coverage_bitmap,
+    };
+
+    let superblock = hidx_encode_superblock(&header)?;
+    let mut payload = Vec::with_capacity(committed_offset as usize);
+    payload.extend_from_slice(&superblock);
+    payload.resize(HIDX_SUPERBLOCK_SIZE * 2, 0);
+    payload.extend_from_slice(&metadata_record);
+    payload.extend_from_slice(&segment_record);
+    let bytes = payload.len();
+    let intent = HidxAppendIntent {
+        create_payload: Some(payload),
+        writes: Vec::new(),
+        bytes,
+    };
+
+    Ok((header, intent))
 }
 
 fn native_hidx_append_segment(
@@ -12944,6 +13600,7 @@ fn close_direct_archive_segment(
             .map_err(|e| format!("direct_segment_rename_failed:{e}"));
         add_elapsed_ns(&shared.stats.direct_rename_ns, rename_start);
         rename_result?;
+        drop(_permit);
 
         let duration = if segment.duration_seconds > 0.0 {
             segment.duration_seconds
