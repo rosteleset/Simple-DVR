@@ -150,6 +150,9 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "hourIndexHidxNativeHeaderPatchAvgMs",
                  "hourIndexHidxNativeHeaderPatchCount",
                  "hourIndexHidxNativeHeaderPatchOpsPerSecond",
+                 "hourIndexHidxNativePrefixTrimAvgMs",
+                 "hourIndexHidxNativePrefixTrimCount",
+                 "hourIndexHidxNativePrefixTrimOpsPerSecond",
                  "hourIndexHidxRewriteAvgMs",
                  "hourIndexHidxRewriteCount",
                  "hourIndexHidxRewriteOpsPerSecond",
@@ -1608,6 +1611,18 @@ defmodule SesameDvr.SystemMetricsHistory do
         ),
       hourIndexHidxNativeHeaderPatchAvgMs:
         index_format_op_number(native_hour_index_hidx, :headerPatch, :avgMs),
+      hourIndexHidxNativePrefixTrimCount:
+        index_format_op_count(native_hour_index_hidx, :prefixTrim),
+      hourIndexHidxNativePrefixTrimOpsPerSecond:
+        index_format_op_rate(
+          native_hour_index_hidx,
+          :prefixTrim,
+          previous_sample,
+          :hourIndexHidxNativePrefixTrimCount,
+          unix_ms
+        ),
+      hourIndexHidxNativePrefixTrimAvgMs:
+        index_format_op_number(native_hour_index_hidx, :prefixTrim, :avgMs),
       hourIndexHidxNativeFailures: integer_value(map_value(native_hour_index_hidx, :failures)),
       hourIndexHidxNativeFailuresPerSecond:
         sample_counter_rate(

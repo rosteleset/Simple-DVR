@@ -245,6 +245,10 @@ static NATIVE_HIDX_HEADER_PATCH_COUNT: AtomicU64 = AtomicU64::new(0);
 static NATIVE_HIDX_HEADER_PATCH_BYTES: AtomicU64 = AtomicU64::new(0);
 static NATIVE_HIDX_HEADER_PATCH_NS: AtomicU64 = AtomicU64::new(0);
 static NATIVE_HIDX_HEADER_PATCH_MAX_NS: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_PREFIX_TRIM_COUNT: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_PREFIX_TRIM_BYTES: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_PREFIX_TRIM_NS: AtomicU64 = AtomicU64::new(0);
+static NATIVE_HIDX_PREFIX_TRIM_MAX_NS: AtomicU64 = AtomicU64::new(0);
 static NATIVE_HIDX_FAILURES: AtomicU64 = AtomicU64::new(0);
 static NATIVE_HIDX_FALLBACKS: AtomicU64 = AtomicU64::new(0);
 static NATIVE_HIDX_INTENT_FLUSHER_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -2830,10 +2834,26 @@ struct HidxHeader {
     coverage_bitmap: [u8; HIDX_COVERAGE_BITMAP_BYTES],
 }
 
+struct HidxPrefixTrimRequest {
+    generation: u64,
+    live_count: u64,
+    created_at_unix: i64,
+    updated_at_unix: i64,
+    from_unix_ms: Option<i64>,
+    to_unix_ms: Option<i64>,
+    latest_segment_unix_ms: Option<i64>,
+    bytes_total: u64,
+    flags: u32,
+    layout: u16,
+    coverage_bitmap: [u8; HIDX_COVERAGE_BITMAP_BYTES],
+    deleted_count: u64,
+}
+
 #[derive(Clone, Copy)]
 enum HidxWriteOpKind {
     AppendRecord,
     HeaderPatch,
+    PrefixTrimHeaderPatch,
 }
 
 #[derive(Clone)]
@@ -5325,9 +5345,66 @@ fn nif_native_hour_index_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
                 &NATIVE_HIDX_HEADER_PATCH_MAX_NS,
             )?,
         )?
+        .map_put(
+            "prefixTrim",
+            native_hidx_op_stats_term(
+                env,
+                &NATIVE_HIDX_PREFIX_TRIM_COUNT,
+                &NATIVE_HIDX_PREFIX_TRIM_BYTES,
+                &NATIVE_HIDX_PREFIX_TRIM_NS,
+                &NATIVE_HIDX_PREFIX_TRIM_MAX_NS,
+            )?,
+        )?
         .map_put("failures", NATIVE_HIDX_FAILURES.load(Ordering::Relaxed))?
         .map_put("fallbacks", NATIVE_HIDX_FALLBACKS.load(Ordering::Relaxed))?
         .map_put("intentQueue", native_hidx_intent_stats_term(env)?)
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_hidx_prefix_trim_enqueue<'a>(
+    env: Env<'a>,
+    path: String,
+    volume_id: String,
+    generation: u64,
+    live_count: u64,
+    created_at_unix: i64,
+    updated_at_unix: i64,
+    from_unix_ms: i64,
+    to_unix_ms: i64,
+    latest_segment_unix_ms: i64,
+    bytes_total: u64,
+    flags: u32,
+    layout: u16,
+    coverage_bitmap: Binary<'a>,
+    deleted_count: u64,
+) -> NifResult<Term<'a>> {
+    let coverage_slice = coverage_bitmap.as_slice();
+    if coverage_slice.len() != HIDX_COVERAGE_BITMAP_BYTES {
+        return Ok((atoms::error(), "hidx_invalid_coverage_bitmap").encode(env));
+    }
+
+    let mut owned_coverage = [0_u8; HIDX_COVERAGE_BITMAP_BYTES];
+    owned_coverage.copy_from_slice(coverage_slice);
+
+    let request = HidxPrefixTrimRequest {
+        generation,
+        live_count,
+        created_at_unix,
+        updated_at_unix,
+        from_unix_ms: hidx_nullable_i64(from_unix_ms),
+        to_unix_ms: hidx_nullable_i64(to_unix_ms),
+        latest_segment_unix_ms: hidx_nullable_i64(latest_segment_unix_ms),
+        bytes_total,
+        flags,
+        layout,
+        coverage_bitmap: owned_coverage,
+        deleted_count,
+    };
+
+    match native_hidx_enqueue_prefix_trim(&path, &volume_id, request) {
+        Ok(header) => Ok((atoms::ok(), hidx_header_tuple_term(env, &header)?).encode(env)),
+        Err(reason) => Ok((atoms::error(), reason).encode(env)),
+    }
 }
 
 fn native_hidx_op_stats_term<'a>(
@@ -7540,6 +7617,33 @@ fn hidx_summary_index_term<'a>(env: Env<'a>, index: &HidxSummaryIndex) -> NifRes
         .map_put(atoms::summary(), summary)
 }
 
+fn hidx_header_tuple_term<'a>(env: Env<'a>, header: &HidxHeader) -> NifResult<Term<'a>> {
+    let mut coverage = OwnedBinary::new(header.coverage_bitmap.len())
+        .ok_or_else(|| Error::Term(Box::new("hidx_coverage_alloc_failed")))?;
+    coverage
+        .as_mut_slice()
+        .copy_from_slice(&header.coverage_bitmap);
+    let terms = vec![
+        header.slot.encode(env),
+        header.generation.encode(env),
+        header.committed_offset.encode(env),
+        header.record_count.encode(env),
+        header.live_count.encode(env),
+        header.deleted_through_seq.encode(env),
+        header.created_at_unix.encode(env),
+        header.updated_at_unix.encode(env),
+        hidx_optional_i64(header.from_unix_ms).encode(env),
+        hidx_optional_i64(header.to_unix_ms).encode(env),
+        hidx_optional_i64(header.latest_segment_unix_ms).encode(env),
+        header.bytes_total.encode(env),
+        header.flags.encode(env),
+        header.layout.encode(env),
+        coverage.release(env).encode(env),
+    ];
+
+    Ok(tuple::make_tuple(env, &terms))
+}
+
 fn maybe_append_native_hidx(
     config: &IngestConfig,
     target: &ArchiveTarget,
@@ -7880,6 +7984,26 @@ fn hidx_apply_intent_owned(path: &str, intent: &HidxAppendIntent) -> Result<(), 
                     write.payload.len(),
                     duration_to_ns(write_started.elapsed()),
                 ),
+                HidxWriteOpKind::PrefixTrimHeaderPatch => {
+                    let elapsed_ns = duration_to_ns(write_started.elapsed());
+
+                    native_hidx_record_op(
+                        &NATIVE_HIDX_HEADER_PATCH_COUNT,
+                        &NATIVE_HIDX_HEADER_PATCH_BYTES,
+                        &NATIVE_HIDX_HEADER_PATCH_NS,
+                        &NATIVE_HIDX_HEADER_PATCH_MAX_NS,
+                        write.payload.len(),
+                        elapsed_ns,
+                    );
+                    native_hidx_record_op(
+                        &NATIVE_HIDX_PREFIX_TRIM_COUNT,
+                        &NATIVE_HIDX_PREFIX_TRIM_BYTES,
+                        &NATIVE_HIDX_PREFIX_TRIM_NS,
+                        &NATIVE_HIDX_PREFIX_TRIM_MAX_NS,
+                        write.payload.len(),
+                        elapsed_ns,
+                    );
+                }
             }
         }
     }
@@ -8064,6 +8188,114 @@ fn native_hidx_enqueue_append_segment(
     });
 
     Ok(index)
+}
+
+fn native_hidx_enqueue_prefix_trim(
+    path: &str,
+    volume_id: &str,
+    request: HidxPrefixTrimRequest,
+) -> Result<HidxHeader, String> {
+    if path.contains('\0') {
+        return Err("hidx_invalid_nul".to_string());
+    }
+
+    if !direct_archive_native_hidx_enabled() {
+        return Err("hidx_native_disabled".to_string());
+    }
+
+    if request.deleted_count == 0 {
+        let headers = HIDX_ACTUAL_HEADERS.lock().unwrap();
+        return headers
+            .get(path)
+            .cloned()
+            .ok_or_else(|| "hidx_missing_header".to_string());
+    }
+
+    let mut headers = HIDX_ACTUAL_HEADERS.lock().unwrap();
+    let previous = match headers.get(path).cloned() {
+        Some(header) => header,
+        None => native_hidx_load_header(path)?.ok_or_else(|| "hidx_missing_header".to_string())?,
+    };
+
+    let deleted_through_seq =
+        hidx_prefix_trim_deleted_through_seq(&previous, request.deleted_count)?;
+
+    let mut header = HidxHeader {
+        slot: hidx_next_slot(previous.slot),
+        generation: request
+            .generation
+            .max(previous.generation.saturating_add(1))
+            .max(hidx_generation_now()),
+        committed_offset: previous.committed_offset,
+        record_count: previous.record_count,
+        live_count: request.live_count,
+        deleted_through_seq,
+        created_at_unix: request.created_at_unix,
+        updated_at_unix: request.updated_at_unix,
+        from_unix_ms: request.from_unix_ms,
+        to_unix_ms: request.to_unix_ms,
+        latest_segment_unix_ms: request.latest_segment_unix_ms,
+        bytes_total: request.bytes_total,
+        flags: request.flags,
+        layout: request.layout,
+        coverage_bitmap: request.coverage_bitmap,
+    };
+
+    if header.created_at_unix <= 0 {
+        header.created_at_unix = previous.created_at_unix;
+    }
+    if header.updated_at_unix <= 0 {
+        header.updated_at_unix = (unix_epoch_ms() / 1_000) as i64;
+    }
+
+    let superblock = hidx_encode_superblock(&header)?;
+    let intent = HidxAppendIntent {
+        create_payload: None,
+        bytes: superblock.len(),
+        writes: vec![HidxWriteOp {
+            offset: hidx_superblock_offset(header.slot),
+            payload: superblock,
+            kind: HidxWriteOpKind::PrefixTrimHeaderPatch,
+        }],
+    };
+
+    headers.insert(path.to_string(), header.clone());
+    drop(headers);
+
+    hidx_intent_enqueue_owned(HidxIntentGroup {
+        path: path.to_string(),
+        volume_id: volume_id.to_string(),
+        queued_ms: unix_now_milliseconds(),
+        intents: vec![intent],
+    });
+
+    Ok(header)
+}
+
+fn hidx_prefix_trim_deleted_through_seq(
+    previous: &HidxHeader,
+    deleted_count: u64,
+) -> Result<u64, String> {
+    let first_live_seq = hidx_first_live_seq(previous)
+        .ok_or_else(|| "hidx_prefix_trim_no_live_segments".to_string())?;
+
+    if deleted_count > previous.live_count {
+        return Err("hidx_prefix_trim_deleted_count_overflow".to_string());
+    }
+
+    Ok(first_live_seq
+        .saturating_add(deleted_count)
+        .saturating_sub(1))
+}
+
+fn hidx_first_live_seq(header: &HidxHeader) -> Option<u64> {
+    if header.live_count == 0 {
+        None
+    } else if header.deleted_through_seq > 0 {
+        Some(header.deleted_through_seq.saturating_add(1))
+    } else {
+        Some(2)
+    }
 }
 
 fn native_hidx_load_header(path: &str) -> Result<Option<HidxHeader>, String> {

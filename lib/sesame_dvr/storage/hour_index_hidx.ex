@@ -416,12 +416,10 @@ defmodule SesameDvr.Storage.HourIndexHidx do
       deleted_count <= 0 ->
         :ok
 
-      not RawFileIO.exists?(path) ->
-        rewrite(path, index, opts, :prefixTrimMissingHidx)
-
       true ->
         case update_prefix_trim_header(path, index, deleted_count, opts) do
           :ok -> :ok
+          {:error, :missing_hidx} -> rewrite(path, index, opts, :prefixTrimMissingHidx)
           {:error, _reason} -> fallback_rewrite(path, index, opts, :prefixTrimError)
           :error -> fallback_rewrite(path, index, opts, :prefixTrimError)
         end
@@ -595,6 +593,37 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   end
 
   defp update_prefix_trim_header(path, index, deleted_count, opts) do
+    case enqueue_native_prefix_trim_header(path, index, deleted_count, opts) do
+      {:ok, header} ->
+        put_header_cache(path, header)
+        :ok
+
+      {:error, "hidx_missing_header"} ->
+        {:error, :missing_hidx}
+
+      :unavailable ->
+        sync_update_prefix_trim_header(path, index, deleted_count, opts)
+
+      {:error, _reason} ->
+        sync_update_prefix_trim_header(path, index, deleted_count, opts)
+    end
+  end
+
+  defp enqueue_native_prefix_trim_header(path, index, deleted_count, opts) do
+    # Native archive commits update HIDX_ACTUAL_HEADERS before the physical
+    # .hidx write reaches disk. Prefix trim must therefore be based on native's
+    # actual header, not on a possibly stale BEAM header cache/disk read.
+    header = header_from_index(index, 0, 0)
+
+    FFmpegIngest.hidx_prefix_trim_enqueue(
+      path,
+      native_volume_id(opts),
+      header,
+      deleted_count
+    )
+  end
+
+  defp sync_update_prefix_trim_header(path, index, deleted_count, opts) do
     with {:ok, previous_header, _cached?} <- patch_header(path),
          {:ok, deleted_through_seq} <-
            prefix_trim_deleted_through_seq(previous_header, deleted_count) do
@@ -616,7 +645,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
       else
         {:error, _reason} = error ->
           invalidate_header_cache(path)
-          error
+          normalize_prefix_trim_header_error(error)
 
         :error ->
           invalidate_header_cache(path)
@@ -625,13 +654,26 @@ defmodule SesameDvr.Storage.HourIndexHidx do
     else
       {:error, _reason} = error ->
         invalidate_header_cache(path)
-        error
+        normalize_prefix_trim_header_error(error)
 
       _other ->
         invalidate_header_cache(path)
         :error
     end
   end
+
+  defp native_volume_id(opts) when is_list(opts) do
+    Keyword.get(opts, :volume_id) ||
+      volume_id(Keyword.get(opts, :io_volume)) ||
+      Keyword.get(opts, :hour_index_writer_id) ||
+      ""
+  end
+
+  defp volume_id(%{id: id}) when is_binary(id), do: id
+  defp volume_id(_volume), do: nil
+
+  defp normalize_prefix_trim_header_error({:error, :enoent}), do: {:error, :missing_hidx}
+  defp normalize_prefix_trim_header_error(error), do: error
 
   defp patch_header(path) do
     case get_header_cache(path) do

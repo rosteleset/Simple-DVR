@@ -164,6 +164,42 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> :unavailable
   end
 
+  def hidx_prefix_trim_enqueue(path, volume_id, header, deleted_count)
+      when is_binary(path) and is_map(header) and is_integer(deleted_count) do
+    case nif_hidx_prefix_trim_enqueue(
+           path,
+           normalize_hidx_volume_id(volume_id),
+           hidx_uint(header, :generation),
+           hidx_uint(header, :live_count),
+           hidx_i64(header, :created_at_unix),
+           hidx_i64(header, :updated_at_unix),
+           hidx_optional_i64(header, :from_unix_ms),
+           hidx_optional_i64(header, :to_unix_ms),
+           hidx_optional_i64(header, :latest_segment_unix_ms),
+           hidx_uint(header, :bytes_total),
+           hidx_uint(header, :flags),
+           hidx_uint(header, :layout),
+           Map.fetch!(header, :coverage_bitmap),
+           deleted_count
+         ) do
+      {:ok, returned_header} ->
+        {:ok, hidx_header_from_native(returned_header)}
+
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        {:error, reason}
+
+      other ->
+        {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
   def cidx_intent_enqueue(intent) do
     case nif_cidx_intent_enqueue(intent) do
       :ok -> :ok
@@ -254,6 +290,62 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp normalize_cidx_patch_result({:ok, results}) when is_list(results), do: {:ok, results}
   defp normalize_cidx_patch_result({:error, reason}), do: {:error, reason}
   defp normalize_cidx_patch_result(other), do: {:error, {:unexpected_result, other}}
+
+  defp normalize_hidx_volume_id(value) when is_binary(value), do: value
+  defp normalize_hidx_volume_id(value) when is_atom(value), do: Atom.to_string(value)
+  defp normalize_hidx_volume_id(value), do: to_string(value || "")
+
+  defp hidx_uint(header, key) do
+    case Map.get(header, key) do
+      value when is_integer(value) and value >= 0 -> value
+      _other -> 0
+    end
+  end
+
+  defp hidx_i64(header, key) do
+    case Map.get(header, key) do
+      value when is_integer(value) -> value
+      _other -> 0
+    end
+  end
+
+  defp hidx_optional_i64(header, key) do
+    case Map.get(header, key) do
+      value when is_integer(value) -> value
+      _other -> -1
+    end
+  end
+
+  defp hidx_header_from_native(
+         {slot, generation, committed_offset, record_count, live_count, deleted_through_seq,
+          created_at_unix, updated_at_unix, from_unix_ms, to_unix_ms, latest_segment_unix_ms,
+          bytes_total, flags, layout, coverage_bitmap}
+       )
+       when is_binary(coverage_bitmap) do
+    %{
+      slot: slot,
+      generation: generation,
+      committed_offset: committed_offset,
+      record_count: record_count,
+      live_count: live_count,
+      deleted_through_seq: deleted_through_seq,
+      created_at_unix: created_at_unix,
+      updated_at_unix: updated_at_unix,
+      from_unix_ms: hidx_nullable_i64(from_unix_ms),
+      to_unix_ms: hidx_nullable_i64(to_unix_ms),
+      latest_segment_unix_ms: hidx_nullable_i64(latest_segment_unix_ms),
+      bytes_total: bytes_total,
+      flags: flags,
+      layout: layout,
+      coverage_bitmap: coverage_bitmap
+    }
+  end
+
+  defp hidx_header_from_native(other),
+    do: raise(ArgumentError, "invalid native hidx header: #{inspect(other)}")
+
+  defp hidx_nullable_i64(-1), do: nil
+  defp hidx_nullable_i64(value) when is_integer(value), do: value
 
   defp raw_file_pwrite_async(path, writes) do
     case nif_raw_file_pwrite_async(path, writes) do
@@ -1304,6 +1396,24 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   defp nif_cidx_patch_batch(_requests),
     do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_hidx_prefix_trim_enqueue(
+         _path,
+         _volume_id,
+         _generation,
+         _live_count,
+         _created_at_unix,
+         _updated_at_unix,
+         _from_unix_ms,
+         _to_unix_ms,
+         _latest_segment_unix_ms,
+         _bytes_total,
+         _flags,
+         _layout,
+         _coverage_bitmap,
+         _deleted_count
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_cidx_intent_enqueue(_intent),
     do: :erlang.nif_error(:nif_not_loaded)

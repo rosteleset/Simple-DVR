@@ -1212,15 +1212,10 @@ defmodule SesameDvr.Storage.HourIndex do
   defp persist_deleted_index(hour_path, index, deleted_count, :prefix, opts) do
     hidx_path = hidx_path(hour_path, opts)
 
-    if RawFileIO.exists?(hidx_path) do
-      with :ok <- IndexWriteBudget.charge(opts, :hour_index, hidx_prefix_trim_estimated_bytes()),
-           :ok <- HourIndexHidx.prefix_trim(hidx_path, index, deleted_count, opts) do
-        maybe_cache_writer_index(hidx_path, index, opts)
-        :ok
-      end
-    else
-      opts = Keyword.put_new(opts, :hour_index_hidx_rewrite_reason, :missingHidxFirstWrite)
-      save(hour_path, index, opts)
+    with :ok <- IndexWriteBudget.charge(opts, :hour_index, hidx_prefix_trim_estimated_bytes()),
+         :ok <- HourIndexHidx.prefix_trim(hidx_path, index, deleted_count, opts) do
+      maybe_cache_writer_index(hidx_path, index, opts)
+      :ok
     end
   end
 

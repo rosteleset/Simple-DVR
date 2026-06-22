@@ -1196,6 +1196,7 @@ defmodule SesameDvr.Storage.HourIndexTest do
     assert index.summary.count == 4
     hidx_path = HourIndex.hidx_path(hour_path)
     initial_size = File.stat!(hidx_path).size
+    native_prefix_trim_count = native_hidx_prefix_trim_count()
 
     [first_segment, second_segment, third_segment, fourth_segment] = segments
     File.rm!(Path.join(hour_path, first_segment.filename))
@@ -1211,6 +1212,7 @@ defmodule SesameDvr.Storage.HourIndexTest do
              )
 
     assert File.stat!(hidx_path).size == initial_size
+    assert_native_hidx_prefix_trim_after(native_prefix_trim_count)
 
     assert Enum.map(trimmed.segments, & &1.filename) == [
              third_segment.filename,
@@ -1536,6 +1538,47 @@ defmodule SesameDvr.Storage.HourIndexTest do
       segments: segments
     }
   end
+
+  defp assert_native_hidx_prefix_trim_after(nil), do: :ok
+
+  defp assert_native_hidx_prefix_trim_after(count) when is_integer(count) do
+    assert wait_until(fn ->
+             case native_hidx_prefix_trim_count() do
+               value when is_integer(value) -> value > count
+               _other -> false
+             end
+           end)
+  end
+
+  defp native_hidx_prefix_trim_count do
+    HourIndexHidx.stats()
+    |> Map.get(:native)
+    |> map_get(:prefixTrim)
+    |> map_get(:count)
+    |> case do
+      value when is_integer(value) -> value
+      _other -> nil
+    end
+  end
+
+  defp map_get(map, key) when is_map(map) do
+    Map.get(map, key) || Map.get(map, Atom.to_string(key))
+  end
+
+  defp map_get(_other, _key), do: nil
+
+  defp wait_until(fun, attempts \\ 100)
+
+  defp wait_until(fun, attempts) when attempts > 0 do
+    if fun.() do
+      true
+    else
+      Process.sleep(20)
+      wait_until(fun, attempts - 1)
+    end
+  end
+
+  defp wait_until(_fun, 0), do: false
 
   defp write_fmp4(path, opts) do
     fragments = Keyword.get(opts, :fragments, 1)

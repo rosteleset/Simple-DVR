@@ -706,6 +706,13 @@ systemctl is-active irqbalance
   - одиночные `.cidx` writes (`patch_hour_changes/7`, full rewrite/migration)
     также переведены с `RawFileIO.pwrite/3` на `RawFileIO.pwrite_batch/2`,
     чтобы даже fallback-path не делал много отдельных BEAM DirtyIO вызовов;
+  - retention prefix-delete для `.hidx` больше не делает предварительный
+    physical `exists?` gate и не обязан писать header patch из BEAM: он сначала
+    отправляет prefix-trim intent в native hidx materializer, который берёт
+    actual header из `HIDX_ACTUAL_HEADERS` или с диска и пишет alternate
+    superblock через `index_write`; операция видна в native метриках отдельно
+    как `prefixTrim` и одновременно учитывается в общем `headerPatch`; если
+    native path выключен/недоступен/нет header, остаётся старый rewrite/fallback;
   - добавлен batch `.cidx` intent flusher на BEAM-side:
     `CameraIndexCidx.patch_hour_changes_batch/2` принимает несколько
     `{volume,camera,hour}` intents, coalesce уже выполняется выше в
@@ -740,6 +747,10 @@ systemctl is-active irqbalance
   - нужны native метрики `.hidx` append/create/fallback и, если захотим убрать
     последний BEAM handoff, отдельная native/batched durable queue для `.cidx`
     intents с replay/ack/compaction.
+  - Retention/DeleteQueue mutations `.hidx` доведены до native materializer
+    только для prefix trim. Non-prefix delete/replace пока остаётся full
+    rewrite compatibility path и всё ещё может конкурировать с archive commit
+    за один hour-index при редких non-prefix сценариях.
 - Rollout:
   1. Добавить native API для `.hidx` append+superblock patch из close path,
      оставив текущий BEAM writer как fallback/compatibility для canary.
