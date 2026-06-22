@@ -3469,7 +3469,6 @@ struct DirectArchiveTimelineState {
     next_fragment_sequence: u32,
     next_decode_time_by_stream: Vec<Option<u64>>,
     mux_mode: DirectArchiveMuxMode,
-    first_segment_start_unix_ms: Option<u64>,
 }
 
 impl DirectArchiveTimelineState {
@@ -3478,12 +3477,7 @@ impl DirectArchiveTimelineState {
             next_fragment_sequence: 0,
             next_decode_time_by_stream: vec![None; stream_count],
             mux_mode: DirectArchiveMuxMode::Fast,
-            first_segment_start_unix_ms: None,
         }
-    }
-
-    fn reset_segment_start_phase(&mut self) {
-        self.first_segment_start_unix_ms = None;
     }
 }
 
@@ -11550,14 +11544,6 @@ fn write_direct_archive_packet_with_time_base(
     }
 
     if segment.is_none() {
-        if info.medium == media::Type::Video
-            && packet.is_key()
-            && !direct_archive_first_segment_start_ready(config, timeline_state, unix_epoch_ms())
-        {
-            shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
-            return Ok(());
-        }
-
         let video_template_ready = if info.medium == media::Type::Video && packet.is_key() {
             let _template_repair_timer =
                 elapsed_counter(&shared.stats.direct_packet_template_repair_ns);
@@ -11614,17 +11600,6 @@ fn write_direct_archive_packet_with_time_base(
             let finish_start = Instant::now();
             close_direct_archive_segment(config, shared, closing, timeline_state)?;
             add_elapsed_ns(&shared.stats.finish_ns, finish_start);
-        }
-        timeline_state.reset_segment_start_phase();
-
-        // Re-enter the same phase gate used for initial segment open. Runtime
-        // jitter can be enabled while streams are already running; without this
-        // check those streams keep opening the next segment immediately after a
-        // synchronized close wave and never converge to their camera-specific
-        // close phase.
-        if !direct_archive_first_segment_start_ready(config, timeline_state, unix_epoch_ms()) {
-            shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
-            return Ok(());
         }
 
         let video_template_ready = if info.medium == media::Type::Video && packet.is_key() {
@@ -12072,36 +12047,45 @@ fn direct_archive_next_segment_boundary_ms(
     started_unix_ms.saturating_add(delay_ms)
 }
 
-fn direct_archive_first_segment_start_ready(
-    config: &IngestConfig,
-    timeline_state: &mut DirectArchiveTimelineState,
-    now_unix_ms: u64,
-) -> bool {
-    let duration_ms = direct_archive_segment_duration_ms(config.segment_duration);
-    let jitter_window_ms = direct_archive_segment_close_jitter_window_ms().min(duration_ms);
-    if jitter_window_ms == 0 {
-        return true;
-    }
-
-    let target_unix_ms = *timeline_state
-        .first_segment_start_unix_ms
-        .get_or_insert_with(|| {
-            let phase_ms = direct_archive_camera_jitter_ms(&config.camera_name, jitter_window_ms);
-            direct_archive_next_segment_boundary_ms(now_unix_ms, duration_ms, phase_ms)
-        });
-
-    now_unix_ms >= target_unix_ms
-}
-
 fn direct_archive_segment_rotate_after(
+    config: &IngestConfig,
     opened_at: Instant,
+    started_unix_ms: u64,
     segment_duration_seconds: f64,
 ) -> Instant {
     let duration_ms = direct_archive_segment_duration_ms(segment_duration_seconds);
+    let jitter_window_ms = direct_archive_segment_close_jitter_window_ms().min(duration_ms);
+    let rotate_delay_ms = if jitter_window_ms == 0 {
+        duration_ms
+    } else {
+        let phase_ms = direct_archive_camera_jitter_ms(&config.camera_name, jitter_window_ms);
+        direct_archive_segment_rotate_delay_ms(started_unix_ms, duration_ms, phase_ms)
+    };
 
     opened_at
-        .checked_add(Duration::from_millis(duration_ms))
+        .checked_add(Duration::from_millis(rotate_delay_ms))
         .unwrap_or(opened_at)
+}
+
+fn direct_archive_segment_rotate_delay_ms(
+    started_unix_ms: u64,
+    segment_duration_ms: u64,
+    phase_ms: u64,
+) -> u64 {
+    let duration_ms = segment_duration_ms.max(1);
+    let boundary_ms =
+        direct_archive_next_segment_boundary_ms(started_unix_ms, duration_ms, phase_ms);
+    let mut delay_ms = boundary_ms.saturating_sub(started_unix_ms);
+
+    // If the stream starts just before its phase boundary, closing immediately
+    // would produce a tiny transition segment. Use the next phase in that one
+    // case; once a stream is aligned, the next boundary is normally almost a
+    // full segment away.
+    if delay_ms < duration_ms / 2 {
+        delay_ms = delay_ms.saturating_add(duration_ms);
+    }
+
+    delay_ms.max(1)
 }
 
 fn should_rotate_direct_archive_segment(
@@ -12216,7 +12200,12 @@ fn open_direct_archive_segment(
     }
 
     let opened_at = Instant::now();
-    let rotate_after = direct_archive_segment_rotate_after(opened_at, config.segment_duration);
+    let rotate_after = direct_archive_segment_rotate_after(
+        config,
+        opened_at,
+        started_unix_ms,
+        config.segment_duration,
+    );
 
     Ok(DirectArchiveSegment {
         target,
@@ -21573,13 +21562,23 @@ mod tests {
     }
 
     #[test]
-    fn direct_archive_timeline_reset_rearms_jitter_gate() {
-        let mut state = DirectArchiveTimelineState::new(1);
-        state.first_segment_start_unix_ms = Some(2_000);
-
-        state.reset_segment_start_phase();
-
-        assert_eq!(state.first_segment_start_unix_ms, None);
+    fn direct_archive_rotate_delay_aligns_without_tiny_segments() {
+        assert_eq!(
+            direct_archive_segment_rotate_delay_ms(1_500, 8_000, 2_000),
+            8_500
+        );
+        assert_eq!(
+            direct_archive_segment_rotate_delay_ms(2_100, 8_000, 2_000),
+            7_900
+        );
+        assert_eq!(
+            direct_archive_segment_rotate_delay_ms(6_000, 8_000, 2_000),
+            4_000
+        );
+        assert_eq!(
+            direct_archive_segment_rotate_delay_ms(6_001, 8_000, 2_000),
+            11_999
+        );
     }
 }
 
