@@ -1485,8 +1485,7 @@ fn cidx_intent_enqueue_owned(intent: CidxNativeIntent) {
                     if cidx_update_generation(existing) > cidx_update_generation(&update) =>
                 {
                     let queued = cidx_min_positive_ms(*existing_queued_ms, queued_ms);
-                    if let Some((_existing, existing_queued_ms)) =
-                        group.updates.get_mut(&hour_key)
+                    if let Some((_existing, existing_queued_ms)) = group.updates.get_mut(&hour_key)
                     {
                         *existing_queued_ms = queued;
                     }
@@ -1638,9 +1637,7 @@ fn cidx_intent_flush_group_owned(
     (group, meta, result, group_upserts, group_deletes)
 }
 
-fn cidx_intent_flush_take_group(
-    work: &Arc<Mutex<CidxIntentFlushWork>>,
-) -> Option<CidxIntentGroup> {
+fn cidx_intent_flush_take_group(work: &Arc<Mutex<CidxIntentFlushWork>>) -> Option<CidxIntentGroup> {
     work.lock().unwrap().take_group()
 }
 
@@ -3484,6 +3481,10 @@ impl DirectArchiveTimelineState {
             first_segment_start_unix_ms: None,
         }
     }
+
+    fn reset_segment_start_phase(&mut self) {
+        self.first_segment_start_unix_ms = None;
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -5016,8 +5017,7 @@ fn nif_cidx_intent_flush<'a>(
     max_workers: usize,
     max_workers_per_volume: usize,
 ) -> NifResult<Term<'a>> {
-    let (results, stats) =
-        cidx_intent_flush_owned(max_groups, max_workers, max_workers_per_volume);
+    let (results, stats) = cidx_intent_flush_owned(max_groups, max_workers, max_workers_per_volume);
 
     let results = results
         .into_iter()
@@ -11615,6 +11615,17 @@ fn write_direct_archive_packet_with_time_base(
             close_direct_archive_segment(config, shared, closing, timeline_state)?;
             add_elapsed_ns(&shared.stats.finish_ns, finish_start);
         }
+        timeline_state.reset_segment_start_phase();
+
+        // Re-enter the same phase gate used for initial segment open. Runtime
+        // jitter can be enabled while streams are already running; without this
+        // check those streams keep opening the next segment immediately after a
+        // synchronized close wave and never converge to their camera-specific
+        // close phase.
+        if !direct_archive_first_segment_start_ready(config, timeline_state, unix_epoch_ms()) {
+            shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
+            return Ok(());
+        }
 
         let video_template_ready = if info.medium == media::Type::Video && packet.is_key() {
             let _template_repair_timer =
@@ -11737,11 +11748,7 @@ fn write_direct_archive_packet_with_time_base(
         segment.video_timeline_repair_observed = true;
     }
     update_direct_archive_duration(segment, mapped, &packet, output_time_base);
-    rebase_direct_archive_packet_for_movenc(
-        &mut packet,
-        &segment.stream_start_ticks,
-        mapped,
-    );
+    rebase_direct_archive_packet_for_movenc(&mut packet, &segment.stream_start_ticks, mapped);
     add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
 
     let write_start = Instant::now();
@@ -21563,6 +21570,16 @@ mod tests {
         assert_eq!(first, second);
         assert!(first < 8_000);
         assert_eq!(direct_archive_camera_jitter_ms("camera-a", 0), 0);
+    }
+
+    #[test]
+    fn direct_archive_timeline_reset_rearms_jitter_gate() {
+        let mut state = DirectArchiveTimelineState::new(1);
+        state.first_segment_start_unix_ms = Some(2_000);
+
+        state.reset_segment_start_phase();
+
+        assert_eq!(state.first_segment_start_unix_ms, None);
     }
 }
 
