@@ -11634,6 +11634,11 @@ fn write_direct_archive_packet_with_time_base(
         segment.video_timeline_repair_observed = true;
     }
     update_direct_archive_duration(segment, mapped, &packet, output_time_base);
+    rebase_direct_archive_packet_for_movenc(
+        &mut packet,
+        &segment.stream_start_ticks,
+        mapped,
+    );
     add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
 
     let write_start = Instant::now();
@@ -12537,6 +12542,28 @@ fn direct_archive_packet_elapsed_seconds(
         Some(seconds)
     } else {
         None
+    }
+}
+
+fn rebase_direct_archive_packet_for_movenc(
+    packet: &mut ffmpeg::Packet,
+    stream_start_ticks: &[Option<i64>],
+    stream_index: usize,
+) {
+    let Some(Some(start_ticks)) = stream_start_ticks.get(stream_index) else {
+        return;
+    };
+
+    let dts = packet
+        .dts()
+        .map(|dts| dts.saturating_sub(*start_ticks).max(0));
+    if let Some(dts) = dts {
+        packet.set_dts(Some(dts));
+    }
+
+    let pts_floor = dts.unwrap_or(0);
+    if let Some(pts) = packet.pts() {
+        packet.set_pts(Some(pts.saturating_sub(*start_ticks).max(pts_floor)));
     }
 }
 
@@ -19618,6 +19645,36 @@ mod tests {
 
         assert!((first_seconds - 0.04).abs() < 0.000_001);
         assert!((second_seconds - 4.04).abs() < 0.000_001);
+    }
+
+    #[test]
+    fn direct_archive_rebases_mux_timestamps_to_segment_start() {
+        let stream_start_ticks = vec![Some(90_000)];
+        let mut packet = Packet::empty();
+        packet.set_dts(Some(180_000));
+        packet.set_pts(Some(184_500));
+        packet.set_duration(3_600);
+
+        rebase_direct_archive_packet_for_movenc(&mut packet, &stream_start_ticks, 0);
+
+        assert_eq!(packet.dts(), Some(90_000));
+        assert_eq!(packet.pts(), Some(94_500));
+        assert_eq!(packet.duration(), 3_600);
+    }
+
+    #[test]
+    fn direct_archive_rebase_clamps_regressions_before_movenc() {
+        let stream_start_ticks = vec![Some(90_000)];
+        let mut packet = Packet::empty();
+        packet.set_dts(Some(89_000));
+        packet.set_pts(Some(89_500));
+        packet.set_duration(3_600);
+
+        rebase_direct_archive_packet_for_movenc(&mut packet, &stream_start_ticks, 0);
+
+        assert_eq!(packet.dts(), Some(0));
+        assert_eq!(packet.pts(), Some(0));
+        assert_eq!(packet.duration(), 3_600);
     }
 
     #[test]
