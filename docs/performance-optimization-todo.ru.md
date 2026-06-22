@@ -562,23 +562,27 @@ systemctl is-active irqbalance
 `CameraIndex` patch intents:
 
 - Мотивация: один закрытый archive segment логически меняет ровно один
-  `HourIndex` и ровно один `CameraIndex`, но эти две записи не одинаковы по
-  freshness contract. `.hidx` является primary durable индексом segment records
-  и должен обновляться синхронно при закрытии сегмента. `.cidx` является
-  derived summary/materialized view и не обязан физически патчиться на каждое
+  `HourIndex` и ровно один `CameraIndex`, но физическая запись этих индексов не
+  должна расширять critical media close path. Segment rename остаётся commit
+  boundary; `.hidx` является primary индексом segment records, но допускает
+  bounded async lag порядка длины segment-а. `.cidx` является derived
+  summary/materialized view и не обязан физически патчиться на каждое
   промежуточное состояние живого часа.
-- Цель первого шага: при закрытии segment-а выполнить durable `.hidx` write в
-  одном native шаге, без `ArchiveIndexQueue`/`DiskIoScheduler`/BEAM DirtyIO
-  очередей между direct ingest close и записью hour-index:
-  `native close segment -> append .hidx record -> patch .hidx superblock`.
-  BEAM получает уже готовый `HourIndex` summary/metadata result для catalog
-  handoff и diagnostics.
-- Граница безопасности rollout: segment считается native-indexed только после
-  успешной native `.hidx` записи. Если native `.hidx` write не может быть
-  безопасно применён (`old target request`, corrupt/out-of-order `.hidx`, IO
-  error), commit уходит в прежний BEAM fallback path через `ArchiveIndexQueue`;
-  normal ingest hot path не должен зависеть от этого fallback, но он остаётся
-  страховкой от unindexed segment-а во время canary/миграции.
+- Цель первого шага: при закрытии segment-а в native close path построить новое
+  actual-state состояние `HourIndex` и вернуть BEAM готовый `HourIndex`
+  summary/metadata result для catalog handoff, но физическую запись `.hidx`
+  вынести в native hidx intent queue:
+  `native close segment -> rename segment -> update native actual hidx state ->
+  enqueue hidx append/create intent -> return`.
+  Flusher пишет `.hidx` отдельно через существующий `NativeIoGateway` permit
+  class `index_write`, а не через `archive_commit`.
+- Граница безопасности rollout: normal ingest hot path больше не ждёт durable
+  `.hidx` write. Если native hidx intent нельзя безопасно подготовить (`old
+  target request`, corrupt/out-of-order `.hidx`, IO error при cold load), commit
+  уходит в sync fallback, но этот fallback тоже должен брать `index_write`
+  permit. При crash между rename segment-а и физической `.hidx` материализацией
+  допустима потеря последнего ещё не материализованного segment-а; orphan файл
+  уйдёт при последующей cleanup/rebuild операции.
 - `HourIndex` upsert в этом native fast path должен сразу формировать
   `CameraIndex` patch intent:
   `{volume, camera, hour_key, hour_summary, generation, cidx_path, maybe_slot}`.
@@ -592,13 +596,17 @@ systemctl is-active irqbalance
   остаются controlled full rewrite/migration case, а не hot path close case.
 - Write flow:
   1. direct ingest закрывает segment и получает final metadata/byteranges;
-  2. native close path атомарно выполняет rename/commit segment-а и `.hidx`
-     append+superblock patch в рамках одного close transaction boundary;
-  3. тот же native result формирует `CameraIndex` patch intent;
-  4. intent кладётся в native/batched queue с ключом
+  2. native close path выполняет rename/commit segment-а и освобождает
+     `archive_commit` permit;
+  3. native actual `HourIndex` state обновляется in-memory, и физический `.hidx`
+     append/create intent кладётся в native queue с ключом `.hidx path`;
+  4. тот же native result формирует `CameraIndex` patch intent;
+  5. intent кладётся в native/batched queue с ключом
      `{volume, camera, hour_key}`;
-  5. close path возвращается без ожидания `.cidx` patch;
-  6. background flusher берёт latest intent по каждому ключу и делает batched
+  6. close path возвращается без ожидания `.hidx`/`.cidx` physical write;
+  7. hidx flusher сериализует writes по `.hidx path`, ограничивает параллелизм
+     по volume и пишет через `index_write`;
+  8. background flusher берёт latest intent по каждому ключу и делает batched
      `.cidx` patch/write.
 - Coalescing rule: очередь `cidx` intents хранит только latest intent по
   `{volume, camera, hour_key}`. Если за один hour пришло несколько segment
@@ -614,21 +622,34 @@ systemctl is-active irqbalance
   - ack intent можно делать только после успешного `.cidx` patch или после
     controlled full rewrite, подтвердившего этот `generation`.
 - Backpressure:
-  - `.hidx` write не должен откладываться: это часть commit-а segment-а;
+  - `.hidx` queue не должна использовать `archive_commit`; для physical writes
+    используется существующий `index_write` permit class;
+  - `.hidx` intent queue сериализует один `.hidx path`, но может работать
+    параллельно по разным volumes;
   - `.cidx` queue может иметь per-volume/global limits, но при pressure должна
     coalesce/update latest intent, а не раздувать очередь одинаковыми
     `{volume,camera,hour}`;
   - если queue переполнена, safe fallback - пометить `{volume,camera}` dirty
     for rebuild/materialization, но не блокировать ingest дольше, чем нужно для
-    durable `.hidx`.
+    bounded actual-state update.
 - Метрики:
-  - `.hidx` native close: append ms, header patch ms, bytes/op, failures,
+  - `.hidx` native materializer: intent queue pending groups/intents, oldest age,
+    flusher running, append ms, header patch ms, bytes/op, failures,
     retry/fallback count;
   - `cidxIntentQueue`: pending keys, replaced intents/sec, journal bytes,
     oldest intent age, flush batch size, flush ms, patch success/error;
   - coalescing efficiency: `intents_received`, `intents_replaced`,
     `cidx_patches_written`, ratio `received / written`;
   - recovery: replay ms, replayed intents, dropped stale intents.
+- Открыто после async `.hidx` slice:
+  - Retention/DeleteQueue mutations `.hidx` нужно свести в тот же native
+    materializer. Правильная модель: delete/trim отправляет batch intents для
+    `{volume,camera,hour}` в hidx materializer, а не пишет/переписывает `.hidx`
+    напрямую из отдельного пути. Это устранит конкуренцию archive commit и
+    retention за один hour-index.
+  - Если допустимый crash-loss в один segment станет неприемлемым, нужен
+    durable journal для hidx intents. Пока контракт сознательно допускает lag
+    порядка длины segment-а.
 - Статус текущего implementation slice:
   - сделан безопасный partial fast path для hot-path `FileContract ->
     HourIndex.upsert_segments` после archive segment commit;
@@ -967,6 +988,55 @@ Live-only buffer optimizations for `archiveEnabled=false`:
   - старый `volume_local` режим должен остаться write-compatible и
     read-compatible как минимум на период rollout, чтобы можно было откатиться
     без пересборки всего архива.
+- Online migration между `volume_local` и `dedicated_metadata`:
+  - миграция должна выполняться на работающем сервере без остановки ingest и
+    playback. Допустима только короткая quiesce-фаза для materializer-ов на
+    момент переключения write-target, но не остановка потоков записи;
+  - добавить durable state machine миграции:
+    `idle -> preparing -> switching_writers -> copying -> verifying -> active`
+    и такие же состояния для обратного направления
+    `dedicated_metadata -> volume_local`;
+  - `Storage.MetadataPlacement` должен хранить сразу два placement-а:
+    `active_write` и `read_fallback`. При старте миграции новый placement
+    становится `active_write`, старый переводится в read-only
+    `read_fallback`;
+  - materializer-ы (`.hidx`, `.cidx`, `VolumeIndex`, preview indexes) после
+    `switching_writers` пишут только в новый placement. Старые index files не
+    патчатся и не переписываются, но остаются доступными для чтения и fallback;
+  - read path во время миграции читает сначала новый placement, затем old
+    read-only placement. Для `.cidx`/`VolumeIndex` нужно явно учитывать
+    generation/updated_at и не считать отсутствие файла в новом placement
+    ошибкой, пока migration state не `active`;
+  - background copier переносит оставшиеся index files из old placement в new
+    placement. Копирование должно быть resumable, bounded по IO и идти через
+    общий NativeIoGateway/RawFileIO, а не обходить scheduler;
+  - если целевой файл уже существует, copier не делает blind overwrite, а
+    выполняет merge:
+    - `.hidx`: объединить records по segment identity/sequence, выбрать более
+      свежий superblock/summary после merge, сохранить volume-scoped semantics;
+    - `.cidx`: объединить hour slots по `{camera,hour_key}`; при конфликте
+      выбрать запись с более свежей generation/summary timestamp, а если одна
+      сторона содержит tombstone/delete marker - применять его только если он
+      новее upsert-а;
+    - `VolumeIndex`: пересобрать из актуальных camera indexes нового placement
+      после batch copy, а не пытаться line-by-line мерджить старый summary;
+    - preview indexes: latest-wins по generation/mtime, потому что preview
+      rebuildable cache;
+  - migration job должен иметь UI/API кнопки:
+    `Мигрировать индексы на dedicated storage`,
+    `Вернуть индексы на per-volume storage`, `Пауза`, `Продолжить`,
+    `Проверить`, `Отменить до commit`;
+  - UI обязан показывать direction, source/target placement, copied/merged/
+    skipped/failed counts, текущий phase, lag materializer-ов, ошибки target
+    volume и признак `old placement read-only`;
+  - после успешной verification runtime config фиксирует новый placement как
+    единственный active. Старый placement можно оставить read-only до ручного
+    cleanup окна; удаление старых index files должно идти отдельной безопасной
+    задачей, не как часть переключения;
+  - rollback до `active` означает только смену `active_write` обратно на старый
+    placement и сохранение нового placement как read-only fallback. Rollback
+    после `active` должен идти тем же resumable migration job в обратном
+    направлении, с merge и verify, а не простым удалением нового дерева.
 - Предлагаемый rollout, если решим проверять идею:
   1. Сначала реализовать global/hash `.cidx` как parallel-derived index, не
      меняя `.hidx` и не отключая старые volume-local `.cidx`.
