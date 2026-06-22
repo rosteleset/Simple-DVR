@@ -1150,6 +1150,7 @@ defmodule SesameDvr.IngestProfiler do
       )
     )
     |> Map.put(:topDirectOutputWriteSlowStreams, top_direct_output_write_slow_streams(streams))
+    |> Map.put(:topDirectFileWriteStreams, top_direct_file_write_streams(streams))
   end
 
   defp summary_from_samples(samples, previous, total_delta, logical_cores, elapsed_seconds) do
@@ -1799,6 +1800,10 @@ defmodule SesameDvr.IngestProfiler do
     |> Map.put(
       :topDirectOutputWriteSlowStreams,
       top_direct_output_write_slow_samples(samples, previous, elapsed_seconds)
+    )
+    |> Map.put(
+      :topDirectFileWriteStreams,
+      top_direct_file_write_samples(samples, previous, elapsed_seconds)
     )
   end
 
@@ -2885,6 +2890,22 @@ defmodule SesameDvr.IngestProfiler do
 
   defp top_direct_output_write_slow_streams(_streams), do: []
 
+  defp top_direct_file_write_streams(streams) when is_list(streams) do
+    streams
+    |> Enum.map(&direct_file_write_stream/1)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.sort_by(fn entry ->
+      {
+        -number_for_sort(Map.get(entry, :fileMsPerSecond)),
+        -number_for_sort(Map.get(entry, :fileCallsPerSecond)),
+        -number_for_sort(Map.get(entry, :fileBytesPerSecond))
+      }
+    end)
+    |> Enum.take(5)
+  end
+
+  defp top_direct_file_write_streams(_streams), do: []
+
   defp top_direct_output_write_slow_samples(samples, previous, elapsed_seconds)
        when is_list(samples) do
     samples
@@ -2944,6 +2965,39 @@ defmodule SesameDvr.IngestProfiler do
 
   defp top_direct_output_write_slow_samples(_samples, _previous, _elapsed_seconds), do: []
 
+  defp top_direct_file_write_samples(samples, previous, elapsed_seconds)
+       when is_list(samples) do
+    samples
+    |> Enum.map(fn sample ->
+      previous_sample = previous_sample(previous, sample.source_id)
+      previous_stats = if previous_sample, do: previous_sample.stats, else: %{}
+      stats = sample.stats
+
+      %{
+        name: sample.name,
+        sourceKind: sample.source_kind,
+        outputMode: stats.outputMode,
+        directFileWriteMsPerSecond:
+          stage_rate(stats, previous_stats, :directFileWriteNs, elapsed_seconds),
+        directFileWriteCallsPerSecond:
+          counter_rate(
+            stats.directFileWriteCalls,
+            Map.get(previous_stats, :directFileWriteCalls),
+            elapsed_seconds
+          ),
+        directFileWriteBytesPerSecond:
+          counter_rate(
+            stats.directFileWriteBytes,
+            Map.get(previous_stats, :directFileWriteBytes),
+            elapsed_seconds
+          )
+      }
+    end)
+    |> top_direct_file_write_streams()
+  end
+
+  defp top_direct_file_write_samples(_samples, _previous, _elapsed_seconds), do: []
+
   defp direct_output_write_slow_stream(stream) when is_map(stream) do
     slow_calls = number_or_zero(Map.get(stream, :directOutputWriteSlowCallsPerSecond))
     max_ms = number_or_zero(Map.get(stream, :directOutputWriteMaxMs))
@@ -2969,6 +3023,26 @@ defmodule SesameDvr.IngestProfiler do
   end
 
   defp direct_output_write_slow_stream(_stream), do: nil
+
+  defp direct_file_write_stream(stream) when is_map(stream) do
+    file_ms = number_or_zero(Map.get(stream, :directFileWriteMsPerSecond))
+    calls = number_or_zero(Map.get(stream, :directFileWriteCallsPerSecond))
+    bytes = number_or_zero(Map.get(stream, :directFileWriteBytesPerSecond))
+
+    if file_ms > 0 or calls > 0 or bytes > 0 do
+      %{
+        name: Map.get(stream, :name),
+        sourceKind: Map.get(stream, :sourceKind),
+        outputMode: Map.get(stream, :outputMode),
+        fileMsPerSecond: file_ms,
+        fileCallsPerSecond: calls,
+        fileBytesPerSecond: bytes,
+        fileAvgBytes: avg_from_rates(bytes, calls)
+      }
+    end
+  end
+
+  defp direct_file_write_stream(_stream), do: nil
 
   defp number_for_sort(value) when is_number(value), do: value
   defp number_for_sort(_value), do: 0

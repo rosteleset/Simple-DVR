@@ -766,6 +766,18 @@ defmodule SesameDvr.SystemMetricsHistory do
           "archive_fmp4_direct",
           :directFileWriteBytesPerSecond
         ),
+      ingestAvgArchiveFmp4DirectRealFileWriteMsPerSecond:
+        ingest_output_mode_avg_per_stream(
+          ingest_profile,
+          "archive_fmp4_direct",
+          :directFileWriteMsPerSecond
+        ),
+      ingestAvgArchiveFmp4DirectRealFileWriteCallsPerSecond:
+        ingest_output_mode_avg_per_stream(
+          ingest_profile,
+          "archive_fmp4_direct",
+          :directFileWriteCallsPerSecond
+        ),
       ingestArchiveFmp4DirectStreams:
         ingest_output_mode_streams(ingest_profile, "archive_fmp4_direct"),
       ingestArchiveFmp4DirectMuxTotalMsPerSecond:
@@ -797,6 +809,24 @@ defmodule SesameDvr.SystemMetricsHistory do
           ingest_profile,
           "archive_fmp4_direct",
           :directOutputWriteGatewayWaitMsPerSecond
+        ),
+      ingestArchiveFmp4DirectRealFileWriteTotalMsPerSecond:
+        ingest_output_mode_total(
+          ingest_profile,
+          "archive_fmp4_direct",
+          :directFileWriteMsPerSecond
+        ),
+      ingestArchiveFmp4DirectRealFileWriteCallsPerSecond:
+        ingest_output_mode_total(
+          ingest_profile,
+          "archive_fmp4_direct",
+          :directFileWriteCallsPerSecond
+        ),
+      ingestArchiveFmp4DirectRealFileWriteBytesPerSecond:
+        ingest_output_mode_total(
+          ingest_profile,
+          "archive_fmp4_direct",
+          :directFileWriteBytesPerSecond
         ),
       ingestAvgArchiveFmp4LiveBufferMuxMsPerSecond:
         ingest_output_mode_avg_per_stream(
@@ -846,6 +876,18 @@ defmodule SesameDvr.SystemMetricsHistory do
           "archive_fmp4_live_buffer",
           :directFileWriteBytesPerSecond
         ),
+      ingestAvgArchiveFmp4LiveBufferRealFileWriteMsPerSecond:
+        ingest_output_mode_avg_per_stream(
+          ingest_profile,
+          "archive_fmp4_live_buffer",
+          :directFileWriteMsPerSecond
+        ),
+      ingestAvgArchiveFmp4LiveBufferRealFileWriteCallsPerSecond:
+        ingest_output_mode_avg_per_stream(
+          ingest_profile,
+          "archive_fmp4_live_buffer",
+          :directFileWriteCallsPerSecond
+        ),
       ingestArchiveFmp4LiveBufferStreams:
         ingest_output_mode_streams(ingest_profile, "archive_fmp4_live_buffer"),
       ingestArchiveFmp4LiveBufferMuxTotalMsPerSecond:
@@ -878,6 +920,24 @@ defmodule SesameDvr.SystemMetricsHistory do
           "archive_fmp4_live_buffer",
           :directOutputWriteGatewayWaitMsPerSecond
         ),
+      ingestArchiveFmp4LiveBufferRealFileWriteTotalMsPerSecond:
+        ingest_output_mode_total(
+          ingest_profile,
+          "archive_fmp4_live_buffer",
+          :directFileWriteMsPerSecond
+        ),
+      ingestArchiveFmp4LiveBufferRealFileWriteCallsPerSecond:
+        ingest_output_mode_total(
+          ingest_profile,
+          "archive_fmp4_live_buffer",
+          :directFileWriteCallsPerSecond
+        ),
+      ingestArchiveFmp4LiveBufferRealFileWriteBytesPerSecond:
+        ingest_output_mode_total(
+          ingest_profile,
+          "archive_fmp4_live_buffer",
+          :directFileWriteBytesPerSecond
+        ),
       ingestAvgDirectMuxSelfMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectMuxSelfMsPerSecond),
       ingestAvgDirectOutputWriteMsPerSecond:
@@ -899,6 +959,12 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingest_avg_per_stream(ingest_profile, :totalDirectOutputWriteAvioCallbacksPerSecond),
       ingestAvgDirectOutputWriteAvioBytesPerSecond:
         ingest_avg_per_stream(ingest_profile, :totalDirectOutputWriteAvioBytesPerSecond),
+      ingestAvgDirectFileWriteMsPerSecond:
+        ingest_avg_ms_per_second(ingest_profile, :totalDirectFileWriteMsPerSecond),
+      ingestAvgDirectFileWriteCallsPerSecond:
+        ingest_avg_per_stream(ingest_profile, :totalDirectFileWriteCallsPerSecond),
+      ingestAvgDirectFileWriteBytesPerSecond:
+        ingest_avg_per_stream(ingest_profile, :totalDirectFileWriteBytesPerSecond),
       ingestAvgDirectOutputWriteAvioAvgBytes:
         number_value(get_in_map(ingest_profile, [:summary, :totalDirectOutputWriteAvioAvgBytes])),
       ingestAvgDirectOutputWriteAvioCallbacksPerCall:
@@ -1712,6 +1778,20 @@ defmodule SesameDvr.SystemMetricsHistory do
         number_value(
           get_in_map(ingest_profile, [:summary, :totalDirectOutputWriteSlowCallsPerSecond])
         ),
+      ingestDirectFileWriteMsPerSecond:
+        number_value(get_in_map(ingest_profile, [:summary, :totalDirectFileWriteMsPerSecond])),
+      ingestDirectFileWriteCallsPerSecond:
+        number_value(get_in_map(ingest_profile, [:summary, :totalDirectFileWriteCallsPerSecond])),
+      ingestDirectFileWriteBytesPerSecond:
+        number_value(get_in_map(ingest_profile, [:summary, :totalDirectFileWriteBytesPerSecond])),
+      ingestDirectIoGatewayWriteWaitMsPerSecond:
+        number_value(
+          get_in_map(ingest_profile, [:summary, :totalDirectIoGatewayWriteWaitMsPerSecond])
+        ),
+      ingestDirectIoGatewayWriteWaitsPerSecond:
+        number_value(
+          get_in_map(ingest_profile, [:summary, :totalDirectIoGatewayWriteWaitsPerSecond])
+        ),
       ingestDirectOutputWriteMaxMs:
         number_value(get_in_map(ingest_profile, [:summary, :directOutputWriteMaxMs])),
       ingestDirectOutputWriteP95Ms:
@@ -2517,6 +2597,8 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingestAvgArchiveFmp4DirectWriteGatewayWaitMsPerSecond: nil,
         ingestAvgArchiveFmp4DirectWriteSelfMsPerSecond: nil,
         ingestAvgArchiveFmp4DirectFileWriteBytesPerSecond: nil,
+        ingestAvgArchiveFmp4DirectRealFileWriteMsPerSecond: nil,
+        ingestAvgArchiveFmp4DirectRealFileWriteCallsPerSecond: nil,
         ingestAvgArchiveFmp4LiveBufferMuxMsPerSecond: nil,
         ingestAvgArchiveFmp4LiveBufferAvioBytesPerSecond: nil,
         ingestAvgArchiveFmp4LiveBufferAvioCallbacksPerSecond: nil,
@@ -2525,23 +2607,34 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingestAvgArchiveFmp4LiveBufferWriteGatewayWaitMsPerSecond: nil,
         ingestAvgArchiveFmp4LiveBufferWriteSelfMsPerSecond: nil,
         ingestAvgArchiveFmp4LiveBufferFileWriteBytesPerSecond: nil,
+        ingestAvgArchiveFmp4LiveBufferRealFileWriteMsPerSecond: nil,
+        ingestAvgArchiveFmp4LiveBufferRealFileWriteCallsPerSecond: nil,
         ingestArchiveFmp4DirectStreams: nil,
         ingestArchiveFmp4DirectMuxTotalMsPerSecond: nil,
         ingestArchiveFmp4DirectWriteFileTotalMsPerSecond: nil,
         ingestArchiveFmp4DirectWriteGatewayWaitTotalMsPerSecond: nil,
         ingestArchiveFmp4DirectWriteSelfTotalMsPerSecond: nil,
         ingestArchiveFmp4DirectWriteTotalMsPerSecond: nil,
+        ingestArchiveFmp4DirectRealFileWriteTotalMsPerSecond: nil,
+        ingestArchiveFmp4DirectRealFileWriteCallsPerSecond: nil,
+        ingestArchiveFmp4DirectRealFileWriteBytesPerSecond: nil,
         ingestArchiveFmp4LiveBufferStreams: nil,
         ingestArchiveFmp4LiveBufferMuxTotalMsPerSecond: nil,
         ingestArchiveFmp4LiveBufferWriteFileTotalMsPerSecond: nil,
         ingestArchiveFmp4LiveBufferWriteGatewayWaitTotalMsPerSecond: nil,
         ingestArchiveFmp4LiveBufferWriteSelfTotalMsPerSecond: nil,
         ingestArchiveFmp4LiveBufferWriteTotalMsPerSecond: nil,
+        ingestArchiveFmp4LiveBufferRealFileWriteTotalMsPerSecond: nil,
+        ingestArchiveFmp4LiveBufferRealFileWriteCallsPerSecond: nil,
+        ingestArchiveFmp4LiveBufferRealFileWriteBytesPerSecond: nil,
         ingestAvgDirectMuxSingleStreamMsPerSecond: nil,
         ingestAvgDirectMuxSingleStreamCpuMsPerSecond: nil,
         ingestAvgDirectMuxSingleStreamSelfMsPerSecond: nil,
         ingestAvgDirectMuxTotalMsPerSecond: nil,
         ingestAvgDirectOutputOpenMsPerSecond: nil,
+        ingestAvgDirectFileWriteBytesPerSecond: nil,
+        ingestAvgDirectFileWriteCallsPerSecond: nil,
+        ingestAvgDirectFileWriteMsPerSecond: nil,
         ingestAvgDirectOutputWriteAvioAvgBytes: nil,
         ingestAvgDirectOutputWriteAvioBytesPerSecond: nil,
         ingestAvgDirectOutputWriteAvioCallbacksPerCall: nil,
@@ -2554,6 +2647,11 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingestAvgDirectOutputWriteMsPerSecond: nil,
         ingestAvgDirectOutputWriteSelfMsPerSecond: nil,
         ingestAvgDirectOutputWriteSlowCallsPerSecond: nil,
+        ingestDirectFileWriteBytesPerSecond: nil,
+        ingestDirectFileWriteCallsPerSecond: nil,
+        ingestDirectFileWriteMsPerSecond: nil,
+        ingestDirectIoGatewayWriteWaitMsPerSecond: nil,
+        ingestDirectIoGatewayWriteWaitsPerSecond: nil,
         ingestDirectOutputWriteMaxMs: nil,
         ingestDirectOutputWriteP95Ms: nil,
         ingestAvgDirectRenameMsPerSecond: nil,

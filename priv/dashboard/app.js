@@ -5386,9 +5386,16 @@
       },
       {
         key: "ingestAvgDirectOutputWriteFileMsPerSecond",
-        label: "file write",
+        label: "movenc file",
         color: "#5b84ff",
         format: formatMsPerSecond
+      },
+      {
+        key: "ingestAvgDirectFileWriteMsPerSecond",
+        label: "real file",
+        color: "#252a30",
+        format: formatMsPerSecond,
+        dash: [6, 3]
       },
       {
         key: "ingestAvgDirectOutputWriteGatewayWaitMsPerSecond",
@@ -5404,11 +5411,25 @@
         format: formatMsPerSecond
       },
       {
+        key: "ingestAvgArchiveFmp4DirectRealFileWriteMsPerSecond",
+        label: "archive real file/stream",
+        color: "#252a30",
+        format: formatMsPerSecond,
+        dash: [6, 3]
+      },
+      {
         key: "ingestAvgArchiveFmp4LiveBufferWriteMsPerSecond",
         label: "live write/stream",
         color: "#7c5cff",
         format: formatMsPerSecond,
         dash: [4, 4]
+      },
+      {
+        key: "ingestAvgArchiveFmp4LiveBufferRealFileWriteMsPerSecond",
+        label: "live real file/stream",
+        color: "#667079",
+        format: formatMsPerSecond,
+        dash: [6, 3]
       },
       { key: "ingestAvgDirectOutputWriteCpuMsPerSecond", label: "movenc cpu", color: "#252a30", format: formatMsPerSecond },
       { key: "ingestAvgDirectWriteTrailerMsPerSecond", label: "trailer", color: "#667079", format: formatMsPerSecond },
@@ -5468,7 +5489,7 @@
       },
       {
         key: "ingestArchiveFmp4DirectWriteFileTotalMsPerSecond",
-        label: "archive file total",
+        label: "archive movenc file",
         color: "#5b84ff",
         format: formatMsPerSecond,
         marker: false
@@ -5478,6 +5499,28 @@
         label: "archive gateway wait",
         color: "#b96500",
         format: formatMsPerSecond,
+        marker: false
+      },
+      {
+        key: "ingestArchiveFmp4DirectRealFileWriteTotalMsPerSecond",
+        label: "archive real file",
+        color: "#252a30",
+        format: formatMsPerSecond,
+        marker: false
+      },
+      {
+        key: "ingestArchiveFmp4DirectRealFileWriteCallsPerSecond",
+        label: "archive real writes",
+        color: "#252a30",
+        format: formatOpsRate,
+        marker: false
+      },
+      {
+        key: "ingestArchiveFmp4DirectRealFileWriteBytesPerSecond",
+        label: "archive real bytes",
+        color: "#252a30",
+        scale: bytesToMb,
+        format: formatRate,
         marker: false
       },
       {
@@ -5496,7 +5539,7 @@
       },
       {
         key: "ingestArchiveFmp4LiveBufferWriteFileTotalMsPerSecond",
-        label: "live file total",
+        label: "live movenc file",
         color: "#5b84ff",
         format: formatMsPerSecond,
         marker: false
@@ -5506,6 +5549,42 @@
         label: "live gateway wait",
         color: "#b96500",
         format: formatMsPerSecond,
+        marker: false
+      },
+      {
+        key: "ingestArchiveFmp4LiveBufferRealFileWriteTotalMsPerSecond",
+        label: "live real file",
+        color: "#667079",
+        format: formatMsPerSecond,
+        marker: false
+      },
+      {
+        key: "ingestArchiveFmp4LiveBufferRealFileWriteCallsPerSecond",
+        label: "live real writes",
+        color: "#667079",
+        format: formatOpsRate,
+        marker: false
+      },
+      {
+        key: "ingestArchiveFmp4LiveBufferRealFileWriteBytesPerSecond",
+        label: "live real bytes",
+        color: "#667079",
+        scale: bytesToMb,
+        format: formatRate,
+        marker: false
+      },
+      {
+        key: "ingestDirectIoGatewayWriteWaitMsPerSecond",
+        label: "gateway write wait total",
+        color: "#b96500",
+        format: formatMsPerSecond,
+        marker: false
+      },
+      {
+        key: "ingestDirectIoGatewayWriteWaitsPerSecond",
+        label: "gateway write waits",
+        color: "#b96500",
+        format: formatOpsRate,
         marker: false
       },
       {
@@ -6184,9 +6263,13 @@
     const archiveWriteSelfTotal = numberOrNull(row.ingestArchiveFmp4DirectWriteSelfTotalMsPerSecond);
     const archiveWriteFileTotal = numberOrNull(row.ingestArchiveFmp4DirectWriteFileTotalMsPerSecond);
     const archiveWriteGatewayTotal = numberOrNull(row.ingestArchiveFmp4DirectWriteGatewayWaitTotalMsPerSecond);
+    const archiveRealFileTotal = numberOrNull(row.ingestArchiveFmp4DirectRealFileWriteTotalMsPerSecond);
+    const archiveRealFileCalls = numberOrNull(row.ingestArchiveFmp4DirectRealFileWriteCallsPerSecond);
     const liveWriteSelfTotal = numberOrNull(row.ingestArchiveFmp4LiveBufferWriteSelfTotalMsPerSecond);
     const liveWriteFileTotal = numberOrNull(row.ingestArchiveFmp4LiveBufferWriteFileTotalMsPerSecond);
     const liveWriteGatewayTotal = numberOrNull(row.ingestArchiveFmp4LiveBufferWriteGatewayWaitTotalMsPerSecond);
+    const liveRealFileTotal = numberOrNull(row.ingestArchiveFmp4LiveBufferRealFileWriteTotalMsPerSecond);
+    const liveRealFileCalls = numberOrNull(row.ingestArchiveFmp4LiveBufferRealFileWriteCallsPerSecond);
 
     if (archiveStreams != null) parts.push(`archive streams ${formatCount(archiveStreams)}`);
     if (liveStreams != null) parts.push(`live streams ${formatCount(liveStreams)}`);
@@ -6194,12 +6277,16 @@
     if (liveMuxTotal != null) parts.push(`live mux total ${formatMsPerSecond(liveMuxTotal)}`);
     if (archiveWriteTotal != null) parts.push(`archive write total ${formatMsPerSecond(archiveWriteTotal)}`);
     if (archiveWriteSelfTotal != null) parts.push(`archive self total ${formatMsPerSecond(archiveWriteSelfTotal)}`);
-    if (archiveWriteFileTotal != null) parts.push(`archive file total ${formatMsPerSecond(archiveWriteFileTotal)}`);
+    if (archiveWriteFileTotal != null) parts.push(`archive movenc file total ${formatMsPerSecond(archiveWriteFileTotal)}`);
     if (archiveWriteGatewayTotal != null) parts.push(`archive gateway total ${formatMsPerSecond(archiveWriteGatewayTotal)}`);
+    if (archiveRealFileTotal != null) parts.push(`archive real file total ${formatMsPerSecond(archiveRealFileTotal)}`);
+    if (archiveRealFileCalls != null) parts.push(`archive real writes ${formatNumber(archiveRealFileCalls)}/s`);
     if (liveWriteTotal != null) parts.push(`live write total ${formatMsPerSecond(liveWriteTotal)}`);
     if (liveWriteSelfTotal != null) parts.push(`live self total ${formatMsPerSecond(liveWriteSelfTotal)}`);
-    if (liveWriteFileTotal != null) parts.push(`live file total ${formatMsPerSecond(liveWriteFileTotal)}`);
+    if (liveWriteFileTotal != null) parts.push(`live movenc file total ${formatMsPerSecond(liveWriteFileTotal)}`);
     if (liveWriteGatewayTotal != null) parts.push(`live gateway total ${formatMsPerSecond(liveWriteGatewayTotal)}`);
+    if (liveRealFileTotal != null) parts.push(`live real file total ${formatMsPerSecond(liveRealFileTotal)}`);
+    if (liveRealFileCalls != null) parts.push(`live real writes ${formatNumber(liveRealFileCalls)}/s`);
 
     return parts.length > 0 ? parts.join(" · ") : "-";
   }
@@ -8581,6 +8668,7 @@
     const cpuRatio = numberOrNull(summary && summary.totalDirectOutputWriteCpuRatio);
     const cpuProfileStreams = numberOrNull(summary && summary.directOutputWriteCpuProfileStreams);
     const topSlowStreams = directWriteTopSlowStreamsText(summary && summary.topDirectOutputWriteSlowStreams);
+    const topFileStreams = directFileTopStreamsText(summary && summary.topDirectFileWriteStreams);
 
     if (bytesPerSecond != null) parts.push(formatRate(bytesPerSecond));
     if (callsPerSecond != null) parts.push(`${formatNumber(callsPerSecond)} calls/s`);
@@ -8606,6 +8694,7 @@
     if (maxWriteMs != null && maxWriteMs > 0) parts.push(`max ${formatMs(maxWriteMs)}`);
     if (p95WriteMs != null && p95WriteMs > 0) parts.push(`p95 ${formatMs(p95WriteMs)}`);
     if (topSlowStreams) parts.push(`top ${topSlowStreams}`);
+    if (topFileStreams) parts.push(`top file ${topFileStreams}`);
     if (cpuMsPerSecond != null && cpuMsPerSecond > 0) parts.push(`cpu ${formatMsPerSecond(cpuMsPerSecond)}`);
     if (cpuRatio != null) parts.push(`cpu/wall ${formatPercent(cpuRatio * 100)}`);
     if (cpuProfileStreams != null && cpuProfileStreams > 0) parts.push(`${formatCount(cpuProfileStreams)} cpu-profiled`);
@@ -8627,6 +8716,28 @@
         if (slow != null && slow > 0) parts.push(`${formatNumber(slow)}/s`);
         if (p95Ms != null && p95Ms > 0) parts.push(`p95 ${formatMs(p95Ms)}`);
         if (maxMs != null && maxMs > 0) parts.push(`max ${formatMs(maxMs)}`);
+        return parts.join(" ");
+      })
+      .filter(Boolean)
+      .slice(0, 3);
+
+    return entries.length > 0 ? entries.join(" | ") : null;
+  }
+
+  function directFileTopStreamsText(streams) {
+    if (!Array.isArray(streams) || streams.length === 0) return null;
+
+    const entries = streams
+      .map((stream) => {
+        const name = stream && stream.name ? String(stream.name) : null;
+        if (!name) return null;
+        const fileMs = numberOrNull(stream.fileMsPerSecond);
+        const calls = numberOrNull(stream.fileCallsPerSecond);
+        const bytes = numberOrNull(stream.fileBytesPerSecond);
+        const parts = [shortenMiddle(name, 32)];
+        if (fileMs != null && fileMs > 0) parts.push(formatMsPerSecond(fileMs));
+        if (calls != null && calls > 0) parts.push(`${formatNumber(calls)} writes/s`);
+        if (bytes != null && bytes > 0) parts.push(formatRate(bytes));
         return parts.join(" ");
       })
       .filter(Boolean)
@@ -8846,6 +8957,7 @@
     const p95WriteMs = numberOrNull(row.directOutputWriteP95Ms);
     const maxWriteMs = numberOrNull(row.directOutputWriteMaxMs);
     const cpuRatio = numberOrNull(row.directOutputWriteCpuRatio);
+    const fileWriteMsPerSecond = numberOrNull(row.directFileWriteMsPerSecond);
     const fileBytesPerSecond = numberOrNull(row.directFileWriteBytesPerSecond);
     const fileCallsPerSecond = numberOrNull(row.directFileWriteCallsPerSecond);
     const fileAvgBytes = numberOrNull(row.directFileWriteAvgBytes);
@@ -8864,7 +8976,7 @@
     }
     if (avgBytes != null && avgBytes > 0) parts.push(`${formatBytes(avgBytes)}/write`);
     if (selfMsPerSecond != null && selfMsPerSecond > 0) parts.push(`self ${formatMsPerSecond(selfMsPerSecond)}`);
-    if (fileMsPerSecond != null && fileMsPerSecond > 0) parts.push(`file ${formatMsPerSecond(fileMsPerSecond)}`);
+    if (fileMsPerSecond != null && fileMsPerSecond > 0) parts.push(`movenc file ${formatMsPerSecond(fileMsPerSecond)}`);
     if (gatewayWriteWait != null && gatewayWriteWait > 0) parts.push(`write gw ${formatMsPerSecond(gatewayWriteWait)}`);
     if (avioCallbacksPerSecond != null && avioCallbacksPerSecond > 0) {
       parts.push(`avio ${formatNumber(avioCallbacksPerSecond)} cb/s`);
@@ -8879,7 +8991,10 @@
     }
     if (p95WriteMs != null && p95WriteMs > 0) parts.push(`p95 ${formatMs(p95WriteMs)}`);
     if (maxWriteMs != null && maxWriteMs > 0) parts.push(`max ${formatMs(maxWriteMs)}`);
-    if (fileBytesPerSecond != null && fileBytesPerSecond > 0) parts.push(`file ${formatRate(fileBytesPerSecond)}`);
+    if (fileWriteMsPerSecond != null && fileWriteMsPerSecond > 0) {
+      parts.push(`real file ${formatMsPerSecond(fileWriteMsPerSecond)}`);
+    }
+    if (fileBytesPerSecond != null && fileBytesPerSecond > 0) parts.push(`real file ${formatRate(fileBytesPerSecond)}`);
     if (fileCallsPerSecond != null && fileCallsPerSecond > 0) parts.push(`${formatNumber(fileCallsPerSecond)} file writes/s`);
     if (fileAvgBytes != null && fileAvgBytes > 0) parts.push(`${formatBytes(fileAvgBytes)}/file write`);
     if (fileFlushCallsPerSecond != null && fileFlushCallsPerSecond > 0) {
@@ -8932,6 +9047,7 @@
     const gatewayVolumeQueued = numberOrNull(summary.directIoGatewayVolumeQueuedBytesMax);
     const gatewayGlobalInflight = numberOrNull(summary.directIoGatewayGlobalInflightBytesMax);
     const gatewayVolumeInflight = numberOrNull(summary.directIoGatewayVolumeInflightBytesMax);
+    const topFileStreams = directFileTopStreamsText(summary && summary.topDirectFileWriteStreams);
 
     const stage = statRangeDetail(writeStats, formatMsPerSecond);
     if (stage && stage !== "-") parts.push(stage);
@@ -8964,6 +9080,7 @@
     if (avgBytes != null && avgBytes > 0) parts.push(`${formatBytes(avgBytes)}/write`);
     if (flushCallsPerSecond != null && flushCallsPerSecond > 0) parts.push(`${formatNumber(flushCallsPerSecond)} flush/s`);
     if (seekCallsPerSecond != null && seekCallsPerSecond > 0) parts.push(`${formatNumber(seekCallsPerSecond)} seek/s`);
+    if (topFileStreams) parts.push(`top ${topFileStreams}`);
 
     return parts.length > 0 ? parts.join(" · ") : "-";
   }
