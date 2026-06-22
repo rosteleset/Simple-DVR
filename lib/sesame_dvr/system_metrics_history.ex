@@ -258,6 +258,9 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "ingestAvgDirectTfdtPatchMsPerSecond",
                  "ingestAvgDirectVideoTimelinePatchMsPerSecond",
                  "ingestAvgDirectContinuousTimelinePatchMsPerSecond",
+                 "ingestAvgDirectMp4MetadataCapturePatchesPerSecond",
+                 "ingestAvgDirectMp4MetadataCaptureFallbacksPerSecond",
+                 "ingestAvgDirectMp4MetadataCapturePatchBytesPerSecond",
                  "ingestAvgDirectVideoTimelineRepairRunsPerSecond",
                  "ingestAvgDirectVideoTimelineRepairSkippedPerSecond",
                  "ingestAvgDirectVideoTimelineRepairSignalsPerSecond",
@@ -1006,6 +1009,21 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingest_avg_ms_per_second(ingest_profile, :totalDirectVideoTimelinePatchMsPerSecond),
       ingestAvgDirectContinuousTimelinePatchMsPerSecond:
         ingest_avg_ms_per_second(ingest_profile, :totalDirectContinuousTimelinePatchMsPerSecond),
+      ingestAvgDirectMp4MetadataCapturePatchesPerSecond:
+        ingest_avg_per_stream(
+          ingest_profile,
+          :totalDirectMp4MetadataCapturePatchesPerSecond
+        ),
+      ingestAvgDirectMp4MetadataCaptureFallbacksPerSecond:
+        ingest_avg_per_stream(
+          ingest_profile,
+          :totalDirectMp4MetadataCaptureFallbacksPerSecond
+        ),
+      ingestAvgDirectMp4MetadataCapturePatchBytesPerSecond:
+        ingest_avg_per_stream(
+          ingest_profile,
+          :totalDirectMp4MetadataCapturePatchBytesPerSecond
+        ),
       ingestAvgDirectVideoTimelineRepairRunsPerSecond:
         ingest_avg_per_stream(ingest_profile, :totalDirectVideoTimelineRepairRunsPerSecond),
       ingestAvgDirectVideoTimelineRepairSkippedPerSecond:
@@ -2595,6 +2613,9 @@ defmodule SesameDvr.SystemMetricsHistory do
         ingestAvgDirectTfdtPatchMsPerSecond: nil,
         ingestAvgDirectVideoTimelinePatchMsPerSecond: nil,
         ingestAvgDirectContinuousTimelinePatchMsPerSecond: nil,
+        ingestAvgDirectMp4MetadataCapturePatchesPerSecond: nil,
+        ingestAvgDirectMp4MetadataCaptureFallbacksPerSecond: nil,
+        ingestAvgDirectMp4MetadataCapturePatchBytesPerSecond: nil,
         ingestAvgDirectVideoTimelineRepairRunsPerSecond: nil,
         ingestAvgDirectVideoTimelineRepairSkippedPerSecond: nil,
         ingestAvgDirectVideoTimelineRepairSignalsPerSecond: nil,

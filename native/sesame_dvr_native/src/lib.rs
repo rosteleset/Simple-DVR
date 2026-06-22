@@ -21009,6 +21009,18 @@ mod tests {
             vec![vec![40, 40, 40]]
         );
         assert_eq!(next_state.next_decode_time_by_stream, vec![Some(120)]);
+        assert_eq!(
+            stats
+                .direct_mp4_metadata_capture_patches
+                .load(Ordering::Relaxed),
+            1
+        );
+        assert!(
+            stats
+                .direct_mp4_metadata_capture_patch_bytes
+                .load(Ordering::Relaxed)
+                > 0
+        );
     }
 
     fn capture_mp4_metadata_for_test(bytes: &[u8]) -> Mp4MetadataCapture {

@@ -736,6 +736,27 @@ defmodule SesameDvr.IngestProfiler do
         elapsed_seconds
       )
 
+    direct_mp4_metadata_capture_patches_per_second =
+      counter_rate(
+        stats.directMp4MetadataCapturePatches,
+        Map.get(previous_stats, :directMp4MetadataCapturePatches),
+        elapsed_seconds
+      )
+
+    direct_mp4_metadata_capture_fallbacks_per_second =
+      counter_rate(
+        stats.directMp4MetadataCaptureFallbacks,
+        Map.get(previous_stats, :directMp4MetadataCaptureFallbacks),
+        elapsed_seconds
+      )
+
+    direct_mp4_metadata_capture_patch_bytes_per_second =
+      counter_rate(
+        stats.directMp4MetadataCapturePatchBytes,
+        Map.get(previous_stats, :directMp4MetadataCapturePatchBytes),
+        elapsed_seconds
+      )
+
     %{
       name: sample.name,
       producer: sample.producer,
@@ -1092,6 +1113,11 @@ defmodule SesameDvr.IngestProfiler do
         stage_rate(stats, previous_stats, :directVideoTimelinePatchNs, elapsed_seconds),
       directContinuousTimelinePatchMsPerSecond:
         stage_rate(stats, previous_stats, :directContinuousTimelinePatchNs, elapsed_seconds),
+      directMp4MetadataCapturePatchesPerSecond: direct_mp4_metadata_capture_patches_per_second,
+      directMp4MetadataCaptureFallbacksPerSecond:
+        direct_mp4_metadata_capture_fallbacks_per_second,
+      directMp4MetadataCapturePatchBytesPerSecond:
+        direct_mp4_metadata_capture_patch_bytes_per_second,
       directVideoTimelineRepairRunsPerSecond:
         counter_rate(
           stats.directVideoTimelineRepairRuns,
@@ -2049,6 +2075,12 @@ defmodule SesameDvr.IngestProfiler do
       totalDirectVideoTimelinePatchMsPerSecond: totals.totalDirectVideoTimelinePatchMsPerSecond,
       totalDirectContinuousTimelinePatchMsPerSecond:
         totals.totalDirectContinuousTimelinePatchMsPerSecond,
+      totalDirectMp4MetadataCapturePatchesPerSecond:
+        totals.totalDirectMp4MetadataCapturePatchesPerSecond,
+      totalDirectMp4MetadataCaptureFallbacksPerSecond:
+        totals.totalDirectMp4MetadataCaptureFallbacksPerSecond,
+      totalDirectMp4MetadataCapturePatchBytesPerSecond:
+        totals.totalDirectMp4MetadataCapturePatchBytesPerSecond,
       totalDirectVideoTimelineRepairRunsPerSecond:
         totals.totalDirectVideoTimelineRepairRunsPerSecond,
       totalDirectVideoTimelineRepairSkippedPerSecond:
@@ -2371,6 +2403,18 @@ defmodule SesameDvr.IngestProfiler do
         Map.get(stream, :directContinuousTimelinePatchMsPerSecond)
       )
       |> add_total(
+        :totalDirectMp4MetadataCapturePatchesPerSecond,
+        Map.get(stream, :directMp4MetadataCapturePatchesPerSecond)
+      )
+      |> add_total(
+        :totalDirectMp4MetadataCaptureFallbacksPerSecond,
+        Map.get(stream, :directMp4MetadataCaptureFallbacksPerSecond)
+      )
+      |> add_total(
+        :totalDirectMp4MetadataCapturePatchBytesPerSecond,
+        Map.get(stream, :directMp4MetadataCapturePatchBytesPerSecond)
+      )
+      |> add_total(
         :totalDirectVideoTimelineRepairRunsPerSecond,
         Map.get(stream, :directVideoTimelineRepairRunsPerSecond)
       )
@@ -2522,6 +2566,9 @@ defmodule SesameDvr.IngestProfiler do
       totalDirectTfdtPatchMsPerSecond: 0,
       totalDirectVideoTimelinePatchMsPerSecond: 0,
       totalDirectContinuousTimelinePatchMsPerSecond: 0,
+      totalDirectMp4MetadataCapturePatchesPerSecond: 0,
+      totalDirectMp4MetadataCaptureFallbacksPerSecond: 0,
+      totalDirectMp4MetadataCapturePatchBytesPerSecond: 0,
       totalDirectVideoTimelineRepairRunsPerSecond: 0,
       totalDirectVideoTimelineRepairSkippedPerSecond: 0,
       totalDirectVideoTimelineRepairSignalsPerSecond: 0,
@@ -3255,6 +3302,24 @@ defmodule SesameDvr.IngestProfiler do
         stage_rate(stats, previous_stats, :directVideoTimelinePatchNs, elapsed_seconds),
       directContinuousTimelinePatchMsPerSecond:
         stage_rate(stats, previous_stats, :directContinuousTimelinePatchNs, elapsed_seconds),
+      directMp4MetadataCapturePatchesPerSecond:
+        counter_rate(
+          stats.directMp4MetadataCapturePatches,
+          Map.get(previous_stats, :directMp4MetadataCapturePatches),
+          elapsed_seconds
+        ),
+      directMp4MetadataCaptureFallbacksPerSecond:
+        counter_rate(
+          stats.directMp4MetadataCaptureFallbacks,
+          Map.get(previous_stats, :directMp4MetadataCaptureFallbacks),
+          elapsed_seconds
+        ),
+      directMp4MetadataCapturePatchBytesPerSecond:
+        counter_rate(
+          stats.directMp4MetadataCapturePatchBytes,
+          Map.get(previous_stats, :directMp4MetadataCapturePatchBytes),
+          elapsed_seconds
+        ),
       directRenameMsPerSecond: stage_rate(stats, previous_stats, :directRenameNs, elapsed_seconds)
     }
 
@@ -3874,6 +3939,9 @@ defmodule SesameDvr.IngestProfiler do
       directTfdtPatchNs: stat_int(stats, :directTfdtPatchNs),
       directVideoTimelinePatchNs: stat_int(stats, :directVideoTimelinePatchNs),
       directContinuousTimelinePatchNs: stat_int(stats, :directContinuousTimelinePatchNs),
+      directMp4MetadataCapturePatches: stat_int(stats, :directMp4MetadataCapturePatches),
+      directMp4MetadataCaptureFallbacks: stat_int(stats, :directMp4MetadataCaptureFallbacks),
+      directMp4MetadataCapturePatchBytes: stat_int(stats, :directMp4MetadataCapturePatchBytes),
       directVideoTimelineRepairRuns: stat_int(stats, :directVideoTimelineRepairRuns),
       directVideoTimelineRepairSkipped: stat_int(stats, :directVideoTimelineRepairSkipped),
       directVideoTimelineRepairSignals: stat_int(stats, :directVideoTimelineRepairSignals),
