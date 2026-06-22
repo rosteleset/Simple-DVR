@@ -176,8 +176,10 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> :unavailable
   end
 
-  def cidx_intent_flush(max_groups) when is_integer(max_groups) do
-    case nif_cidx_intent_flush(max_groups) do
+  def cidx_intent_flush(max_groups, max_workers \\ 1, max_workers_per_volume \\ 1)
+      when is_integer(max_groups) and is_integer(max_workers) and
+             is_integer(max_workers_per_volume) do
+    case nif_cidx_intent_flush(max_groups, max(max_workers, 1), max(max_workers_per_volume, 1)) do
       {:ok, results, stats} when is_list(results) -> {:ok, results, stats}
       {:error, reason} -> {:error, reason}
       other -> {:error, {:unexpected_result, other}}
@@ -1304,7 +1306,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp nif_cidx_intent_enqueue(_intent),
     do: :erlang.nif_error(:nif_not_loaded)
 
-  defp nif_cidx_intent_flush(_max_groups),
+  defp nif_cidx_intent_flush(_max_groups, _max_workers, _max_workers_per_volume),
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_cidx_intent_stats,

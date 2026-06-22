@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use std::backtrace::Backtrace;
 use std::cell::{Cell, RefCell};
 use std::cmp::{Ordering as CmpOrdering, Reverse};
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -1236,6 +1236,15 @@ struct CidxIntentGroup {
     updates: HashMap<String, (CidxNativeUpdate, i64)>,
 }
 
+struct CidxIntentFlushWork {
+    by_volume: HashMap<String, VecDeque<CidxIntentGroup>>,
+    volume_order: Vec<String>,
+    active_by_volume: HashMap<String, usize>,
+    remaining: usize,
+    max_workers_per_volume: usize,
+    cursor: usize,
+}
+
 #[derive(Default)]
 struct CidxIntentQueue {
     groups: HashMap<String, CidxIntentGroup>,
@@ -1420,6 +1429,8 @@ fn cidx_intent_enqueue_owned(intent: CidxNativeIntent) {
 
 fn cidx_intent_flush_owned(
     max_groups: usize,
+    max_workers: usize,
+    max_workers_per_volume: usize,
 ) -> (
     Vec<(CidxIntentMetaTerm, Result<CidxPatchResult, Atom>)>,
     CidxIntentStats,
@@ -1434,6 +1445,8 @@ fn cidx_intent_flush_owned(
         return (Vec::new(), cidx_intent_stats_owned());
     }
 
+    let max_workers = max_workers.max(1).min(groups.len());
+    let max_workers_per_volume = max_workers_per_volume.max(1);
     let mut results = Vec::with_capacity(groups.len());
     let mut failed = Vec::new();
     let mut flushed_groups = 0_u64;
@@ -1441,13 +1454,9 @@ fn cidx_intent_flush_owned(
     let mut flushed_deletes = 0_u64;
     let mut failed_groups = 0_u64;
 
-    for group in groups {
-        let group_upserts = group.updates.len() as u64;
-        let group_deletes = group.deleted.len() as u64;
-        let meta = cidx_intent_meta_term(&group);
-        let request = cidx_intent_request(&group);
-        let result = cidx_patch_one_owned(request);
-
+    for (group, meta, result, group_upserts, group_deletes) in
+        cidx_intent_flush_groups_owned(groups, max_workers, max_workers_per_volume)
+    {
         if result.is_err() {
             failed_groups = failed_groups.saturating_add(1);
             failed.push(group);
@@ -1474,6 +1483,90 @@ fn cidx_intent_flush_owned(
 
     let stats = cidx_intent_stats_owned();
     (results, stats)
+}
+
+fn cidx_intent_flush_groups_owned(
+    groups: Vec<CidxIntentGroup>,
+    max_workers: usize,
+    max_workers_per_volume: usize,
+) -> Vec<(
+    CidxIntentGroup,
+    CidxIntentMetaTerm,
+    Result<CidxPatchResult, Atom>,
+    u64,
+    u64,
+)> {
+    if groups.is_empty() {
+        return Vec::new();
+    }
+
+    if max_workers <= 1 {
+        return groups
+            .into_iter()
+            .map(|group| cidx_intent_flush_group_owned(group))
+            .collect();
+    }
+
+    let expected = groups.len();
+    let work = Arc::new(Mutex::new(CidxIntentFlushWork::new(
+        groups,
+        max_workers_per_volume,
+    )));
+    let (sender, receiver) = mpsc::channel();
+
+    thread::scope(|scope| {
+        for _worker_index in 0..max_workers {
+            let work = Arc::clone(&work);
+            let sender = sender.clone();
+
+            scope.spawn(move || {
+                while let Some(group) = cidx_intent_flush_take_group(&work) {
+                    let volume_id = group.meta.volume_id.clone();
+                    let result = cidx_intent_flush_group_owned(group);
+                    cidx_intent_flush_finish_group(&work, &volume_id);
+
+                    if sender.send(result).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
+        drop(sender);
+
+        let mut results = Vec::with_capacity(expected);
+        for result in receiver {
+            results.push(result);
+        }
+        results
+    })
+}
+
+fn cidx_intent_flush_group_owned(
+    group: CidxIntentGroup,
+) -> (
+    CidxIntentGroup,
+    CidxIntentMetaTerm,
+    Result<CidxPatchResult, Atom>,
+    u64,
+    u64,
+) {
+    let group_upserts = group.updates.len() as u64;
+    let group_deletes = group.deleted.len() as u64;
+    let meta = cidx_intent_meta_term(&group);
+    let request = cidx_intent_request(&group);
+    let result = cidx_patch_one_owned(request);
+    (group, meta, result, group_upserts, group_deletes)
+}
+
+fn cidx_intent_flush_take_group(
+    work: &Arc<Mutex<CidxIntentFlushWork>>,
+) -> Option<CidxIntentGroup> {
+    work.lock().unwrap().take_group()
+}
+
+fn cidx_intent_flush_finish_group(work: &Arc<Mutex<CidxIntentFlushWork>>, volume_id: &str) {
+    work.lock().unwrap().finish_group(volume_id);
 }
 
 fn cidx_intent_stats_owned() -> CidxIntentStats {
@@ -1571,6 +1664,71 @@ impl CidxIntentQueue {
         }
 
         stats
+    }
+}
+
+impl CidxIntentFlushWork {
+    fn new(groups: Vec<CidxIntentGroup>, max_workers_per_volume: usize) -> Self {
+        let mut by_volume: HashMap<String, VecDeque<CidxIntentGroup>> = HashMap::new();
+        let mut volume_order = Vec::new();
+
+        for group in groups {
+            let volume_id = group.meta.volume_id.clone();
+            if !by_volume.contains_key(&volume_id) {
+                volume_order.push(volume_id.clone());
+            }
+            by_volume.entry(volume_id).or_default().push_back(group);
+        }
+
+        let remaining = by_volume.values().map(VecDeque::len).sum();
+
+        Self {
+            by_volume,
+            volume_order,
+            active_by_volume: HashMap::new(),
+            remaining,
+            max_workers_per_volume: max_workers_per_volume.max(1),
+            cursor: 0,
+        }
+    }
+
+    fn take_group(&mut self) -> Option<CidxIntentGroup> {
+        if self.remaining == 0 || self.volume_order.is_empty() {
+            return None;
+        }
+
+        let volume_count = self.volume_order.len();
+
+        for offset in 0..volume_count {
+            let index = (self.cursor + offset) % volume_count;
+            let volume_id = self.volume_order[index].clone();
+            let active = *self.active_by_volume.get(&volume_id).unwrap_or(&0);
+
+            if active >= self.max_workers_per_volume {
+                continue;
+            }
+
+            let Some(queue) = self.by_volume.get_mut(&volume_id) else {
+                continue;
+            };
+
+            let Some(group) = queue.pop_front() else {
+                continue;
+            };
+
+            self.remaining = self.remaining.saturating_sub(1);
+            *self.active_by_volume.entry(volume_id).or_insert(0) += 1;
+            self.cursor = (index + 1) % volume_count;
+            return Some(group);
+        }
+
+        None
+    }
+
+    fn finish_group(&mut self, volume_id: &str) {
+        if let Some(active) = self.active_by_volume.get_mut(volume_id) {
+            *active = active.saturating_sub(1);
+        }
     }
 }
 
@@ -4757,8 +4915,14 @@ fn nif_cidx_intent_enqueue(intent: Term) -> NifResult<Atom> {
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
-fn nif_cidx_intent_flush<'a>(env: Env<'a>, max_groups: usize) -> NifResult<Term<'a>> {
-    let (results, stats) = cidx_intent_flush_owned(max_groups);
+fn nif_cidx_intent_flush<'a>(
+    env: Env<'a>,
+    max_groups: usize,
+    max_workers: usize,
+    max_workers_per_volume: usize,
+) -> NifResult<Term<'a>> {
+    let (results, stats) =
+        cidx_intent_flush_owned(max_groups, max_workers, max_workers_per_volume);
 
     let results = results
         .into_iter()

@@ -1964,6 +1964,9 @@
       queue.lastWorkerCount != null && queue.lastWorkerLimit != null
         ? `last ${formatCount(queue.lastWorkerCount)} / ${formatCount(queue.lastWorkerLimit)}`
         : null,
+      queue.lastWorkerPerVolumeLimit != null
+        ? `per volume ${formatCount(queue.lastWorkerPerVolumeLimit)}`
+        : null,
       queue.lastSliceSize != null && queue.maxCamerasPerSlice != null
         ? `slice ${formatCount(queue.lastSliceSize)} / ${formatCount(queue.maxCamerasPerSlice)}`
         : null,
@@ -4124,6 +4127,9 @@
       queue.cameraIndexApplySamples != null ? `samples ${formatCount(queue.cameraIndexApplySamples)}` : null,
       queue.lastWorkerCount != null && queue.lastWorkerLimit != null
         ? `workers last ${formatCount(queue.lastWorkerCount)} / ${formatCount(queue.lastWorkerLimit)}`
+        : null,
+      queue.lastWorkerPerVolumeLimit != null
+        ? `per volume ${formatCount(queue.lastWorkerPerVolumeLimit)}`
         : null,
       queue.idleDelayMs != null ? `${formatMs(queue.idleDelayMs)} idle` : null,
       queue.flushDelayMs != null && queue.idleDelayMs == null ? `${formatMs(queue.flushDelayMs)} delay` : null,

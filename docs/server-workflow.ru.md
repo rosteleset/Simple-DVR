@@ -571,6 +571,7 @@ Runtime tuning доступен в UI `Настройки -> Runtime tuning` и 
 | CameraIndex materializer | `slice_delay_ms` | `SESAME_DVR_CAMERA_INDEX_MATERIALIZER_SLICE_DELAY_MS` | Пауза между slices при backlog. |
 | CameraIndex materializer | `max_cameras_per_slice` | `SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_CAMERAS_PER_SLICE` | Размер slice `{volume,camera}`. |
 | CameraIndex materializer | `max_workers` | `SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS` | Параллельные workers materializer-а. |
+| CameraIndex materializer | `max_workers_per_volume` | `SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS_PER_VOLUME` | Максимум параллельных workers на один volume; `1` означает один `.cidx` patch на диск. |
 | Disk IO Scheduler | `max_active` | `SESAME_DVR_DISK_IO_MAX_ACTIVE` | Глобальный BEAM-side fan-out; `0` - без лимита. |
 | Disk IO Scheduler | `max_active_per_volume` | `SESAME_DVR_DISK_IO_MAX_ACTIVE_PER_VOLUME` | BEAM-side fan-out на один volume; `0` - без лимита. |
 | Disk IO Scheduler | `*_weight` | `SESAME_DVR_DISK_IO_<LANE>_WEIGHT` | Вес lane в weighted dispatch. В UI вынесены основные lanes: `archive_index_hour`, `camera_index_materializer`, `volume_index_materializer`, `retention_index`, `delete_file`, `delete_dir`. |

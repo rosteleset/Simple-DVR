@@ -26,6 +26,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   @slice_delay_ms 250
   @max_cameras_per_slice 100
   @max_workers 12
+  @max_workers_per_volume 1
   @apply_ms_sample_limit 2_048
   @stats_table __MODULE__.Stats
   @stats_key :latest
@@ -148,11 +149,23 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
           RuntimeEnv.app_env_int(:camera_index_materializer_max_workers, @max_workers, 1),
           1
         ),
+      max_workers_per_volume:
+        option_int(
+          opts,
+          :max_workers_per_volume,
+          RuntimeEnv.app_env_int(
+            :camera_index_materializer_max_workers_per_volume,
+            @max_workers_per_volume,
+            1
+          ),
+          1
+        ),
       retry_delay_ms: option_int(opts, :retry_delay_ms, @retry_delay_ms, 0),
       worker_pool: [],
       active_workers: 0,
       last_worker_count: 0,
       last_worker_limit: 0,
+      last_worker_per_volume_limit: 0,
       flushes: 0,
       failures: 0,
       materialized_cameras: 0,
@@ -366,9 +379,11 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       sliceDelayMs: state.slice_delay_ms,
       maxCamerasPerSlice: state.max_cameras_per_slice,
       maxWorkers: state.max_workers,
+      maxWorkersPerVolume: state.max_workers_per_volume,
       activeWorkers: state.active_workers,
       lastWorkerCount: state.last_worker_count,
       lastWorkerLimit: state.last_worker_limit,
+      lastWorkerPerVolumeLimit: state.last_worker_per_volume_limit,
       flushes: state.flushes,
       failures: state.failures,
       materializedCameras: state.materialized_cameras,
@@ -452,7 +467,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       :idle_delay_ms,
       :slice_delay_ms,
       :max_cameras_per_slice,
-      :max_workers
+      :max_workers,
+      :max_workers_per_volume
     ])
     |> Enum.reduce(state, fn {key, value}, acc -> Map.put(acc, key, value) end)
     |> apply_runtime_schedule()
@@ -475,7 +491,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
         :idle_delay_ms,
         :slice_delay_ms,
         :max_cameras_per_slice,
-        :max_workers
+        :max_workers,
+        :max_workers_per_volume
       ])
       |> Enum.reduce(stats, fn
         {:enabled, value}, acc -> Map.put(acc, :enabled, value)
@@ -483,6 +500,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
         {:slice_delay_ms, value}, acc -> Map.put(acc, :sliceDelayMs, value)
         {:max_cameras_per_slice, value}, acc -> Map.put(acc, :maxCamerasPerSlice, value)
         {:max_workers, value}, acc -> Map.put(acc, :maxWorkers, value)
+        {:max_workers_per_volume, value}, acc -> Map.put(acc, :maxWorkersPerVolume, value)
       end)
 
     :ets.insert(table, {@stats_key, patched})
@@ -670,7 +688,11 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp apply_native_intents(max_groups, state) do
-    case CameraIndexCidx.flush_native_intents(max_groups) do
+    case CameraIndexCidx.flush_native_intents(
+           max_groups,
+           state.max_workers,
+           state.max_workers_per_volume
+         ) do
       {:ok, [], queue_stats} ->
         {:ok, empty_apply_stats(), state, empty_native_slice(queue_stats)}
 
@@ -690,6 +712,14 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
             {:error, request, reason}, {stats, errors} ->
               {stats, [{request, reason} | errors]}
           end)
+
+        worker_limit = max(state.max_workers, 1)
+
+        stats =
+          stats
+          |> Map.put(:worker_count, min(length(results), worker_limit))
+          |> Map.put(:worker_limit, worker_limit)
+          |> Map.put(:worker_per_volume_limit, max(state.max_workers_per_volume, 1))
 
         slice = native_slice_from_results(results, queue_stats)
 
@@ -1623,6 +1653,10 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     |> Map.update!(:missing_hour_summaries, &(&1 + Map.get(stats, :missing_hour_summaries, 0)))
     |> Map.put(:last_worker_count, Map.get(stats, :worker_count, 0))
     |> Map.put(:last_worker_limit, Map.get(stats, :worker_limit, state.max_workers))
+    |> Map.put(
+      :last_worker_per_volume_limit,
+      Map.get(stats, :worker_per_volume_limit, state.max_workers_per_volume)
+    )
     |> Map.put(:last_flush_ms, elapsed_ms)
     |> Map.update!(:max_flush_ms, &max(&1, elapsed_ms))
     |> Map.update!(:flush_ms_total, &(&1 + elapsed_ms))

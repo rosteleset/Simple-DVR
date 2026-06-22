@@ -50,6 +50,7 @@ defmodule SesameDvr.RuntimeTuning do
     "cameraIndexMaterializer.slice_delay_ms" => 250,
     "cameraIndexMaterializer.max_cameras_per_slice" => 100,
     "cameraIndexMaterializer.max_workers" => 12,
+    "cameraIndexMaterializer.max_workers_per_volume" => 1,
     "cameraIndexDirtyJournal.flush_interval_ms" => 500,
     "volumeIndexMaterializer.enabled" => true,
     "volumeIndexMaterializer.idle_delay_ms" => 10_000,
@@ -777,6 +778,15 @@ defmodule SesameDvr.RuntimeTuning do
       state_key: :max_workers,
       stat_key: :maxWorkers,
       apply: {:state, CameraIndexMaterializer}
+    },
+    %{
+      key: "max_workers_per_volume",
+      label: "Max workers per volume",
+      type: :integer,
+      min: 1,
+      state_key: :max_workers_per_volume,
+      stat_key: :maxWorkersPerVolume,
+      apply: {:state, CameraIndexMaterializer}
     }
   ]
 
@@ -1427,6 +1437,8 @@ defmodule SesameDvr.RuntimeTuning do
       "Сколько {volume,camera} targets CameraIndex materializer обрабатывает за один slice.",
     "cameraIndexMaterializer.max_workers" =>
       "Сколько CameraIndex targets materializer может обрабатывать параллельно. DiskIoScheduler дополнительно ограничивает fan-out по lane и volume.",
+    "cameraIndexMaterializer.max_workers_per_volume" =>
+      "Сколько CameraIndex targets materializer может обрабатывать параллельно на одном volume. Значение 1 означает максимум один .cidx patch на диск.",
     "cameraIndexDirtyJournal.flush_interval_ms" =>
       "Как часто CameraIndex dirty journal сбрасывает накопленные pending hour pointers на диск. Больше значение сильнее батчит записи, но увеличивает crash-window до восстановления из журнала.",
     "volumeIndexMaterializer.enabled" =>
@@ -2657,6 +2669,9 @@ defmodule SesameDvr.RuntimeTuning do
 
   defp startup_env_name("cameraIndexMaterializer", %{key: "max_workers"}),
     do: "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS"
+
+  defp startup_env_name("cameraIndexMaterializer", %{key: "max_workers_per_volume"}),
+    do: "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS_PER_VOLUME"
 
   defp startup_env_name("cameraIndexDirtyJournal", %{key: "flush_interval_ms"}),
     do: "SESAME_DVR_CAMERA_INDEX_DIRTY_JOURNAL_FLUSH_INTERVAL_MS"

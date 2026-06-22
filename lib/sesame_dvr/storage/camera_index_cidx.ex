@@ -73,8 +73,14 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
 
   def enqueue_native_intent(_entry), do: :unavailable
 
-  def flush_native_intents(max_groups) when is_integer(max_groups) do
-    case FFmpegIngest.cidx_intent_flush(max(max_groups, 0)) do
+  def flush_native_intents(max_groups, max_workers \\ 1, max_workers_per_volume \\ 1)
+      when is_integer(max_groups) and is_integer(max_workers) and
+             is_integer(max_workers_per_volume) do
+    case FFmpegIngest.cidx_intent_flush(
+           max(max_groups, 0),
+           max(max_workers, 1),
+           max(max_workers_per_volume, 1)
+         ) do
       {:ok, results, stats} ->
         {:ok, Enum.map(results, &native_intent_result/1), native_intent_stats_map(stats)}
 
