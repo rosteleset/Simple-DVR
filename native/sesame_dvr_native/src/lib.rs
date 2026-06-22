@@ -12165,7 +12165,6 @@ fn close_direct_archive_segment(
     add_elapsed_ns(&shared.stats.direct_write_trailer_ns, trailer_start);
     segment.output.flush();
 
-    let commit_bytes = native_io_gateway_archive_commit_bytes();
     let mp4_info;
     let native_hour_index;
     let mut memory_payload = None;
@@ -12231,12 +12230,7 @@ fn close_direct_archive_segment(
         native_hour_index = None;
         memory_payload = Some(payload);
     } else {
-        let _permit = NATIVE_IO_GATEWAY.acquire(
-            NativeIoGatewayClass::ArchiveCommit,
-            &segment.target.volume_id,
-            commit_bytes,
-            &shared.stats as *const IngestStats,
-        );
+        let _permit = direct_archive_close_gateway_permit(config, shared, &segment);
 
         let mp4_patch_start = Instant::now();
         if segment.video_timeline_repair_observed {
@@ -12370,6 +12364,31 @@ fn direct_archive_video_timeline_repair_needed(
 
 fn native_io_gateway_archive_commit_bytes() -> usize {
     NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_BYTES
+}
+
+fn direct_archive_close_gateway_permit<'a>(
+    config: &IngestConfig,
+    shared: &'a SharedState,
+    segment: &DirectArchiveSegment,
+) -> Option<NativeIoGatewayPermit<'a>> {
+    if !direct_archive_close_uses_archive_commit_gateway(config.output_mode) {
+        return None;
+    }
+
+    Some(NATIVE_IO_GATEWAY.acquire(
+        NativeIoGatewayClass::ArchiveCommit,
+        &segment.target.volume_id,
+        native_io_gateway_archive_commit_bytes(),
+        &shared.stats as *const IngestStats,
+    ))
+}
+
+fn direct_archive_close_uses_archive_commit_gateway(output_mode: IngestOutputMode) -> bool {
+    // Live-buffer segments are short-lived and not durable archive commits.
+    // Closing them through the archive_commit gateway lane lets no-archive
+    // streams compete with real archive finalization. Keep this path direct;
+    // memory AVIO already bypasses file close work earlier in this function.
+    !matches!(output_mode, IngestOutputMode::ArchiveFmp4LiveBuffer)
 }
 
 fn discard_direct_archive_segment(segment: DirectArchiveSegment) {
@@ -18605,6 +18624,16 @@ mod tests {
         assert_eq!(commit_bytes, 64 * 1024);
         assert!(commit_bytes < NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_DEFAULT);
         assert!(commit_bytes < NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_DEFAULT);
+    }
+
+    #[test]
+    fn direct_archive_live_buffer_skips_archive_commit_gateway() {
+        assert!(direct_archive_close_uses_archive_commit_gateway(
+            IngestOutputMode::ArchiveFmp4Direct
+        ));
+        assert!(!direct_archive_close_uses_archive_commit_gateway(
+            IngestOutputMode::ArchiveFmp4LiveBuffer
+        ));
     }
 
     #[test]
