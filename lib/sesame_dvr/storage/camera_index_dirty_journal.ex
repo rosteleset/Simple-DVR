@@ -7,6 +7,7 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.RuntimeEnv
+  alias SesameDvr.Storage.CameraIndexCidx
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.RawFileIO
@@ -777,17 +778,12 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
           entries
           |> Map.values()
           |> Enum.flat_map(&restore_entry(&1, volume, opts))
+          |> Enum.map(&put_restore_writer_id(&1, volume))
 
         if restored_entries == [] do
           stats
         else
-          :ok =
-            HourIndexCache.restore_camera_delta(
-              volume_id,
-              camera,
-              restored_entries,
-              restore_opts(volume, opts)
-            )
+          :ok = restore_camera_delta(volume_id, camera, restored_entries, volume, opts)
 
           %{
             stats
@@ -827,6 +823,57 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
   end
 
   defp restore_entry(_entry, _volume, _opts), do: []
+
+  defp put_restore_writer_id(entry, %Volume{} = volume) when is_map(entry) do
+    Map.put_new(entry, :writer_id, HourIndex.writer_id_for_volume(volume))
+  end
+
+  defp restore_camera_delta(volume_id, camera, entries, volume, opts) do
+    case restore_native_camera_delta(entries, opts) do
+      :ok ->
+        :ok
+
+      {:fallback, fallback_entries} ->
+        HourIndexCache.restore_camera_delta(
+          volume_id,
+          camera,
+          fallback_entries,
+          restore_opts(volume, opts)
+        )
+    end
+  end
+
+  defp restore_native_camera_delta(entries, opts) when is_list(entries) do
+    if native_cidx_materializer_enabled?(opts) do
+      case CameraIndexCidx.native_intent_stats() do
+        {:ok, _stats} ->
+          fallback_entries =
+            Enum.reduce(entries, [], fn entry, acc ->
+              case CameraIndexCidx.enqueue_native_intent(entry) do
+                :ok -> acc
+                _unavailable -> [entry | acc]
+              end
+            end)
+
+          if fallback_entries == [] do
+            :ok
+          else
+            {:fallback, Enum.reverse(fallback_entries)}
+          end
+
+        _unavailable ->
+          {:fallback, entries}
+      end
+    else
+      {:fallback, entries}
+    end
+  end
+
+  defp native_cidx_materializer_enabled?(opts) do
+    Keyword.get_lazy(opts, :native_cidx_materializer, fn ->
+      RuntimeEnv.app_env_bool(:native_cidx_materializer_enabled, true)
+    end)
+  end
 
   defp dirty_put_record(%{} = entry) do
     case dirty_put_record_fields(entry) do
