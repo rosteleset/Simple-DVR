@@ -4061,6 +4061,9 @@ struct IngestStats {
     direct_tfdt_patch_ns: AtomicU64,
     direct_video_timeline_patch_ns: AtomicU64,
     direct_continuous_timeline_patch_ns: AtomicU64,
+    direct_mp4_metadata_capture_patches: AtomicU64,
+    direct_mp4_metadata_capture_fallbacks: AtomicU64,
+    direct_mp4_metadata_capture_patch_bytes: AtomicU64,
     direct_video_timeline_repair_runs: AtomicU64,
     direct_video_timeline_repair_skipped: AtomicU64,
     direct_video_timeline_repair_signals: AtomicU64,
@@ -4230,6 +4233,9 @@ impl IngestStats {
             direct_tfdt_patch_ns: AtomicU64::new(0),
             direct_video_timeline_patch_ns: AtomicU64::new(0),
             direct_continuous_timeline_patch_ns: AtomicU64::new(0),
+            direct_mp4_metadata_capture_patches: AtomicU64::new(0),
+            direct_mp4_metadata_capture_fallbacks: AtomicU64::new(0),
+            direct_mp4_metadata_capture_patch_bytes: AtomicU64::new(0),
             direct_video_timeline_repair_runs: AtomicU64::new(0),
             direct_video_timeline_repair_skipped: AtomicU64::new(0),
             direct_video_timeline_repair_signals: AtomicU64::new(0),
@@ -6853,6 +6859,24 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
             "directContinuousTimelinePatchNs",
             stats
                 .direct_continuous_timeline_patch_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMp4MetadataCapturePatches",
+            stats
+                .direct_mp4_metadata_capture_patches
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMp4MetadataCaptureFallbacks",
+            stats
+                .direct_mp4_metadata_capture_fallbacks
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMp4MetadataCapturePatchBytes",
+            stats
+                .direct_mp4_metadata_capture_patch_bytes
                 .load(Ordering::Relaxed),
         )?
         .map_put(
@@ -12862,7 +12886,13 @@ fn close_direct_archive_segment(
                 Err(error) if error.starts_with("direct_mp4_metadata_patch_") => {
                     return Err(error);
                 }
-                Err(_error) => None,
+                Err(_error) => {
+                    shared
+                        .stats
+                        .direct_mp4_metadata_capture_fallbacks
+                        .fetch_add(1, Ordering::Relaxed);
+                    None
+                }
             }
         } else {
             None
@@ -13324,7 +13354,13 @@ fn patch_direct_archive_captured_metadata(
         info.init_signature = sha256_hex_range(&mut captured, 0, moov_end).ok();
     }
 
-    apply_mp4_captured_patch_writes(path, captured.take_writes())?;
+    let patch_bytes = apply_mp4_captured_patch_writes(path, captured.take_writes())?;
+    stats
+        .direct_mp4_metadata_capture_patches
+        .fetch_add(1, Ordering::Relaxed);
+    stats
+        .direct_mp4_metadata_capture_patch_bytes
+        .fetch_add(patch_bytes, Ordering::Relaxed);
 
     if video_patch_ns > 0 {
         stats
@@ -13338,9 +13374,9 @@ fn patch_direct_archive_captured_metadata(
     Ok((info, next_timeline_state))
 }
 
-fn apply_mp4_captured_patch_writes(path: &str, writes: Vec<(u64, Vec<u8>)>) -> Result<(), String> {
+fn apply_mp4_captured_patch_writes(path: &str, writes: Vec<(u64, Vec<u8>)>) -> Result<u64, String> {
     if writes.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
 
     let mut file = fs::OpenOptions::new()
@@ -13348,12 +13384,14 @@ fn apply_mp4_captured_patch_writes(path: &str, writes: Vec<(u64, Vec<u8>)>) -> R
         .open(path)
         .map_err(|e| format!("direct_mp4_metadata_patch_open_failed:{e}"))?;
 
+    let mut bytes = 0_u64;
     for (offset, payload) in writes {
         raw_file_write_all_at(&mut file, offset, &payload)
             .map_err(|e| format!("direct_mp4_metadata_patch_write_failed:{e}"))?;
+        bytes = bytes.saturating_add(payload.len() as u64);
     }
 
-    Ok(())
+    Ok(bytes)
 }
 
 trait Mp4ReadWrite {
