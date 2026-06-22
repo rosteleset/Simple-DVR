@@ -76,6 +76,7 @@ const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_ENV: &str = "SESAME_DVR_DIRECT_ARCHIVE_AVI
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_DEFAULT: usize = 32 * 1024;
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_MIN: usize = 4 * 1024;
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_MAX: usize = 8 * 1024 * 1024;
+const DIRECT_ARCHIVE_MP4_METADATA_CAPTURE_MAX_BYTES: usize = 256 * 1024;
 const DIRECT_OUTPUT_WRITE_SLOW_CALL_NS: u64 = 10_000_000;
 const DIRECT_OUTPUT_WRITE_DURATION_BUCKET_LIMITS_NS: [u64; 12] = [
     100_000,
@@ -161,6 +162,10 @@ const NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_DEFAULT: usize = 1;
 const RAW_FILE_IO_WORKERS_ENV: &str = "SESAME_DVR_RAW_FILE_IO_WORKERS";
 const RAW_FILE_IO_WORKERS_DEFAULT: usize = 16;
 const RAW_FILE_IO_WORKERS_MAX: usize = 128;
+const NATIVE_IO_GATEWAY_PHASE_BUCKET_COUNT: usize = 64;
+const NATIVE_IO_GATEWAY_PHASE_WINDOW_MS_DEFAULT: u64 = 4_000;
+const NATIVE_IO_GATEWAY_PHASE_WINDOW_MS_MIN: u64 = 1_000;
+const NATIVE_IO_GATEWAY_PHASE_WINDOW_MS_MAX: u64 = 60_000;
 // Archive commit covers bounded metadata work: MP4 header/timeline patching and
 // atomic rename. Accounting it as the full segment size makes a few pending
 // commits consume the whole data-write byte budget and stalls ingest under load.
@@ -282,6 +287,14 @@ static NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT: AtomicUsize =
     AtomicUsize::new(NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT_DEFAULT);
 static NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT: AtomicUsize =
     AtomicUsize::new(NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_DEFAULT);
+static NATIVE_IO_GATEWAY_PHASE_WINDOW_MS: AtomicU64 =
+    AtomicU64::new(NATIVE_IO_GATEWAY_PHASE_WINDOW_MS_DEFAULT);
+static NATIVE_IO_GATEWAY_ARCHIVE_WRITE_PHASE_BUCKETS: Lazy<
+    [NativeIoGatewayPhaseBucket; NATIVE_IO_GATEWAY_PHASE_BUCKET_COUNT],
+> = Lazy::new(|| std::array::from_fn(|_| NativeIoGatewayPhaseBucket::new()));
+static NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_PHASE_BUCKETS: Lazy<
+    [NativeIoGatewayPhaseBucket; NATIVE_IO_GATEWAY_PHASE_BUCKET_COUNT],
+> = Lazy::new(|| std::array::from_fn(|_| NativeIoGatewayPhaseBucket::new()));
 static ARCHIVE_TARGET_REQUESTS: Lazy<
     Mutex<HashMap<u64, SyncSender<Result<ArchiveTarget, String>>>>,
 > = Lazy::new(|| Mutex::new(HashMap::new()));
@@ -386,6 +399,26 @@ struct NativeIoGatewayClassState {
     blocked_by_archive_write_priority: u64,
 }
 
+struct NativeIoGatewayPhaseBucket {
+    permits: AtomicU64,
+    waits: AtomicU64,
+    bytes: AtomicU64,
+    wait_ns: AtomicU64,
+    held_ns: AtomicU64,
+}
+
+impl NativeIoGatewayPhaseBucket {
+    fn new() -> Self {
+        Self {
+            permits: AtomicU64::new(0),
+            waits: AtomicU64::new(0),
+            bytes: AtomicU64::new(0),
+            wait_ns: AtomicU64::new(0),
+            held_ns: AtomicU64::new(0),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct NativeIoGatewayBlockReasons {
     global_active: bool,
@@ -486,6 +519,7 @@ impl NativeIoGateway {
             bytes,
             wait_ns: wait_ns.unwrap_or(0),
             acquired_at: Some(Instant::now()),
+            acquired_unix_ms: unix_epoch_ms(),
         }
     }
 
@@ -675,6 +709,7 @@ struct NativeIoGatewayPermit<'a> {
     bytes: usize,
     wait_ns: u64,
     acquired_at: Option<Instant>,
+    acquired_unix_ms: u64,
 }
 
 struct NativeIoGatewayPermitResource {
@@ -694,6 +729,13 @@ impl Drop for NativeIoGatewayPermit<'_> {
                 .acquired_at
                 .map(|started| duration_to_ns(started.elapsed()))
                 .unwrap_or(0);
+            native_io_gateway_record_phase(
+                class,
+                self.bytes,
+                self.wait_ns,
+                held_ns,
+                self.acquired_unix_ms,
+            );
             gateway.release(class, &self.volume_id, self.bytes, held_ns);
         }
     }
@@ -1125,6 +1167,69 @@ fn native_io_gateway_class_stats_snapshot(
     class: NativeIoGatewayClass,
 ) -> NativeIoGatewayClassState {
     stats.get(&class).cloned().unwrap_or_default()
+}
+
+fn native_io_gateway_observe_segment_duration_ms(duration_seconds: f64) {
+    if !duration_seconds.is_finite() || duration_seconds <= 0.0 {
+        return;
+    }
+
+    let duration_ms = (duration_seconds * 1_000.0).round() as u64;
+    let duration_ms = duration_ms.clamp(
+        NATIVE_IO_GATEWAY_PHASE_WINDOW_MS_MIN,
+        NATIVE_IO_GATEWAY_PHASE_WINDOW_MS_MAX,
+    );
+    NATIVE_IO_GATEWAY_PHASE_WINDOW_MS.store(duration_ms, Ordering::Relaxed);
+}
+
+fn native_io_gateway_phase_window_ms() -> u64 {
+    NATIVE_IO_GATEWAY_PHASE_WINDOW_MS
+        .load(Ordering::Relaxed)
+        .clamp(
+            NATIVE_IO_GATEWAY_PHASE_WINDOW_MS_MIN,
+            NATIVE_IO_GATEWAY_PHASE_WINDOW_MS_MAX,
+        )
+}
+
+fn native_io_gateway_record_phase(
+    class: NativeIoGatewayClass,
+    bytes: usize,
+    wait_ns: u64,
+    held_ns: u64,
+    acquired_unix_ms: u64,
+) {
+    let Some(buckets) = native_io_gateway_phase_buckets(class) else {
+        return;
+    };
+
+    let window_ms = native_io_gateway_phase_window_ms();
+    let phase_ms = acquired_unix_ms % window_ms;
+    let bucket_index = ((phase_ms as usize).saturating_mul(NATIVE_IO_GATEWAY_PHASE_BUCKET_COUNT)
+        / window_ms as usize)
+        .min(NATIVE_IO_GATEWAY_PHASE_BUCKET_COUNT - 1);
+    let bucket = &buckets[bucket_index];
+    bucket.permits.fetch_add(1, Ordering::Relaxed);
+    if wait_ns > 0 {
+        bucket.waits.fetch_add(1, Ordering::Relaxed);
+    }
+    bucket.bytes.fetch_add(bytes as u64, Ordering::Relaxed);
+    bucket.wait_ns.fetch_add(wait_ns, Ordering::Relaxed);
+    bucket.held_ns.fetch_add(held_ns, Ordering::Relaxed);
+}
+
+fn native_io_gateway_phase_buckets(
+    class: NativeIoGatewayClass,
+) -> Option<&'static [NativeIoGatewayPhaseBucket; NATIVE_IO_GATEWAY_PHASE_BUCKET_COUNT]> {
+    match class {
+        NativeIoGatewayClass::ArchiveWrite => Some(&*NATIVE_IO_GATEWAY_ARCHIVE_WRITE_PHASE_BUCKETS),
+        NativeIoGatewayClass::ArchiveCommit => {
+            Some(&*NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_PHASE_BUCKETS)
+        }
+        NativeIoGatewayClass::IndexWrite
+        | NativeIoGatewayClass::DeleteFile
+        | NativeIoGatewayClass::DeleteDir
+        | NativeIoGatewayClass::RepairBackground => None,
+    }
 }
 
 enum RawFileIoJob {
@@ -2785,6 +2890,13 @@ impl DirectArchiveOutput {
             .as_mut()
             .and_then(CustomAvioOutput::take_memory_payload)
     }
+
+    fn take_mp4_metadata_capture(&mut self) -> Option<Mp4MetadataCapture> {
+        self.flush();
+        self.io
+            .as_mut()
+            .and_then(CustomAvioOutput::take_mp4_metadata_capture)
+    }
 }
 
 impl Drop for DirectArchiveOutput {
@@ -2817,6 +2929,8 @@ impl CustomAvioOutput {
                 file,
                 volume_id: volume_id.to_string(),
                 stats,
+                position: 0,
+                mp4_metadata_capture: Mp4MetadataCapture::default(),
             }),
             stats,
         )
@@ -2911,6 +3025,19 @@ impl CustomAvioOutput {
             }
         }
     }
+
+    fn take_mp4_metadata_capture(&mut self) -> Option<Mp4MetadataCapture> {
+        if self.opaque.is_null() {
+            return None;
+        }
+
+        unsafe {
+            match &mut *self.opaque {
+                AvioWriter::File(writer) => Some(std::mem::take(&mut writer.mp4_metadata_capture)),
+                AvioWriter::Memory(_) => None,
+            }
+        }
+    }
 }
 
 impl Drop for CustomAvioOutput {
@@ -2954,6 +3081,8 @@ struct AvioFileWriter {
     file: fs::File,
     volume_id: String,
     stats: *const IngestStats,
+    position: u64,
+    mp4_metadata_capture: Mp4MetadataCapture,
 }
 
 struct AvioMemoryWriter {
@@ -2987,6 +3116,7 @@ unsafe extern "C" fn avio_file_write_packet(
             let gateway_wait_ns = permit.wait_ns();
             let start = Instant::now();
 
+            let write_offset = writer.position;
             let result = writer.file.write_all(data);
             let file_write_ns = duration_to_ns(start.elapsed());
             record_avio_output_write(file_write_ns, gateway_wait_ns, data.len());
@@ -3004,7 +3134,13 @@ unsafe extern "C" fn avio_file_write_packet(
             }
 
             match result {
-                Ok(()) => buf_size,
+                Ok(()) => {
+                    writer
+                        .mp4_metadata_capture
+                        .observe_write(write_offset, data);
+                    writer.position = write_offset.saturating_add(data.len() as u64);
+                    buf_size
+                }
                 Err(error) => avio_error_code(&error),
             }
         }
@@ -3070,7 +3206,11 @@ unsafe fn avio_file_seek_inner(
     }
 
     match result {
-        Ok(position) => position as i64,
+        Ok(position) => {
+            writer.position = position;
+            writer.mp4_metadata_capture.note_position(position);
+            position as i64
+        }
         Err(error) => i64::from(avio_error_code(&error)),
     }
 }
@@ -3525,6 +3665,257 @@ struct Mp4DurationRepair {
 struct Mp4TrackDurationStats {
     sample_count: u64,
     duration_sum: u64,
+}
+
+#[derive(Clone, Default)]
+struct Mp4MetadataCapture {
+    ranges: Vec<Mp4CapturedRange>,
+    pending_header: Vec<u8>,
+    pending_header_start: u64,
+    active_box: Option<Mp4CaptureBox>,
+    cursor: u64,
+    file_len: u64,
+    captured_bytes: usize,
+    invalid: bool,
+}
+
+#[derive(Clone)]
+struct Mp4CapturedRange {
+    offset: u64,
+    data: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+struct Mp4CaptureBox {
+    end: u64,
+    store_payload: bool,
+}
+
+impl Mp4MetadataCapture {
+    fn observe_write(&mut self, offset: u64, mut data: &[u8]) {
+        if data.is_empty() || self.invalid {
+            return;
+        }
+
+        if offset != self.cursor {
+            self.invalidate();
+            return;
+        }
+
+        self.file_len = self.file_len.max(offset.saturating_add(data.len() as u64));
+
+        while !data.is_empty() && !self.invalid {
+            if let Some(active_box) = self.active_box {
+                if active_box.end < self.cursor {
+                    self.invalidate();
+                    break;
+                }
+
+                let remaining = active_box.end.saturating_sub(self.cursor);
+                let take = remaining.min(data.len() as u64) as usize;
+                if take == 0 {
+                    self.active_box = None;
+                    self.pending_header_start = self.cursor;
+                    continue;
+                }
+
+                let chunk = &data[..take];
+                if active_box.store_payload {
+                    self.capture_range(self.cursor, chunk);
+                }
+                self.cursor = self.cursor.saturating_add(take as u64);
+                data = &data[take..];
+
+                if self.cursor >= active_box.end {
+                    self.active_box = None;
+                    self.pending_header_start = self.cursor;
+                }
+                continue;
+            }
+
+            if self.pending_header.is_empty() {
+                self.pending_header_start = self.cursor;
+            }
+
+            let needed = match self.pending_header_needed() {
+                Ok(needed) => needed,
+                Err(()) => {
+                    self.invalidate();
+                    break;
+                }
+            };
+            let remaining = needed.saturating_sub(self.pending_header.len());
+            let take = remaining.min(data.len());
+            self.pending_header.extend_from_slice(&data[..take]);
+            self.cursor = self.cursor.saturating_add(take as u64);
+            data = &data[take..];
+
+            if self.pending_header.len() < needed {
+                continue;
+            }
+
+            let Some(active_box) = self.finish_pending_header() else {
+                self.invalidate();
+                break;
+            };
+            self.active_box = Some(active_box);
+            if self.cursor >= active_box.end {
+                self.active_box = None;
+                self.pending_header_start = self.cursor;
+            }
+        }
+    }
+
+    fn note_position(&mut self, position: u64) {
+        if self.invalid {
+            return;
+        }
+        if position != self.cursor {
+            self.invalidate();
+        }
+    }
+
+    fn usable(&self) -> bool {
+        !self.invalid
+            && self.pending_header.is_empty()
+            && self.active_box.is_none()
+            && self.file_len > 0
+            && !self.ranges.is_empty()
+    }
+
+    fn pending_header_needed(&self) -> Result<usize, ()> {
+        if self.pending_header.len() < 8 {
+            return Ok(8);
+        }
+
+        let size32 = u32::from_be_bytes([
+            self.pending_header[0],
+            self.pending_header[1],
+            self.pending_header[2],
+            self.pending_header[3],
+        ]);
+        if size32 == 1 {
+            Ok(16)
+        } else {
+            Ok(8)
+        }
+    }
+
+    fn finish_pending_header(&mut self) -> Option<Mp4CaptureBox> {
+        if self.pending_header.len() < 8 {
+            return None;
+        }
+
+        let size32 = u32::from_be_bytes([
+            self.pending_header[0],
+            self.pending_header[1],
+            self.pending_header[2],
+            self.pending_header[3],
+        ]);
+        let kind = [
+            self.pending_header[4],
+            self.pending_header[5],
+            self.pending_header[6],
+            self.pending_header[7],
+        ];
+        let (size, header_size) = if size32 == 1 {
+            if self.pending_header.len() < 16 {
+                return None;
+            }
+            let mut largesize = [0_u8; 8];
+            largesize.copy_from_slice(&self.pending_header[8..16]);
+            (u64::from_be_bytes(largesize), 16_u64)
+        } else if size32 == 0 {
+            return None;
+        } else {
+            (u64::from(size32), 8_u64)
+        };
+
+        if size < header_size {
+            return None;
+        }
+        let end = self.pending_header_start.checked_add(size)?;
+        if end < self.cursor {
+            return None;
+        }
+
+        let header_start = self.pending_header_start;
+        let header = std::mem::take(&mut self.pending_header);
+        self.capture_range(header_start, &header);
+        Some(Mp4CaptureBox {
+            end,
+            store_payload: &kind != b"mdat",
+        })
+    }
+
+    fn capture_range(&mut self, offset: u64, data: &[u8]) {
+        if data.is_empty() || self.invalid {
+            return;
+        }
+
+        let Some(next_captured) = self.captured_bytes.checked_add(data.len()) else {
+            self.invalidate();
+            return;
+        };
+        if next_captured > DIRECT_ARCHIVE_MP4_METADATA_CAPTURE_MAX_BYTES {
+            self.invalidate();
+            return;
+        }
+
+        if let Some(last) = self.ranges.last_mut() {
+            let last_end = last.offset.saturating_add(last.data.len() as u64);
+            if last_end == offset {
+                last.data.extend_from_slice(data);
+                self.captured_bytes = next_captured;
+                return;
+            }
+        }
+
+        self.ranges.push(Mp4CapturedRange {
+            offset,
+            data: data.to_vec(),
+        });
+        self.captured_bytes = next_captured;
+    }
+
+    fn invalidate(&mut self) {
+        self.invalid = true;
+        self.ranges.clear();
+        self.pending_header.clear();
+        self.active_box = None;
+        self.captured_bytes = 0;
+    }
+}
+
+struct CapturedMp4File {
+    file_len: u64,
+    ranges: Vec<Mp4CapturedRange>,
+    writes: Vec<(u64, Vec<u8>)>,
+}
+
+impl CapturedMp4File {
+    fn from_capture(capture: &Mp4MetadataCapture) -> Result<Self, String> {
+        if !capture.usable() {
+            return Err("direct_mp4_metadata_capture_unusable".to_string());
+        }
+
+        Ok(Self {
+            file_len: capture.file_len,
+            ranges: capture.ranges.clone(),
+            writes: Vec::new(),
+        })
+    }
+
+    fn take_writes(self) -> Vec<(u64, Vec<u8>)> {
+        self.writes
+    }
+
+    fn find_range_index(&self, offset: u64) -> Option<usize> {
+        self.ranges.iter().position(|range| {
+            let end = range.offset.saturating_add(range.data.len() as u64);
+            offset >= range.offset && offset < end
+        })
+    }
 }
 
 struct SharedState {
@@ -4800,6 +5191,11 @@ fn nif_native_io_gateway_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
             "globalArchiveWriteWaiters",
             state.global_archive_write_waiters as u64,
         )?
+        .map_put("phaseWindowMs", native_io_gateway_phase_window_ms())?
+        .map_put(
+            "phaseBucketCount",
+            NATIVE_IO_GATEWAY_PHASE_BUCKET_COUNT as u64,
+        )?
         .map_put("classes", class_terms)?
         .map_put("volumes", volume_terms)
 }
@@ -5391,7 +5787,31 @@ fn native_io_gateway_class_stats_term<'a>(
         .map_put(
             "blockedByArchiveWritePriority",
             stats.blocked_by_archive_write_priority,
-        )
+        )?
+        .map_put("phaseBuckets", native_io_gateway_phase_terms(env, class)?)
+}
+
+fn native_io_gateway_phase_terms<'a>(
+    env: Env<'a>,
+    class: NativeIoGatewayClass,
+) -> NifResult<Vec<Term<'a>>> {
+    let Some(buckets) = native_io_gateway_phase_buckets(class) else {
+        return Ok(Vec::new());
+    };
+
+    buckets
+        .iter()
+        .enumerate()
+        .map(|(index, bucket)| {
+            Term::map_new(env)
+                .map_put("bucket", index as u64)?
+                .map_put("permits", bucket.permits.load(Ordering::Relaxed))?
+                .map_put("waits", bucket.waits.load(Ordering::Relaxed))?
+                .map_put("bytes", bucket.bytes.load(Ordering::Relaxed))?
+                .map_put("waitNs", bucket.wait_ns.load(Ordering::Relaxed))?
+                .map_put("heldNs", bucket.held_ns.load(Ordering::Relaxed))
+        })
+        .collect()
 }
 
 #[rustler::nif]
@@ -5500,6 +5920,9 @@ fn nif_start<'a>(
         timestamp_plan,
     };
     config.input_options_snapshot = input_options_snapshot_for_config(&config);
+    if config.output_mode.direct_archive_like() {
+        native_io_gateway_observe_segment_duration_ms(config.segment_duration);
+    }
 
     let shared = Arc::new(SharedState {
         stop: AtomicBool::new(false),
@@ -12326,6 +12749,11 @@ fn close_direct_archive_segment(
     add_elapsed_ns(&shared.stats.direct_write_trailer_ns, trailer_start);
     segment.output.flush();
 
+    let mp4_metadata_capture = if segment.target.memory_avio {
+        None
+    } else {
+        segment.output.take_mp4_metadata_capture()
+    };
     let mp4_info;
     let native_hour_index;
     let mut memory_payload = None;
@@ -12403,42 +12831,71 @@ fn close_direct_archive_segment(
         let (repair_mode, _) = direct_archive_effective_video_timeline_repair_mode(
             config.direct_video_timeline_repair_mode_override,
         );
-        if direct_archive_video_timeline_repair_needed(
+        let repair_video_timeline = direct_archive_video_timeline_repair_needed(
             repair_mode,
             &segment.max_sample_durations,
             segment.video_timeline_repair_observed,
-        ) {
+        );
+        if repair_video_timeline {
             shared
                 .stats
                 .direct_video_timeline_repair_runs
                 .fetch_add(1, Ordering::Relaxed);
-            let video_patch_start = Instant::now();
-            patch_direct_archive_video_timeline_inner(
-                &segment.target.tmp_path,
-                &segment.max_sample_durations,
-                segment.duration_seconds,
-                false,
-            )?;
-            add_elapsed_ns(
-                &shared.stats.direct_video_timeline_patch_ns,
-                video_patch_start,
-            );
         } else if direct_archive_video_timeline_has_caps(&segment.max_sample_durations) {
             shared
                 .stats
                 .direct_video_timeline_repair_skipped
                 .fetch_add(1, Ordering::Relaxed);
         }
-        let continuous_patch_start = Instant::now();
-        mp4_info = patch_direct_archive_continuous_timeline_inner(
-            &segment.target.tmp_path,
-            timeline_state,
-            false,
-        )?;
-        add_elapsed_ns(
-            &shared.stats.direct_continuous_timeline_patch_ns,
-            continuous_patch_start,
-        );
+
+        let captured_patch_result = if let Some(capture) = mp4_metadata_capture.as_ref() {
+            match patch_direct_archive_captured_metadata(
+                &segment.target.tmp_path,
+                capture,
+                repair_video_timeline,
+                &segment.max_sample_durations,
+                segment.duration_seconds,
+                timeline_state,
+                &shared.stats,
+            ) {
+                Ok(result) => Some(result),
+                Err(error) if error.starts_with("direct_mp4_metadata_patch_") => {
+                    return Err(error);
+                }
+                Err(_error) => None,
+            }
+        } else {
+            None
+        };
+
+        if let Some((captured_mp4_info, next_timeline_state)) = captured_patch_result {
+            mp4_info = captured_mp4_info;
+            *timeline_state = next_timeline_state;
+        } else {
+            if repair_video_timeline {
+                let video_patch_start = Instant::now();
+                patch_direct_archive_video_timeline_inner(
+                    &segment.target.tmp_path,
+                    &segment.max_sample_durations,
+                    segment.duration_seconds,
+                    false,
+                )?;
+                add_elapsed_ns(
+                    &shared.stats.direct_video_timeline_patch_ns,
+                    video_patch_start,
+                );
+            }
+            let continuous_patch_start = Instant::now();
+            mp4_info = patch_direct_archive_continuous_timeline_inner(
+                &segment.target.tmp_path,
+                timeline_state,
+                false,
+            )?;
+            add_elapsed_ns(
+                &shared.stats.direct_continuous_timeline_patch_ns,
+                continuous_patch_start,
+            );
+        }
         add_elapsed_ns(&shared.stats.direct_mp4_patch_ns, mp4_patch_start);
 
         if config.output_mode.archive_temp_only() {
@@ -12833,6 +13290,72 @@ fn patch_direct_archive_continuous_timeline_memory(
     result
 }
 
+fn patch_direct_archive_captured_metadata(
+    path: &str,
+    capture: &Mp4MetadataCapture,
+    repair_video_timeline: bool,
+    max_sample_durations: &[Option<i64>],
+    target_duration_seconds: f64,
+    timeline_state: &DirectArchiveTimelineState,
+    stats: &IngestStats,
+) -> Result<(DirectArchiveMp4Info, DirectArchiveTimelineState), String> {
+    let mut captured = CapturedMp4File::from_capture(capture)?;
+    let file_len = captured.file_len;
+    let mut video_patch_ns = 0_u64;
+
+    if repair_video_timeline {
+        let video_patch_start = Instant::now();
+        patch_mp4_video_timeline_range(
+            &mut captured,
+            0,
+            file_len,
+            max_sample_durations,
+            target_duration_seconds,
+        )?;
+        video_patch_ns = duration_to_ns(video_patch_start.elapsed());
+    }
+
+    let mut next_timeline_state = timeline_state.clone();
+    let continuous_patch_start = Instant::now();
+    let mut info =
+        patch_mp4_continuous_timeline_range(&mut captured, 0, file_len, &mut next_timeline_state)?;
+    let continuous_patch_ns = duration_to_ns(continuous_patch_start.elapsed());
+    if let Some(moov_end) = info.moov_end {
+        info.init_signature = sha256_hex_range(&mut captured, 0, moov_end).ok();
+    }
+
+    apply_mp4_captured_patch_writes(path, captured.take_writes())?;
+
+    if video_patch_ns > 0 {
+        stats
+            .direct_video_timeline_patch_ns
+            .fetch_add(video_patch_ns, Ordering::Relaxed);
+    }
+    stats
+        .direct_continuous_timeline_patch_ns
+        .fetch_add(continuous_patch_ns, Ordering::Relaxed);
+
+    Ok((info, next_timeline_state))
+}
+
+fn apply_mp4_captured_patch_writes(path: &str, writes: Vec<(u64, Vec<u8>)>) -> Result<(), String> {
+    if writes.is_empty() {
+        return Ok(());
+    }
+
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|e| format!("direct_mp4_metadata_patch_open_failed:{e}"))?;
+
+    for (offset, payload) in writes {
+        raw_file_write_all_at(&mut file, offset, &payload)
+            .map_err(|e| format!("direct_mp4_metadata_patch_write_failed:{e}"))?;
+    }
+
+    Ok(())
+}
+
 trait Mp4ReadWrite {
     fn read_exact_at(&mut self, offset: u64, buffer: &mut [u8]) -> Result<(), String>;
     fn write_all_at(&mut self, offset: u64, payload: &[u8]) -> Result<(), String>;
@@ -12882,6 +13405,56 @@ impl Mp4ReadWrite for Vec<u8> {
         }
 
         self[offset..end].copy_from_slice(payload);
+        Ok(())
+    }
+}
+
+impl Mp4ReadWrite for CapturedMp4File {
+    fn read_exact_at(&mut self, mut offset: u64, mut buffer: &mut [u8]) -> Result<(), String> {
+        while !buffer.is_empty() {
+            let Some(index) = self.find_range_index(offset) else {
+                return Err("direct_mp4_metadata_capture_read_gap".to_string());
+            };
+            let range = &self.ranges[index];
+            let range_pos = usize::try_from(offset.saturating_sub(range.offset))
+                .map_err(|_| "direct_mp4_metadata_capture_offset_overflow".to_string())?;
+            let available = range.data.len().saturating_sub(range_pos);
+            let take = available.min(buffer.len());
+            if take == 0 {
+                return Err("direct_mp4_metadata_capture_empty_read".to_string());
+            }
+
+            buffer[..take].copy_from_slice(&range.data[range_pos..range_pos + take]);
+            offset = offset.saturating_add(take as u64);
+            buffer = &mut buffer[take..];
+        }
+
+        Ok(())
+    }
+
+    fn write_all_at(&mut self, offset: u64, payload: &[u8]) -> Result<(), String> {
+        let mut cursor = offset;
+        let mut remaining = payload;
+
+        while !remaining.is_empty() {
+            let Some(index) = self.find_range_index(cursor) else {
+                return Err("direct_mp4_metadata_capture_write_gap".to_string());
+            };
+            let range = &mut self.ranges[index];
+            let range_pos = usize::try_from(cursor.saturating_sub(range.offset))
+                .map_err(|_| "direct_mp4_metadata_capture_offset_overflow".to_string())?;
+            let available = range.data.len().saturating_sub(range_pos);
+            let take = available.min(remaining.len());
+            if take == 0 {
+                return Err("direct_mp4_metadata_capture_empty_write".to_string());
+            }
+
+            range.data[range_pos..range_pos + take].copy_from_slice(&remaining[..take]);
+            cursor = cursor.saturating_add(take as u64);
+            remaining = &remaining[take..];
+        }
+
+        self.writes.push((offset, payload.to_vec()));
         Ok(())
     }
 }
@@ -20306,6 +20879,141 @@ mod tests {
             trun_sample_durations_for_test(&patched),
             vec![vec![90_000, 90_000, 90_000, 90_000, 90_000]]
         );
+    }
+
+    #[test]
+    fn mp4_metadata_capture_skips_mdat_and_records_patch_writes() {
+        let mut bytes = Vec::new();
+        bytes.extend(mp4_box_for_test(b"ftyp", &[0, 0, 0, 0]));
+        let mdat_payload_offset = bytes.len() + 8;
+        let mdat_payload = vec![0x55; 4096];
+        bytes.extend(mp4_box_for_test(b"mdat", &mdat_payload));
+        bytes.extend(continuous_timeline_moof_for_test(
+            7,
+            1,
+            10_000,
+            40,
+            &[40, 40],
+        ));
+
+        let capture = capture_mp4_metadata_for_test(&bytes);
+        assert!(capture.usable());
+        assert!(capture.captured_bytes < bytes.len());
+
+        let mut captured = CapturedMp4File::from_capture(&capture).unwrap();
+        let file_len = captured.file_len;
+        let mut state = DirectArchiveTimelineState {
+            next_fragment_sequence: 42,
+            next_decode_time_by_stream: vec![Some(1_000)],
+            mux_mode: DirectArchiveMuxMode::Fast,
+        };
+
+        let info =
+            patch_mp4_continuous_timeline_range(&mut captured, 0, file_len, &mut state).unwrap();
+        let writes = captured.take_writes();
+        assert_eq!(info.fragment_count, 1);
+        assert!(!writes.is_empty());
+
+        let mut patched = bytes.clone();
+        apply_patch_writes_for_test(&mut patched, &writes);
+        assert_eq!(mfhd_values_for_test(&patched), vec![42]);
+        assert_eq!(tfdt_values_for_test(&patched), vec![1_000]);
+        assert_eq!(
+            &patched[mdat_payload_offset..mdat_payload_offset + mdat_payload.len()],
+            mdat_payload.as_slice()
+        );
+        assert_eq!(state.next_decode_time_by_stream, vec![Some(1_080)]);
+        assert_eq!(state.next_fragment_sequence, 43);
+    }
+
+    #[test]
+    fn patch_direct_archive_captured_metadata_patches_file_from_capture() {
+        let mut bytes = Vec::new();
+        bytes.extend(mp4_box_for_test(b"ftyp", &[0, 0, 0, 0]));
+        bytes.extend(mp4_box_for_test(b"mdat", &[1, 2, 3, 4, 5, 6, 7, 8]));
+        bytes.extend(video_timeline_moof_for_test(
+            1,
+            1_000,
+            10_000,
+            &[10_000, 40, 40],
+        ));
+
+        let capture = capture_mp4_metadata_for_test(&bytes);
+        let path = std::env::temp_dir().join(format!(
+            "sesame-dvr-captured-metadata-test-{}-{}.mp4",
+            std::process::id(),
+            unix_epoch_ms()
+        ));
+        fs::write(&path, bytes).unwrap();
+
+        let state = DirectArchiveTimelineState::new(1);
+        let stats = ingest_stats_for_test();
+        let (info, next_state) = patch_direct_archive_captured_metadata(
+            path.to_str().unwrap(),
+            &capture,
+            true,
+            &[Some(90)],
+            0.0,
+            &state,
+            &stats,
+        )
+        .unwrap();
+        let patched = fs::read(&path).unwrap();
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(info.fragment_count, 1);
+        assert_eq!(info.base_decode_time, Some(0));
+        assert_eq!(tfdt_values_for_test(&patched), vec![0]);
+        assert_eq!(mfhd_values_for_test(&patched), Vec::<u32>::new());
+        assert_eq!(tfhd_default_durations_for_test(&patched), vec![40]);
+        assert_eq!(
+            trun_sample_durations_for_test(&patched),
+            vec![vec![40, 40, 40]]
+        );
+        assert_eq!(next_state.next_decode_time_by_stream, vec![Some(120)]);
+    }
+
+    fn capture_mp4_metadata_for_test(bytes: &[u8]) -> Mp4MetadataCapture {
+        let mut capture = Mp4MetadataCapture::default();
+        let mut offset = 0usize;
+        for chunk_size in [3usize, 5, 17, 257, 4096] {
+            if offset >= bytes.len() {
+                break;
+            }
+            let end = (offset + chunk_size).min(bytes.len());
+            capture.observe_write(offset as u64, &bytes[offset..end]);
+            offset = end;
+        }
+        if offset < bytes.len() {
+            capture.observe_write(offset as u64, &bytes[offset..]);
+        }
+        capture
+    }
+
+    fn apply_patch_writes_for_test(bytes: &mut [u8], writes: &[(u64, Vec<u8>)]) {
+        for (offset, payload) in writes {
+            let offset = *offset as usize;
+            bytes[offset..offset + payload.len()].copy_from_slice(payload);
+        }
+    }
+
+    fn ingest_stats_for_test() -> IngestStats {
+        let timestamp_plan = license_guard::IngestTimestampPlan::default();
+        IngestStats::new(
+            "test".to_string(),
+            "test".to_string(),
+            false,
+            false,
+            AudioCodecMode::Disabled,
+            RtspTransport::Tcp,
+            false,
+            Vec::new(),
+            false,
+            IngestOutputMode::ArchiveFmp4Direct,
+            None,
+            &timestamp_plan,
+            false,
+        )
     }
 
     fn tfdt_moof_for_test(track_id: u32, base_decode_time: u64) -> Vec<u8> {

@@ -25,6 +25,9 @@ defmodule SesameDvr.Web.SystemController do
   import Plug.Conn
 
   @max_body_bytes 64 * 1024
+  @native_io_gateway_phase_capture_default_ms 8_000
+  @native_io_gateway_phase_capture_min_ms 1_000
+  @native_io_gateway_phase_capture_max_ms 30_000
 
   def show(conn) do
     conn = fetch_query_params(conn)
@@ -32,6 +35,38 @@ defmodule SesameDvr.Web.SystemController do
     conn
     |> put_resp_content_type("application/json")
     |> send_resp(200, SystemMetrics.snapshot_json(snapshot_opts(conn.query_params)))
+  end
+
+  def native_io_gateway_phase_capture(conn) do
+    conn = fetch_query_params(conn)
+
+    if SesameDvr.debug_enabled?() do
+      params =
+        conn.query_params
+        |> Map.put("debugDiagnostics", "true")
+        |> Map.put("cacheTtlMs", "0")
+
+      opts = snapshot_opts(params)
+      started_at_ms = System.monotonic_time(:millisecond)
+      first = SystemMetrics.snapshot(opts)
+      window_ms = native_io_gateway_phase_capture_window_ms(first, params)
+
+      Process.sleep(window_ms)
+
+      second = SystemMetrics.snapshot(opts)
+      elapsed_ms = System.monotonic_time(:millisecond) - started_at_ms
+
+      ControllerHelpers.send_json(conn, 200, %{
+        phaseCapture: %{
+          windowMs: window_ms,
+          elapsedMs: elapsed_ms,
+          first: first,
+          second: second
+        }
+      })
+    else
+      send_debug_disabled(conn)
+    end
   end
 
   def features(conn) do
@@ -987,6 +1022,32 @@ defmodule SesameDvr.Web.SystemController do
           truthy?(params["include_write_queue_details"])
     ]
   end
+
+  defp native_io_gateway_phase_capture_window_ms(%{} = first, params) do
+    requested_ms =
+      parse_int(params["window_ms"]) ||
+        parse_int(params["windowMs"]) ||
+        parse_int(params["nativeIoGatewayPhaseWindowMs"])
+
+    actual_ms =
+      first
+      |> Map.get(:nativeIoGateway)
+      |> native_gateway_map_get(:phaseWindowMs)
+
+    (requested_ms || actual_ms || @native_io_gateway_phase_capture_default_ms)
+    |> clamp_int(@native_io_gateway_phase_capture_min_ms, @native_io_gateway_phase_capture_max_ms)
+  end
+
+  defp native_gateway_map_get(%{} = map, key) when is_atom(key) do
+    Map.get(map, key) || Map.get(map, Atom.to_string(key))
+  end
+
+  defp native_gateway_map_get(_map, _key), do: nil
+
+  defp clamp_int(value, min, max) when is_integer(value),
+    do: value |> Kernel.max(min) |> Kernel.min(max)
+
+  defp clamp_int(_value, min, _max), do: min
 
   defp update_status_opts(params) do
     case parse_int(params["cache_ttl_ms"]) || parse_int(params["cacheTtlMs"]) do

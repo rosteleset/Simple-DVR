@@ -6,6 +6,8 @@
     "/api/system/status?noOsProcesses=true&cacheTtlMs=10000&writeQueueDetails=false&networkTuning=false";
   const DEBUG_STATUS_SNAPSHOT_URL =
     "/api/system/status?noOsProcesses=true&cacheTtlMs=0&writeQueueDetails=false&networkTuning=false&debugDiagnostics=true&retentionWalDebug=true&retentionDetails=true";
+  const NATIVE_IO_PHASE_CAPTURE_URL =
+    "/api/system/native-io-gateway/phase-capture?noOsProcesses=true&cacheTtlMs=0&writeQueueDetails=false&networkTuning=false&debugDiagnostics=true";
   const RETENTION_DEBUG_STATUS_SNAPSHOT_URL =
     "/api/system/status?noOsProcesses=true&cacheTtlMs=0&writeQueueDetails=false&networkTuning=false&debugDiagnostics=true&retentionWalDebug=true&retentionDetails=true";
   const RETENTION_DIAGNOSTICS_REFRESH_MS = 2000;
@@ -48,6 +50,7 @@
     debugSnapshotLoading: false,
     debugSnapshotError: null,
     debugSnapshotLoadedAt: 0,
+    nativeIoPhaseCaptureLoading: false,
     retentionDiagnosticsAutoRefresh: {
       keys: new Set(),
       timer: null,
@@ -86,6 +89,7 @@
     debugSnapshotPanel: document.getElementById("debug-snapshot-panel"),
     debugSnapshotStatus: document.getElementById("debug-snapshot-status"),
     debugSnapshotRefresh: document.getElementById("debug-snapshot-refresh"),
+    nativeIoPhaseCapture: document.getElementById("native-io-phase-capture"),
     dashboardModeTabs: document.querySelectorAll("[data-dashboard-mode]"),
     dashboardPanels: {
       charts: document.getElementById("dashboard-charts"),
@@ -242,6 +246,7 @@
     diskIoLaneTable: document.getElementById("disk-io-lane-table"),
     diskIoVolumeTable: document.getElementById("disk-io-volume-table"),
     nativeIoGatewaySummary: document.getElementById("native-io-gateway-summary"),
+    nativeIoGatewayPhaseGrid: document.getElementById("native-io-gateway-phase-grid"),
     nativeIoGatewayClassTable: document.getElementById("native-io-gateway-class-table"),
     nativeIoGatewayVolumeTable: document.getElementById("native-io-gateway-volume-table"),
     rawFileIoSummary: document.getElementById("raw-file-io-summary"),
@@ -426,6 +431,53 @@
       applyUiFeatures(baseSnapshot);
     } finally {
       state.debugSnapshotLoading = false;
+      renderDebugSnapshotPanel(baseSnapshot || state.latestStatus || state.debugSnapshot);
+    }
+  }
+
+  async function captureNativeIoGatewayPhaseWindow(options = {}) {
+    if (state.debugSnapshotLoading || state.nativeIoPhaseCaptureLoading) return;
+
+    const baseSnapshot = state.latestStatus;
+    if (!debugDiagnosticsAvailable(baseSnapshot)) {
+      renderDebugSnapshotPanel(baseSnapshot);
+      return;
+    }
+
+    state.nativeIoPhaseCaptureLoading = true;
+    state.debugSnapshotError = null;
+    renderDebugSnapshotPanel(baseSnapshot);
+
+    try {
+      const response = await api(NATIVE_IO_PHASE_CAPTURE_URL, options);
+      if (options.signal && options.signal.aborted) return;
+
+      const capture = response && response.phaseCapture;
+      const first = capture && capture.first;
+      const second = capture && capture.second;
+      if (!debugDiagnosticsSnapshotIncluded(second)) throw new Error("phase_capture_missing_snapshot");
+
+      state.previousDebugSnapshot = debugDiagnosticsSnapshotIncluded(first) ? first : null;
+      state.debugSnapshot = second;
+      state.debugSnapshotLoadedAt = Date.now();
+      state.debugSnapshotError = null;
+      state.retentionDiagnosticsAutoRefresh.previousSnapshot = state.previousDebugSnapshot;
+      state.retentionDiagnosticsAutoRefresh.snapshot = state.debugSnapshot;
+
+      applyUiFeatures(baseSnapshot || second);
+      if (state.dashboardMode === "charts" && state.history) {
+        renderHistory(state.history);
+      } else if (state.latestStatus) {
+        render(state.latestStatus, state.previous);
+      } else {
+        render(second, null);
+      }
+    } catch (error) {
+      if (error && error.name === "AbortError") return;
+      state.debugSnapshotError = error.message || String(error);
+      applyUiFeatures(baseSnapshot);
+    } finally {
+      state.nativeIoPhaseCaptureLoading = false;
       renderDebugSnapshotPanel(baseSnapshot || state.latestStatus || state.debugSnapshot);
     }
   }
@@ -1030,15 +1082,29 @@
     els.debugSnapshotPanel.hidden = !hasStatus;
 
     if (els.debugSnapshotRefresh) {
-      els.debugSnapshotRefresh.disabled = state.debugSnapshotLoading || !available;
+      els.debugSnapshotRefresh.disabled = state.debugSnapshotLoading || state.nativeIoPhaseCaptureLoading || !available;
       els.debugSnapshotRefresh.textContent = state.debugSnapshotLoading
         ? tr("debugSnapshotLoadingButton", "Загрузка...")
         : loaded
           ? tr("debugSnapshotRefreshAgain", "Обновить снова")
           : tr("debugSnapshotRefresh", "Обновить debug snapshot");
     }
+    if (els.nativeIoPhaseCapture) {
+      els.nativeIoPhaseCapture.disabled = state.debugSnapshotLoading || state.nativeIoPhaseCaptureLoading || !available;
+      els.nativeIoPhaseCapture.textContent = state.nativeIoPhaseCaptureLoading
+        ? tr("nativeIoPhaseCaptureLoadingButton", "Снимаю окно...")
+        : tr("nativeIoPhaseCapture", "Снять окно Native IO");
+    }
 
     if (!els.debugSnapshotStatus) return;
+
+    if (state.nativeIoPhaseCaptureLoading) {
+      setText(
+        els.debugSnapshotStatus,
+        tr("nativeIoPhaseCaptureLoading", "Debug diagnostics включён · снимаю окно Native IO Gateway...")
+      );
+      return;
+    }
 
     if (state.debugSnapshotLoading) {
       setText(
@@ -2646,6 +2712,7 @@
       }
       renderNativeIoGatewayRows(els.nativeIoGatewayClassTable, []);
       renderNativeIoGatewayVolumeRows(els.nativeIoGatewayVolumeTable, []);
+      renderNativeIoGatewayPhaseGrid(null, null, 0);
       return;
     }
 
@@ -2657,6 +2724,7 @@
       }
       renderNativeIoGatewayRows(els.nativeIoGatewayClassTable, []);
       renderNativeIoGatewayVolumeRows(els.nativeIoGatewayVolumeTable, []);
+      renderNativeIoGatewayPhaseGrid(null, null, 0);
       return;
     }
 
@@ -2668,6 +2736,7 @@
       }
       renderNativeIoGatewayRows(els.nativeIoGatewayClassTable, []);
       renderNativeIoGatewayVolumeRows(els.nativeIoGatewayVolumeTable, []);
+      renderNativeIoGatewayPhaseGrid(null, null, 0);
       return;
     }
 
@@ -2773,6 +2842,137 @@
       volumeMaxQueued,
       volumeMaxInflightBytes
     );
+    renderNativeIoGatewayPhaseGrid(gateway, previous, elapsedSecondsValue);
+  }
+
+  function renderNativeIoGatewayPhaseGrid(gateway, previous, elapsedSecondsValue) {
+    if (!els.nativeIoGatewayPhaseGrid) return;
+    els.nativeIoGatewayPhaseGrid.innerHTML = "";
+
+    if (!gateway || gateway.status === "not_loaded" || gateway.status === "disabled" || gateway.status === "unavailable") {
+      return;
+    }
+
+    const classes = Array.isArray(gateway.classes) ? gateway.classes : [];
+    const previousClasses = Array.isArray(previous && previous.classes) ? previous.classes : [];
+    const previousByClass = new Map(previousClasses.map((row) => [row.class, row]));
+    const windowMs = numberOrNull(gateway.phaseWindowMs);
+    const bucketCount = numberOrNull(gateway.phaseBucketCount);
+    const rows = ["archive_write", "archive_commit"]
+      .map((className) => {
+        const row = classes.find((item) => item && item.class === className);
+        if (!row) return null;
+        return nativeIoGatewayPhaseView(row, previousByClass.get(className), windowMs, bucketCount);
+      })
+      .filter(Boolean);
+
+    if (rows.length === 0) return;
+
+    rows.forEach((row) => els.nativeIoGatewayPhaseGrid.appendChild(nativeIoGatewayPhaseCard(row, elapsedSecondsValue)));
+  }
+
+  function nativeIoGatewayPhaseView(row, previous, windowMs, bucketCount) {
+    const buckets = Array.isArray(row.phaseBuckets) ? row.phaseBuckets : [];
+    const previousByBucket = new Map(
+      (Array.isArray(previous && previous.phaseBuckets) ? previous.phaseBuckets : []).map((bucket) => [
+        numberOrNull(bucket.bucket),
+        bucket
+      ])
+    );
+    const safeWindowMs = windowMs && windowMs > 0 ? windowMs : 0;
+    const safeBucketCount = bucketCount && bucketCount > 0 ? bucketCount : buckets.length || 1;
+    const bucketWidthMs = safeWindowMs > 0 ? safeWindowMs / safeBucketCount : null;
+    const hasPrevious = previousByBucket.size > 0;
+    const phaseBuckets = buckets.map((bucket) => {
+      const index = numberOrNull(bucket.bucket);
+      const previousBucket = previousByBucket.get(index);
+      const permits = hasPrevious ? counterDelta(bucket.permits, previousBucket && previousBucket.permits) ?? 0 : 0;
+      const waits = hasPrevious ? counterDelta(bucket.waits, previousBucket && previousBucket.waits) ?? 0 : 0;
+      const bytes = hasPrevious ? counterDelta(bucket.bytes, previousBucket && previousBucket.bytes) ?? 0 : 0;
+      const waitNs = hasPrevious ? counterDelta(bucket.waitNs, previousBucket && previousBucket.waitNs) ?? 0 : 0;
+      const heldNs = hasPrevious ? counterDelta(bucket.heldNs, previousBucket && previousBucket.heldNs) ?? 0 : 0;
+      const fromMs = bucketWidthMs == null || index == null ? null : index * bucketWidthMs;
+      const toMs = fromMs == null ? null : fromMs + bucketWidthMs;
+
+      return {
+        index,
+        fromMs,
+        toMs,
+        permits,
+        waits,
+        bytes,
+        waitMs: waitNs / 1_000_000,
+        heldMs: heldNs / 1_000_000
+      };
+    });
+    const totals = phaseBuckets.reduce(
+      (acc, bucket) => {
+        acc.permits += bucket.permits;
+        acc.waits += bucket.waits;
+        acc.bytes += bucket.bytes;
+        acc.waitMs += bucket.waitMs;
+        acc.heldMs += bucket.heldMs;
+        return acc;
+      },
+      { permits: 0, waits: 0, bytes: 0, waitMs: 0, heldMs: 0 }
+    );
+
+    return {
+      className: row.class,
+      windowMs: safeWindowMs,
+      bucketWidthMs,
+      buckets: phaseBuckets,
+      totals,
+      hasPrevious
+    };
+  }
+
+  function nativeIoGatewayPhaseCard(row, elapsedSecondsValue) {
+    const card = document.createElement("div");
+    card.className = "gateway-phase-card";
+
+    const head = document.createElement("div");
+    head.className = "gateway-phase-head";
+    const title = document.createElement("strong");
+    title.textContent = `${row.className} phase`;
+    const detail = document.createElement("span");
+    const intervalText =
+      row.hasPrevious && elapsedSecondsValue > 0 ? `delta ${formatNumber(elapsedSecondsValue)}s` : "need second snapshot";
+    detail.textContent = `${formatMs(row.windowMs)} window · ${formatMs(row.bucketWidthMs)} buckets · ${intervalText}`;
+    head.append(title, detail);
+    card.appendChild(head);
+
+    const maxHeldMs = Math.max(...row.buckets.map((bucket) => bucket.heldMs), 0);
+    const maxPermits = Math.max(...row.buckets.map((bucket) => bucket.permits), 0);
+    const bars = document.createElement("div");
+    bars.className = "gateway-phase-bars";
+    row.buckets.forEach((bucket) => {
+      const bar = document.createElement("span");
+      const heldRatio = maxHeldMs > 0 ? bucket.heldMs / maxHeldMs : 0;
+      const permitRatio = maxHeldMs > 0 ? heldRatio : maxPermits > 0 ? bucket.permits / maxPermits : 0;
+      bar.style.height = `${Math.max(permitRatio * 100, bucket.permits > 0 ? 3 : 0)}%`;
+      bar.title = [
+        `${formatMs(bucket.fromMs)}-${formatMs(bucket.toMs)}`,
+        `${formatCount(bucket.permits)} permits`,
+        `${formatMs(bucket.heldMs)} held`,
+        `${formatMs(bucket.waitMs)} wait`,
+        formatBytes(bucket.bytes)
+      ].join(" · ");
+      bars.appendChild(bar);
+    });
+    card.appendChild(bars);
+
+    const summary = document.createElement("div");
+    summary.className = "gateway-phase-summary";
+    summary.textContent = [
+      `${formatCount(row.totals.permits)} permits`,
+      `${formatMs(row.totals.heldMs)} held`,
+      `${formatMs(row.totals.waitMs)} wait`,
+      formatBytes(row.totals.bytes)
+    ].join(" · ");
+    card.appendChild(summary);
+
+    return card;
   }
 
   function nativeIoGatewayClassView(row, previous, elapsedSecondsValue) {
@@ -9970,6 +10170,13 @@
         event.preventDefault();
         event.stopPropagation();
         guarded(loadDebugSnapshot);
+      });
+    }
+    if (els.nativeIoPhaseCapture) {
+      els.nativeIoPhaseCapture.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        guarded(captureNativeIoGatewayPhaseWindow);
       });
     }
     if (els.retentionDiagnosticsGrid) {

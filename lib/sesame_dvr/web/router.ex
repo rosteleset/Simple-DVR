@@ -103,6 +103,10 @@ defmodule SesameDvr.Web.Router do
     SystemController.show(conn)
   end
 
+  get "/api/system/native-io-gateway/phase-capture" do
+    SystemController.native_io_gateway_phase_capture(conn)
+  end
+
   get "/api/system/features" do
     SystemController.features(conn)
   end

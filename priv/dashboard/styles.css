@@ -553,6 +553,64 @@ label {
   text-overflow: ellipsis;
 }
 
+.gateway-phase-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.gateway-phase-card {
+  display: grid;
+  gap: 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 10px;
+  background: var(--surface);
+  min-width: 0;
+}
+
+.gateway-phase-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.gateway-phase-head strong,
+.gateway-phase-head span,
+.gateway-phase-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gateway-phase-head span,
+.gateway-phase-summary {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.gateway-phase-bars {
+  display: grid;
+  grid-template-columns: repeat(64, minmax(2px, 1fr));
+  align-items: end;
+  gap: 2px;
+  height: 72px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px;
+  background: var(--surface-2);
+}
+
+.gateway-phase-bars span {
+  display: block;
+  min-height: 0;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+}
+
 .table-shell {
   overflow: auto;
   border: 1px solid var(--line);
