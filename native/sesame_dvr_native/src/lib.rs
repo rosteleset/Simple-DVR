@@ -377,6 +377,7 @@ struct NativeIoGatewayClassState {
     blocked_by_global_bytes: u64,
     blocked_by_volume_bytes: u64,
     blocked_by_weighted_priority: u64,
+    blocked_by_archive_write_priority: u64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -386,6 +387,7 @@ struct NativeIoGatewayBlockReasons {
     global_bytes: bool,
     volume_bytes: bool,
     weighted_priority: bool,
+    archive_write_priority: bool,
 }
 
 struct NativeIoGateway {
@@ -703,7 +705,8 @@ fn native_io_gateway_can_start(
         || reasons.volume_active
         || reasons.global_bytes
         || reasons.volume_bytes
-        || reasons.weighted_priority)
+        || reasons.weighted_priority
+        || reasons.archive_write_priority)
 }
 
 fn native_io_gateway_block_reasons(
@@ -720,6 +723,9 @@ fn native_io_gateway_block_reasons(
     // classes still receive permits while ingest is continuously queued.
     NativeIoGatewayBlockReasons {
         weighted_priority: native_io_gateway_weighted_priority_blocked(
+            state, volume, class, config,
+        ),
+        archive_write_priority: native_io_gateway_archive_write_priority_blocked(
             state, volume, class, config,
         ),
         global_active: !native_io_gateway_active_fits(
@@ -811,6 +817,69 @@ fn native_io_gateway_weighted_priority_blocked(
             )
         })
         .unwrap_or(false)
+}
+
+fn native_io_gateway_archive_write_priority_blocked(
+    state: &NativeIoGatewayState,
+    volume: Option<&NativeIoGatewayVolumeState>,
+    class: NativeIoGatewayClass,
+    config: NativeIoGatewayConfig,
+) -> bool {
+    // Commit is not strictly capped: it only yields after its weighted share
+    // when archive packet writes are already waiting for the same gate.
+    if !matches!(class, NativeIoGatewayClass::ArchiveCommit) {
+        return false;
+    }
+
+    native_io_gateway_archive_write_priority_blocked_for(
+        &state.class_stats,
+        state.global_archive_write_waiters,
+        state.global_active,
+        config.global_max_active,
+    ) || volume
+        .map(|volume| {
+            native_io_gateway_archive_write_priority_blocked_for(
+                &volume.class_stats,
+                volume.archive_write_waiters,
+                volume.active,
+                config.volume_max_active,
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn native_io_gateway_archive_write_priority_blocked_for(
+    stats: &HashMap<NativeIoGatewayClass, NativeIoGatewayClassState>,
+    archive_write_waiters: usize,
+    total_active: usize,
+    configured_limit: usize,
+) -> bool {
+    if archive_write_waiters == 0 {
+        return false;
+    }
+
+    let active_limit = native_io_gateway_effective_weight_capacity(total_active, configured_limit);
+    if active_limit <= 1 {
+        return false;
+    }
+
+    let total_weight = native_io_gateway_class_weight(NativeIoGatewayClass::ArchiveWrite)
+        .saturating_add(native_io_gateway_class_weight(
+            NativeIoGatewayClass::ArchiveCommit,
+        ));
+    if total_weight == 0 {
+        return false;
+    }
+
+    let current_active =
+        native_io_gateway_class_stats_snapshot(stats, NativeIoGatewayClass::ArchiveCommit).active;
+    let soft_cap = native_io_gateway_weighted_share(
+        active_limit,
+        NativeIoGatewayClass::ArchiveCommit,
+        total_weight,
+    );
+
+    current_active >= soft_cap
 }
 
 fn native_io_gateway_weighted_priority_blocked_for(
@@ -1010,6 +1079,10 @@ fn native_io_gateway_record_enqueue(
     }
     if block_reasons.weighted_priority {
         stats.blocked_by_weighted_priority = stats.blocked_by_weighted_priority.saturating_add(1);
+    }
+    if block_reasons.archive_write_priority {
+        stats.blocked_by_archive_write_priority =
+            stats.blocked_by_archive_write_priority.saturating_add(1);
     }
 }
 
@@ -5308,7 +5381,7 @@ fn native_io_gateway_class_stats_term<'a>(
         )?
         .map_put(
             "blockedByArchiveWritePriority",
-            stats.blocked_by_weighted_priority,
+            stats.blocked_by_archive_write_priority,
         )
 }
 
@@ -18534,6 +18607,110 @@ mod tests {
         ));
 
         assert!(!native_io_gateway_can_start(
+            &state,
+            NativeIoGatewayClass::ArchiveCommit,
+            "volume-a",
+            4096,
+            config
+        ));
+    }
+
+    #[test]
+    fn native_io_gateway_archive_commit_yields_to_waiting_archive_writes_after_soft_cap() {
+        let config = native_io_gateway_test_config();
+        let mut state = NativeIoGatewayState::default();
+
+        native_io_gateway_enqueue_waiter(
+            &mut state,
+            NativeIoGatewayClass::ArchiveWrite,
+            "volume-a",
+            4096,
+            NativeIoGatewayBlockReasons::default(),
+        );
+
+        state.global_active = 1;
+        native_io_gateway_class_stats_mut(
+            &mut state.class_stats,
+            NativeIoGatewayClass::ArchiveCommit,
+        )
+        .active = 1;
+        {
+            let volume = state.volumes.entry("volume-a".to_string()).or_default();
+            volume.active = 1;
+            native_io_gateway_class_stats_mut(
+                &mut volume.class_stats,
+                NativeIoGatewayClass::ArchiveCommit,
+            )
+            .active = 1;
+        }
+
+        let reasons = native_io_gateway_block_reasons(
+            &state,
+            NativeIoGatewayClass::ArchiveCommit,
+            "volume-a",
+            4096,
+            config,
+        );
+
+        assert!(reasons.archive_write_priority);
+        assert!(!native_io_gateway_can_start(
+            &state,
+            NativeIoGatewayClass::ArchiveCommit,
+            "volume-a",
+            4096,
+            config
+        ));
+
+        native_io_gateway_enqueue_waiter(
+            &mut state,
+            NativeIoGatewayClass::ArchiveCommit,
+            "volume-a",
+            4096,
+            reasons,
+        );
+        assert_eq!(
+            state
+                .class_stats
+                .get(&NativeIoGatewayClass::ArchiveCommit)
+                .map(|stats| stats.blocked_by_archive_write_priority)
+                .unwrap_or_default(),
+            1
+        );
+    }
+
+    #[test]
+    fn native_io_gateway_archive_commit_is_not_soft_capped_without_write_waiters() {
+        let mut config = native_io_gateway_test_config();
+        let mut state = NativeIoGatewayState::default();
+        config.global_max_active = 0;
+        config.volume_max_active = 0;
+
+        state.global_active = 32;
+        native_io_gateway_class_stats_mut(
+            &mut state.class_stats,
+            NativeIoGatewayClass::ArchiveCommit,
+        )
+        .active = 32;
+        {
+            let volume = state.volumes.entry("volume-a".to_string()).or_default();
+            volume.active = 32;
+            native_io_gateway_class_stats_mut(
+                &mut volume.class_stats,
+                NativeIoGatewayClass::ArchiveCommit,
+            )
+            .active = 32;
+        }
+
+        let reasons = native_io_gateway_block_reasons(
+            &state,
+            NativeIoGatewayClass::ArchiveCommit,
+            "volume-a",
+            4096,
+            config,
+        );
+
+        assert!(!reasons.archive_write_priority);
+        assert!(native_io_gateway_can_start(
             &state,
             NativeIoGatewayClass::ArchiveCommit,
             "volume-a",
