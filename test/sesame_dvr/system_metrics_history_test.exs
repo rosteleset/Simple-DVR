@@ -1155,6 +1155,10 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
         ingestCpuPercent: 11.0,
         rxBitsPerSecond: 1_000_000,
         diskIoQueued: 7,
+        kernelIoDirtyBytes: 1_000,
+        kernelIoWritebackBytes: 2_000,
+        kernelIoWriteBytesPerSecond: 8.0,
+        kernelIoMaxWriteAwaitMs: 10.0,
         hourIndexHidxAppendCommitOpsPerSecond: 4.0,
         hourIndexHidxAppendOpsPerSecond: 3.0,
         cameraIndexCidxPatchOpsPerSecond: 5.0,
@@ -1211,10 +1215,26 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     sample = List.first(decoded["samples"])
 
     assert sample["diskIoQueued"] == 7
+    assert sample["kernelIoDirtyBytes"] == 1_000
+    assert sample["kernelIoMaxWriteAwaitMs"] == 10.0
     assert sample["hourIndexHidxAppendCommitOpsPerSecond"] == 4.0
     assert sample["hourIndexHidxAppendOpsPerSecond"] == 3.0
     assert sample["cameraIndexCidxPatchOpsPerSecond"] == 5.0
     assert sample["cameraIndexCidxNativeWrittenPatchesPerSecond"] == 120.0
+
+    decoded =
+      "1h"
+      |> SystemMetricsHistory.history_json(max_points: 120, groups: ["kernel_io"])
+      |> Jason.decode!()
+
+    sample = List.first(decoded["samples"])
+
+    assert sample["kernelIoDirtyBytes"] == 1_000
+    assert sample["kernelIoWritebackBytes"] == 2_000
+    assert sample["kernelIoWriteBytesPerSecond"] == 8.0
+    assert sample["kernelIoMaxWriteAwaitMs"] == 10.0
+    refute Map.has_key?(sample, "diskIoQueued")
+    refute Map.has_key?(sample, "cpuPercent")
 
     decoded =
       "1h"

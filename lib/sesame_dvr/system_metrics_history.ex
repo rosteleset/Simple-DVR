@@ -2195,7 +2195,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp history_group_keys("io") do
-    ["disk_flow", "disk_io", "index_formats", "delete_queue"]
+    ["disk_flow", "disk_io", "kernel_io", "index_formats", "delete_queue"]
     |> Enum.flat_map(&history_group_keys/1)
   end
 
@@ -2276,6 +2276,10 @@ defmodule SesameDvr.SystemMetricsHistory do
 
   defp history_group_keys("disk_io") do
     history_keys_with_prefixes(["diskIo"])
+  end
+
+  defp history_group_keys("kernel_io") do
+    history_keys_with_prefixes(["kernelIo"])
   end
 
   defp history_group_keys("index_formats") do

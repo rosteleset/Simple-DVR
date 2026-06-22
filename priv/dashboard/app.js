@@ -816,6 +816,7 @@
       { element: () => els.diskIoThroughputHistoryChart, groups: ["disk_io"] },
       { element: () => els.diskIoOpsHistoryChart, groups: ["disk_io"] },
       { element: () => els.diskIoIndexRunHistoryChart, groups: ["disk_io"] },
+      { element: () => els.kernelIoHistoryChart, groups: ["kernel_io"] },
       { element: () => els.hourIndexHidxHistoryChart, groups: ["index_formats"] },
       { element: () => els.cameraIndexCidxHistoryChart, groups: ["index_formats"] },
       { element: () => els.diskIoPressureHistoryChart, groups: ["disk_io"] },
