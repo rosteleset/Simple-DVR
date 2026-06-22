@@ -2345,6 +2345,13 @@ fn unix_now_seconds() -> i64 {
         .unwrap_or(0)
 }
 
+fn unix_now_milliseconds() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 fn read_u16(input: &[u8], offset: usize) -> Option<u16> {
     Some(u16::from_be_bytes(
         input.get(offset..offset + 2)?.try_into().ok()?,
@@ -6965,7 +6972,7 @@ fn maybe_enqueue_native_cidx_from_hidx(target: &ArchiveTarget, index: &HidxSumma
             index.camera.clone(),
             target.writer_id.clone(),
         ),
-        (false, 0),
+        (false, unix_now_milliseconds()),
         Vec::new(),
         vec![update],
     );

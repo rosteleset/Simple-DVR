@@ -883,7 +883,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
          },
          {
            Map.get(entry, :skip_volume_index?, false) == true,
-           Map.get(entry, :queued_ms, System.monotonic_time(:millisecond))
+           native_intent_queued_ms(entry)
          },
          deleted_hour_keys,
          updates
@@ -972,7 +972,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   defp native_intent_stats_map(
          {pending_groups, pending_hours, pending_upserts, pending_deletes, oldest_queued_ms}
        ) do
-    now_ms = System.monotonic_time(:millisecond)
+    now_ms = System.system_time(:millisecond)
 
     native_intent_stats_with_counters(%{
       pending_groups: max(pending_groups, 0),
@@ -990,7 +990,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
           replaced_upserts, flush_calls, flushed_groups, flushed_upserts, flushed_deletes,
           failed_groups}
        ) do
-    now_ms = System.monotonic_time(:millisecond)
+    now_ms = System.system_time(:millisecond)
 
     %{
       pending_groups: max(pending_groups, 0),
@@ -1067,6 +1067,16 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
       },
       stats
     )
+  end
+
+  defp native_intent_queued_ms(entry) when is_map(entry) do
+    queued_ms = Map.get(entry, :queued_ms)
+
+    if is_integer(queued_ms) and queued_ms >= 1_000_000_000_000 do
+      queued_ms
+    else
+      System.system_time(:millisecond)
+    end
   end
 
   defp normalize_oldest_queued_ms(value) when is_integer(value) and value > 0, do: value
