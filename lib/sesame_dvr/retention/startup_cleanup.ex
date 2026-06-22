@@ -78,7 +78,25 @@ defmodule SesameDvr.Retention.StartupCleanup do
     startup_report = TmpCleanup.cleanup_startup_tmp(config)
     export_report = TmpCleanup.enqueue_export_tmp_deletes(config)
 
-    report = Map.merge(startup_report, export_report)
+    native_tmp_report =
+      if native_tmp_startup_cleanup_enabled?() do
+        TmpCleanup.enqueue_native_tmp_deletes(config)
+      else
+        %{nativeTmpStartupCleanupEnabled: false}
+      end
+
+    legacy_index_report =
+      if legacy_camera_index_startup_cleanup_enabled?() do
+        TmpCleanup.enqueue_legacy_camera_index_shard_deletes(config)
+      else
+        %{legacyCameraIndexStartupCleanupEnabled: false}
+      end
+
+    report =
+      startup_report
+      |> Map.merge(export_report)
+      |> Map.merge(native_tmp_report)
+      |> Map.merge(legacy_index_report)
 
     {:noreply, %{state | tmp_cleanup_started: true, tmp_cleanup_report: report}}
   end
@@ -162,6 +180,35 @@ defmodule SesameDvr.Retention.StartupCleanup do
       )
     )
     |> normalize_ms(@default_tmp_cleanup_delay_ms)
+  end
+
+  defp native_tmp_startup_cleanup_enabled? do
+    env_or_app_bool(
+      "SESAME_DVR_NATIVE_TMP_STARTUP_CLEANUP_ENABLED",
+      :native_tmp_startup_cleanup_enabled,
+      false
+    )
+  end
+
+  defp legacy_camera_index_startup_cleanup_enabled? do
+    env_or_app_bool(
+      "SESAME_DVR_LEGACY_CAMERA_INDEX_STARTUP_CLEANUP_ENABLED",
+      :legacy_camera_index_startup_cleanup_enabled,
+      true
+    )
+  end
+
+  defp env_or_app_bool(env_name, app_key, default) do
+    case System.get_env(env_name) do
+      value when value in ["1", "true", "TRUE", "yes", "YES"] ->
+        true
+
+      value when value in ["0", "false", "FALSE", "no", "NO"] ->
+        false
+
+      _other ->
+        Application.get_env(:sesame_dvr, app_key, default) == true
+    end
   end
 
   defp env_or_app_ms(env_name, app_key, default) do
