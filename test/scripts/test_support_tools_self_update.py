@@ -14,9 +14,20 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         script = INSTALLER.read_text(encoding="utf-8")
 
         self.assertIn('UPDATER_PATH="/usr/local/sbin/sesame-dvr-update"', script)
+        self.assertIn(
+            'STORAGE_GARBAGE_CLEANER_PATH="/usr/local/sbin/sesame-dvr-clean-storage-garbage"',
+            script,
+        )
         self.assertIn("install_support_tools()", script)
         self.assertIn(
             'install_support_tool_from_url "sesame-dvr-update" "$UPDATER_URL" "$UPDATER_PATH"',
+            script,
+        )
+        self.assertIn(
+            'install_support_tool_from_url \\\n'
+            '    "sesame-dvr-clean-storage-garbage" \\\n'
+            '    "$STORAGE_GARBAGE_CLEANER_URL" \\\n'
+            '    "$STORAGE_GARBAGE_CLEANER_PATH"',
             script,
         )
         self.assertIn('bash -n "$downloaded"', script)

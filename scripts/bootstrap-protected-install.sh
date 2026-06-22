@@ -23,6 +23,7 @@ REPAIR_URL="${SESAME_DVR_REPAIR_URL:-https://license.sesameware.com/sesame-dvr-a
 LICENSE_HELPER_URL="${SESAME_DVR_LICENSE_HELPER_URL:-https://license.sesameware.com/sesame-dvr-artifacts/sesame-dvr-license.sh}"
 SUPPORT_DIAGNOSTICS_URL="${SESAME_DVR_SUPPORT_DIAGNOSTICS_URL:-https://license.sesameware.com/sesame-dvr-artifacts/sesame-dvr-support-diagnostics.sh}"
 STORAGE_HELPER_URL="${SESAME_DVR_STORAGE_HELPER_URL:-https://license.sesameware.com/sesame-dvr-artifacts/sesame-dvr-storage.sh}"
+STORAGE_GARBAGE_CLEANER_URL="${SESAME_DVR_STORAGE_GARBAGE_CLEANER_URL:-https://license.sesameware.com/sesame-dvr-artifacts/sesame-dvr-clean-storage-garbage.sh}"
 OFFLINE_INSTALLER_URL="${SESAME_DVR_OFFLINE_INSTALLER_URL:-https://license.sesameware.com/sesame-dvr-artifacts/sesame-dvr-offline-install.sh}"
 EXPECTED_ARTIFACT_CHANNEL="${SESAME_DVR_ARTIFACT_CHANNEL:-}"
 EXPECTED_LICENSE_ACTIVATION="${SESAME_DVR_LICENSE_ACTIVATION:-}"
@@ -95,11 +96,14 @@ Options:
   --license-helper-url URL      Default: $LICENSE_HELPER_URL
   --support-diagnostics-url URL Default: $SUPPORT_DIAGNOSTICS_URL
   --storage-helper-url URL      Default: $STORAGE_HELPER_URL
+  --storage-garbage-cleaner-url URL
+                                Default: $STORAGE_GARBAGE_CLEANER_URL
   --offline-installer-url URL   Default: $OFFLINE_INSTALLER_URL
   --no-install-updater          Do not install update/repair helpers.
   --no-install-support-tools    Do not install /usr/local/sbin/sesame-dvr-license
                                 sesame-dvr-support-diagnostics,
-                                sesame-dvr-storage, and
+                                sesame-dvr-storage,
+                                sesame-dvr-clean-storage-garbage, and
                                 sesame-dvr-offline-install.
   --tmp-dir PATH                Default: /var/dvr/tmp.
   --locale LOCALE               Set initial web UI language in config.json.
@@ -305,6 +309,11 @@ while [[ $# -gt 0 ]]; do
     --storage-helper-url)
       require_arg "$1" "${2:-}"
       STORAGE_HELPER_URL="$2"
+      shift 2
+      ;;
+    --storage-garbage-cleaner-url)
+      require_arg "$1" "${2:-}"
+      STORAGE_GARBAGE_CLEANER_URL="$2"
       shift 2
       ;;
     --offline-installer-url)
@@ -1503,6 +1512,10 @@ install_support_tools() {
     "$STORAGE_HELPER_URL" \
     /usr/local/sbin/sesame-dvr-storage \
     "sesame-dvr-storage.sh"
+  install_support_tool \
+    "$STORAGE_GARBAGE_CLEANER_URL" \
+    /usr/local/sbin/sesame-dvr-clean-storage-garbage \
+    "sesame-dvr-clean-storage-garbage.sh"
   install_support_tool \
     "$OFFLINE_INSTALLER_URL" \
     /usr/local/sbin/sesame-dvr-offline-install \

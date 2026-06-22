@@ -514,6 +514,7 @@ bash -n "$SOURCE_DIR/scripts/sesame-dvr-update.sh"
 bash -n "$SOURCE_DIR/scripts/sesame-dvr-repair.sh"
 bash -n "$SOURCE_DIR/scripts/sesame-dvr-license.sh"
 bash -n "$SOURCE_DIR/scripts/sesame-dvr-storage.sh"
+bash -n "$SOURCE_DIR/scripts/sesame-dvr-clean-storage-garbage.sh"
 if [[ -f "$SOURCE_DIR/scripts/sesame-dvr-offline-install.sh" ]]; then
   bash -n "$SOURCE_DIR/scripts/sesame-dvr-offline-install.sh"
 fi
@@ -603,7 +604,8 @@ chmod 0755 \
   "$REMOTE_ROOT/sesame-dvr-repair.sh" \
   "$REMOTE_ROOT/sesame-dvr-license.sh" \
   "$REMOTE_ROOT/sesame-dvr-support-diagnostics.sh" \
-  "$REMOTE_ROOT/sesame-dvr-storage.sh"
+  "$REMOTE_ROOT/sesame-dvr-storage.sh" \
+  "$REMOTE_ROOT/sesame-dvr-clean-storage-garbage.sh"
 if [[ -f "$REMOTE_ROOT/sesame-dvr-offline-install.sh" ]]; then
   chmod 0755 "$REMOTE_ROOT/sesame-dvr-offline-install.sh"
 fi

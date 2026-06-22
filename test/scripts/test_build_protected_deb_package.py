@@ -109,6 +109,8 @@ class BuildProtectedDebPackageTest(unittest.TestCase):
                     str(helper),
                     "--storage-helper",
                     str(helper),
+                    "--storage-garbage-cleaner",
+                    str(helper),
                     "--offline-installer",
                     str(helper),
                 ],
@@ -167,6 +169,7 @@ class BuildProtectedDebPackageTest(unittest.TestCase):
             self.assertIn("./etc/systemd/coredump.conf.d/50-sesame-dvr.conf", names)
             self.assertIn("./usr/sbin/sesame-dvr-update", names)
             self.assertIn("./usr/sbin/sesame-dvr-storage", names)
+            self.assertIn("./usr/sbin/sesame-dvr-clean-storage-garbage", names)
             self.assertIn("./usr/sbin/sesame-dvr-offline-install", names)
             self.assertIn("controlled updater/drain path", needrestart_conf)
             self.assertIn("$nrconf{override_rc}{qr(^sesame-dvr\\.service$)} = 0;", needrestart_conf)
