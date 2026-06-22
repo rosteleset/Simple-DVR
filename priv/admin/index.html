@@ -1067,12 +1067,13 @@
                   <div class="chart-card-head">
                     <div class="chart-title">
                       <span class="chart-icon is-write-queue">⇢</span>
-                      <h3>Catalog flush queue</h3>
+                      <h3>Catalog / native CIDX queue</h3>
                     </div>
                     <div class="chart-values">
                       <span class="chart-value is-catalog-flush-pending"><strong id="history-catalog-flush-pending-current">-</strong><small>Pending</small></span>
                       <span class="chart-value is-catalog-flush-queued"><strong id="history-catalog-flush-queued-current">-</strong><small>Queued</small></span>
                       <span class="chart-value is-catalog-flush-active"><strong id="history-catalog-flush-active-current">-</strong><small>Active flush</small></span>
+                      <span class="chart-value is-materialization-camera"><strong id="history-catalog-flush-native-cidx-current">-</strong><small>Native CIDX</small></span>
                     </div>
                   </div>
                   <canvas id="catalog-flush-queue-history-chart" class="history-chart" height="170"></canvas>
@@ -1080,6 +1081,8 @@
                     <span class="legend-item is-catalog-flush-pending">Catalog pending</span>
                     <span class="legend-item is-catalog-flush-queued">Queued pending</span>
                     <span class="legend-item is-write-index-pending">Index pending</span>
+                    <span class="legend-item is-materialization-camera">Native CIDX groups</span>
+                    <span class="legend-item is-catalog-flush-lock">Native CIDX hours</span>
                     <span class="legend-item is-catalog-flush-active">Active flush</span>
                   </div>
                   <div class="chart-note" id="history-catalog-flush-queue-note">-</div>

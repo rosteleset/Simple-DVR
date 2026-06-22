@@ -179,6 +179,9 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "cameraIndexCidxNativeMaxActiveFlushes",
                  "cameraIndexCidxNativeMaxBatchSize",
                  "cameraIndexCidxNativeMaxFlushMs",
+                 "cameraIndexCidxNativeOldestAgeMs",
+                 "cameraIndexCidxNativePendingGroups",
+                 "cameraIndexCidxNativePendingHours",
                  "cameraIndexCidxNativeReceivedIntents",
                  "cameraIndexCidxNativeReceivedIntentsPerSecond",
                  "cameraIndexCidxNativeReplacedIntents",
@@ -1671,6 +1674,12 @@ defmodule SesameDvr.SystemMetricsHistory do
           :cameraIndexCidxNativeErrors,
           unix_ms
         ),
+      cameraIndexCidxNativePendingGroups:
+        integer_value(map_value(native_cidx_queue, :pending_groups)),
+      cameraIndexCidxNativePendingHours:
+        integer_value(map_value(native_cidx_queue, :pending_hours)),
+      cameraIndexCidxNativeOldestAgeMs:
+        integer_value(map_value(native_cidx_queue, :oldest_age_ms)),
       cameraIndexCidxNativeAvgFlushMs: cidx_flusher_avg_flush_ms(cidx_intent_flusher),
       cameraIndexCidxNativeLastFlushMs:
         number_value(map_value(cidx_intent_flusher, :lastFlushMs)),
@@ -1821,13 +1830,19 @@ defmodule SesameDvr.SystemMetricsHistory do
       indexMaterializationLagHourMs:
         integer_value(map_value(write_index_queue, :oldestPendingAgeMs)),
       indexMaterializationLagCameraMs:
-        integer_value(map_value(camera_index_materializer, :oldestPendingAgeMs)),
+        max_integer([
+          map_value(camera_index_materializer, :oldestPendingAgeMs),
+          map_value(native_cidx_queue, :oldest_age_ms)
+        ]),
       indexMaterializationLagVolumeMs:
         integer_value(map_value(volume_index_materializer, :oldestPendingAgeMs)),
       indexMaterializationLagTotalMs:
         sum_numbers([
           map_value(write_index_queue, :oldestPendingAgeMs),
-          map_value(camera_index_materializer, :oldestPendingAgeMs),
+          max_integer([
+            map_value(camera_index_materializer, :oldestPendingAgeMs),
+            map_value(native_cidx_queue, :oldest_age_ms)
+          ]),
           map_value(volume_index_materializer, :oldestPendingAgeMs)
         ]),
       writeQueueCatalogPending: integer_value(map_value(write_catalog_queue, :pending)),
@@ -2499,6 +2514,7 @@ defmodule SesameDvr.SystemMetricsHistory do
       :writeQueueCommitPending,
       :writeQueueIndexPending,
       :writeQueueCatalogPending,
+      :cameraIndexCidxNativePendingGroups,
       :writeQueueTargetAvgWaitMs,
       :writeQueueTargetMaxWaitMs,
       :storageMaxVolumeUsedPercent,
@@ -2737,6 +2753,9 @@ defmodule SesameDvr.SystemMetricsHistory do
         writeQueueCatalogFlushWriteMsTotal: nil,
         writeQueueCatalogPending: nil,
         writeQueueCatalogQueuedPending: nil,
+        cameraIndexCidxNativeOldestAgeMs: nil,
+        cameraIndexCidxNativePendingGroups: nil,
+        cameraIndexCidxNativePendingHours: nil,
         writeQueueCatalogVolumeIndexMsPerSecond: nil,
         writeQueueCatalogVolumeIndexTotalMs: nil,
         writeQueueCommitFailures: nil,
@@ -3688,6 +3707,16 @@ defmodule SesameDvr.SystemMetricsHistory do
     |> case do
       [] -> nil
       numbers -> Enum.sum(numbers)
+    end
+  end
+
+  defp max_integer(values) when is_list(values) do
+    values
+    |> Enum.map(&integer_value/1)
+    |> Enum.reject(&is_nil/1)
+    |> case do
+      [] -> nil
+      numbers -> Enum.max(numbers)
     end
   end
 

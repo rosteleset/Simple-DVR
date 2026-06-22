@@ -143,6 +143,7 @@
     historyCatalogFlushActiveCurrent: document.getElementById("history-catalog-flush-active-current"),
     historyCatalogFlushPendingCurrent: document.getElementById("history-catalog-flush-pending-current"),
     historyCatalogFlushQueuedCurrent: document.getElementById("history-catalog-flush-queued-current"),
+    historyCatalogFlushNativeCidxCurrent: document.getElementById("history-catalog-flush-native-cidx-current"),
     historyCatalogFlushCameraCurrent: document.getElementById("history-catalog-flush-camera-current"),
     historyCatalogFlushVolumeCurrent: document.getElementById("history-catalog-flush-volume-current"),
     historyIngestPipelineChart: document.getElementById("ingest-pipeline-history-chart"),
@@ -2186,6 +2187,7 @@
     setText(els.historyCatalogFlushPendingCurrent, formatCount(latest.writeQueueCatalogPending));
     setText(els.historyCatalogFlushQueuedCurrent, formatCount(latest.writeQueueCatalogQueuedPending));
     setText(els.historyCatalogFlushActiveCurrent, formatCount(latest.writeQueueCatalogActiveFlushPending));
+    setText(els.historyCatalogFlushNativeCidxCurrent, formatCount(latest.cameraIndexCidxNativePendingGroups));
     setText(els.historyIndexMaterializationTotalCurrent, formatMaterializationLag(latest.indexMaterializationLagTotalMs));
     setText(els.historyIndexMaterializationHourCurrent, formatMaterializationLag(latest.indexMaterializationLagHourMs));
     setText(els.historyIndexMaterializationCameraCurrent, formatMaterializationLag(latest.indexMaterializationLagCameraMs));
@@ -5673,6 +5675,8 @@
       { key: "writeQueueCatalogPending", label: "Catalog pending", color: "#8b949e", format: formatCount },
       { key: "writeQueueCatalogQueuedPending", label: "Queued pending", color: "#5b84ff", format: formatCount },
       { key: "writeQueueIndexPending", label: "Index pending", color: "#7c5cff", format: formatCount },
+      { key: "cameraIndexCidxNativePendingGroups", label: "Native CIDX groups", color: "#2aa876", format: formatCount },
+      { key: "cameraIndexCidxNativePendingHours", label: "Native CIDX hours", color: "#b96500", format: formatCount, dash: [5, 4] },
       { key: "writeQueueCatalogActiveFlushPending", label: "Active flush", color: "#2aa876", format: formatCount, dash: [6, 4] }
     ];
   }
@@ -6309,8 +6313,13 @@
       `catalog ${formatCount(row.writeQueueCatalogPending)} pending`,
       `queued ${formatCount(row.writeQueueCatalogQueuedPending)}`,
       `active flush ${formatCount(row.writeQueueCatalogActiveFlushPending)}`,
-      `index ${formatCount(row.writeQueueIndexPending)} pending`
-    ].join(" · ");
+      `index ${formatCount(row.writeQueueIndexPending)} pending`,
+      `native cidx ${formatCount(row.cameraIndexCidxNativePendingGroups)} groups`,
+      `native hours ${formatCount(row.cameraIndexCidxNativePendingHours)}`,
+      row.cameraIndexCidxNativeOldestAgeMs != null
+        ? `native oldest ${formatMaterializationLag(row.cameraIndexCidxNativeOldestAgeMs)}`
+        : null
+    ].filter(Boolean).join(" · ");
   }
 
   function historyIndexMaterializationLagNote(row) {

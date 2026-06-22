@@ -364,15 +364,16 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
   defp public_stats(state) do
     pending = CameraIndexActualStateCache.stats()
+    native_pending = native_intent_pending_stats()
 
     %{
       running: true,
       enabled: state.enabled,
-      pending: pending.pending_cameras,
-      pendingCameras: pending.pending_cameras,
-      pendingUpserts: pending.pending_upserts,
-      pendingDeletes: pending.pending_deletes,
-      oldestPendingAgeMs: pending.oldest_pending_age_ms,
+      pending: pending.pending_cameras + native_pending.pending_groups,
+      pendingCameras: pending.pending_cameras + native_pending.pending_groups,
+      pendingUpserts: pending.pending_upserts + native_pending.pending_upserts,
+      pendingDeletes: pending.pending_deletes + native_pending.pending_deletes,
+      oldestPendingAgeMs: max(pending.oldest_pending_age_ms, native_pending.oldest_age_ms),
       flushDelayMs: 0,
       forceFlushMs: 0,
       idleDelayMs: state.idle_delay_ms,
@@ -1997,12 +1998,23 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   defp empty_dirty_journal_cycle, do: %{files: [], keys: []}
 
   defp pending_lag_ms do
-    CameraIndexActualStateCache.stats().oldest_pending_age_ms
+    pending = CameraIndexActualStateCache.stats()
+    native_pending = native_intent_pending_stats()
+
+    max(pending.oldest_pending_age_ms, native_pending.oldest_age_ms)
   end
 
   defp schedule_next(state) do
     pending = CameraIndexActualStateCache.stats()
-    delay_ms = if pending.pending_cameras > 0, do: state.slice_delay_ms, else: state.idle_delay_ms
+    native_pending = native_intent_pending_stats()
+
+    delay_ms =
+      if pending.pending_cameras + native_pending.pending_groups > 0 do
+        state.slice_delay_ms
+      else
+        state.idle_delay_ms
+      end
+
     schedule_materialize(state, delay_ms)
   end
 
