@@ -68,6 +68,10 @@ const DIRECT_ARCHIVE_MP4_SEGMENT_MOVFLAGS: &str =
 const DIRECT_ARCHIVE_MP4_FRAGMENT_MODE_ENV: &str = "SESAME_DVR_DIRECT_ARCHIVE_FRAGMENT_MODE";
 const DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE_ENV: &str =
     "SESAME_DVR_DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE";
+const DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_ENV: &str =
+    "SESAME_DVR_DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS";
+const DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_DEFAULT: u64 = 0;
+const DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_MAX: u64 = 60_000;
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_ENV: &str = "SESAME_DVR_DIRECT_ARCHIVE_AVIO_BUFFER_SIZE";
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_DEFAULT: usize = 32 * 1024;
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_MIN: usize = 4 * 1024;
@@ -244,6 +248,8 @@ static DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED: AtomicBool = AtomicBool::new(fal
 static DIRECT_OUTPUT_WRITE_CPU_PROFILE_RUNTIME_OVERRIDE: AtomicBool = AtomicBool::new(false);
 static DIRECT_ARCHIVE_MUX_GUARD_ENABLED: AtomicBool = AtomicBool::new(true);
 static DIRECT_ARCHIVE_NATIVE_HIDX_ENABLED: AtomicBool = AtomicBool::new(true);
+static DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS: AtomicU64 =
+    AtomicU64::new(DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_DEFAULT);
 static NATIVE_IO_GATEWAY: Lazy<NativeIoGateway> = Lazy::new(NativeIoGateway::new);
 static RAW_FILE_IO_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 static RAW_FILE_IO_WORKER_POOL: Lazy<RawFileIoWorkerPool> = Lazy::new(RawFileIoWorkerPool::new);
@@ -2749,6 +2755,7 @@ struct DirectArchiveSegment {
     // is discarded before libavformat can abort the BEAM process.
     mux_dts_history_by_stream: Vec<Vec<DirectArchiveMuxSample>>,
     opened_at: Instant,
+    rotate_after: Instant,
     started_unix_ms: u64,
     duration_seconds: f64,
 }
@@ -3465,6 +3472,7 @@ struct DirectArchiveTimelineState {
     next_fragment_sequence: u32,
     next_decode_time_by_stream: Vec<Option<u64>>,
     mux_mode: DirectArchiveMuxMode,
+    first_segment_start_unix_ms: Option<u64>,
 }
 
 impl DirectArchiveTimelineState {
@@ -3473,6 +3481,7 @@ impl DirectArchiveTimelineState {
             next_fragment_sequence: 0,
             next_decode_time_by_stream: vec![None; stream_count],
             mux_mode: DirectArchiveMuxMode::Fast,
+            first_segment_start_unix_ms: None,
         }
     }
 }
@@ -4609,6 +4618,10 @@ fn load(env: Env, _term: Term) -> bool {
         env_truthy_default(DIRECT_ARCHIVE_NATIVE_HIDX_ENABLED_ENV, true),
         Ordering::Relaxed,
     );
+    direct_archive_store_segment_close_jitter_ms(env_u64(
+        DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_ENV,
+        DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_DEFAULT,
+    ));
     true
 }
 
@@ -4702,6 +4715,7 @@ fn nif_native_io_gateway_configure(
 #[rustler::nif]
 fn nif_direct_archive_configure(
     video_timeline_repair_mode: String,
+    segment_close_jitter_ms: u64,
     direct_write_cpu_profile_enabled: bool,
     direct_archive_mux_guard_enabled: bool,
     direct_archive_native_hidx_enabled: bool,
@@ -4709,6 +4723,7 @@ fn nif_direct_archive_configure(
     direct_archive_store_video_timeline_repair_mode(
         direct_archive_video_timeline_repair_mode_from_value(Some(&video_timeline_repair_mode)),
     );
+    direct_archive_store_segment_close_jitter_ms(segment_close_jitter_ms);
     direct_output_write_store_cpu_profile_enabled(direct_write_cpu_profile_enabled);
     direct_archive_store_mux_guard_enabled(direct_archive_mux_guard_enabled);
     direct_archive_store_native_hidx_enabled(direct_archive_native_hidx_enabled);
@@ -11535,6 +11550,14 @@ fn write_direct_archive_packet_with_time_base(
     }
 
     if segment.is_none() {
+        if info.medium == media::Type::Video
+            && packet.is_key()
+            && !direct_archive_first_segment_start_ready(config, timeline_state, unix_epoch_ms())
+        {
+            shared.stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
+            return Ok(());
+        }
+
         let video_template_ready = if info.medium == media::Type::Video && packet.is_key() {
             let _template_repair_timer =
                 elapsed_counter(&shared.stats.direct_packet_template_repair_ns);
@@ -12007,8 +12030,75 @@ fn repair_direct_archive_video_template_from_keyframe(
     Ok(output_template_ready_for_fmp4_header(template))
 }
 
-fn should_rotate_direct_archive_segment(
+fn direct_archive_segment_duration_ms(segment_duration_seconds: f64) -> u64 {
+    if segment_duration_seconds.is_finite() && segment_duration_seconds > 0.0 {
+        (segment_duration_seconds * 1000.0)
+            .round()
+            .clamp(1.0, u64::MAX as f64) as u64
+    } else {
+        4_000
+    }
+}
+
+fn direct_archive_camera_jitter_ms(camera_name: &str, jitter_window_ms: u64) -> u64 {
+    if jitter_window_ms == 0 {
+        return 0;
+    }
+
+    u64::from(crc32fast::hash(camera_name.as_bytes())) % jitter_window_ms
+}
+
+fn direct_archive_next_segment_boundary_ms(
+    started_unix_ms: u64,
+    segment_duration_ms: u64,
+    phase_ms: u64,
+) -> u64 {
+    let duration_ms = segment_duration_ms.max(1);
+    let phase_ms = phase_ms % duration_ms;
+    let position_ms = started_unix_ms % duration_ms;
+    let delay_ms = if phase_ms >= position_ms {
+        phase_ms - position_ms
+    } else {
+        duration_ms - (position_ms - phase_ms)
+    };
+
+    started_unix_ms.saturating_add(delay_ms)
+}
+
+fn direct_archive_first_segment_start_ready(
     config: &IngestConfig,
+    timeline_state: &mut DirectArchiveTimelineState,
+    now_unix_ms: u64,
+) -> bool {
+    let duration_ms = direct_archive_segment_duration_ms(config.segment_duration);
+    let jitter_window_ms = direct_archive_segment_close_jitter_window_ms().min(duration_ms);
+    if jitter_window_ms == 0 {
+        return true;
+    }
+
+    let target_unix_ms = *timeline_state
+        .first_segment_start_unix_ms
+        .get_or_insert_with(|| {
+            let phase_ms = direct_archive_camera_jitter_ms(&config.camera_name, jitter_window_ms);
+            direct_archive_next_segment_boundary_ms(now_unix_ms, duration_ms, phase_ms)
+        });
+
+    now_unix_ms >= target_unix_ms
+}
+
+fn direct_archive_segment_rotate_after(
+    opened_at: Instant,
+    segment_duration_seconds: f64,
+) -> Instant {
+    let duration_ms = direct_archive_segment_duration_ms(segment_duration_seconds);
+
+    opened_at
+        .checked_add(Duration::from_millis(duration_ms))
+        .unwrap_or(opened_at)
+}
+
+fn should_rotate_direct_archive_segment(
+    _config: &IngestConfig,
     info: &InputStreamInfo,
     packet: &ffmpeg::Packet,
     segment: Option<&DirectArchiveSegment>,
@@ -12017,9 +12107,7 @@ fn should_rotate_direct_archive_segment(
         return false;
     };
 
-    info.medium == media::Type::Video
-        && packet.is_key()
-        && segment.opened_at.elapsed().as_secs_f64() >= config.segment_duration
+    info.medium == media::Type::Video && packet.is_key() && Instant::now() >= segment.rotate_after
 }
 
 fn open_direct_archive_segment(
@@ -12120,6 +12208,9 @@ fn open_direct_archive_segment(
         }
     }
 
+    let opened_at = Instant::now();
+    let rotate_after = direct_archive_segment_rotate_after(opened_at, config.segment_duration);
+
     Ok(DirectArchiveSegment {
         target,
         output,
@@ -12136,7 +12227,8 @@ fn open_direct_archive_segment(
         last_mux_dts_by_stream: (0..output_templates.len()).map(|_| None).collect(),
         last_mux_duration_by_stream: (0..output_templates.len()).map(|_| None).collect(),
         mux_dts_history_by_stream: vec![Vec::new(); output_templates.len()],
-        opened_at: Instant::now(),
+        opened_at,
+        rotate_after,
         started_unix_ms,
         duration_seconds: 0.0,
     })
@@ -18273,6 +18365,17 @@ fn direct_archive_native_hidx_enabled() -> bool {
     DIRECT_ARCHIVE_NATIVE_HIDX_ENABLED.load(Ordering::Relaxed)
 }
 
+fn direct_archive_store_segment_close_jitter_ms(value: u64) {
+    DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS.store(
+        value.min(DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_MAX),
+        Ordering::Relaxed,
+    );
+}
+
+fn direct_archive_segment_close_jitter_window_ms() -> u64 {
+    DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS.load(Ordering::Relaxed)
+}
+
 fn native_stage_cpu_profile_enabled(sample_count: u64) -> bool {
     if !DIRECT_OUTPUT_WRITE_CPU_PROFILE_RUNTIME_OVERRIDE.load(Ordering::Relaxed)
         && (sample_count == 1 || (sample_count > 1 && sample_count % 1024 == 0))
@@ -18417,6 +18520,13 @@ fn env_usize(name: &str, default: usize) -> usize {
     std::env::var(name)
         .ok()
         .and_then(|value| value.trim().parse::<usize>().ok())
+        .unwrap_or(default)
+}
+
+fn env_u64(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
         .unwrap_or(default)
 }
 
@@ -21427,6 +21537,32 @@ mod tests {
             commit_event_pid: None,
             timestamp_plan: license_guard::IngestTimestampPlan::default(),
         }
+    }
+
+    #[test]
+    fn direct_archive_jitter_boundary_skips_to_next_phase() {
+        assert_eq!(
+            direct_archive_next_segment_boundary_ms(1_500, 8_000, 2_000),
+            2_000
+        );
+        assert_eq!(
+            direct_archive_next_segment_boundary_ms(2_000, 8_000, 2_000),
+            2_000
+        );
+        assert_eq!(
+            direct_archive_next_segment_boundary_ms(2_500, 8_000, 2_000),
+            10_000
+        );
+    }
+
+    #[test]
+    fn direct_archive_camera_jitter_is_stable_and_bounded() {
+        let first = direct_archive_camera_jitter_ms("camera-a", 8_000);
+        let second = direct_archive_camera_jitter_ms("camera-a", 8_000);
+
+        assert_eq!(first, second);
+        assert!(first < 8_000);
+        assert_eq!(direct_archive_camera_jitter_ms("camera-a", 0), 0);
     }
 }
 

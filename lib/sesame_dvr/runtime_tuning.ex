@@ -240,6 +240,16 @@ defmodule SesameDvr.RuntimeTuning do
       apply: :env
     },
     %{
+      key: "direct_archive_segment_close_jitter_ms",
+      label: "Segment close jitter, ms",
+      type: :integer,
+      min: 0,
+      max: 60_000,
+      default: 0,
+      env_name: "SESAME_DVR_DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS",
+      apply: :env
+    },
+    %{
       key: "native_direct_write_cpu_profile_enabled",
       label: "Native direct write CPU profile",
       type: :boolean,
@@ -1273,6 +1283,8 @@ defmodule SesameDvr.RuntimeTuning do
       "Вес repair/background IO в общем native gateway.",
     "directArchive.direct_archive_video_timeline_repair_mode" =>
       "Управляет video timeline patch на закрытии direct archive segment. auto запускает patch только после обнаруженных timestamp/duration repairs; always запускает для video streams с duration cap; off отключает patch.",
+    "directArchive.direct_archive_segment_close_jitter_ms" =>
+      "Стабильный jitter окна закрытия direct archive/live-buffer сегментов по имени камеры. 0 выключает; для 8-секундных сегментов обычно проверять 8000 ms. Первый неполный фазовый кусок пропускается, чтобы сегменты оставались полноценными.",
     "directArchive.native_direct_write_cpu_profile_enabled" =>
       "Включает thread CPU profiling вокруг native packet.write/movenc path. Использовать кратковременно: это добавляет thread CPU sampling в ingest hotpath, но позволяет отличить CPU burn от ожидания IO/FFmpeg.",
     "directArchive.native_direct_archive_mux_guard_enabled" =>

@@ -57,6 +57,7 @@ Runtime tuning нужен для аккуратной настройки жив�
 | Поле | Default | Применение | Назначение |
 | --- | ---: | --- | --- |
 | `direct_archive_video_timeline_repair_mode` | `auto` | `env`, `SESAME_DVR_DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE` | Управляет video timeline patch на закрытии direct archive segment. `auto` запускает patch только после обнаруженных timestamp/duration repairs; `always` запускает для video streams с duration cap; `off` отключает patch. |
+| `direct_archive_segment_close_jitter_ms` | `0` | `env`, `SESAME_DVR_DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS` | Размазывает close/rotate direct archive/live-buffer сегментов стабильным offset по имени камеры. `0` выключает. При значении, равном длительности сегмента, первый неполный фазовый кусок пропускается, а дальше закрытия камер распределяются по всему окну. |
 | `native_direct_write_cpu_profile_enabled` | `false` | `env`, `SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED` | Включает thread CPU profiling вокруг native `packet.write()`/movenc path. Использовать кратковременно: sampling добавляет работу в ingest hotpath, но позволяет понять, является ли высокий `Direct ingest archive -> write` реальным CPU burn или ожиданием внутри FFmpeg/kernel/IO. |
 
 ## Disk IO Scheduler lanes

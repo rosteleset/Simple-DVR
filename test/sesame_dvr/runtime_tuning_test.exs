@@ -277,6 +277,7 @@ defmodule SesameDvr.RuntimeTuningTest do
                "values" => %{
                  "directArchive" => %{
                    "direct_archive_video_timeline_repair_mode" => "always",
+                   "direct_archive_segment_close_jitter_ms" => 8_000,
                    "native_direct_write_cpu_profile_enabled" => true,
                    "native_direct_archive_hidx_enabled" => false
                  }
@@ -284,11 +285,15 @@ defmodule SesameDvr.RuntimeTuningTest do
              })
 
     assert System.get_env("SESAME_DVR_DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE") == "always"
+    assert System.get_env("SESAME_DVR_DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS") == "8000"
     assert System.get_env("SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED") == "1"
     assert System.get_env("SESAME_DVR_NATIVE_DIRECT_ARCHIVE_HIDX_ENABLED") == "0"
 
     assert %{value: "always", source: "runtime_env"} =
              field(snapshot, "directArchive", "direct_archive_video_timeline_repair_mode")
+
+    assert %{value: 8_000, source: "runtime_env"} =
+             field(snapshot, "directArchive", "direct_archive_segment_close_jitter_ms")
 
     assert %{value: true, source: "runtime_env"} =
              field(snapshot, "directArchive", "native_direct_write_cpu_profile_enabled")
@@ -957,6 +962,7 @@ defmodule SesameDvr.RuntimeTuningTest do
                  },
                  "directArchive" => %{
                    "direct_archive_video_timeline_repair_mode" => "off",
+                   "direct_archive_segment_close_jitter_ms" => 8_000,
                    "native_direct_write_cpu_profile_enabled" => true,
                    "native_direct_archive_hidx_enabled" => false
                  },
@@ -998,6 +1004,8 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     assert "SESAME_DVR_DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE" in result.startupConfig.writtenKeys
 
+    assert "SESAME_DVR_DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS" in result.startupConfig.writtenKeys
+
     assert "SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED" in result.startupConfig.writtenKeys
 
     assert "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH" in result.startupConfig.writtenKeys
@@ -1023,6 +1031,7 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert data =~ "SESAME_DVR_DISK_IO_DELETE_FILE_WEIGHT='5'"
     assert data =~ "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_BYTES='268435456'"
     assert data =~ "SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES='33554432'"
+    assert data =~ "SESAME_DVR_DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS='8000'"
     assert data =~ "SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED='1'"
     assert data =~ "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH='2000'"
     assert data =~ "SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS='8000'"
