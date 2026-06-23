@@ -1463,7 +1463,7 @@
         ["Hot patch", systemUpdateHotPatchLabel(status.hotPatch, status.hotPatchRuntime)],
         [tr("reason", "Причина"), systemUpdateAvailableReasonLabel(status.availableReason)],
         [tr("checkedAt", "Проверено"), formatIsoDateTime(status.checkedAt)],
-        ["Launcher", systemUpdateLauncherLabel(launcher)],
+        ["Launcher", systemUpdateLauncherLabel(launcher, status)],
         [tr("connection", "Соединение"), systemUpdateReconnectLabel()],
         [tr("error", "Ошибка"), systemUpdateErrorLabel(state.updateReloadError || status.error || launcher.startError)]
       ].filter(([, value]) => value != null && value !== "" && value !== "-");
@@ -1612,6 +1612,7 @@
     if (systemUpdateRunning(status)) {
       return launcher.status && launcher.status !== "running" ? launcher.status : "running";
     }
+    if (systemUpdateStaleLauncherFailure(status)) return status.status;
     if (launcher.status === "failed") return "failed";
     if (launcher.status === "success" && status && status.status === "current") return "current";
     return status && status.status ? status.status : "unknown";
@@ -1772,10 +1773,29 @@
     return [target.os, target.version, target.arch].filter(Boolean).join(" ");
   }
 
-  function systemUpdateLauncherLabel(launcher) {
+  function systemUpdateLauncherLabel(launcher, updateStatus = null) {
     if (!launcher) return "";
     if (launcher.configured !== true) return tr("notConfigured", "не настроен");
+    if (systemUpdateStaleLauncherFailure(updateStatus)) {
+      return systemUpdateStatusLabel(updateStatus.status || "current");
+    }
     return systemUpdateStatusLabel(launcher.status || "unknown");
+  }
+
+  function systemUpdateStaleLauncherFailure(status) {
+    const launcher = status && status.launcher ? status.launcher : {};
+    const state = launcher.state || {};
+    const currentBuildId = status && status.current ? status.current.buildId : "";
+    const failedBuildId = state.buildId || (state.plan && state.plan.target && state.plan.target.buildId) || "";
+
+    // A failed systemd launcher state can survive a later successful repair/install.
+    // If the runtime checker already confirms that this exact build is current, the
+    // old launcher failure is historical detail, not the active update status.
+    return launcher.status === "failed" &&
+      status &&
+      status.status === "current" &&
+      currentBuildId &&
+      failedBuildId === currentBuildId;
   }
 
   function systemUpdateSystemdLabel(systemd) {
