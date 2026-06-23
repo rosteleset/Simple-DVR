@@ -58,16 +58,17 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
     index_path = path(preview_dir, writer_id: writer_id)
     tmp_path = RawFileIO.tmp_path(index_path)
     payload = encode(index, Keyword.get(opts, :compression_level, 6))
+    raw_opts = raw_source_opts(opts, :preview_hour_index_save)
 
     with :ok <- IndexWriteBudget.charge(opts, :preview_hour_index, byte_size(payload)),
-         :ok <- write_tmp_index(preview_dir, tmp_path, payload, opts),
-         :ok <- RawFileIO.rename(tmp_path, index_path, opts) do
+         :ok <- write_tmp_index(preview_dir, tmp_path, payload, raw_opts),
+         :ok <- RawFileIO.rename(tmp_path, index_path, raw_opts) do
       PreviewIndexCache.invalidate(index_path)
       PreviewIndexCache.invalidate_dir(Path.dirname(index_path))
       {:ok, index}
     else
       {:error, _reason} = error ->
-        _ = RawFileIO.rm(tmp_path, opts)
+        _ = RawFileIO.rm(tmp_path, raw_opts)
         error
     end
   end
@@ -174,7 +175,10 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
     case Regex.run(@preview_filename_regex, filename, capture: :all_but_first) do
       [unix_ms, extension] ->
         with {unix_ms, ""} <- Integer.parse(unix_ms),
-             {:ok, stat} <- RawFileIO.stat_optional(Path.join(preview_dir, filename)),
+             {:ok, stat} <-
+               RawFileIO.stat_optional(Path.join(preview_dir, filename),
+                 source: :preview_hour_index_entry_stat
+               ),
              {:ok, format} <- preview_format(extension) do
           [
             %{
@@ -197,7 +201,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
 
   defp preview_entry(%Volume{} = volume, preview_path, attrs) do
     stat =
-      case RawFileIO.stat_optional(preview_path) do
+      case RawFileIO.stat_optional(preview_path, source: :preview_hour_index_preview_stat) do
         {:ok, stat} -> stat
         {:error, _reason} -> nil
         _missing -> nil
@@ -292,7 +296,8 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
            PreviewIndexCache.get_or_load(
              index_path,
              fn ->
-               with {:ok, body} <- RawFileIO.read(index_path),
+               with {:ok, body} <-
+                      RawFileIO.read(index_path, source: :preview_hour_index_load),
                     {:ok, index} <- decode(body) do
                  {:ok, index}
                else
@@ -324,7 +329,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
     if Keyword.get(opts, :assume_index_dir_exists, false) do
       write_tmp_index_assuming_dir(preview_dir, tmp_path, payload, opts)
     else
-      with :ok <- RawFileIO.mkdir_p(preview_dir) do
+      with :ok <- RawFileIO.mkdir_p(preview_dir, opts) do
         RawFileIO.write(tmp_path, payload, opts)
       end
     end
@@ -336,7 +341,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
         :ok
 
       {:error, :enoent} ->
-        with :ok <- RawFileIO.mkdir_p(preview_dir) do
+        with :ok <- RawFileIO.mkdir_p(preview_dir, opts) do
           RawFileIO.write(tmp_path, payload, opts)
         end
 
@@ -355,10 +360,14 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
   end
 
   defp safe_ls(path) do
-    case RawFileIO.ls_optional(path) do
+    case RawFileIO.ls_optional(path, source: :preview_hour_index_safe_ls) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end
+  end
+
+  defp raw_source_opts(opts, source) do
+    Keyword.put_new(opts, :source, source)
   end
 
   defp drop_nil_values(map), do: Map.reject(map, fn {_key, value} -> is_nil(value) end)

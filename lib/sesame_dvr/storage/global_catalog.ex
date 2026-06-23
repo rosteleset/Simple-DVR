@@ -48,16 +48,17 @@ defmodule SesameDvr.Storage.GlobalCatalog do
     tmp_path = RawFileIO.tmp_path(catalog_path)
     compression_level = Keyword.get(opts, :compression_level, 6)
     payload = encode(catalog, compression_level)
+    raw_opts = raw_source_opts(opts, :global_catalog_save)
 
-    with :ok <- RawFileIO.mkdir_p(Path.dirname(catalog_path)),
-         :ok <- RawFileIO.write(tmp_path, payload, opts),
-         :ok <- RawFileIO.rename(tmp_path, catalog_path, opts),
+    with :ok <- RawFileIO.mkdir_p(Path.dirname(catalog_path), raw_opts),
+         :ok <- RawFileIO.write(tmp_path, payload, raw_opts),
+         :ok <- RawFileIO.rename(tmp_path, catalog_path, raw_opts),
          :ok <- refresh_cached_catalog(catalog_path, volume.id, catalog),
          :ok <- maybe_clear_reader_view_cache(opts) do
       :ok
     else
       {:error, _reason} = error ->
-        _ = RawFileIO.rm(tmp_path, opts)
+        _ = RawFileIO.rm(tmp_path, raw_opts)
         error
     end
   end
@@ -1059,6 +1060,10 @@ defmodule SesameDvr.Storage.GlobalCatalog do
       {:ok, stat} -> {:ok, {stat.size, stat.mtime, stat.ctime}}
       {:error, _reason} = error -> error
     end
+  end
+
+  defp raw_source_opts(opts, source) do
+    Keyword.put_new(opts, :source, source)
   end
 
   defp cached_catalog(catalog_path, volume_id, fingerprint) do

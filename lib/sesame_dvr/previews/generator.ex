@@ -223,7 +223,7 @@ defmodule SesameDvr.Previews.Generator do
 
   defp maybe_index_preview(config, camera_name, entry, format, preview_path, :ok)
        when is_binary(preview_path) and format in [:mp4, :jpg] do
-    if RawFileIO.regular?(preview_path) do
+    if RawFileIO.regular?(preview_path, source: :preview_generator_index_regular_check) do
       PreviewCameraIndex.upsert_preview(config, camera_name, entry, format, preview_path,
         assume_index_dir_exists: true,
         compression_level: 0,
@@ -266,7 +266,7 @@ defmodule SesameDvr.Previews.Generator do
     |> Enum.map(&Path.dirname/1)
     |> Enum.uniq()
     |> Enum.reduce_while(:ok, fn dir, :ok ->
-      case RawFileIO.mkdir_p(dir) do
+      case RawFileIO.mkdir_p(dir, source: :preview_generator_ensure_dir) do
         :ok -> {:cont, :ok}
         {:error, _reason} = error -> {:halt, error}
       end
@@ -324,7 +324,8 @@ defmodule SesameDvr.Previews.Generator do
          preview_path,
          opts
        ) do
-    if not Keyword.get(opts, :overwrite?, false) and RawFileIO.exists?(preview_path) do
+    if not Keyword.get(opts, :overwrite?, false) and
+         RawFileIO.exists?(preview_path, source: :preview_generator_mp4_exists) do
       :ok
     else
       run_self_initializing_preview_ffmpeg(
@@ -344,7 +345,8 @@ defmodule SesameDvr.Previews.Generator do
          preview_path,
          opts
        ) do
-    if not Keyword.get(opts, :overwrite?, false) and RawFileIO.exists?(preview_path) do
+    if not Keyword.get(opts, :overwrite?, false) and
+         RawFileIO.exists?(preview_path, source: :preview_generator_jpeg_exists) do
       :ok
     else
       run_self_initializing_preview_jpeg_ffmpeg(
@@ -409,7 +411,7 @@ defmodule SesameDvr.Previews.Generator do
 
   defp finalize_preview_output(:ok, output_path, preview_path, opts) do
     if Keyword.get(opts, :overwrite?, false) do
-      case RawFileIO.rename(output_path, preview_path) do
+      case RawFileIO.rename(output_path, preview_path, source: :preview_generator_finalize_rename) do
         :ok ->
           :ok
 

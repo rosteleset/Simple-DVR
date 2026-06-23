@@ -143,10 +143,11 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
       {:ok, payload, encoded_index, layout} ->
         encode_ms = us_to_ms(elapsed_us(started_us))
         write_started_us = System.monotonic_time(:microsecond)
+        raw_opts = raw_source_opts(opts, :camera_index_cidx_rewrite)
 
         with :ok <- IndexWriteBudget.charge(opts, :camera_index, byte_size(payload)),
-             :ok <- ensure_parent(path, opts),
-             :ok <- write_payload(path, payload, opts) do
+             :ok <- ensure_parent(path, raw_opts),
+             :ok <- write_payload(path, payload, raw_opts) do
           write_ms = us_to_ms(elapsed_us(write_started_us))
           put_layout_cache(path, layout)
           metric_record(:rewrite, byte_size(payload), elapsed_us(started_us))
@@ -195,8 +196,9 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
             Enum.reduce(writes, 0, fn {_offset, payload}, acc -> acc + byte_size(payload) end)
 
           write_started_us = System.monotonic_time(:microsecond)
+          raw_opts = raw_source_opts(opts, :camera_index_cidx_patch)
 
-          case RawFileIO.pwrite_batch([{path, writes}], opts) do
+          case RawFileIO.pwrite_batch([{path, writes}], raw_opts) do
             :ok ->
               write_us = elapsed_us(write_started_us)
               write_ms = us_to_ms(write_us)
@@ -293,8 +295,9 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
             Enum.reduce(writes, 0, fn {_offset, payload}, acc -> acc + byte_size(payload) end)
 
           write_started_us = System.monotonic_time(:microsecond)
+          raw_opts = raw_source_opts(opts, :camera_index_cidx_hour_change_patch)
 
-          case RawFileIO.pwrite_batch([{path, writes}], opts) do
+          case RawFileIO.pwrite_batch([{path, writes}], raw_opts) do
             :ok ->
               write_us = elapsed_us(write_started_us)
               write_ms = us_to_ms(write_us)
@@ -1259,8 +1262,9 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
         end)
 
       write_started_us = System.monotonic_time(:microsecond)
+      raw_opts = raw_source_opts(opts, :camera_index_cidx_batch_patch)
 
-      case RawFileIO.pwrite_batch(batch, opts) do
+      case RawFileIO.pwrite_batch(batch, raw_opts) do
         :ok ->
           write_us = elapsed_us(write_started_us)
           write_ms = us_to_ms(write_us)
@@ -2477,8 +2481,12 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     if Keyword.get(opts, :assume_index_dir_exists, false) do
       :ok
     else
-      RawFileIO.mkdir_p(Path.dirname(path))
+      RawFileIO.mkdir_p(Path.dirname(path), opts)
     end
+  end
+
+  defp raw_source_opts(opts, source) do
+    Keyword.put_new(opts, :source, source)
   end
 
   defp empty_coverage_bitmap, do: :binary.copy(<<0>>, @coverage_bitmap_bytes)

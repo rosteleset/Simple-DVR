@@ -553,14 +553,14 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
   defp parse_fixed_int(_value, _size), do: :error
 
   defp safe_ls(path) do
-    case RawFileIO.ls_optional(path) do
+    case RawFileIO.ls_optional(path, source: :startup_expired_hour_scan_ls) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end
   end
 
   defp dir?(path) do
-    case RawFileIO.stat_optional(path) do
+    case RawFileIO.stat_optional(path, source: :startup_expired_hour_scan_dir_check) do
       {:ok, %{type: :directory}} -> true
       _other -> false
     end

@@ -412,7 +412,7 @@ defmodule SesameDvr.Retention.TmpCleanup do
           writer_id ->
             cidx_path = Path.join(camera_path, ".camera_index.#{writer_id}.cidx")
 
-            if RawFileIO.regular?(cidx_path) do
+            if RawFileIO.regular?(cidx_path, source: :tmp_cleanup_legacy_camera_cidx_check) do
               maybe_add_entry(scan, camera_path, name, max_entries)
             else
               Map.update!(scan, :skipped_without_cidx, &(&1 + 1))
@@ -440,7 +440,7 @@ defmodule SesameDvr.Retention.TmpCleanup do
   defp with_sorted_names(path, scan, max_scan_dirs, fun) do
     cond do
       max_scan_dirs == :infinity ->
-        case RawFileIO.ls(path) do
+        case RawFileIO.ls(path, source: :tmp_cleanup_scan_ls) do
           {:ok, names} -> fun.(Enum.sort(names), scan)
           {:error, :enoent} -> scan
           {:error, _reason} -> Map.update!(scan, :list_errors, &(&1 + 1))
@@ -452,7 +452,7 @@ defmodule SesameDvr.Retention.TmpCleanup do
       true ->
         scan = Map.update!(scan, :scanned_dirs, &(&1 + 1))
 
-        case RawFileIO.ls(path) do
+        case RawFileIO.ls(path, source: :tmp_cleanup_scan_ls) do
           {:ok, names} ->
             fun.(Enum.sort(names), scan)
 
@@ -483,7 +483,7 @@ defmodule SesameDvr.Retention.TmpCleanup do
   defp mark_truncated(scan), do: %{scan | truncated?: true}
 
   defp tmp_entries(root, max_entries) do
-    case RawFileIO.ls(root) do
+    case RawFileIO.ls(root, source: :tmp_cleanup_tmp_ls) do
       {:ok, names} ->
         truncated? = length(names) > max_entries
 
@@ -510,7 +510,7 @@ defmodule SesameDvr.Retention.TmpCleanup do
   defp entry(root, name) when is_binary(name) do
     path = Path.join(root, name)
 
-    case RawFileIO.stat(path) do
+    case RawFileIO.stat(path, source: :tmp_cleanup_entry_stat) do
       {:ok, stat} -> %{name: name, path: path, stat: stat}
       {:error, _reason} -> nil
     end

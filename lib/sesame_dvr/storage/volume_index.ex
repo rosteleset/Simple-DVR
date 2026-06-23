@@ -69,17 +69,18 @@ defmodule SesameDvr.Storage.VolumeIndex do
     index_path = path(volume, writer_id: writer_id)
     tmp_path = RawFileIO.tmp_path(index_path)
     payload = encode(index, Keyword.get(opts, :compression_level, 6))
+    raw_opts = raw_source_opts(opts, :volume_index_save)
 
     with :ok <- IndexWriteBudget.charge(opts, :volume_index, byte_size(payload)),
-         :ok <- write_tmp_index(index_path, tmp_path, payload, opts),
-         :ok <- RawFileIO.rename(tmp_path, index_path, opts) do
+         :ok <- write_tmp_index(index_path, tmp_path, payload, raw_opts),
+         :ok <- RawFileIO.rename(tmp_path, index_path, raw_opts) do
       VolumeIndexCache.put(index_path, {:ok, index}, opts)
       VolumeIndexCache.invalidate_dir(Path.dirname(index_path))
 
       {:ok, index}
     else
       {:error, _reason} = error ->
-        _ = RawFileIO.rm(tmp_path, opts)
+        _ = RawFileIO.rm(tmp_path, raw_opts)
         error
     end
   end
@@ -955,7 +956,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
     if Keyword.get(opts, :assume_index_dir_exists, false) do
       write_tmp_index_assuming_dir(index_dir, tmp_path, payload, opts)
     else
-      with :ok <- RawFileIO.mkdir_p(index_dir) do
+      with :ok <- RawFileIO.mkdir_p(index_dir, opts) do
         RawFileIO.write(tmp_path, payload, opts)
       end
     end
@@ -967,7 +968,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
         :ok
 
       {:error, :enoent} ->
-        with :ok <- RawFileIO.mkdir_p(index_dir) do
+        with :ok <- RawFileIO.mkdir_p(index_dir, opts) do
           RawFileIO.write(tmp_path, payload, opts)
         end
 
@@ -1081,6 +1082,10 @@ defmodule SesameDvr.Storage.VolumeIndex do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end
+  end
+
+  defp raw_source_opts(opts, source) do
+    Keyword.put_new(opts, :source, source)
   end
 
   defp emit_progress(progress, update) when is_function(progress, 1) do

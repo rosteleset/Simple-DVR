@@ -161,7 +161,7 @@ defmodule SesameDvr.Retention.TombstoneCleanup do
   end
 
   defp read_term_tombstone_index(path) do
-    with {:ok, body} <- RawFileIO.read(path),
+    with {:ok, body} <- RawFileIO.read(path, source: :tombstone_cleanup_read_index),
          index when is_map(index) <- :erlang.binary_to_term(body),
          true <- tombstone_index?(index) do
       {:ok, index}
@@ -198,11 +198,11 @@ defmodule SesameDvr.Retention.TombstoneCleanup do
     path
     |> safe_ls()
     |> Enum.map(&Path.join(path, &1))
-    |> Enum.filter(&RawFileIO.dir?/1)
+    |> Enum.filter(&RawFileIO.dir?(&1, source: :tombstone_cleanup_child_dir_check))
   end
 
   defp safe_ls(path) do
-    case RawFileIO.ls_optional(path) do
+    case RawFileIO.ls_optional(path, source: :tombstone_cleanup_safe_ls) do
       {:ok, entries} -> entries
       {:error, _reason} -> []
     end
