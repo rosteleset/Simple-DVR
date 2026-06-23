@@ -1321,9 +1321,17 @@ video {
 
 .stream-source-fallback-push-fields {
   display: grid;
-  grid-template-columns: minmax(92px, 120px) minmax(150px, 180px) minmax(180px, 1fr) minmax(180px, 1fr) auto;
+  grid-template-columns: minmax(92px, 120px) minmax(140px, 180px) minmax(160px, 1fr) minmax(180px, 1.2fr);
   gap: 6px;
   align-items: center;
+  min-width: 0;
+}
+
+.stream-source-fallback-push-token {
+  grid-column: 1 / -1;
+  justify-self: start;
+  max-width: 100%;
+  white-space: normal;
 }
 
 .stream-source-fallback-row button {
