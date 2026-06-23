@@ -155,7 +155,7 @@ defmodule SesameDvr.Storage.HourIndex do
     index_path = path(hour_path, opts)
     hidx_path = HourIndexHidx.path_for_term_path(index_path)
     reason = Keyword.get(opts, :hour_index_hidx_rewrite_reason, :save)
-    legacy_term_exists? = RawFileIO.exists?(index_path)
+    legacy_term_exists? = RawFileIO.exists?(index_path, source: :hour_index_legacy_term_exists)
 
     with :ok <- IndexWriteBudget.charge(opts, :hour_index, hidx_estimated_bytes(index)),
          :ok <- HourIndexHidx.rewrite(hidx_path, index, opts, reason) do
@@ -250,7 +250,8 @@ defmodule SesameDvr.Storage.HourIndex do
     |> Enum.uniq()
   end
 
-  defp existing_index_path?(path), do: RawFileIO.regular?(path)
+  defp existing_index_path?(path),
+    do: RawFileIO.regular?(path, source: :hour_index_existing_index_path)
 
   defp index_paths(hour_path) do
     hour_path
@@ -268,7 +269,7 @@ defmodule SesameDvr.Storage.HourIndex do
       HourIndexHidx.hidx_path?(path) ->
         [path]
 
-      RawFileIO.exists?(hidx_path) ->
+      RawFileIO.exists?(hidx_path, source: :hour_index_hidx_sibling_exists) ->
         [hidx_path, path]
 
       true ->
@@ -361,7 +362,7 @@ defmodule SesameDvr.Storage.HourIndex do
           :error
       end
     else
-      with {:ok, body} <- RawFileIO.read(index_path),
+      with {:ok, body} <- RawFileIO.read(index_path, source: :hour_index_term_load),
            {:ok, index} <- decode(body),
            :ok <- validate(index) do
         index = hydrate_loaded_summary(index, opts)
@@ -386,7 +387,7 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp load_summary_index_path_from_full_term(index_path, opts) do
-    with {:ok, body} <- RawFileIO.read(index_path),
+    with {:ok, body} <- RawFileIO.read(index_path, source: :hour_index_term_summary_load),
          {:ok, index} <- decode_legacy_term(body),
          :ok <- validate(index) do
       {:ok, index |> hydrate_loaded_summary(opts) |> summary_index()}
@@ -764,7 +765,9 @@ defmodule SesameDvr.Storage.HourIndex do
 
   defp existing_segments(segments, hour_path) do
     Enum.filter(segments, fn %{filename: filename} ->
-      RawFileIO.regular?(Path.join(hour_path, filename))
+      RawFileIO.regular?(Path.join(hour_path, filename),
+        source: :hour_index_validate_loaded_segment
+      )
     end)
   end
 
@@ -1113,7 +1116,9 @@ defmodule SesameDvr.Storage.HourIndex do
 
   defp persist_upserted_index(hour_path, index, _segments_to_upsert, _merge_mode, opts) do
     reason =
-      if not RawFileIO.exists?(hidx_path(hour_path, opts)) do
+      if not RawFileIO.exists?(hidx_path(hour_path, opts),
+           source: :hour_index_replace_hidx_exists
+         ) do
         :missingHidxFirstWrite
       else
         :mergeModeReplace

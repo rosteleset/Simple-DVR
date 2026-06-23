@@ -284,7 +284,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   def hidx_path?(_path), do: false
 
   def load(path, opts \\ []) when is_binary(path) do
-    with {:ok, body} <- RawFileIO.read(path) do
+    with {:ok, body} <- RawFileIO.read(path, source: :hour_index_hidx_load) do
       metric_time(:replay, byte_size(body), fn -> load_from_body(body, opts) end)
     else
       _other ->
@@ -335,21 +335,22 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   def rewrite(path, index, opts, reason) when is_binary(path) and is_map(index) do
     {payload, header} = encode_file(index)
     tmp_path = RawFileIO.tmp_path(path)
+    raw_opts = raw_source_opts(opts, :hour_index_hidx_rewrite)
 
     metric_time(:rewrite, byte_size(payload), [reason: reason], fn ->
-      with :ok <- write_tmp_index(path, tmp_path, payload, opts),
-           :ok <- RawFileIO.rename(tmp_path, path, opts) do
+      with :ok <- write_tmp_index(path, tmp_path, payload, raw_opts),
+           :ok <- RawFileIO.rename(tmp_path, path, raw_opts) do
         put_header_cache(path, header)
         :ok
       else
         {:error, _reason} = error ->
           invalidate_header_cache(path)
-          _ = RawFileIO.rm(tmp_path, opts)
+          _ = RawFileIO.rm(tmp_path, raw_opts)
           error
 
         :error ->
           invalidate_header_cache(path)
-          _ = RawFileIO.rm(tmp_path, opts)
+          _ = RawFileIO.rm(tmp_path, raw_opts)
           :error
       end
     end)
@@ -456,7 +457,11 @@ defmodule SesameDvr.Storage.HourIndexHidx do
 
       with :ok <-
              metric_time(:append_commit, combined_bytes, fn ->
-               RawFileIO.pwrite(path, combined_writes, opts)
+               RawFileIO.pwrite(
+                 path,
+                 combined_writes,
+                 raw_source_opts(opts, :hour_index_hidx_append)
+               )
              end) do
         put_header_cache(path, header)
         :ok
@@ -503,7 +508,11 @@ defmodule SesameDvr.Storage.HourIndexHidx do
       combined_bytes = byte_size(record_payload) + pwrite_bytes(header_writes)
 
       case metric_time(:fast_append, combined_bytes, fn ->
-             RawFileIO.pwrite(path, combined_writes, opts)
+             RawFileIO.pwrite(
+               path,
+               combined_writes,
+               raw_source_opts(opts, :hour_index_hidx_fast_append)
+             )
            end) do
         :ok ->
           put_header_cache(path, header)
@@ -638,7 +647,11 @@ defmodule SesameDvr.Storage.HourIndexHidx do
 
       with :ok <-
              metric_time(:header_patch, pwrite_bytes(header_writes), fn ->
-               RawFileIO.pwrite(path, header_writes, opts)
+               RawFileIO.pwrite(
+                 path,
+                 header_writes,
+                 raw_source_opts(opts, :hour_index_hidx_header_patch)
+               )
              end) do
         put_header_cache(path, header)
         :ok
@@ -1811,7 +1824,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
     if Keyword.get(opts, :assume_index_dir_exists, false) do
       write_tmp_index_assuming_dir(path, tmp_path, payload, opts)
     else
-      with :ok <- RawFileIO.mkdir_p(Path.dirname(path)) do
+      with :ok <- RawFileIO.mkdir_p(Path.dirname(path), opts) do
         RawFileIO.write(tmp_path, payload, opts)
       end
     end
@@ -1823,7 +1836,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
         :ok
 
       {:error, :enoent} ->
-        with :ok <- RawFileIO.mkdir_p(Path.dirname(path)) do
+        with :ok <- RawFileIO.mkdir_p(Path.dirname(path), opts) do
           RawFileIO.write(tmp_path, payload, opts)
         end
 
@@ -1844,6 +1857,9 @@ defmodule SesameDvr.Storage.HourIndexHidx do
       _other, acc -> acc
     end)
   end
+
+  defp raw_source_opts(opts, source) when is_list(opts),
+    do: Keyword.put_new(opts, :source, source)
 
   defp drop_nil_values(map) do
     Map.reject(map, fn {_key, value} -> is_nil(value) end)

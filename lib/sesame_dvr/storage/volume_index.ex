@@ -96,7 +96,9 @@ defmodule SesameDvr.Storage.VolumeIndex do
       |> Enum.filter(fn camera_name ->
         MapSet.size(camera_filter) == 0 or MapSet.member?(camera_filter, camera_name)
       end)
-      |> Enum.filter(&RawFileIO.dir?(Path.join(segments_root, &1)))
+      |> Enum.filter(
+        &RawFileIO.dir?(Path.join(segments_root, &1), source: :volume_index_camera_dir)
+      )
       |> filter_hour_index_rebuild_cameras(volume, opts)
 
     cameras_total = length(camera_names)
@@ -140,7 +142,9 @@ defmodule SesameDvr.Storage.VolumeIndex do
   end
 
   def recover_camera(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
-    if RawFileIO.dir?(ArchiveStorage.camera_path(volume, camera_name)) do
+    if RawFileIO.dir?(ArchiveStorage.camera_path(volume, camera_name),
+         source: :volume_index_recover_camera_dir
+       ) do
       opts = Keyword.put(opts, :save_camera_indexes, true)
 
       with {:ok, camera_index, source} <- recover_camera_index(volume, camera_name, opts),
@@ -1034,7 +1038,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
     VolumeIndexCache.get_or_load(
       index_path,
       fn ->
-        with {:ok, body} <- RawFileIO.read(index_path),
+        with {:ok, body} <- RawFileIO.read(index_path, source: :volume_index_load),
              {:ok, index} <- decode(body),
              :ok <- validate(index, volume_id) do
           {:ok, index}
@@ -1073,7 +1077,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
   end
 
   defp safe_ls(path) do
-    case RawFileIO.ls_optional(path) do
+    case RawFileIO.ls_optional(path, source: :volume_index_safe_ls) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end

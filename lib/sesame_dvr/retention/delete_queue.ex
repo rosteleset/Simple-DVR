@@ -2752,8 +2752,21 @@ defmodule SesameDvr.Retention.DeleteQueue do
     # keeps the final unlink/rm_rf operation on the shared low-level contract;
     # DiskIoScheduler's reentrant guard prevents a nested self-wait when the
     # volume limit is one.
-    [io_lane: delete_lane(lane, task), io_volume: task_io_volume_key(task)]
+    [
+      io_lane: delete_lane(lane, task),
+      io_volume: task_io_volume_key(task),
+      source: delete_io_source(lane, task)
+    ]
   end
+
+  defp delete_io_source(:delete_file, tasks) when is_list(tasks), do: :delete_queue_file_batch
+  defp delete_io_source(:delete_dir, tasks) when is_list(tasks), do: :delete_queue_dir_batch
+  defp delete_io_source(:delete_file, %{type: :indexed_dir}), do: :delete_queue_indexed_dir_file
+  defp delete_io_source(:delete_file, _task), do: :delete_queue_file
+  defp delete_io_source(:delete_dir, %{type: :empty_dir}), do: :delete_queue_empty_dir
+  defp delete_io_source(:delete_dir, %{type: :indexed_dir}), do: :delete_queue_indexed_dir
+  defp delete_io_source(:delete_dir, _task), do: :delete_queue_dir
+  defp delete_io_source(lane, _task), do: lane
 
   defp delete_lane(:delete_file, task_or_tasks) do
     if live_buffer_delete_task?(task_or_tasks), do: :live_buffer_delete_file, else: :delete_file

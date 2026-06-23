@@ -1366,7 +1366,7 @@ defmodule SesameDvr.Ingest.ArchiveIndexQueue do
   defp registration_target_exists?({target, _opts}), do: registration_target_exists?(target)
 
   defp registration_target_exists?(%{segment_path: segment_path}) when is_binary(segment_path) do
-    RawFileIO.regular?(segment_path)
+    RawFileIO.regular?(segment_path, source: :archive_index_queue_target_regular)
   end
 
   defp registration_target_exists?(_registration), do: true

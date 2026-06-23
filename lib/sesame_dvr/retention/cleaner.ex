@@ -923,7 +923,7 @@ defmodule SesameDvr.Retention.Cleaner do
     retention_ms = trunc(retention_days * @day_ms)
 
     result =
-      if RawFileIO.dir?(base_dir) do
+      if RawFileIO.dir?(base_dir, source: :retention_archive_camera_dir) do
         base_dir
         |> StorageLayout.list_hour_dirs()
         |> Enum.reduce_while(new_cleanup_result(), fn hour_dir, result ->
@@ -974,7 +974,7 @@ defmodule SesameDvr.Retention.Cleaner do
     retention_ms = trunc(retention_days * @day_ms)
 
     result =
-      if RawFileIO.dir?(base_dir) do
+      if RawFileIO.dir?(base_dir, source: :retention_preview_camera_dir) do
         base_dir
         |> safe_ls()
         |> Enum.reduce_while(new_cleanup_result(opts), fn day_name, result ->
@@ -4483,7 +4483,9 @@ defmodule SesameDvr.Retention.Cleaner do
        ) do
     before_hour_changed? = MapSet.member?(result.changed_hour_keys, hour_key)
     before_deleted_segment_paths = result.deleted_segment_paths
-    preview_dir_exists? = RawFileIO.dir?(Path.join(hour_path, ".previews"))
+
+    preview_dir_exists? =
+      RawFileIO.dir?(Path.join(hour_path, ".previews"), source: :retention_archive_preview_dir)
 
     {hour_segments_result, result} =
       timed_cleanup_result(result, :hour_index_load_ms, :hour_index_load_count, fn ->
@@ -5376,7 +5378,8 @@ defmodule SesameDvr.Retention.Cleaner do
   defp cleanup_preview_day(base_dir, day_name, retention_ms, now_ms, result) do
     day_path = Path.join(base_dir, day_name)
 
-    if RawFileIO.dir?(day_path) and String.match?(day_name, ~r/^\d{4}-\d{2}-\d{2}$/) do
+    if RawFileIO.dir?(day_path, source: :retention_preview_day_dir) and
+         String.match?(day_name, ~r/^\d{4}-\d{2}-\d{2}$/) do
       case day_end_ms(day_name) do
         {:ok, day_end_ms} when now_ms - day_end_ms > retention_ms ->
           delete_expired_dir(day_path, result)
@@ -5410,7 +5413,8 @@ defmodule SesameDvr.Retention.Cleaner do
   defp cleanup_preview_hour(day_path, day_name, hour_name, retention_ms, now_ms, result) do
     hour_path = Path.join(day_path, hour_name)
 
-    if RawFileIO.dir?(hour_path) and String.match?(hour_name, ~r/^\d{2}$/) do
+    if RawFileIO.dir?(hour_path, source: :retention_preview_hour_dir) and
+         String.match?(hour_name, ~r/^\d{2}$/) do
       case hour_end_ms(day_name, hour_name) do
         {:ok, hour_end_ms} when now_ms - hour_end_ms > retention_ms ->
           delete_expired_dir(hour_path, result)
@@ -6590,7 +6594,7 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp prune_empty_child_dirs(base_dir) do
-    if RawFileIO.dir?(base_dir) do
+    if RawFileIO.dir?(base_dir, source: :retention_prune_child_base_dir) do
       base_dir
       |> safe_ls()
       |> Enum.each(fn entry -> prune_empty_dir(Path.join(base_dir, entry)) end)
@@ -6598,7 +6602,7 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp prune_empty_dir(path) do
-    if RawFileIO.dir?(path) do
+    if RawFileIO.dir?(path, source: :retention_prune_empty_dir) do
       path
       |> safe_ls()
       |> Enum.each(fn entry -> prune_empty_dir(Path.join(path, entry)) end)

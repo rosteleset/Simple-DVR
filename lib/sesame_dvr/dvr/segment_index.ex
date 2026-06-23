@@ -3837,7 +3837,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     metadata = segment_metadata(metadata)
 
     with relative when is_binary(relative) <- Map.get(metadata, :relative),
-         true <- RawFileIO.regular?(full_path),
+         true <- RawFileIO.regular?(full_path, source: :segment_index_metadata_file_regular),
          {:ok, entry} <- StorageLayout.segment_entry_from_relative(relative) do
       {:ok,
        entry
@@ -4772,7 +4772,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp scan_hour_dir(camera_name, camera_path, %{hour_key: hour_key, path: hour_path}) do
     entries =
-      if RawFileIO.dir?(hour_path) do
+      if RawFileIO.dir?(hour_path, source: :segment_index_hour_dir) do
         scan_hour_entries(camera_name, camera_path, hour_key, hour_path)
       else
         []
@@ -4838,7 +4838,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp safe_ls(path) do
-    case RawFileIO.ls_optional(path) do
+    case RawFileIO.ls_optional(path, source: :segment_index_safe_ls) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end

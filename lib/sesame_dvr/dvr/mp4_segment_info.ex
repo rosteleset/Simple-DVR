@@ -21,7 +21,8 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
   @trun_sample_composition_time_offsets_present 0x000800
 
   def for_file(path) when is_binary(path) do
-    with {:ok, %{size: size, mtime: mtime}} when size > 0 <- RawFileIO.stat(path) do
+    with {:ok, %{size: size, mtime: mtime}} when size > 0 <-
+           RawFileIO.stat(path, source: :mp4_segment_info_stat) do
       cached_or_parse(path, size, mtime)
     else
       {:ok, %{size: _size}} -> {:error, :empty_file}
@@ -34,7 +35,8 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
   def duration(path, init_path \\ nil)
 
   def duration(path, init_path) when is_binary(path) do
-    with {:ok, %{size: size, mtime: mtime}} when size > 0 <- RawFileIO.stat(path) do
+    with {:ok, %{size: size, mtime: mtime}} when size > 0 <-
+           RawFileIO.stat(path, source: :mp4_segment_info_duration_stat) do
       cached_or_parse_duration(path, size, mtime, init_path)
     else
       {:ok, %{size: _size}} -> {:error, :empty_file}
@@ -127,7 +129,7 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
 
   defp duration_cache_key(path, size, mtime, init_path) when is_binary(init_path) do
     init_version =
-      case RawFileIO.stat(init_path) do
+      case RawFileIO.stat(init_path, source: :mp4_segment_info_init_stat) do
         {:ok, %{size: init_size, mtime: init_mtime}} -> {init_path, init_size, init_mtime}
         {:error, reason} -> {init_path, reason}
       end
@@ -190,7 +192,8 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
   end
 
   defp parse_duration_path(path, init_path) do
-    with {:ok, %{size: size}} when size > 0 <- RawFileIO.stat(path),
+    with {:ok, %{size: size}} when size > 0 <-
+           RawFileIO.stat(path, source: :mp4_segment_info_parse_duration_stat),
          {:ok, result} <-
            with_raw_file(path, &parse_duration_file(&1, size, init_path)) do
       result
@@ -371,7 +374,8 @@ defmodule SesameDvr.DVR.MP4SegmentInfo do
   end
 
   defp track_timescales_from_init(init_path) when is_binary(init_path) do
-    with {:ok, %{size: size}} when size > 0 <- RawFileIO.stat(init_path),
+    with {:ok, %{size: size}} when size > 0 <-
+           RawFileIO.stat(init_path, source: :mp4_segment_info_track_init_stat),
          {:ok, result} <-
            with_raw_file(init_path, fn io ->
              with {:ok, boxes} <- read_boxes(io, 0, size, []),

@@ -146,7 +146,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     writer_id = writer_id(volume, opts)
     index_path = path(volume, camera_name, writer_id: writer_id)
     cidx_path = CameraIndexCidx.path_for_term_path(index_path)
-    legacy_term_exists? = RawFileIO.exists?(index_path)
+    legacy_term_exists? = RawFileIO.exists?(index_path, source: :camera_index_legacy_term_exists)
 
     case CameraIndexCidx.rewrite(cidx_path, index, opts) do
       {:ok, %{index: index, bytes: bytes, encode_ms: encode_ms, write_ms: write_ms}} ->
@@ -1857,7 +1857,9 @@ defmodule SesameDvr.Storage.CameraIndex do
       case load_volume_index_for_read(volume, camera_name, opts) do
         {:ok, %{cameras: cameras}} when is_map(cameras) ->
           Map.has_key?(cameras, camera_name) or
-            RawFileIO.dir?(ArchiveStorage.camera_path(volume, camera_name))
+            RawFileIO.dir?(ArchiveStorage.camera_path(volume, camera_name),
+              source: :camera_index_volume_camera_dir
+            )
 
         :error ->
           true
@@ -2614,7 +2616,7 @@ defmodule SesameDvr.Storage.CameraIndex do
   defp placement_has_backing_files?(_volume, _placement), do: false
 
   defp hour_has_segment_files?(hour_path) do
-    case RawFileIO.ls_optional(hour_path) do
+    case RawFileIO.ls_optional(hour_path, source: :camera_index_hour_segment_files_ls) do
       {:ok, entries} ->
         Enum.any?(entries, fn entry ->
           String.ends_with?(entry, [".fmp4", ".mp4", ".m4s"])
@@ -2800,7 +2802,7 @@ defmodule SesameDvr.Storage.CameraIndex do
   defp legacy_shard_base_writer_id(_writer_id), do: nil
 
   defp safe_ls(path) do
-    case RawFileIO.ls_optional(path) do
+    case RawFileIO.ls_optional(path, source: :camera_index_safe_ls) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end
@@ -2872,7 +2874,7 @@ defmodule SesameDvr.Storage.CameraIndex do
   end
 
   defp load_term_index_path(index_path) do
-    with {:ok, body} <- RawFileIO.read(index_path),
+    with {:ok, body} <- RawFileIO.read(index_path, source: :camera_index_term_load),
          {:ok, index} <- decode(body) do
       {:ok, index}
     else

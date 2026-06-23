@@ -647,7 +647,7 @@ defmodule SesameDvr.Ingest.FileContract do
   end
 
   defp stage_archive_source(source_path, tmp_path) do
-    case RawFileIO.rename(source_path, tmp_path) do
+    case RawFileIO.rename(source_path, tmp_path, source: :archive_stage_source_rename) do
       :ok ->
         {:ok, :moved}
 
@@ -662,11 +662,12 @@ defmodule SesameDvr.Ingest.FileContract do
   end
 
   defp cleanup_failed_stage(source_path, tmp_path) do
-    if RawFileIO.exists?(tmp_path) and not RawFileIO.exists?(source_path) do
-      _ = RawFileIO.rename(tmp_path, source_path)
+    if RawFileIO.exists?(tmp_path, source: :archive_stage_cleanup_tmp_exists) and
+         not RawFileIO.exists?(source_path, source: :archive_stage_cleanup_source_exists) do
+      _ = RawFileIO.rename(tmp_path, source_path, source: :archive_stage_cleanup_restore)
     end
 
-    _ = RawFileIO.rm(tmp_path)
+    _ = RawFileIO.rm(tmp_path, source: :archive_stage_cleanup_tmp_rm)
     :ok
   end
 end

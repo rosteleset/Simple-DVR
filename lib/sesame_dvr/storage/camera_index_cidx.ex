@@ -336,7 +336,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   def load(path, volume_id, camera, writer_id, opts \\ [])
       when is_binary(path) and is_binary(camera) do
     metric_time(:load, 0, fn ->
-      with {:ok, body} <- RawFileIO.read(path),
+      with {:ok, body} <- RawFileIO.read(path, source: :camera_index_cidx_load),
            {:ok, header} <- decode_header(body),
            {:ok, index} <- decode_index(body, header, volume_id, camera, writer_id, opts) do
         {:ok, index}

@@ -33,7 +33,7 @@ defmodule SesameDvr.Storage.GlobalCatalog do
   end
 
   defp load_uncached(%Volume{} = volume, catalog_path) do
-    with {:ok, body} <- RawFileIO.read(catalog_path),
+    with {:ok, body} <- RawFileIO.read(catalog_path, source: :global_catalog_load),
          {:ok, catalog} <- decode(body),
          :ok <- validate(catalog, volume.id) do
       {:ok, catalog}
@@ -323,7 +323,7 @@ defmodule SesameDvr.Storage.GlobalCatalog do
         MapSet.size(camera_filter) == 0 or MapSet.member?(camera_filter, camera)
       end)
       |> Enum.filter(fn camera ->
-        RawFileIO.dir?(Path.join(segments_root, camera))
+        RawFileIO.dir?(Path.join(segments_root, camera), source: :global_catalog_camera_dir)
       end)
       |> Enum.map(fn camera ->
         camera_path = Path.join(segments_root, camera)
@@ -1014,7 +1014,7 @@ defmodule SesameDvr.Storage.GlobalCatalog do
   defp validate(_catalog, _volume_id), do: :error
 
   defp safe_ls(path) do
-    case RawFileIO.ls_optional(path) do
+    case RawFileIO.ls_optional(path, source: :global_catalog_safe_ls) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end
@@ -1055,7 +1055,7 @@ defmodule SesameDvr.Storage.GlobalCatalog do
   end
 
   defp file_fingerprint(path) do
-    case RawFileIO.stat(path) do
+    case RawFileIO.stat(path, source: :global_catalog_file_fingerprint) do
       {:ok, stat} -> {:ok, {stat.size, stat.mtime, stat.ctime}}
       {:error, _reason} = error -> error
     end
