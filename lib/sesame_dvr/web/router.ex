@@ -620,6 +620,10 @@ defmodule SesameDvr.Web.Router do
     StreamController.rotate_push_token(conn, name)
   end
 
+  post "/api/streams/:name/source-fallbacks/:index/push-token/rotate" do
+    StreamController.rotate_source_fallback_push_token(conn, name, index)
+  end
+
   post "/api/streams/:name/enable" do
     StreamController.enable(conn, name)
   end

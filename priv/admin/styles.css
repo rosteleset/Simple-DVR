@@ -1314,8 +1314,16 @@ video {
   min-width: 0;
 }
 
+.stream-source-fallback-image,
 .stream-source-fallback-video {
   font-size: 13px;
+}
+
+.stream-source-fallback-push-fields {
+  display: grid;
+  grid-template-columns: minmax(92px, 120px) minmax(150px, 180px) minmax(180px, 1fr) minmax(180px, 1fr) auto;
+  gap: 6px;
+  align-items: center;
 }
 
 .stream-source-fallback-row button {
@@ -1715,6 +1723,10 @@ video {
 
   .stream-source-fallback-source-wrap {
     grid-column: 1 / -1;
+  }
+
+  .stream-source-fallback-push-fields {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .stream-push-url-row {

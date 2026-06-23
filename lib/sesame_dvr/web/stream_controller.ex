@@ -65,8 +65,11 @@ defmodule SesameDvr.Web.StreamController do
   end
 
   def upload_static_image(conn, name) do
-    with {:ok, body, conn} <- read_body(conn, "", @max_static_image_bytes),
-         {:ok, result} <- Streams.store_static_image(name, body) do
+    conn = Plug.Conn.fetch_query_params(conn)
+
+    with {:ok, asset_name} <- static_asset_name(conn.params["asset"], name),
+         {:ok, body, conn} <- read_body(conn, "", @max_static_image_bytes),
+         {:ok, result} <- Streams.store_static_image(asset_name, body) do
       ControllerHelpers.send_json(conn, 200, result)
     else
       {:error, reason, conn} -> send_error(conn, reason)
@@ -157,6 +160,13 @@ defmodule SesameDvr.Web.StreamController do
 
   def rotate_push_token(conn, name) do
     case Streams.rotate_push_token(name, base_url: base_url(conn)) do
+      {:ok, result} -> ControllerHelpers.send_json(conn, 200, result)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def rotate_source_fallback_push_token(conn, name, index) do
+    case Streams.rotate_source_fallback_push_token(name, index, base_url: base_url(conn)) do
       {:ok, result} -> ControllerHelpers.send_json(conn, 200, result)
       {:error, reason} -> send_error(conn, reason)
     end
@@ -402,6 +412,14 @@ defmodule SesameDvr.Web.StreamController do
 
   defp send_error(conn, :push_token_rotation_not_supported) do
     ControllerHelpers.send_json(conn, 422, %{error: "push_token_rotation_not_supported"})
+  end
+
+  defp send_error(conn, :source_fallback_not_found) do
+    ControllerHelpers.send_json(conn, 404, %{error: "source_fallback_not_found"})
+  end
+
+  defp send_error(conn, :invalid_source_fallback_index) do
+    ControllerHelpers.send_json(conn, 422, %{error: "invalid_source_fallback_index"})
   end
 
   defp send_error(conn, :invalid_camera_name) do

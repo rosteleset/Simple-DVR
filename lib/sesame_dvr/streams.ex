@@ -819,6 +819,52 @@ defmodule SesameDvr.Streams do
     end
   end
 
+  def rotate_source_fallback_push_token(name, index, opts \\ [])
+      when is_binary(name) and is_list(opts) do
+    with {:ok, fallback_index} <- source_fallback_index(index),
+         {:ok, camera} <- Store.fetch_camera(name),
+         :ok <- LicenseGuard.require_feature(@source_fallback_feature),
+         {:ok, fallback} <- source_fallback_at(camera.fallback_sources, fallback_index),
+         :ok <- validate_external_push_fallback(fallback),
+         token = ManagementToken.generate(),
+         token_hash = ManagementToken.hash_token(token),
+         updated_fallback = put_source_fallback_push_token(fallback, token_hash),
+         fallback_sources =
+           List.replace_at(camera.fallback_sources, fallback_index, updated_fallback),
+         updated = %{camera | fallback_sources: fallback_sources},
+         {:ok, updated} <- Store.update_camera(updated) do
+      push = updated_fallback.push
+
+      EventLogStore.append(:info, "Fallback push publish token rotated: #{updated.name}", %{
+        source: "streams",
+        event: "source_fallback_push_publish_token_rotated",
+        camera: updated.name,
+        fallbackIndex: fallback_index + 1,
+        streamName: push.stream_name,
+        publisherKind: push.publisher_kind
+      })
+
+      clear_list_cache()
+
+      {:ok,
+       %{
+         stream: stream_status(updated),
+         fallbackIndex: fallback_index + 1,
+         publish: %{
+           transport: push.transport,
+           publisherKind: push.publisher_kind,
+           streamName: push.stream_name,
+           token: token,
+           url:
+             PushEndpoint.publish_url(push.stream_name, token,
+               base_url: opts[:base_url],
+               transport: push.transport
+             )
+         }
+       }}
+    end
+  end
+
   def enable(name, opts \\ []) when is_binary(name) and is_list(opts),
     do: set_enabled(name, true, opts)
 
@@ -1783,6 +1829,45 @@ defmodule SesameDvr.Streams do
 
   defp validate_external_push_camera(%Camera{}), do: {:error, :not_push_stream}
 
+  defp source_fallback_index(index) when is_integer(index) and index > 0,
+    do: {:ok, index - 1}
+
+  defp source_fallback_index(index) when is_binary(index) do
+    case Integer.parse(index) do
+      {parsed, ""} when parsed > 0 -> {:ok, parsed - 1}
+      _other -> {:error, :invalid_source_fallback_index}
+    end
+  end
+
+  defp source_fallback_index(_index), do: {:error, :invalid_source_fallback_index}
+
+  defp source_fallback_at(fallbacks, index) when is_list(fallbacks) and is_integer(index) do
+    case Enum.at(fallbacks, index) do
+      %SourceFallback{} = fallback -> {:ok, fallback}
+      _other -> {:error, :source_fallback_not_found}
+    end
+  end
+
+  defp source_fallback_at(_fallbacks, _index), do: {:error, :source_fallback_not_found}
+
+  defp validate_external_push_fallback(%SourceFallback{
+         source_type: "push",
+         push: %{publisher_kind: "external", stream_name: stream_name}
+       })
+       when is_binary(stream_name) and stream_name != "" do
+    LicenseGuard.require_any_feature(EdgeAgents.license_features())
+  end
+
+  defp validate_external_push_fallback(%SourceFallback{source_type: "push"}),
+    do: {:error, :push_token_rotation_not_supported}
+
+  defp validate_external_push_fallback(%SourceFallback{}), do: {:error, :not_push_stream}
+
+  defp put_source_fallback_push_token(%SourceFallback{push: push} = fallback, token_hash) do
+    push = %{push | token_hash: token_hash}
+    %{fallback | push: push, source: "push://#{push.stream_name}"}
+  end
+
   defp validate_source_license(%Camera{} = camera) do
     with :ok <- validate_failover_license(camera),
          :ok <- validate_source_fallback_license(camera) do
@@ -2277,6 +2362,7 @@ defmodule SesameDvr.Streams do
   defp preserve_existing_nested_fields(existing_map, patch) do
     existing_map
     |> preserve_existing_push_fields(patch)
+    |> preserve_existing_source_fallback_push_fields(existing_map)
     |> preserve_existing_failover_fields(existing_map)
   end
 
@@ -2288,6 +2374,100 @@ defmodule SesameDvr.Streams do
   end
 
   defp preserve_existing_push_fields(_existing_map, patch), do: patch
+
+  defp preserve_existing_source_fallback_push_fields(
+         %{"fallbackSources" => patch_fallbacks} = patch,
+         existing_map
+       )
+       when is_list(patch_fallbacks) do
+    existing_fallbacks =
+      case Map.get(existing_map, "fallbackSources") do
+        fallbacks when is_list(fallbacks) -> fallbacks
+        _other -> []
+      end
+
+    fallbacks =
+      patch_fallbacks
+      |> Enum.with_index()
+      |> Enum.map(fn {fallback, index} ->
+        preserve_existing_source_fallback_push_token(fallback, index, existing_fallbacks)
+      end)
+
+    Map.put(patch, "fallbackSources", fallbacks)
+  end
+
+  defp preserve_existing_source_fallback_push_fields(patch, _existing_map), do: patch
+
+  defp preserve_existing_source_fallback_push_token(
+         %{"push" => %{} = patch_push} = patch_fallback,
+         index,
+         existing_fallbacks
+       ) do
+    with false <- push_token_hash_present?(patch_push),
+         %{} = existing_fallback <-
+           matching_existing_source_fallback(patch_fallback, index, existing_fallbacks),
+         %{} = existing_push <- Map.get(existing_fallback, "push"),
+         true <- same_push_identity?(patch_push, existing_push),
+         token_hash when is_binary(token_hash) and token_hash != "" <-
+           Map.get(existing_push, "tokenHash") do
+      Map.put(patch_fallback, "push", Map.put(patch_push, "tokenHash", token_hash))
+    else
+      _other -> patch_fallback
+    end
+  end
+
+  defp preserve_existing_source_fallback_push_token(fallback, _index, _existing_fallbacks),
+    do: fallback
+
+  defp matching_existing_source_fallback(patch_fallback, index, existing_fallbacks) do
+    fallback_id = normalized_optional_string(Map.get(patch_fallback, "id"))
+
+    cond do
+      fallback_id ->
+        Enum.find(existing_fallbacks, fn
+          %{"id" => ^fallback_id} -> true
+          _other -> false
+        end)
+
+      true ->
+        Enum.find(existing_fallbacks, &same_source_fallback_identity?(patch_fallback, &1)) ||
+          Enum.at(existing_fallbacks, index)
+    end
+  end
+
+  defp same_source_fallback_identity?(%{"sourceType" => "push", "push" => %{} = push}, %{
+         "sourceType" => "push",
+         "push" => %{} = existing_push
+       }) do
+    same_push_identity?(push, existing_push)
+  end
+
+  defp same_source_fallback_identity?(_patch_fallback, _existing_fallback), do: false
+
+  defp same_push_identity?(push, existing_push) do
+    normalized_optional_string(Map.get(push, "streamName")) ==
+      normalized_optional_string(Map.get(existing_push, "streamName")) and
+      normalized_optional_string(Map.get(push, "transport")) ==
+        normalized_optional_string(Map.get(existing_push, "transport")) and
+      normalized_optional_string(Map.get(push, "publisherKind")) ==
+        normalized_optional_string(Map.get(existing_push, "publisherKind"))
+  end
+
+  defp normalized_optional_string(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp normalized_optional_string(_value), do: nil
+
+  defp push_token_hash_present?(push) do
+    case normalized_optional_string(Map.get(push, "tokenHash")) do
+      nil -> false
+      _hash -> true
+    end
+  end
 
   defp preserve_existing_failover_fields(
          %{"failover" => %{} = patch_failover} = patch,

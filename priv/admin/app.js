@@ -115,6 +115,7 @@
     formDirty: false,
     lastFormKey: null,
     pushPublishUrls: {},
+    sourceFallbackPushUrls: {},
     streamFilter: "",
     summaryFilter: null,
     streamTagFilter: null,
@@ -7221,20 +7222,43 @@
   function renderSourceFallbacksForm(fallbacks) {
     if (!els.sourceFallbacksPanel || !els.sourceFallbacksList) return;
     const licensed = sourceFallbackLicensed();
+    els.sourceFallbacksPanel.hidden = !licensed;
     els.sourceFallbacksPanel.classList.toggle("is-disabled", !licensed);
     if (els.addSourceFallback) els.addSourceFallback.disabled = !licensed;
     els.sourceFallbacksList.innerHTML = "";
-    for (const fallback of fallbacks || []) {
-      els.sourceFallbacksList.appendChild(sourceFallbackRow(fallback));
-    }
+    if (!licensed) return;
+    (fallbacks || []).forEach((fallback, index) => {
+      els.sourceFallbacksList.appendChild(sourceFallbackRow(fallback, index));
+    });
     updateSourceFallbackRows();
   }
 
-  function sourceFallbackRow(fallback = {}) {
+  function fallbackPushConfig(fallback = {}) {
+    const push = fallback.push || {};
+    const source = String(fallback.source || "");
+    const parsedStreamName = source.startsWith("push://") ? source.slice("push://".length).trim() : "";
+    return {
+      transport: push.transport || push.transportType || "rtmp",
+      publisherKind: push.publisherKind || push.publisher_kind || "external",
+      streamName: push.streamName || push.stream_name || parsedStreamName
+    };
+  }
+
+  function sourceFallbackPushUrlKey(streamName, index) {
+    return `${streamName || ""}:fallback:${index + 1}`;
+  }
+
+  function selectedSourceFallbackStreamName() {
+    const stream = selectedStream();
+    return stream && stream.name ? stream.name : (els.name ? els.name.value.trim() : "");
+  }
+
+  function sourceFallbackRow(fallback = {}, index = 0) {
     const row = document.createElement("div");
     row.className = "stream-source-fallback-row";
     row.draggable = true;
     if (fallback.id) row.dataset.fallbackId = fallback.id;
+    row.dataset.fallbackIndex = String(index);
 
     const drag = document.createElement("button");
     drag.type = "button";
@@ -7261,11 +7285,59 @@
     sourceWrap.className = "stream-source-fallback-source-wrap";
     sourceWrap.appendChild(source);
 
+    const imageFile = document.createElement("input");
+    imageFile.type = "file";
+    imageFile.accept = "image/jpeg,.jpg,.jpeg";
+    imageFile.className = "stream-source-fallback-image";
+    sourceWrap.appendChild(imageFile);
+
     const videoFile = document.createElement("input");
     videoFile.type = "file";
     videoFile.accept = "video/mp4,video/webm,video/quicktime,.mp4,.m4v,.mov,.webm,.mkv";
     videoFile.className = "stream-source-fallback-video";
     sourceWrap.appendChild(videoFile);
+
+    const push = fallbackPushConfig(fallback);
+    const pushFields = document.createElement("div");
+    pushFields.className = "stream-source-fallback-push-fields";
+
+    const pushTransport = document.createElement("select");
+    pushTransport.className = "stream-source-fallback-push-transport";
+    for (const value of ["rtmp", "srt"]) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = value.toUpperCase();
+      pushTransport.appendChild(option);
+    }
+    pushTransport.value = push.transport === "srt" ? "srt" : "rtmp";
+
+    const pushPublisherKind = document.createElement("select");
+    pushPublisherKind.className = "stream-source-fallback-push-publisher-kind";
+    for (const [value, label] of [["external", tr("externalPublisher", "Внешний publisher")]]) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      pushPublisherKind.appendChild(option);
+    }
+    pushPublisherKind.value = "external";
+
+    const pushStreamName = document.createElement("input");
+    pushStreamName.className = "stream-source-fallback-push-stream-name";
+    pushStreamName.value = push.streamName || "";
+    pushStreamName.placeholder = tr("pushStreamNamePlaceholder", "stream-name");
+
+    const pushUrl = document.createElement("input");
+    pushUrl.className = "stream-source-fallback-push-url";
+    pushUrl.readOnly = true;
+    pushUrl.value = state.sourceFallbackPushUrls[sourceFallbackPushUrlKey(selectedSourceFallbackStreamName(), index)] || "";
+    pushUrl.placeholder = tr("pushUrlPlaceholder", "Нажмите «Сгенерировать publish URL»");
+
+    const pushToken = document.createElement("button");
+    pushToken.type = "button";
+    pushToken.className = "stream-source-fallback-push-token";
+    pushToken.textContent = tr("rotatePublishToken", "Сгенерировать publish URL");
+    pushFields.append(pushTransport, pushPublisherKind, pushStreamName, pushUrl, pushToken);
+    sourceWrap.appendChild(pushFields);
 
     const up = document.createElement("button");
     up.type = "button";
@@ -7287,15 +7359,29 @@
 
     sourceType.addEventListener("change", () => {
       source.placeholder = fallbackSourcePlaceholder(sourceType.value);
-      videoFile.hidden = sourceType.value !== "video_file";
+      updateSourceFallbackRowMode(row);
       state.formDirty = true;
     });
     source.addEventListener("input", () => {
       state.formDirty = true;
     });
+    imageFile.addEventListener("change", () => {
+      state.formDirty = true;
+    });
     videoFile.addEventListener("change", () => {
       state.formDirty = true;
     });
+    for (const input of [pushTransport, pushPublisherKind, pushStreamName]) {
+      input.addEventListener("input", () => {
+        updateSourceFallbackRowMode(row);
+        state.formDirty = true;
+      });
+      input.addEventListener("change", () => {
+        updateSourceFallbackRowMode(row);
+        state.formDirty = true;
+      });
+    }
+    pushToken.addEventListener("click", () => guarded(() => rotateSourceFallbackPushToken(row)));
     up.addEventListener("click", () => moveSourceFallbackRow(row, -1));
     down.addEventListener("click", () => moveSourceFallbackRow(row, 1));
     remove.addEventListener("click", () => {
@@ -7321,9 +7407,54 @@
       state.formDirty = true;
     });
 
-    videoFile.hidden = sourceType.value !== "video_file";
     row.append(drag, sourceType, sourceWrap, up, down, remove);
+    updateSourceFallbackRowMode(row);
     return row;
+  }
+
+  function updateSourceFallbackRowMode(row) {
+    if (!row) return;
+    const sourceType = normalizeFallbackSourceType(row.querySelector(".stream-source-fallback-type")?.value);
+    const source = row.querySelector(".stream-source-fallback-source");
+    const imageFile = row.querySelector(".stream-source-fallback-image");
+    const videoFile = row.querySelector(".stream-source-fallback-video");
+    const pushFields = row.querySelector(".stream-source-fallback-push-fields");
+    const pushToken = row.querySelector(".stream-source-fallback-push-token");
+    const pushPublisherKind = row.querySelector(".stream-source-fallback-push-publisher-kind");
+    const pushUrl = row.querySelector(".stream-source-fallback-push-url");
+    const streamName = selectedSourceFallbackStreamName();
+    const index = Number(row.dataset.fallbackIndex || "0");
+    const isPush = sourceType === "push";
+
+    if (source) {
+      source.placeholder = fallbackSourcePlaceholder(sourceType);
+      source.hidden = isPush;
+      source.disabled = isPush;
+    }
+    if (imageFile) imageFile.hidden = sourceType !== "image";
+    if (videoFile) videoFile.hidden = sourceType !== "video_file";
+    if (pushFields) pushFields.hidden = !isPush;
+    if (pushUrl) {
+      pushUrl.value = state.sourceFallbackPushUrls[sourceFallbackPushUrlKey(streamName, index)] || "";
+      pushUrl.placeholder = streamName
+        ? tr("pushUrlPlaceholder", "Нажмите «Сгенерировать publish URL»")
+        : tr("saveStreamFirstPlaceholder", "Сначала сохраните поток");
+    }
+    if (pushToken) {
+      const external = !pushPublisherKind || pushPublisherKind.value === "external";
+      const saved = Boolean(selectedStream() && selectedStream().name);
+      const edgeLicenseError = licenseFeatureError("edge_agent");
+      pushToken.disabled = !isPush || !external || !saved || state.formDirty || Boolean(edgeLicenseError);
+      pushToken.title = edgeLicenseError
+        ? edgeLicenseError
+        : !external
+        ? tr("pushTokenOnlyExternal", "Publish URL генерируется только для внешнего push")
+        : state.formDirty
+          ? tr("saveChangesBeforeToken", "Сначала сохраните изменения потока")
+          : !saved
+            ? tr("saveStreamFirst", "save stream first")
+            : "";
+    }
   }
 
   function fallbackSourcePlaceholder(sourceType) {
@@ -7352,10 +7483,12 @@
     if (!els.sourceFallbacksList) return;
     const rows = [...els.sourceFallbacksList.querySelectorAll(".stream-source-fallback-row")];
     rows.forEach((row, index) => {
+      row.dataset.fallbackIndex = String(index);
       const up = row.querySelector(".stream-source-fallback-up");
       const down = row.querySelector(".stream-source-fallback-down");
       if (up) up.disabled = index === 0;
       if (down) down.disabled = index === rows.length - 1;
+      updateSourceFallbackRowMode(row);
     });
   }
 
@@ -7371,6 +7504,22 @@
     return [...els.sourceFallbacksList.querySelectorAll(".stream-source-fallback-row")]
       .map((row) => {
         const sourceType = normalizeFallbackSourceType(row.querySelector(".stream-source-fallback-type")?.value);
+        if (sourceType === "push") {
+          const streamName = (row.querySelector(".stream-source-fallback-push-stream-name")?.value || "").trim();
+          const transport = row.querySelector(".stream-source-fallback-push-transport")?.value || "rtmp";
+          const publisherKind = row.querySelector(".stream-source-fallback-push-publisher-kind")?.value || "external";
+          return {
+            id: row.dataset.fallbackId || null,
+            sourceType,
+            source: streamName ? `push://${streamName}` : "",
+            push: {
+              transport,
+              publisherKind,
+              streamName,
+              requested: publisherKind === "agent"
+            }
+          };
+        }
         const source = (row.querySelector(".stream-source-fallback-source")?.value || "").trim();
         return {
           id: row.dataset.fallbackId || null,
@@ -7379,6 +7528,39 @@
         };
       })
       .filter((fallback) => fallback.source !== "");
+  }
+
+  async function uploadStaticImageFallbackSources(streamName) {
+    if (!els.sourceFallbacksList || !sourceFallbackLicensed()) return;
+
+    const rows = [...els.sourceFallbacksList.querySelectorAll(".stream-source-fallback-row")];
+
+    for (const [index, row] of rows.entries()) {
+      const sourceType = normalizeFallbackSourceType(row.querySelector(".stream-source-fallback-type")?.value);
+      if (sourceType !== "image") continue;
+
+      const imageInput = row.querySelector(".stream-source-fallback-image");
+      const file = imageInput && imageInput.files && imageInput.files.length ? imageInput.files[0] : null;
+      if (!file) continue;
+
+      const assetName = staticFallbackAssetName(streamName, index);
+      const result = await api(
+        `/api/streams/${encodeURIComponent(streamName)}/static-image?asset=${encodeURIComponent(assetName)}`,
+        {
+          method: "PUT",
+          headers: { "content-type": file.type || "image/jpeg" },
+          body: file
+        }
+      );
+
+      if (!result || !result.source) {
+        throw new Error(tr("staticImageUploadFailed", "Не удалось загрузить JPEG источник"));
+      }
+
+      const source = row.querySelector(".stream-source-fallback-source");
+      if (source) source.value = result.source;
+      imageInput.value = "";
+    }
   }
 
   async function uploadStaticVideoFallbackSources(streamName) {
@@ -7394,7 +7576,7 @@
       const file = videoInput && videoInput.files && videoInput.files.length ? videoInput.files[0] : null;
       if (!file) continue;
 
-      const assetName = staticVideoFallbackAssetName(streamName, index);
+      const assetName = staticFallbackAssetName(streamName, index);
       const result = await api(
         `/api/streams/${encodeURIComponent(streamName)}/static-video?asset=${encodeURIComponent(assetName)}`,
         {
@@ -7414,7 +7596,7 @@
     }
   }
 
-  function staticVideoFallbackAssetName(streamName, index) {
+  function staticFallbackAssetName(streamName, index) {
     const suffix = `.fallback-${index + 1}`;
     const maxPrefixLength = Math.max(1, 128 - suffix.length);
     return `${String(streamName || "stream").slice(0, maxPrefixLength)}${suffix}`;
@@ -7445,6 +7627,7 @@
     if (els.sourceField) els.sourceField.hidden = push || multiBitrate;
     if (els.sourceFallbacksPanel) {
       const licensed = sourceFallbackLicensed();
+      els.sourceFallbacksPanel.hidden = !licensed;
       els.sourceFallbacksPanel.classList.toggle("is-disabled", !licensed);
       if (els.addSourceFallback) els.addSourceFallback.disabled = !licensed;
     }
@@ -7986,8 +8169,13 @@
   function validateSourceFallbacksPayload(fallbacks) {
     for (const fallback of fallbacks || []) {
       if (!fallback.source) continue;
-      if (fallback.sourceType === "push" && !fallback.source.startsWith("push://")) {
-        throw new Error(tr("pushFallbackSourceRequired", "Для push-резерва укажите source в формате push://stream-name"));
+      if (fallback.sourceType === "push") {
+        if (!fallback.push || !fallback.push.streamName || !fallback.source.startsWith("push://")) {
+          throw new Error(tr("pushFallbackSourceRequired", "Для push-резерва укажите streamName"));
+        }
+        if (fallback.push.publisherKind !== "external") {
+          throw new Error(tr("pushFallbackOnlyExternal", "Резервный push сейчас поддерживает только внешний publisher"));
+        }
       }
     }
   }
@@ -8159,6 +8347,7 @@
       if (uploadedSource) payload.source = uploadedSource;
       if (!staticVideoSourceReady(payload.source)) payload.source = "";
     }
+    await uploadStaticImageFallbackSources(name);
     await uploadStaticVideoFallbackSources(name);
     if (sourceFallbackLicensed()) payload.fallbackSources = sourceFallbacksPayload();
     if (payload.sourceType !== "push" && !payload.source) {
@@ -8221,6 +8410,34 @@
     }
     selectSavedStream(savedStream.name, savedStream);
     renderPushPanel(savedStream);
+    toast(tr("pushPublishUrlGenerated", "Publish URL сгенерирован"));
+  }
+
+  async function rotateSourceFallbackPushToken(row) {
+    const stream = requireStream();
+    const rows = els.sourceFallbacksList ? [...els.sourceFallbacksList.querySelectorAll(".stream-source-fallback-row")] : [];
+    const index = rows.indexOf(row);
+    if (index < 0) return;
+    const sourceType = normalizeFallbackSourceType(row.querySelector(".stream-source-fallback-type")?.value);
+    const publisherKind = row.querySelector(".stream-source-fallback-push-publisher-kind")?.value || "external";
+    if (sourceType !== "push" || publisherKind !== "external") {
+      throw new Error(tr("pushTokenOnlyExternal", "Publish URL генерируется только для внешнего push"));
+    }
+    if (state.formDirty) {
+      throw new Error(tr("saveChangesBeforeToken", "Сначала сохраните изменения потока"));
+    }
+
+    const result = await jsonApi(
+      `/api/streams/${encodeURIComponent(stream.name)}/source-fallbacks/${index + 1}/push-token/rotate`,
+      "POST",
+      {}
+    );
+    const savedStream = result.stream || stream;
+    if (result.publish && result.publish.url) {
+      state.sourceFallbackPushUrls[sourceFallbackPushUrlKey(savedStream.name, index)] = result.publish.url;
+    }
+    selectSavedStream(savedStream.name, savedStream);
+    renderSourceFallbacksForm(sourceFallbacksForStream(savedStream));
     toast(tr("pushPublishUrlGenerated", "Publish URL сгенерирован"));
   }
 
