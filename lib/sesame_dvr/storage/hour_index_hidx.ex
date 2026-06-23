@@ -663,9 +663,11 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   end
 
   defp native_volume_id(opts) when is_list(opts) do
+    # NativeIoGateway is keyed by physical storage volumes. The hour index
+    # writer id can include a root hash, e.g. hdd01-608ec4329739, and must only
+    # be used for index filenames; using it here splits one disk into aliases.
     Keyword.get(opts, :volume_id) ||
       volume_id(Keyword.get(opts, :io_volume)) ||
-      Keyword.get(opts, :hour_index_writer_id) ||
       ""
   end
 
