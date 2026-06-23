@@ -6,6 +6,7 @@ defmodule SesameDvr.Storage.RawFileIO do
 
   @chunk_size 1_048_576
   @stats_table __MODULE__.Stats
+  @path_stats_table __MODULE__.PathStats
   @error_stats_table __MODULE__.ErrorStats
 
   def tmp_path(path) when is_binary(path) do
@@ -21,6 +22,13 @@ defmodule SesameDvr.Storage.RawFileIO do
       |> Enum.map(&stats_row/1)
       |> Enum.sort_by(fn row -> {-Map.get(row, :totalMs, 0), -Map.get(row, :calls, 0)} end)
 
+    path_rows =
+      @path_stats_table
+      |> ensure_stats_table()
+      |> :ets.tab2list()
+      |> Enum.map(&path_stats_row/1)
+      |> Enum.sort_by(fn row -> {-Map.get(row, :totalMs, 0), -Map.get(row, :calls, 0)} end)
+
     error_rows =
       @error_stats_table
       |> ensure_stats_table()
@@ -33,12 +41,17 @@ defmodule SesameDvr.Storage.RawFileIO do
     %{
       errorBreakdown: error_rows,
       operations: rows,
+      pathBreakdown: path_rows,
       totals: stats_totals(rows)
     }
   end
 
   def reset_stats do
     @stats_table
+    |> ensure_stats_table()
+    |> :ets.delete_all_objects()
+
+    @path_stats_table
     |> ensure_stats_table()
     |> :ets.delete_all_objects()
 
@@ -630,8 +643,10 @@ defmodule SesameDvr.Storage.RawFileIO do
       |> metric_bytes(result)
 
     items = Keyword.get(opts, :items, 1)
+    path_class = path_class(Keyword.get(opts, :path))
     record_raw_metric(operation, started_us, result, bytes, items)
-    maybe_record_raw_error_metric(operation, result, Keyword.get(opts, :path))
+    record_raw_path_metric(operation, path_class, started_us, result, bytes, items)
+    maybe_record_raw_error_metric(operation, result, path_class)
     result
   end
 
@@ -663,13 +678,41 @@ defmodule SesameDvr.Storage.RawFileIO do
     :exit, _reason -> :ok
   end
 
-  defp maybe_record_raw_error_metric(operation, result, path) do
+  defp record_raw_path_metric(operation, path_class, started_us, result, bytes, items) do
+    elapsed_us = max(System.monotonic_time(:microsecond) - started_us, 0)
+    status_position = if error_result?(result), do: 4, else: 3
+    table = ensure_stats_table(@path_stats_table)
+    key = {operation, path_class}
+    default = {key, 0, 0, 0, 0, 0, 0, 0, 0}
+
+    :ets.update_counter(
+      table,
+      key,
+      [
+        {2, 1},
+        {status_position, 1},
+        {5, max(bytes, 0)},
+        {6, elapsed_us},
+        {9, max(items, 0)}
+      ],
+      default
+    )
+
+    :ets.update_element(table, key, {8, elapsed_us})
+    maybe_update_max_us(table, key, elapsed_us)
+    :ok
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp maybe_record_raw_error_metric(operation, result, path_class) do
     case error_reason(result) do
       nil ->
         :ok
 
       reason ->
-        path_class = path_class(path)
         table = ensure_stats_table(@error_stats_table)
         key = {operation, reason, path_class}
         default = {key, 0}
@@ -716,6 +759,23 @@ defmodule SesameDvr.Storage.RawFileIO do
   defp stats_row({operation, calls, ok, errors, bytes, total_us, max_us, last_us, items}) do
     %{
       operation: Atom.to_string(operation),
+      calls: calls,
+      ok: ok,
+      errors: errors,
+      bytes: bytes,
+      items: items,
+      totalMs: us_to_ms(total_us),
+      maxMs: us_to_ms(max_us),
+      lastMs: us_to_ms(last_us)
+    }
+  end
+
+  defp path_stats_row(
+         {{operation, path_class}, calls, ok, errors, bytes, total_us, max_us, last_us, items}
+       ) do
+    %{
+      operation: Atom.to_string(operation),
+      pathClass: Atom.to_string(path_class),
       calls: calls,
       ok: ok,
       errors: errors,

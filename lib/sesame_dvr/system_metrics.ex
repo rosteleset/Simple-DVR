@@ -803,6 +803,13 @@ defmodule SesameDvr.SystemMetrics do
         elapsed_seconds
       )
     end)
+    |> native_gateway_update(:pathBreakdown, [], fn rows ->
+      enrich_raw_file_io_path_rates(
+        rows,
+        raw_file_io_path_breakdown_by_key(native_gateway_get(previous, :pathBreakdown)),
+        elapsed_seconds
+      )
+    end)
     |> native_gateway_update(:errorBreakdown, [], fn rows ->
       enrich_raw_file_io_error_rates(
         rows,
@@ -840,6 +847,39 @@ defmodule SesameDvr.SystemMetrics do
 
   defp enrich_raw_file_io_operation_rates(operations, _previous_by_operation, _elapsed_seconds),
     do: operations
+
+  defp enrich_raw_file_io_path_rates(rows, previous_by_key, elapsed_seconds)
+       when is_list(rows) do
+    Enum.map(rows, fn
+      %{} = row ->
+        raw_file_io_counter_rates(
+          row,
+          Map.get(previous_by_key, raw_file_io_path_breakdown_key(row), %{}),
+          elapsed_seconds
+        )
+
+      other ->
+        other
+    end)
+  end
+
+  defp enrich_raw_file_io_path_rates(rows, _previous_by_key, _elapsed_seconds), do: rows
+
+  defp raw_file_io_path_breakdown_by_key(rows) when is_list(rows) do
+    Map.new(rows, fn
+      %{} = row -> {raw_file_io_path_breakdown_key(row), row}
+      other -> {other, %{}}
+    end)
+  end
+
+  defp raw_file_io_path_breakdown_by_key(_rows), do: %{}
+
+  defp raw_file_io_path_breakdown_key(row) when is_map(row) do
+    {
+      native_gateway_get(row, :operation),
+      native_gateway_get(row, :pathClass)
+    }
+  end
 
   defp enrich_raw_file_io_error_rates(rows, previous_by_key, elapsed_seconds)
        when is_list(rows) do

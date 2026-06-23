@@ -251,6 +251,7 @@
     nativeIoGatewayVolumeTable: document.getElementById("native-io-gateway-volume-table"),
     rawFileIoSummary: document.getElementById("raw-file-io-summary"),
     rawFileIoOperationTable: document.getElementById("raw-file-io-operation-table"),
+    rawFileIoPathTable: document.getElementById("raw-file-io-path-table"),
     rawFileIoErrorTable: document.getElementById("raw-file-io-error-table"),
     kernelIoSummary: document.getElementById("kernel-io-summary"),
     kernelIoDeviceTable: document.getElementById("kernel-io-device-table"),
@@ -3348,7 +3349,7 @@
   }
 
   function renderRawFileIO(snapshot) {
-    if (!els.rawFileIoSummary && !els.rawFileIoOperationTable && !els.rawFileIoErrorTable) return;
+    if (!els.rawFileIoSummary && !els.rawFileIoOperationTable && !els.rawFileIoPathTable && !els.rawFileIoErrorTable) return;
 
     if (!snapshot || snapshot.status === "not_loaded") {
       if (els.rawFileIoSummary) {
@@ -3357,6 +3358,7 @@
         ]);
       }
       renderRawFileIORows([]);
+      renderRawFileIOPathRows([]);
       renderRawFileIOErrorRows([]);
       return;
     }
@@ -3368,6 +3370,7 @@
         ]);
       }
       renderRawFileIORows([]);
+      renderRawFileIOPathRows([]);
       renderRawFileIOErrorRows([]);
       return;
     }
@@ -3379,6 +3382,7 @@
         ]);
       }
       renderRawFileIORows([]);
+      renderRawFileIOPathRows([]);
       renderRawFileIOErrorRows([]);
       return;
     }
@@ -3395,6 +3399,14 @@
           String(left.operation || "").localeCompare(String(right.operation || "")) ||
           String(left.pathClass || "").localeCompare(String(right.pathClass || "")) ||
           String(left.reason || "").localeCompare(String(right.reason || ""))
+        )
+      : [];
+    const pathRows = Array.isArray(snapshot.pathBreakdown)
+      ? [...snapshot.pathBreakdown].sort((left, right) =>
+          (numberOrZero(right.wallMsPerSecond) - numberOrZero(left.wallMsPerSecond)) ||
+          (numberOrZero(right.callsPerSecond) - numberOrZero(left.callsPerSecond)) ||
+          String(left.operation || "").localeCompare(String(right.operation || "")) ||
+          String(left.pathClass || "").localeCompare(String(right.pathClass || ""))
         )
       : [];
     const totals = snapshot.totals || {};
@@ -3430,6 +3442,7 @@
     }
 
     renderRawFileIORows(rows);
+    renderRawFileIOPathRows(pathRows);
     renderRawFileIOErrorRows(errorRows);
   }
 
@@ -3446,6 +3459,32 @@
     rows.forEach((row) => {
       const tr = document.createElement("tr");
       appendCell(tr, row.operation || "-");
+      appendCell(tr, `${formatNumber(row.callsPerSecond)} /s · total ${formatCount(row.calls)}`);
+      appendCell(
+        tr,
+        `${formatMsPerSecond(row.wallMsPerSecond)} · avg ${formatMs(row.avgMs)} · max ${formatMs(row.maxMs)}`
+      );
+      appendCell(tr, `${formatRate(row.bytesPerSecond)} · total ${formatBytes(row.bytes)}`);
+      appendCell(tr, `${formatNumber(row.itemsPerSecond)} /s · total ${formatCount(row.items)}`);
+      appendCell(tr, `${formatCount(row.ok)} / ${formatCount(row.errors)}`);
+      tbody.appendChild(tr);
+    });
+  }
+
+  function renderRawFileIOPathRows(rows) {
+    const tbody = els.rawFileIoPathTable;
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    if (!Array.isArray(rows) || rows.length === 0) {
+      emptyRow(tbody, 7, tr("noData", "Нет данных"));
+      return;
+    }
+
+    rows.slice(0, 80).forEach((row) => {
+      const tr = document.createElement("tr");
+      appendCell(tr, row.operation || "-");
+      appendCell(tr, row.pathClass || "-");
       appendCell(tr, `${formatNumber(row.callsPerSecond)} /s · total ${formatCount(row.calls)}`);
       appendCell(
         tr,
