@@ -2482,6 +2482,7 @@
     const motionTimelineCache = retention.motionTimelineCache || {};
     const timelineDirectCache = retention.timelineDirectCache || {};
     const hourIndexHidx = snapshot.hourIndexHidx || {};
+    const previousHourIndexHidx = (previousSnapshot && previousSnapshot.hourIndexHidx) || {};
     const cameraIndexCidx = snapshot.cameraIndexCidx || {};
     const catalogCache = retention.catalogCache || {};
     const caches = normalizedCacheStats(
@@ -2526,6 +2527,17 @@
         ["Flush write", writeQueueCatalogLockText(writeQueue.catalogQueue)],
         ["Materializer handoff", writeQueueCatalogHandoffTotalsText(writeQueue.catalogQueue)],
         ["Native hidx write", hourIndexHidxNativeText(hourIndexHidx && hourIndexHidx.native)],
+        [
+          "Native hidx queue",
+          hourIndexHidxNativeQueueText(
+            hourIndexHidx && hourIndexHidx.native && hourIndexHidx.native.intentQueue,
+            previousHourIndexHidx &&
+              previousHourIndexHidx.native &&
+              previousHourIndexHidx.native.intentQueue,
+            snapshot,
+            previousSnapshot
+          )
+        ],
         ["HourIndex live cache", writeQueueHourIndexLiveCacheText(writeQueue.catalogQueue)],
         ["Failures", writeQueueFailuresText(writeQueue)]
       ],
@@ -4440,9 +4452,42 @@
       cameraIndexCidxOpText("native create", native.create),
       cameraIndexCidxOpText("native append record", native.appendRecord),
       cameraIndexCidxOpText("native header patch", native.headerPatch),
+      cameraIndexCidxOpText("native prefix trim", native.prefixTrim),
       native.failures != null ? `native failures ${formatCount(native.failures)}` : null,
       native.fallbacks != null ? `native fallbacks ${formatCount(native.fallbacks)}` : null
     ].filter(Boolean).join(" · ") || null;
+  }
+
+  function hourIndexHidxNativeQueueText(queue, previousQueue, snapshot, previousSnapshot) {
+    if (!queue || typeof queue !== "object") return "-";
+
+    const seconds = elapsedSeconds(snapshot, previousSnapshot);
+    const enqueueRate = counterRate(queue.enqueueCalls, previousQueue && previousQueue.enqueueCalls, seconds);
+    const enqueuedIntentRate = counterRate(queue.enqueuedIntents, previousQueue && previousQueue.enqueuedIntents, seconds);
+    const coalescedRate = counterRate(queue.coalescedGroups, previousQueue && previousQueue.coalescedGroups, seconds);
+    const flushRate = counterRate(queue.flushCalls, previousQueue && previousQueue.flushCalls, seconds);
+    const flushedIntentRate = counterRate(queue.flushedIntents, previousQueue && previousQueue.flushedIntents, seconds);
+    const failureRate = counterRate(queue.failedGroups, previousQueue && previousQueue.failedGroups, seconds);
+
+    return [
+      `pending ${formatCount(queue.pendingGroups)} groups / ${formatCount(queue.pendingIntents)} intents`,
+      queue.oldestQueuedMs != null ? `oldest ${formatMs(queue.oldestQueuedMs)}` : null,
+      queue.flusherRunning != null ? `flusher ${queue.flusherRunning ? "running" : "idle"}` : null,
+      enqueueRate != null ? `enqueue ${formatOpsRate(enqueueRate)}` : `enqueue ${formatCount(queue.enqueueCalls)}`,
+      enqueuedIntentRate != null
+        ? `intents ${formatOpsRate(enqueuedIntentRate)}`
+        : `intents ${formatCount(queue.enqueuedIntents)}`,
+      coalescedRate != null
+        ? `coalesced ${formatOpsRate(coalescedRate)}`
+        : `coalesced ${formatCount(queue.coalescedGroups)}`,
+      flushRate != null ? `flush ${formatOpsRate(flushRate)}` : `flush ${formatCount(queue.flushCalls)}`,
+      flushedIntentRate != null
+        ? `flushed intents ${formatOpsRate(flushedIntentRate)}`
+        : `flushed intents ${formatCount(queue.flushedIntents)}`,
+      failureRate != null
+        ? `failed ${formatOpsRate(failureRate)}`
+        : `failed ${formatCount(queue.failedGroups)}`
+    ].filter(Boolean).join(" · ") || "-";
   }
 
   function cameraIndexCidxText(stats) {
@@ -6203,6 +6248,28 @@
         dash: [6, 3]
       },
       {
+        key: "hourIndexHidxNativePrefixTrimOpsPerSecond",
+        avgKey: "hourIndexHidxNativePrefixTrimAvgMs",
+        label: "native prefix trim",
+        color: "#00a3a3",
+        format: formatOpsRate,
+        dash: [2, 5]
+      },
+      {
+        key: "hourIndexHidxNativeQueueEnqueueCallsPerSecond",
+        label: "hidx queue enqueue",
+        color: "#c69026",
+        format: formatOpsRate,
+        dash: [1, 3]
+      },
+      {
+        key: "hourIndexHidxNativeQueueFlushCallsPerSecond",
+        label: "hidx queue flush",
+        color: "#8b5cf6",
+        format: formatOpsRate,
+        dash: [4, 4]
+      },
+      {
         key: "hourIndexHidxRewriteOpsPerSecond",
         avgKey: "hourIndexHidxRewriteAvgMs",
         label: "rewrite",
@@ -6215,6 +6282,13 @@
         color: "#d6534a",
         format: formatOpsRate,
         dash: [5, 4]
+      },
+      {
+        key: "hourIndexHidxNativeQueueFailedGroupsPerSecond",
+        label: "hidx queue failures",
+        color: "#b91c1c",
+        format: formatOpsRate,
+        dash: [2, 2]
       }
     ];
   }

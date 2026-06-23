@@ -153,6 +153,26 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "hourIndexHidxNativePrefixTrimAvgMs",
                  "hourIndexHidxNativePrefixTrimCount",
                  "hourIndexHidxNativePrefixTrimOpsPerSecond",
+                 "hourIndexHidxNativeQueueCoalescedGroups",
+                 "hourIndexHidxNativeQueueCoalescedGroupsPerSecond",
+                 "hourIndexHidxNativeQueueEnqueuedGroups",
+                 "hourIndexHidxNativeQueueEnqueuedGroupsPerSecond",
+                 "hourIndexHidxNativeQueueEnqueuedIntents",
+                 "hourIndexHidxNativeQueueEnqueuedIntentsPerSecond",
+                 "hourIndexHidxNativeQueueEnqueueCalls",
+                 "hourIndexHidxNativeQueueEnqueueCallsPerSecond",
+                 "hourIndexHidxNativeQueueFailedGroups",
+                 "hourIndexHidxNativeQueueFailedGroupsPerSecond",
+                 "hourIndexHidxNativeQueueFlushedGroups",
+                 "hourIndexHidxNativeQueueFlushedGroupsPerSecond",
+                 "hourIndexHidxNativeQueueFlushedIntents",
+                 "hourIndexHidxNativeQueueFlushedIntentsPerSecond",
+                 "hourIndexHidxNativeQueueFlushCalls",
+                 "hourIndexHidxNativeQueueFlushCallsPerSecond",
+                 "hourIndexHidxNativeQueueFlusherRunning",
+                 "hourIndexHidxNativeQueueOldestQueuedMs",
+                 "hourIndexHidxNativeQueuePendingGroups",
+                 "hourIndexHidxNativeQueuePendingIntents",
                  "hourIndexHidxRewriteAvgMs",
                  "hourIndexHidxRewriteCount",
                  "hourIndexHidxRewriteOpsPerSecond",
@@ -501,6 +521,7 @@ defmodule SesameDvr.SystemMetricsHistory do
     disk_io = map_value(snapshot, :diskIoScheduler)
     hour_index_hidx = map_value(snapshot, :hourIndexHidx)
     native_hour_index_hidx = map_value(hour_index_hidx, :native)
+    native_hour_index_hidx_queue = map_value(native_hour_index_hidx, :intentQueue)
     camera_index_cidx = map_value(snapshot, :cameraIndexCidx)
     write_queue = map_value(snapshot, :writeQueue)
     write_target_broker = map_value(write_queue, :targetBroker)
@@ -1623,6 +1644,94 @@ defmodule SesameDvr.SystemMetricsHistory do
         ),
       hourIndexHidxNativePrefixTrimAvgMs:
         index_format_op_number(native_hour_index_hidx, :prefixTrim, :avgMs),
+      hourIndexHidxNativeQueuePendingGroups:
+        integer_value(map_value(native_hour_index_hidx_queue, :pendingGroups)),
+      hourIndexHidxNativeQueuePendingIntents:
+        integer_value(map_value(native_hour_index_hidx_queue, :pendingIntents)),
+      hourIndexHidxNativeQueueOldestQueuedMs:
+        integer_value(map_value(native_hour_index_hidx_queue, :oldestQueuedMs)),
+      hourIndexHidxNativeQueueFlusherRunning:
+        bool_int(map_value(native_hour_index_hidx_queue, :flusherRunning)),
+      hourIndexHidxNativeQueueEnqueueCalls:
+        integer_value(map_value(native_hour_index_hidx_queue, :enqueueCalls)),
+      hourIndexHidxNativeQueueEnqueueCallsPerSecond:
+        native_hidx_queue_counter_rate(
+          native_hour_index_hidx_queue,
+          :enqueueCalls,
+          previous_sample,
+          :hourIndexHidxNativeQueueEnqueueCalls,
+          unix_ms
+        ),
+      hourIndexHidxNativeQueueEnqueuedGroups:
+        integer_value(map_value(native_hour_index_hidx_queue, :enqueuedGroups)),
+      hourIndexHidxNativeQueueEnqueuedGroupsPerSecond:
+        native_hidx_queue_counter_rate(
+          native_hour_index_hidx_queue,
+          :enqueuedGroups,
+          previous_sample,
+          :hourIndexHidxNativeQueueEnqueuedGroups,
+          unix_ms
+        ),
+      hourIndexHidxNativeQueueEnqueuedIntents:
+        integer_value(map_value(native_hour_index_hidx_queue, :enqueuedIntents)),
+      hourIndexHidxNativeQueueEnqueuedIntentsPerSecond:
+        native_hidx_queue_counter_rate(
+          native_hour_index_hidx_queue,
+          :enqueuedIntents,
+          previous_sample,
+          :hourIndexHidxNativeQueueEnqueuedIntents,
+          unix_ms
+        ),
+      hourIndexHidxNativeQueueCoalescedGroups:
+        integer_value(map_value(native_hour_index_hidx_queue, :coalescedGroups)),
+      hourIndexHidxNativeQueueCoalescedGroupsPerSecond:
+        native_hidx_queue_counter_rate(
+          native_hour_index_hidx_queue,
+          :coalescedGroups,
+          previous_sample,
+          :hourIndexHidxNativeQueueCoalescedGroups,
+          unix_ms
+        ),
+      hourIndexHidxNativeQueueFlushCalls:
+        integer_value(map_value(native_hour_index_hidx_queue, :flushCalls)),
+      hourIndexHidxNativeQueueFlushCallsPerSecond:
+        native_hidx_queue_counter_rate(
+          native_hour_index_hidx_queue,
+          :flushCalls,
+          previous_sample,
+          :hourIndexHidxNativeQueueFlushCalls,
+          unix_ms
+        ),
+      hourIndexHidxNativeQueueFlushedGroups:
+        integer_value(map_value(native_hour_index_hidx_queue, :flushedGroups)),
+      hourIndexHidxNativeQueueFlushedGroupsPerSecond:
+        native_hidx_queue_counter_rate(
+          native_hour_index_hidx_queue,
+          :flushedGroups,
+          previous_sample,
+          :hourIndexHidxNativeQueueFlushedGroups,
+          unix_ms
+        ),
+      hourIndexHidxNativeQueueFlushedIntents:
+        integer_value(map_value(native_hour_index_hidx_queue, :flushedIntents)),
+      hourIndexHidxNativeQueueFlushedIntentsPerSecond:
+        native_hidx_queue_counter_rate(
+          native_hour_index_hidx_queue,
+          :flushedIntents,
+          previous_sample,
+          :hourIndexHidxNativeQueueFlushedIntents,
+          unix_ms
+        ),
+      hourIndexHidxNativeQueueFailedGroups:
+        integer_value(map_value(native_hour_index_hidx_queue, :failedGroups)),
+      hourIndexHidxNativeQueueFailedGroupsPerSecond:
+        native_hidx_queue_counter_rate(
+          native_hour_index_hidx_queue,
+          :failedGroups,
+          previous_sample,
+          :hourIndexHidxNativeQueueFailedGroups,
+          unix_ms
+        ),
       hourIndexHidxNativeFailures: integer_value(map_value(native_hour_index_hidx, :failures)),
       hourIndexHidxNativeFailuresPerSecond:
         sample_counter_rate(
@@ -3647,6 +3756,13 @@ defmodule SesameDvr.SystemMetricsHistory do
     |> number_value()
   end
 
+  defp native_hidx_queue_counter_rate(queue, key, previous_sample, previous_key, unix_ms) do
+    queue
+    |> map_value(key)
+    |> integer_value()
+    |> sample_counter_rate(previous_sample, previous_key, unix_ms)
+  end
+
   defp cidx_flusher_avg_flush_ms(flusher) do
     flushes = integer_value(map_value(flusher, :flushes))
     total_ms = number_value(map_value(flusher, :flushMsTotal))
@@ -3735,6 +3851,10 @@ defmodule SesameDvr.SystemMetricsHistory do
 
   defp number_value(value) when is_number(value), do: value
   defp number_value(_value), do: nil
+
+  defp bool_int(true), do: 1
+  defp bool_int(false), do: 0
+  defp bool_int(_value), do: nil
 
   defp sum_numbers(values) when is_list(values) do
     values

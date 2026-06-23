@@ -633,23 +633,28 @@ systemctl is-active irqbalance
     for rebuild/materialization, но не блокировать ingest дольше, чем нужно для
     bounded actual-state update.
 - Метрики:
-  - `.hidx` native materializer: intent queue pending groups/intents, oldest age,
-    flusher running, append ms, header patch ms, bytes/op, failures,
-    retry/fallback count;
+  - [x] `.hidx` native materializer: intent queue pending groups/intents,
+    oldest age, flusher running, append/create/append-record/header-patch/
+    prefix-trim ms, bytes/op, failures, fallback count. Эти counters отдаются
+    через `HourIndexHidx.stats().native.intentQueue`, сохраняются в
+    `SystemMetricsHistory` как `hourIndexHidxNativeQueue*` и отображаются в
+    Dashboard в `Archive write catalog -> Native hidx queue` плюс в графике
+    `HourIndex hidx`;
   - `cidxIntentQueue`: pending keys, replaced intents/sec, journal bytes,
     oldest intent age, flush batch size, flush ms, patch success/error;
   - coalescing efficiency: `intents_received`, `intents_replaced`,
     `cidx_patches_written`, ratio `received / written`;
   - recovery: replay ms, replayed intents, dropped stale intents.
 - Открыто после async `.hidx` slice:
-  - Retention/DeleteQueue mutations `.hidx` нужно свести в тот же native
-    materializer. Правильная модель: delete/trim отправляет batch intents для
-    `{volume,camera,hour}` в hidx materializer, а не пишет/переписывает `.hidx`
-    напрямую из отдельного пути. Это устранит конкуренцию archive commit и
-    retention за один hour-index.
+  - Retention/DeleteQueue prefix trim уже идёт через native hidx materializer и
+    виден как `native.prefixTrim`/`intentQueue`. Остался редкий non-prefix
+    delete/replace: он пока остаётся full rewrite compatibility path и может
+    конкурировать за тот же `.hidx` только в repair/нестандартных retention
+    сценариях.
   - Durable journal для hidx intents сознательно не делаем: контракт допускает
     lag порядка длины segment-а и возможную потерю последнего ещё не
-    материализованного segment-а при crash.
+    материализованного segment-а при crash; восстановление идёт через scan/
+    repair segment files.
 - Статус текущего implementation slice:
   - сделан безопасный partial fast path для hot-path `FileContract ->
     HourIndex.upsert_segments` после archive segment commit;
@@ -744,21 +749,31 @@ systemctl is-active irqbalance
     native-indexed normal path, но ещё оставляет BEAM commit handoff и
     BEAM-side `CameraIndexIntentFlusher` вместо native durable background
     flusher;
-  - нужны native метрики `.hidx` append/create/fallback и, если захотим убрать
-    последний BEAM handoff, отдельная native/batched durable queue для `.cidx`
-    intents с replay/ack/compaction.
+  - `.hidx` native metrics append/create/headerPatch/prefixTrim/fallback уже
+    есть; следующий diagnostic критерий - на live нагрузке проверять, что
+    `intentQueue.pendingGroups/pendingIntents/oldestQueuedMs` не растут
+    монотонно, а `fallbacks`/BEAM `rewrite` остаются около нуля;
+  - если захотим убрать последний BEAM handoff, отдельная native/batched
+    durable queue для `.cidx` intents с replay/ack/compaction всё ещё не
+    реализована;
   - Retention/DeleteQueue mutations `.hidx` доведены до native materializer
     только для prefix trim. Non-prefix delete/replace пока остаётся full
     rewrite compatibility path и всё ещё может конкурировать с archive commit
     за один hour-index при редких non-prefix сценариях.
-- Rollout:
-  1. Добавить native API для `.hidx` append+superblock patch из close path,
-     оставив текущий BEAM writer как fallback/compatibility для canary.
-  2. Вернуть из native close path `HourIndex` summary result и
-     `CameraIndex` patch intent; сначала только логировать/метрить intent, не
-     выключая текущий materializer.
-  3. Добавить native/batched `cidx` intent queue с coalescing по
-     `{volume,camera,hour}` и diagnostic counters.
+- Rollout status:
+  1. [x] Native API для `.hidx` append/create/superblock patch из close path
+     добавлен, BEAM writer оставлен fallback/compatibility path.
+  2. [x] Native close path возвращает compact `HourIndex` summary result;
+     `FileContract` принимает его как already-indexed segment registration и
+     передаёт дальше в catalog/materializer handoff.
+  3. [x] `.hidx` physical write вынесен в native intent queue с per-path/per-volume
+     serialization и counters.
+  4. [x] Retention prefix trim отправляется в native hidx materializer.
+  5. [ ] Отдельная native durable `.cidx` intent queue с replay/ack/compaction
+     остаётся future work; текущий production slice использует BEAM-supervised
+     `HourIndexCache`/`CameraIndexDirtyJournal` и native `.cidx` batch patch.
+  6. [ ] Non-prefix `.hidx` delete/replace остаётся full rewrite fallback; трогать
+     только если live metrics покажут заметные rewrite spikes.
 
 Live-only buffer optimizations for `archiveEnabled=false`:
 
