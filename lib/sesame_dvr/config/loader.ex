@@ -7,6 +7,7 @@ defmodule SesameDvr.Config.Loader do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Camera.Failover
   alias SesameDvr.Config.Camera.Push
+  alias SesameDvr.Config.Camera.SourceFallback
   alias SesameDvr.Config.MultiBitrateStream
   alias SesameDvr.Config.MultiBitrateStream.Variant, as: MultiBitrateVariant
   alias SesameDvr.Config.OnvifDevice
@@ -182,7 +183,8 @@ defmodule SesameDvr.Config.Loader do
                optional_direct_archive_video_timeline_repair_mode(raw),
              {:ok, failover} <- failover_value(raw, name, boolean_value(raw, "enabled", true)),
              :ok <- validate_source_value(source_type, raw_source),
-             :ok <- validate_fallback_source_value(source_type, fallback_source),
+             {:ok, fallback_sources} <-
+               fallback_sources_value(raw, source_type, fallback_source),
              {:ok, push} <- push_value(raw, source_type) do
           source = raw_source || push_source(push)
 
@@ -192,6 +194,7 @@ defmodule SesameDvr.Config.Loader do
              display_name: display_name(raw),
              source: source,
              fallback_source: fallback_source,
+             fallback_sources: fallback_sources,
              source_type: source_type,
              push: push,
              enabled: boolean_value(raw, "enabled", true),
@@ -613,6 +616,101 @@ defmodule SesameDvr.Config.Loader do
     |> normalize_hls_source_alias()
   end
 
+  defp fallback_sources_value(raw, primary_source_type, legacy_fallback_source) do
+    case Map.get(raw, "fallbackSources") do
+      nil ->
+        legacy_fallback_sources(primary_source_type, legacy_fallback_source)
+
+      sources when is_list(sources) ->
+        build_fallback_sources(sources)
+
+      _other ->
+        {:error, :invalid_fallback_sources}
+    end
+  end
+
+  defp legacy_fallback_sources(_primary_source_type, nil), do: {:ok, []}
+
+  defp legacy_fallback_sources(primary_source_type, legacy_fallback_source) do
+    build_fallback_sources([
+      %{
+        "sourceType" => primary_source_type,
+        "source" => legacy_fallback_source
+      }
+    ])
+  end
+
+  defp build_fallback_sources(sources) do
+    sources
+    |> Enum.with_index()
+    |> Enum.reduce_while({:ok, []}, fn {source, index}, {:ok, acc} ->
+      case build_fallback_source(source) do
+        {:ok, fallback} -> {:cont, {:ok, [fallback | acc]}}
+        {:error, reason} -> {:halt, {:error, {:invalid_fallback_source, index, reason}}}
+      end
+    end)
+    |> case do
+      {:ok, fallbacks} -> {:ok, Enum.reverse(fallbacks)}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp build_fallback_source(%{} = raw) do
+    source_type = source_type_value(raw)
+    raw_source = source_value(raw)
+
+    with :ok <- validate_fallback_candidate_source(source_type, raw_source),
+         {:ok, push} <- fallback_push_value(raw, source_type, raw_source) do
+      {:ok,
+       %SourceFallback{
+         id: optional_string(raw, "id"),
+         label: optional_string(raw, "label"),
+         source: raw_source || push_source(push),
+         source_type: source_type,
+         push: push
+       }}
+    end
+  end
+
+  defp build_fallback_source(_raw), do: {:error, :invalid_fallback_source_format}
+
+  defp validate_fallback_candidate_source(source_type, source)
+       when source_type in @source_required_types do
+    validate_source_value(source_type, source)
+  end
+
+  defp validate_fallback_candidate_source("push", _source), do: :ok
+
+  defp validate_fallback_candidate_source(_source_type, _source),
+    do: {:error, :invalid_source_type}
+
+  defp fallback_push_value(raw, "push", raw_source) do
+    case push_value(raw, "push") do
+      {:ok, push} ->
+        {:ok, push}
+
+      {:error, :missing_push} ->
+        build_push_from_source(raw_source)
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp fallback_push_value(raw, source_type, _raw_source), do: push_value(raw, source_type)
+
+  defp build_push_from_source("push://" <> stream_name) do
+    stream_name = String.trim(stream_name)
+
+    cond do
+      stream_name == "" -> {:error, :missing_push_stream_name}
+      invalid_push_stream_name?(stream_name) -> {:error, :invalid_push_stream_name}
+      true -> {:ok, %Push{publisher_kind: "external", stream_name: stream_name}}
+    end
+  end
+
+  defp build_push_from_source(_source), do: {:error, :missing_push}
+
   defp source_type_value(raw) do
     default =
       if map_value(raw, "push") do
@@ -649,36 +747,6 @@ defmodule SesameDvr.Config.Loader do
   end
 
   defp validate_source_value(_source_type, _source), do: :ok
-
-  defp validate_fallback_source_value(_source_type, nil), do: :ok
-
-  defp validate_fallback_source_value("direct", source) do
-    if rtsp_or_http_source?(source) do
-      :ok
-    else
-      {:error, :invalid_fallback_source}
-    end
-  end
-
-  defp validate_fallback_source_value("hls_passthrough", source) do
-    if http_hls_source?(source) do
-      :ok
-    else
-      {:error, :invalid_fallback_source}
-    end
-  end
-
-  defp validate_fallback_source_value(_source_type, _source),
-    do: {:error, :fallback_source_not_supported}
-
-  defp rtsp_or_http_source?(source) when is_binary(source) do
-    case URI.parse(source).scheme do
-      scheme when scheme in ["rtsp", "rtsps", "http", "https", "hls"] -> true
-      _other -> false
-    end
-  end
-
-  defp rtsp_or_http_source?(_source), do: false
 
   defp http_hls_source?(source) when is_binary(source) do
     case URI.parse(source).scheme do

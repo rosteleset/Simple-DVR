@@ -507,42 +507,76 @@ defmodule SesameDvr.Config.LoaderTest do
            ] = config.cameras
   end
 
-  test "rejects fallback source for stream types without fallback support" do
-    assert {:error, {:invalid_camera, 0, :fallback_source_not_supported}} =
+  test "loads typed fallback sources for any primary source type" do
+    assert {:ok, config} =
              Loader.from_map(%{
                "cameras" => [
                  %{
                    "name" => "multicast-cam",
                    "sourceType" => "udp_multicast",
                    "source" => "udp://@239.10.10.10:5000",
-                   "fallbackSource" => "rtsp://backup.example.invalid/stream"
+                   "fallbackSources" => [
+                     %{
+                       "id" => "backup-rtsp",
+                       "label" => "backup RTSP",
+                       "sourceType" => "direct",
+                       "source" => "rtsp://backup.example.invalid/stream"
+                     },
+                     %{
+                       "sourceType" => "hls_passthrough",
+                       "source" => "hls://backup.example.invalid/live/index.m3u8"
+                     },
+                     %{
+                       "sourceType" => "push",
+                       "source" => "push://fallback-push"
+                     }
+                   ]
                  }
                ]
              })
+
+    assert [
+             %{
+               source_type: "udp_multicast",
+               fallback_source: nil,
+               fallback_sources: [
+                 %{
+                   id: "backup-rtsp",
+                   label: "backup RTSP",
+                   source_type: "direct",
+                   source: "rtsp://backup.example.invalid/stream",
+                   push: nil
+                 },
+                 %{
+                   source_type: "hls_passthrough",
+                   source: "https://backup.example.invalid/live/index.m3u8",
+                   push: nil
+                 },
+                 %{
+                   source_type: "push",
+                   source: "push://fallback-push",
+                   push: %{publisher_kind: "external", stream_name: "fallback-push"}
+                 }
+               ]
+             }
+           ] = config.cameras
   end
 
-  test "rejects RTSP fallback source for HLS passthrough stream config" do
-    assert {:error, {:invalid_camera, 0, :invalid_fallback_source}} =
+  test "rejects invalid typed fallback source" do
+    assert {:error,
+            {:invalid_camera, 0, {:invalid_fallback_source, 0, :invalid_hls_passthrough_source}}} =
              Loader.from_map(%{
                "cameras" => [
                  %{
                    "name" => "raw-hls-cam",
                    "sourceType" => "hls_passthrough",
                    "source" => "https://primary.example.invalid/live.m3u8",
-                   "fallbackSource" => "rtsp://backup.example.invalid/stream"
-                 }
-               ]
-             })
-  end
-
-  test "rejects fallback source without RTSP or HTTP scheme" do
-    assert {:error, {:invalid_camera, 0, :invalid_fallback_source}} =
-             Loader.from_map(%{
-               "cameras" => [
-                 %{
-                   "name" => "fallback-cam",
-                   "source" => "rtsp://primary.example.invalid/stream",
-                   "fallbackSource" => "/var/dvr/local-file.mp4"
+                   "fallbackSources" => [
+                     %{
+                       "sourceType" => "hls_passthrough",
+                       "source" => "rtsp://backup.example.invalid/stream"
+                     }
+                   ]
                  }
                ]
              })

@@ -7,6 +7,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
 
   alias SesameDvr.Camera.FFmpegLogStore
   alias SesameDvr.Camera.FFmpegStartGate
+  alias SesameDvr.Camera.FFprobe
   alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
@@ -14,6 +15,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   alias SesameDvr.EventLogStore
   alias SesameDvr.Ingest.FFmpegNifProducer
   alias SesameDvr.Ingest.Producer
+  alias SesameDvr.Ingest.SourceCandidates
   alias SesameDvr.LogRedactor
   alias SesameDvr.Names
 
@@ -38,6 +40,8 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   @compact_memory_threshold_bytes 1_000_000
   @metadata_persist_retry_ms 60_000
   @supervisor_shutdown_ms 15_000
+  @source_recovery_probe_ms 60_000
+  @source_recovery_probe_timeout_ms 10_000
 
   def child_spec(%Camera{} = camera) do
     %{
@@ -124,7 +128,13 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       last_producer_failure_at_unix: nil,
       log_partial: "",
       metadata_persisted: false,
-      metadata_persist_attempt_ms: nil
+      metadata_persist_attempt_ms: nil,
+      source_failover_index: 0,
+      last_source_failover_reason: nil,
+      last_source_failover_at_unix: nil,
+      source_recovery_probe_ref: nil,
+      source_recovery_probe_started_at_ms: nil,
+      last_source_recovery_probe_at_ms: nil
     }
 
     publish_runtime_status(state)
@@ -179,11 +189,38 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       state
       |> refresh_runtime_state()
       |> recover_missing_ffmpeg()
+      |> maybe_probe_primary_recovery()
       |> maybe_persist_runtime_metadata()
 
     schedule_health_check()
     noreply(state)
   end
+
+  @impl true
+  def handle_info({ref, {:source_recovery_probe, result}}, state) when is_reference(ref) do
+    Process.demonitor(ref, [:flush])
+
+    state =
+      state
+      |> Map.put(:source_recovery_probe_ref, nil)
+      |> Map.put(:source_recovery_probe_started_at_ms, nil)
+      |> maybe_switch_to_recovered_source(result)
+
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(
+        {:DOWN, ref, :process, _pid, _reason},
+        %{source_recovery_probe_ref: ref} = state
+      ) do
+    {:noreply,
+     state
+     |> Map.put(:source_recovery_probe_ref, nil)
+     |> Map.put(:source_recovery_probe_started_at_ms, nil)}
+  end
+
+  def handle_info({:DOWN, _ref, :process, _pid, _reason}, state), do: {:noreply, state}
 
   @impl true
   def handle_info({port, {:data, data}}, %{port: port} = state) do
@@ -280,10 +317,11 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   defp do_start_ffmpeg(config, state, start_gate_ref) do
     if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
 
-    producer_module = Producer.module(config, state.camera)
+    camera = active_source_camera(state)
+    producer_module = Producer.module(config, camera)
     start_unix = System.system_time(:second)
 
-    case producer_module.start(config, state.camera, start_unix) do
+    case producer_module.start(config, camera, start_unix) do
       {:ok, producer_handle} ->
         %{port: port, os_pid: os_pid, args: args, started_at_unix: started_at_unix} =
           producer_module.runtime_info(producer_handle)
@@ -293,7 +331,13 @@ defmodule SesameDvr.Camera.FFmpegRunner do
 
         Logger.info("Starting #{producer_module.name()} for #{state.camera.name}")
         Logger.debug("Args: #{logged_args}")
-        log_event(state.camera.name, :info, "Starting #{producer_module.name()}")
+
+        log_event(
+          state.camera.name,
+          :info,
+          "Starting #{producer_module.name()}#{source_failover_log_suffix(state)}"
+        )
+
         log_event(state.camera.name, :debug, "Args: #{logged_args}")
 
         next_state =
@@ -323,15 +367,15 @@ defmodule SesameDvr.Camera.FFmpegRunner do
         log_event(state.camera.name, :error, "#{producer_module.name()} executable not found")
 
         next_state =
-          schedule_restart(
-            Map.merge(state, %{
-              producer_module: producer_module,
-              restart_delay_ms: config.ffmpeg_restart_delay_ms,
-              camera_stop_timeout_ms: config.camera_stop_timeout_ms,
-              last_producer_failure_reason: "start_failed: executable_not_found",
-              last_producer_failure_at_unix: System.system_time(:second)
-            })
-          )
+          state
+          |> Map.merge(%{
+            producer_module: producer_module,
+            restart_delay_ms: config.ffmpeg_restart_delay_ms,
+            camera_stop_timeout_ms: config.camera_stop_timeout_ms,
+            last_producer_failure_reason: "start_failed: executable_not_found",
+            last_producer_failure_at_unix: System.system_time(:second)
+          })
+          |> schedule_restart_after_source_failure("start_failed: executable_not_found")
           |> release_start_gate()
 
         noreply(next_state, :hibernate)
@@ -350,15 +394,15 @@ defmodule SesameDvr.Camera.FFmpegRunner do
         )
 
         next_state =
-          schedule_restart(
-            Map.merge(state, %{
-              producer_module: producer_module,
-              restart_delay_ms: config.ffmpeg_restart_delay_ms,
-              camera_stop_timeout_ms: config.camera_stop_timeout_ms,
-              last_producer_failure_reason: "start_failed: #{reason_text}",
-              last_producer_failure_at_unix: System.system_time(:second)
-            })
-          )
+          state
+          |> Map.merge(%{
+            producer_module: producer_module,
+            restart_delay_ms: config.ffmpeg_restart_delay_ms,
+            camera_stop_timeout_ms: config.camera_stop_timeout_ms,
+            last_producer_failure_reason: "start_failed: #{reason_text}",
+            last_producer_failure_at_unix: System.system_time(:second)
+          })
+          |> schedule_restart_after_source_failure("start_failed: #{reason_text}")
           |> release_start_gate()
 
         noreply(next_state, :hibernate)
@@ -486,6 +530,175 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     |> Map.put(:stopping_for_restart, false)
   end
 
+  defp schedule_restart_after_source_failure(state, reason) do
+    case advance_source_after_failure(state, reason) do
+      {true, state} ->
+        if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
+        timer = Process.send_after(self(), :start_ffmpeg, 0)
+
+        state
+        |> Map.put(:restart_timer, timer)
+        |> Map.put(:stopping_for_restart, false)
+
+      {false, state} ->
+        schedule_restart(state)
+    end
+  end
+
+  defp advance_source_after_failure(state, reason) do
+    current_index = source_failover_index(state)
+    next_index = SourceCandidates.next_index(state.camera, current_index)
+
+    if next_index > current_index do
+      reason = redacted_reason(reason)
+      status = SourceCandidates.candidate_status(state.camera, next_index)
+      camera = SourceCandidates.camera_for_index(state.camera, next_index)
+
+      log_event(
+        state.camera.name,
+        :warning,
+        "switching source to #{status.activeLabel} after current source failure: #{reason}"
+      )
+
+      {true,
+       state
+       |> Map.put(:source_failover_index, next_index)
+       |> Map.put(:producer_module, Producer.module(Store.get(), camera))
+       |> Map.put(:last_source_failover_reason, reason)
+       |> Map.put(:last_source_failover_at_unix, System.system_time(:second))}
+    else
+      {false, state}
+    end
+  end
+
+  defp maybe_probe_primary_recovery(state) do
+    cond do
+      not producer_alive?(state) ->
+        state
+
+      source_failover_index(state) <= 0 ->
+        state
+
+      is_reference(Map.get(state, :source_recovery_probe_ref)) ->
+        state
+
+      not source_recovery_probe_due?(state) ->
+        state
+
+      true ->
+        current_index = source_failover_index(state)
+        camera = state.camera
+
+        task =
+          Task.Supervisor.async_nolink(SesameDvr.FFprobeTaskSupervisor, fn ->
+            {:source_recovery_probe, probe_recovery_sources(camera, current_index)}
+          end)
+
+        now_ms = System.monotonic_time(:millisecond)
+
+        state
+        |> Map.put(:source_recovery_probe_ref, task.ref)
+        |> Map.put(:source_recovery_probe_started_at_ms, now_ms)
+        |> Map.put(:last_source_recovery_probe_at_ms, now_ms)
+    end
+  end
+
+  defp source_recovery_probe_due?(state) do
+    case Map.get(state, :last_source_recovery_probe_at_ms) do
+      value when is_integer(value) ->
+        System.monotonic_time(:millisecond) - value >= @source_recovery_probe_ms
+
+      _other ->
+        true
+    end
+  end
+
+  defp probe_recovery_sources(camera, current_index) do
+    current_index
+    |> SourceCandidates.higher_priority_indices()
+    |> Enum.find_value(fn index ->
+      candidate_camera = SourceCandidates.camera_for_index(camera, index)
+
+      if probeable_source?(candidate_camera) do
+        result = FFprobe.run(candidate_camera, timeout_ms: @source_recovery_probe_timeout_ms)
+
+        if ffprobe_ok?(result) do
+          {index, result}
+        else
+          nil
+        end
+      end
+    end)
+  end
+
+  defp probeable_source?(%Camera{source_type: "push"}), do: false
+  defp probeable_source?(%Camera{source_type: "multi_bitrate_hls"}), do: false
+
+  defp probeable_source?(%Camera{source: source}) when is_binary(source) and source != "",
+    do: true
+
+  defp probeable_source?(%Camera{source_type: "image"}), do: false
+  defp probeable_source?(%Camera{}), do: false
+
+  defp ffprobe_ok?(%{status: "ok"}), do: true
+  defp ffprobe_ok?(%{"status" => "ok"}), do: true
+  defp ffprobe_ok?(_result), do: false
+
+  defp maybe_switch_to_recovered_source(state, {target_index, _result})
+       when is_integer(target_index) do
+    current_index = source_failover_index(state)
+
+    if state.recording_enabled and target_index < current_index do
+      status = SourceCandidates.candidate_status(state.camera, target_index)
+      camera = SourceCandidates.camera_for_index(state.camera, target_index)
+
+      log_event(
+        state.camera.name,
+        :info,
+        "switching source back to #{status.activeLabel} after recovery probe"
+      )
+
+      if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
+
+      state =
+        state
+        |> release_start_gate()
+        |> Map.put(:last_source_failover_reason, "recovered #{status.activeLabel}")
+        |> Map.put(:last_source_failover_at_unix, System.system_time(:second))
+        |> Map.put(:metadata_persisted, false)
+        |> Map.put(:metadata_persist_attempt_ms, nil)
+
+      case stop_ffmpeg(state) do
+        :ok ->
+          send(self(), :start_ffmpeg)
+
+          state
+          |> Map.put(:source_failover_index, target_index)
+          |> Map.put(:producer_module, Producer.module(Store.get(), camera))
+          |> Map.put(:port, nil)
+          |> Map.put(:os_pid, nil)
+          |> Map.put(:producer_handle, nil)
+          |> Map.put(:ffmpeg_started_at_unix, nil)
+          |> Map.put(:restart_timer, nil)
+          |> Map.put(:stopping_for_restart, false)
+
+        {:error, reason} ->
+          reason = redacted_reason(reason)
+          log_event(state.camera.name, :warning, "source recovery switch stop pending: #{reason}")
+          timer = Process.send_after(self(), :start_ffmpeg, @signal_poll_ms)
+
+          state
+          |> Map.put(:source_failover_index, target_index)
+          |> Map.put(:restart_timer, timer)
+          |> Map.put(:stopping_for_restart, true)
+      end
+    else
+      state
+    end
+  end
+
+  defp maybe_switch_to_recovered_source(state, _result), do: state
+
   defp schedule_health_check do
     Process.send_after(self(), :health_check, @health_check_ms)
   end
@@ -570,7 +783,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
         |> Map.put(:log_partial, "")
         |> Map.put(:metadata_persisted, false)
         |> Map.put(:metadata_persist_attempt_ms, nil)
-        |> schedule_restart()
+        |> schedule_restart_after_source_failure(message)
     end
   end
 
@@ -594,7 +807,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       |> release_start_gate()
 
     if state.recording_enabled do
-      schedule_restart(state)
+      schedule_restart_after_source_failure(state, "ingest producer exited (#{reason})")
     else
       state
     end
@@ -796,6 +1009,37 @@ defmodule SesameDvr.Camera.FFmpegRunner do
 
   defp producer_module(_state), do: FFmpegNifProducer
 
+  defp active_source_camera(%{camera: %Camera{} = camera} = state) do
+    SourceCandidates.camera_for_index(camera, source_failover_index(state))
+  end
+
+  defp source_failover_index(%{source_failover_index: index})
+       when is_integer(index) and index >= 0,
+       do: index
+
+  defp source_failover_index(_state), do: 0
+
+  defp source_failover_status(%{camera: %Camera{} = camera} = state) do
+    camera
+    |> SourceCandidates.candidate_status(source_failover_index(state))
+    |> Map.merge(%{
+      lastReason: Map.get(state, :last_source_failover_reason),
+      lastSwitchedAt: Map.get(state, :last_source_failover_at_unix)
+    })
+  end
+
+  defp source_failover_status(_state), do: nil
+
+  defp source_failover_log_suffix(state) do
+    status = source_failover_status(state)
+
+    if is_map(status) and status.activeIndex > 0 do
+      " via #{status.activeLabel} (#{status.activeSourceType})"
+    else
+      ""
+    end
+  end
+
   defp producer_module_for_state(_config, _camera, %{producer_handle: producer_handle} = state)
        when is_map(producer_handle) do
     producer_module(state)
@@ -853,6 +1097,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       native_thread_id: Map.get(runtime_info, :native_thread_id),
       native_thread_name: Map.get(runtime_info, :native_thread_name),
       ingest_stats: Map.get(runtime_info, :ingest_stats, %{}),
+      source_failover: source_failover_status(state),
       last_producer_failure_reason: Map.get(state, :last_producer_failure_reason),
       last_producer_failure_at_unix: Map.get(state, :last_producer_failure_at_unix),
       runner_pid: self()
@@ -936,9 +1181,15 @@ defmodule SesameDvr.Camera.FFmpegRunner do
 
     case Store.fetch_camera(state.camera.name) do
       {:ok, camera} ->
+        source_failover_index =
+          min(source_failover_index(state), max(SourceCandidates.count(camera) - 1, 0))
+
+        source_camera = SourceCandidates.camera_for_index(camera, source_failover_index)
+
         Map.merge(state, %{
           camera: camera,
-          producer_module: producer_module_for_state(config, camera, state),
+          source_failover_index: source_failover_index,
+          producer_module: producer_module_for_state(config, source_camera, state),
           recording_enabled: RuntimeState.runtime_enabled?(camera.name, camera.enabled),
           restart_delay_ms: config.ffmpeg_restart_delay_ms,
           camera_stop_timeout_ms: config.camera_stop_timeout_ms

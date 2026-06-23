@@ -993,6 +993,32 @@ defmodule SesameDvr.Web.StreamControllerTest do
              Jason.decode!(conn.resp_body)
   end
 
+  test "fallback source list requires source_fallback_url feature" do
+    with_license_features([])
+    name = "fallback_list_locked_#{System.unique_integer([:positive])}"
+
+    conn =
+      conn(
+        :post,
+        "/api/streams",
+        Jason.encode!(%{
+          "name" => name,
+          "source" => "rtsp://primary.example.invalid/stream",
+          "fallbackSources" => [
+            %{"sourceType" => "direct", "source" => "rtsp://backup.example.invalid/stream"}
+          ],
+          "enabled" => false
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 403
+
+    assert %{"error" => "license_feature_disabled", "feature" => "source_fallback_url"} =
+             Jason.decode!(conn.resp_body)
+  end
+
   test "creates stream with licensed fallback source" do
     with_license_features(["source_fallback_url"])
     name = "fallback_cam_#{System.unique_integer([:positive])}"
@@ -1054,6 +1080,80 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert {:ok, camera} = Store.fetch_camera(name)
     assert camera.source_type == "hls_passthrough"
     assert camera.fallback_source == "https://backup.example.invalid/live.m3u8"
+  end
+
+  test "creates stream with ordered typed fallback sources" do
+    with_license_features(["source_fallback_url"])
+    name = "fallback_list_cam_#{System.unique_integer([:positive])}"
+
+    conn =
+      conn(
+        :post,
+        "/api/streams",
+        Jason.encode!(%{
+          "name" => name,
+          "sourceType" => "udp_multicast",
+          "source" => "udp://@239.10.10.10:5000",
+          "fallbackSources" => [
+            %{
+              "id" => "backup-rtsp",
+              "label" => "Backup RTSP",
+              "sourceType" => "direct",
+              "source" => "rtsp://backup.example.invalid/stream"
+            },
+            %{
+              "sourceType" => "hls_passthrough",
+              "source" => "hls://backup.example.invalid/live/index.m3u8"
+            },
+            %{
+              "sourceType" => "push",
+              "source" => "push://fallback-push"
+            }
+          ],
+          "enabled" => false
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert conn.status == 201
+
+    assert %{
+             "name" => ^name,
+             "sourceType" => "udp_multicast",
+             "fallbackSources" => [
+               %{
+                 "id" => "backup-rtsp",
+                 "label" => "Backup RTSP",
+                 "sourceType" => "direct",
+                 "source" => "rtsp://backup.example.invalid/stream"
+               },
+               %{
+                 "sourceType" => "hls_passthrough",
+                 "source" => "https://backup.example.invalid/live/index.m3u8"
+               },
+               %{
+                 "sourceType" => "push",
+                 "source" => "push://fallback-push",
+                 "push" => %{"publisherKind" => "external", "streamName" => "fallback-push"}
+               }
+             ]
+           } = Jason.decode!(conn.resp_body)
+
+    assert {:ok, camera} = Store.fetch_camera(name)
+    assert camera.source_type == "udp_multicast"
+
+    assert [
+             %{id: "backup-rtsp", source_type: "direct"},
+             %{
+               source_type: "hls_passthrough",
+               source: "https://backup.example.invalid/live/index.m3u8"
+             },
+             %{
+               source_type: "push",
+               push: %{publisher_kind: "external", stream_name: "fallback-push"}
+             }
+           ] = camera.fallback_sources
   end
 
   test "delete stream with purge removes archive files", %{camera: camera} do

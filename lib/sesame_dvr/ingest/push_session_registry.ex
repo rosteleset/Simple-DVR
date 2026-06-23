@@ -5,6 +5,7 @@ defmodule SesameDvr.Ingest.PushSessionRegistry do
 
   alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Camera.SourceFallback
   alias SesameDvr.Config.Store
   alias SesameDvr.EdgeAgents
   alias SesameDvr.LicenseGuard
@@ -281,12 +282,9 @@ defmodule SesameDvr.Ingest.PushSessionRegistry do
     config = Store.get()
 
     config.cameras
-    |> Enum.find(fn
-      %Camera{source_type: "push", push: %{stream_name: ^stream_name}} -> true
-      _other -> false
-    end)
+    |> Enum.find_value(&trusted_publish_for_camera(&1, stream_name))
     |> case do
-      %Camera{push: push} = camera ->
+      {%Camera{} = camera, push} ->
         {:ok,
          %{
            cameraName: camera.name,
@@ -304,6 +302,25 @@ defmodule SesameDvr.Ingest.PushSessionRegistry do
   rescue
     _error -> {:error, :push_stream_not_found}
   end
+
+  defp trusted_publish_for_camera(
+         %Camera{source_type: "push", push: %{stream_name: stream_name} = push} = camera,
+         wanted_stream_name
+       ),
+       do: if(stream_name == wanted_stream_name, do: {camera, push}, else: nil)
+
+  defp trusted_publish_for_camera(%Camera{fallback_sources: fallbacks} = camera, stream_name)
+       when is_list(fallbacks) do
+    Enum.find_value(fallbacks, fn
+      %SourceFallback{source_type: "push", push: %{stream_name: ^stream_name} = push} ->
+        {camera, push}
+
+      _other ->
+        nil
+    end)
+  end
+
+  defp trusted_publish_for_camera(_camera, _stream_name), do: nil
 
   defp normalize_transport(value) when is_binary(value) do
     value

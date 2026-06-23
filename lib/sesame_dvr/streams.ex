@@ -8,6 +8,7 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Camera.SourceFallback
   alias SesameDvr.Config.Loader
   alias SesameDvr.Config.RetentionDuration
   alias SesameDvr.Config.Store
@@ -57,6 +58,7 @@ defmodule SesameDvr.Streams do
     display_name: "displayName",
     source: "source",
     fallback_source: "fallbackSource",
+    fallback_sources: "fallbackSources",
     source_type: "sourceType",
     push: "push",
     enabled: "enabled",
@@ -159,6 +161,7 @@ defmodule SesameDvr.Streams do
   @ingest_affecting_camera_fields [
     :source,
     :fallback_source,
+    :fallback_sources,
     :source_type,
     :push,
     :enabled,
@@ -843,10 +846,12 @@ defmodule SesameDvr.Streams do
       displayName: camera.display_name,
       source: camera.source,
       fallbackSource: camera.fallback_source,
+      fallbackSources: fallback_sources_status(camera.fallback_sources),
       sourceType: camera.source_type,
       push: push,
       enabled: camera.enabled,
       running: runtime.running,
+      sourceFailover: Map.get(runtime, :source_failover),
       stopping: Map.get(runtime, :stopping) == true,
       restarting: runtime.restarting,
       restartFailures: Map.get(runtime, :restart_failures, 0),
@@ -966,6 +971,32 @@ defmodule SesameDvr.Streams do
       agentCamera: push_agent_camera_status(push),
       session: PushSessionRegistry.stream_session(push.stream_name),
       lastAuthFailure: PushSessionRegistry.latest_auth_failure(push.stream_name)
+    }
+  end
+
+  defp fallback_sources_status(fallbacks) when is_list(fallbacks) do
+    Enum.map(fallbacks, &fallback_source_status/1)
+  end
+
+  defp fallback_sources_status(_fallbacks), do: []
+
+  defp fallback_source_status(%SourceFallback{} = fallback) do
+    %{
+      id: fallback.id,
+      label: fallback.label,
+      source: fallback.source,
+      sourceType: fallback.source_type,
+      push: push_status(fallback.push)
+    }
+  end
+
+  defp fallback_source_status(%{} = fallback) do
+    %{
+      id: Map.get(fallback, :id) || Map.get(fallback, "id"),
+      label: Map.get(fallback, :label) || Map.get(fallback, "label"),
+      source: Map.get(fallback, :source) || Map.get(fallback, "source"),
+      sourceType: Map.get(fallback, :source_type) || Map.get(fallback, "sourceType") || "direct",
+      push: push_status(Map.get(fallback, :push) || Map.get(fallback, "push"))
     }
   end
 
@@ -1750,6 +1781,10 @@ defmodule SesameDvr.Streams do
   end
 
   defp validate_failover_license(%Camera{}), do: :ok
+
+  defp validate_source_fallback_license(%Camera{fallback_sources: [_ | _]}) do
+    LicenseGuard.require_feature(@source_fallback_feature)
+  end
 
   defp validate_source_fallback_license(%Camera{fallback_source: source})
        when is_binary(source) do

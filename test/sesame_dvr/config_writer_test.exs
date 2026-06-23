@@ -3,6 +3,8 @@ defmodule SesameDvr.Config.WriterTest do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Camera.Push
+  alias SesameDvr.Config.Camera.SourceFallback
   alias SesameDvr.Config.OnvifDevice
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
@@ -147,6 +149,59 @@ defmodule SesameDvr.Config.WriterTest do
     refute Map.has_key?(Enum.at(encoded["cameras"], 0), legacy_key("MirrorEnabled"))
     refute Map.has_key?(Enum.at(encoded["cameras"], 1), "membraneStorage")
     refute Map.has_key?(Enum.at(encoded["cameras"], 1), "membraneH265RepeatParameterSets")
+  end
+
+  test "serializes ordered typed fallback sources" do
+    config = %Config{
+      cameras: [
+        %Camera{
+          name: "cam1",
+          source: "rtsp://primary.example.invalid/stream",
+          fallback_sources: [
+            %SourceFallback{
+              id: "backup-rtsp",
+              label: "backup RTSP",
+              source_type: "direct",
+              source: "rtsp://backup.example.invalid/stream"
+            },
+            %SourceFallback{
+              source_type: "hls_passthrough",
+              source: "https://backup.example.invalid/live/index.m3u8"
+            },
+            %SourceFallback{
+              source_type: "push",
+              source: "push://backup-push",
+              push: %Push{publisher_kind: "external", stream_name: "backup-push"}
+            }
+          ]
+        }
+      ]
+    }
+
+    [camera] = Writer.to_map(config)["cameras"]
+
+    refute Map.has_key?(camera, "fallbackSource")
+
+    assert [
+             %{
+               "id" => "backup-rtsp",
+               "label" => "backup RTSP",
+               "sourceType" => "direct",
+               "source" => "rtsp://backup.example.invalid/stream"
+             },
+             %{
+               "sourceType" => "hls_passthrough",
+               "source" => "https://backup.example.invalid/live/index.m3u8"
+             },
+             %{
+               "sourceType" => "push",
+               "source" => "push://backup-push",
+               "push" => %{
+                 "publisherKind" => "external",
+                 "streamName" => "backup-push"
+               }
+             }
+           ] = camera["fallbackSources"]
   end
 
   test "serializes camera failover settings" do

@@ -111,10 +111,21 @@ defmodule SesameDvr.Config do
   defmodule Camera do
     @moduledoc false
 
+    defmodule SourceFallback do
+      @moduledoc false
+
+      defstruct id: nil,
+                label: nil,
+                source: nil,
+                source_type: "direct",
+                push: nil
+    end
+
     defstruct name: nil,
               display_name: nil,
               source: nil,
               fallback_source: nil,
+              fallback_sources: [],
               source_type: "direct",
               push: nil,
               enabled: true,

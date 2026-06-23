@@ -7,6 +7,7 @@ defmodule SesameDvr.Config.Writer do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Camera.Failover
   alias SesameDvr.Config.Camera.Push
+  alias SesameDvr.Config.Camera.SourceFallback
   alias SesameDvr.Config.MultiBitrateStream
   alias SesameDvr.Config.MultiBitrateStream.Variant, as: MultiBitrateVariant
   alias SesameDvr.Config.OnvifDevice
@@ -118,7 +119,7 @@ defmodule SesameDvr.Config.Writer do
       "webrtcFastStart" => camera.webrtc_fast_start
     }
     |> put_optional("displayName", camera.display_name)
-    |> put_optional("fallbackSource", camera.fallback_source)
+    |> put_source_fallbacks(camera)
     |> put_optional("push", push_to_map(camera.push))
     |> put_optional("retentionDays", camera.retention_days)
     |> Map.put("eventArchiveRetentionEnabled", camera.event_archive_retention_enabled)
@@ -138,6 +139,24 @@ defmodule SesameDvr.Config.Writer do
     |> put_failover(camera.failover)
     |> put_optional("authMode", camera.auth_mode)
     |> put_optional("authToken", camera.auth_token)
+  end
+
+  defp put_source_fallbacks(map, %Camera{fallback_sources: [_ | _] = fallbacks}) do
+    Map.put(map, "fallbackSources", Enum.map(fallbacks, &source_fallback_to_map/1))
+  end
+
+  defp put_source_fallbacks(map, %Camera{fallback_source: fallback_source}) do
+    put_optional(map, "fallbackSource", fallback_source)
+  end
+
+  defp source_fallback_to_map(%SourceFallback{} = fallback) do
+    %{
+      "sourceType" => fallback.source_type,
+      "source" => fallback.source
+    }
+    |> put_optional("id", fallback.id)
+    |> put_optional("label", fallback.label)
+    |> put_optional("push", push_to_map(fallback.push))
   end
 
   defp put_failover(map, %Failover{mode: "none"} = failover) do

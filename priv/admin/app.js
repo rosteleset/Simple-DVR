@@ -587,8 +587,9 @@
     sourceType: document.getElementById("stream-source-type"),
     sourceField: document.getElementById("stream-source-field"),
     source: document.getElementById("stream-source"),
-    fallbackSourceField: document.getElementById("stream-fallback-source-field"),
-    fallbackSource: document.getElementById("stream-fallback-source"),
+    sourceFallbacksPanel: document.getElementById("stream-source-fallbacks-panel"),
+    sourceFallbacksList: document.getElementById("stream-source-fallbacks-list"),
+    addSourceFallback: document.getElementById("add-stream-source-fallback"),
     staticImageField: document.getElementById("stream-static-image-field"),
     staticImage: document.getElementById("stream-static-image"),
     retention: document.getElementById("stream-retention"),
@@ -7049,7 +7050,7 @@
     if (els.displayName) els.displayName.value = stream ? stream.displayName || "" : "";
     if (els.sourceType) els.sourceType.value = streamSourceType(stream);
     els.source.value = stream ? stream.source || "" : "";
-    if (els.fallbackSource) els.fallbackSource.value = stream ? stream.fallbackSource || "" : "";
+    renderSourceFallbacksForm(sourceFallbacksForStream(stream));
     if (els.staticImage) els.staticImage.value = "";
     els.retention.value = stream && stream.retentionDays != null ? stream.retentionDays : "";
     if (els.ingestProducer) els.ingestProducer.value = stream ? stream.ingestProducer || "" : "";
@@ -7144,12 +7145,204 @@
     return !sourceTypeIsImage(value) && !sourceTypeIsMultiBitrateHls(value) && !sourceTypeIsHlsPassthrough(value);
   }
 
-  function sourceFallbackSupportedBySourceType(value = selectedSourceType()) {
-    return value === "direct" || value === "hls_passthrough";
-  }
-
   function sourceFallbackLicensed() {
     return licenseStatusLoaded() && licenseFeatureEnabled("source_fallback_url");
+  }
+
+  function sourceFallbacksForStream(stream) {
+    if (!stream) return [];
+    if (Array.isArray(stream.fallbackSources) && stream.fallbackSources.length > 0) {
+      return stream.fallbackSources.map(normalizeSourceFallback).filter(Boolean);
+    }
+    if (stream.fallbackSource) {
+      return [
+        normalizeSourceFallback({
+          sourceType: stream.sourceType || "direct",
+          source: stream.fallbackSource
+        })
+      ];
+    }
+    return [];
+  }
+
+  function normalizeSourceFallback(fallback) {
+    if (!fallback) return null;
+    const sourceType = normalizeFallbackSourceType(fallback.sourceType || fallback.source_type || "direct");
+    const push = fallback.push || null;
+    const source =
+      fallback.source ||
+      (sourceType === "push" && push && push.streamName ? `push://${push.streamName}` : "");
+    return {
+      id: fallback.id || null,
+      label: fallback.label || "",
+      sourceType,
+      source,
+      push
+    };
+  }
+
+  function normalizeFallbackSourceType(value) {
+    if (value === "udp_multicast" || value === "hls_passthrough" || value === "push" || value === "image") {
+      return value;
+    }
+    return "direct";
+  }
+
+  function fallbackSourceTypeOptions() {
+    return [
+      ["direct", tr("sourceTypeDirect", "Прямой RTSP/HTTP")],
+      ["udp_multicast", tr("sourceTypeUdpMulticast", "UDP multicast")],
+      ["hls_passthrough", tr("sourceTypeHlsPassthrough", "HLS passthrough")],
+      ["push", tr("sourceTypePush", "Push ingest")],
+      ["image", tr("sourceTypeImage", "JPEG изображение")]
+    ];
+  }
+
+  function renderSourceFallbacksForm(fallbacks) {
+    if (!els.sourceFallbacksPanel || !els.sourceFallbacksList) return;
+    const licensed = sourceFallbackLicensed();
+    els.sourceFallbacksPanel.classList.toggle("is-disabled", !licensed);
+    if (els.addSourceFallback) els.addSourceFallback.disabled = !licensed;
+    els.sourceFallbacksList.innerHTML = "";
+    for (const fallback of fallbacks || []) {
+      els.sourceFallbacksList.appendChild(sourceFallbackRow(fallback));
+    }
+    updateSourceFallbackRows();
+  }
+
+  function sourceFallbackRow(fallback = {}) {
+    const row = document.createElement("div");
+    row.className = "stream-source-fallback-row";
+    row.draggable = true;
+    if (fallback.id) row.dataset.fallbackId = fallback.id;
+
+    const drag = document.createElement("button");
+    drag.type = "button";
+    drag.className = "icon-button stream-source-fallback-drag";
+    drag.textContent = "↕";
+    drag.title = tr("dragToReorder", "Перетащить для изменения порядка");
+
+    const sourceType = document.createElement("select");
+    sourceType.className = "stream-source-fallback-type";
+    for (const [value, label] of fallbackSourceTypeOptions()) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = label;
+      sourceType.appendChild(option);
+    }
+    sourceType.value = normalizeFallbackSourceType(fallback.sourceType);
+
+    const source = document.createElement("input");
+    source.className = "stream-source-fallback-source";
+    source.value = fallback.source || "";
+    source.placeholder = fallbackSourcePlaceholder(sourceType.value);
+
+    const up = document.createElement("button");
+    up.type = "button";
+    up.className = "stream-source-fallback-up";
+    up.textContent = "↑";
+    up.title = tr("moveUp", "Выше");
+
+    const down = document.createElement("button");
+    down.type = "button";
+    down.className = "stream-source-fallback-down";
+    down.textContent = "↓";
+    down.title = tr("moveDown", "Ниже");
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "stream-source-fallback-remove";
+    remove.textContent = "×";
+    remove.title = tr("delete", "Удалить");
+
+    sourceType.addEventListener("change", () => {
+      source.placeholder = fallbackSourcePlaceholder(sourceType.value);
+      state.formDirty = true;
+    });
+    source.addEventListener("input", () => {
+      state.formDirty = true;
+    });
+    up.addEventListener("click", () => moveSourceFallbackRow(row, -1));
+    down.addEventListener("click", () => moveSourceFallbackRow(row, 1));
+    remove.addEventListener("click", () => {
+      row.remove();
+      updateSourceFallbackRows();
+      state.formDirty = true;
+    });
+    row.addEventListener("dragstart", (event) => {
+      row.classList.add("is-dragging");
+      event.dataTransfer.effectAllowed = "move";
+    });
+    row.addEventListener("dragend", () => {
+      row.classList.remove("is-dragging");
+      updateSourceFallbackRows();
+    });
+    row.addEventListener("dragover", (event) => {
+      event.preventDefault();
+      const dragging = els.sourceFallbacksList.querySelector(".stream-source-fallback-row.is-dragging");
+      if (!dragging || dragging === row) return;
+      const rect = row.getBoundingClientRect();
+      const after = event.clientY > rect.top + rect.height / 2;
+      els.sourceFallbacksList.insertBefore(dragging, after ? row.nextSibling : row);
+      state.formDirty = true;
+    });
+
+    row.append(drag, sourceType, source, up, down, remove);
+    return row;
+  }
+
+  function fallbackSourcePlaceholder(sourceType) {
+    if (sourceType === "push") return "push://stream-name";
+    if (sourceType === "hls_passthrough") return "https://example.com/live/index.m3u8";
+    if (sourceType === "udp_multicast") return "udp://239.0.0.1:1234";
+    if (sourceType === "image") return "/var/lib/sesame-dvr/static/image.jpg";
+    return "rtsp://backup.example/stream";
+  }
+
+  function moveSourceFallbackRow(row, direction) {
+    if (!row || !els.sourceFallbacksList) return;
+    const sibling = direction < 0 ? row.previousElementSibling : row.nextElementSibling;
+    if (!sibling) return;
+    if (direction < 0) {
+      els.sourceFallbacksList.insertBefore(row, sibling);
+    } else {
+      els.sourceFallbacksList.insertBefore(sibling, row);
+    }
+    updateSourceFallbackRows();
+    state.formDirty = true;
+  }
+
+  function updateSourceFallbackRows() {
+    if (!els.sourceFallbacksList) return;
+    const rows = [...els.sourceFallbacksList.querySelectorAll(".stream-source-fallback-row")];
+    rows.forEach((row, index) => {
+      const up = row.querySelector(".stream-source-fallback-up");
+      const down = row.querySelector(".stream-source-fallback-down");
+      if (up) up.disabled = index === 0;
+      if (down) down.disabled = index === rows.length - 1;
+    });
+  }
+
+  function addSourceFallbackRow() {
+    if (!els.sourceFallbacksList || !sourceFallbackLicensed()) return;
+    els.sourceFallbacksList.appendChild(sourceFallbackRow({ sourceType: selectedSourceType(), source: "" }));
+    updateSourceFallbackRows();
+    state.formDirty = true;
+  }
+
+  function sourceFallbacksPayload() {
+    if (!els.sourceFallbacksList || !sourceFallbackLicensed()) return [];
+    return [...els.sourceFallbacksList.querySelectorAll(".stream-source-fallback-row")]
+      .map((row) => {
+        const sourceType = normalizeFallbackSourceType(row.querySelector(".stream-source-fallback-type")?.value);
+        const source = (row.querySelector(".stream-source-fallback-source")?.value || "").trim();
+        return {
+          id: row.dataset.fallbackId || null,
+          sourceType,
+          source
+        };
+      })
+      .filter((fallback) => fallback.source !== "");
   }
 
   function pushStreamName(stream = selectedStream()) {
@@ -7173,13 +7366,11 @@
     const hlsPassthrough = sourceTypeIsHlsPassthrough(sourceType);
     const multiBitrate = sourceTypeIsMultiBitrateHls(sourceType);
     const streamName = pushStreamName(stream);
-    const fallbackSupported = sourceFallbackSupportedBySourceType(sourceType);
-    const fallbackEnabled = fallbackSupported && sourceFallbackLicensed();
     if (els.sourceField) els.sourceField.hidden = push || multiBitrate;
-    if (els.fallbackSourceField) els.fallbackSourceField.hidden = !fallbackEnabled;
-    if (els.fallbackSource) {
-      els.fallbackSource.disabled = !fallbackEnabled;
-      if (!fallbackEnabled && (!stream || !stream.fallbackSource)) els.fallbackSource.value = "";
+    if (els.sourceFallbacksPanel) {
+      const licensed = sourceFallbackLicensed();
+      els.sourceFallbacksPanel.classList.toggle("is-disabled", !licensed);
+      if (els.addSourceFallback) els.addSourceFallback.disabled = !licensed;
     }
     if (els.staticImageField) els.staticImageField.hidden = !image;
     els.source.required = !push && !image && !multiBitrate;
@@ -7696,10 +7887,17 @@
         : null;
     payload.timelapsePlaybackFps = positiveInteger(els.timelapsePlaybackFps && els.timelapsePlaybackFps.value, 25);
     if (failoverLicensed()) payload.failover = failoverPayload(sourceType);
-    if (sourceFallbackSupportedBySourceType(sourceType) && sourceFallbackLicensed() && els.fallbackSource) {
-      payload.fallbackSource = els.fallbackSource.value.trim() || null;
-    }
+    if (sourceFallbackLicensed()) payload.fallbackSources = sourceFallbacksPayload();
     return payload;
+  }
+
+  function validateSourceFallbacksPayload(fallbacks) {
+    for (const fallback of fallbacks || []) {
+      if (!fallback.source) continue;
+      if (fallback.sourceType === "push" && !fallback.source.startsWith("push://")) {
+        throw new Error(tr("pushFallbackSourceRequired", "Для push-резерва укажите source в формате push://stream-name"));
+      }
+    }
   }
 
   function failoverPayload(sourceType) {
@@ -7846,9 +8044,7 @@
           : "name and source are required"
       );
     }
-    if (payload.fallbackSource && !sourceFallbackSupportedBySourceType(payload.sourceType)) {
-      throw new Error("fallback source is not supported for this source type");
-    }
+    validateSourceFallbacksPayload(payload.fallbackSources);
     if (payload.sourceType === "push" && (!payload.push || !payload.push.publisherKind)) {
       throw new Error("push publisher is required");
     }
@@ -14272,6 +14468,9 @@
     els.form.addEventListener("input", () => {
       state.formDirty = true;
     });
+    if (els.addSourceFallback) {
+      els.addSourceFallback.addEventListener("click", addSourceFallbackRow);
+    }
     if (els.ingestProducer) {
       els.ingestProducer.addEventListener("change", () => {
         state.formDirty = true;
