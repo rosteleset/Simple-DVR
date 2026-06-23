@@ -169,6 +169,28 @@ defmodule SesameDvr.Config do
 
     def static_image_source?(_source), do: false
 
+    def video_file?(%__MODULE__{} = camera) do
+      video_file?(camera, camera.source)
+    end
+
+    def video_file?(%__MODULE__{source_type: "video_file"}, _source), do: true
+    def video_file?(%__MODULE__{}, source), do: video_file_source?(source)
+    def video_file?(_camera, source), do: video_file_source?(source)
+
+    def video_file_source?(source) when is_binary(source) do
+      source
+      |> String.split(["?", "#"], parts: 2)
+      |> List.first()
+      |> String.downcase()
+      |> then(fn source ->
+        String.starts_with?(source, "video://") or String.ends_with?(source, ".mp4") or
+          String.ends_with?(source, ".m4v") or String.ends_with?(source, ".mov") or
+          String.ends_with?(source, ".mkv") or String.ends_with?(source, ".webm")
+      end)
+    end
+
+    def video_file_source?(_source), do: false
+
     defmodule Push do
       @moduledoc false
 

@@ -2904,6 +2904,7 @@ mod atoms {
 struct IngestConfig {
     camera_name: String,
     source: String,
+    source_type: String,
     fallback_source: Option<String>,
     playlist_path: String,
     segment_pattern: String,
@@ -6198,6 +6199,7 @@ fn nif_start<'a>(
     env: Env<'a>,
     camera_name: String,
     source: String,
+    source_type: String,
     fallback_source: Option<String>,
     playlist_path: String,
     segment_pattern: String,
@@ -6274,6 +6276,7 @@ fn nif_start<'a>(
     let mut config = IngestConfig {
         camera_name: camera_name.clone(),
         source,
+        source_type,
         fallback_source,
         playlist_path,
         segment_pattern,
@@ -9933,6 +9936,8 @@ fn input_read_error_reason(shared: &SharedState, error: ffmpeg::Error) -> String
 fn input_eof_reason(config: &IngestConfig, shared: &SharedState) -> Option<String> {
     if input_watchdog_aborted(shared) {
         Some("input_watchdog_timeout".to_string())
+    } else if config.source_type == "video_file" {
+        Some("video_file_eof".to_string())
     } else if continuous_network_source(config) {
         Some("input_eof".to_string())
     } else {
@@ -10061,6 +10066,25 @@ fn static_image_source_path(source: &str, require_jpeg_suffix: bool) -> Option<S
     }
 }
 
+fn video_file_input_source(config: &IngestConfig) -> String {
+    if config.source_type != "video_file" {
+        return config.source.clone();
+    }
+
+    let trimmed = config.source.trim();
+    let path = trimmed
+        .strip_prefix("video://")
+        .or_else(|| trimmed.strip_prefix("file://"))
+        .unwrap_or(trimmed);
+    let without_fragment = path.split('#').next().unwrap_or(path);
+    let without_query = without_fragment
+        .split('?')
+        .next()
+        .unwrap_or(without_fragment);
+
+    without_query.to_string()
+}
+
 fn input_open_timeout_ms_for_source(source: &str) -> u64 {
     if local_tcp_listen_source(source) {
         PUSH_LISTENER_NO_PACKET_OPEN_TIMEOUT_MS
@@ -10151,7 +10175,8 @@ fn input_with_dictionary_interrupt(
             opaque: Arc::as_ptr(shared) as *mut libc::c_void,
         };
 
-        let source = match CString::new(config.source.as_str()) {
+        let input_source = video_file_input_source(config);
+        let source = match CString::new(input_source.as_str()) {
             Ok(source) => source,
             Err(_) => {
                 close_or_free_input_context(&mut ps);
@@ -22897,6 +22922,35 @@ mod tests {
     }
 
     #[test]
+    fn video_file_input_source_strips_scheme_query_and_fragment() {
+        let mut config = ingest_config("video:///var/dvr/static/cam.loop.mp4?v=123#tail", false);
+        config.source_type = "video_file".to_string();
+
+        assert_eq!(
+            video_file_input_source(&config),
+            "/var/dvr/static/cam.loop.mp4"
+        );
+
+        let config = ingest_config("/var/dvr/static/cam.loop.mp4?v=123", false);
+        assert_eq!(
+            video_file_input_source(&config),
+            "/var/dvr/static/cam.loop.mp4?v=123"
+        );
+    }
+
+    #[test]
+    fn video_file_eof_restarts_ingest_loop() {
+        let mut config = ingest_config("/var/dvr/static/cam.loop.mp4", false);
+        config.source_type = "video_file".to_string();
+        let shared = shared_state(&config);
+
+        assert_eq!(
+            input_eof_reason(&config, &shared).as_deref(),
+            Some("video_file_eof")
+        );
+    }
+
+    #[test]
     fn normalize_packet_timestamps_clamps_large_forward_gaps_for_ingest() {
         let plan = license_guard::IngestTimestampPlan {
             rtp_wrap: false,
@@ -23359,6 +23413,7 @@ mod tests {
         IngestConfig {
             camera_name: "test".to_string(),
             source: source.to_string(),
+            source_type: "direct".to_string(),
             fallback_source: None,
             playlist_path: "/tmp/test.m3u8".to_string(),
             segment_pattern: "/tmp/test-%03d.fmp4".to_string(),
@@ -23379,6 +23434,34 @@ mod tests {
             target_request_pid: None,
             commit_event_pid: None,
             timestamp_plan: license_guard::IngestTimestampPlan::default(),
+        }
+    }
+
+    fn shared_state(config: &IngestConfig) -> SharedState {
+        SharedState {
+            stop: AtomicBool::new(false),
+            input_watchdog_abort: AtomicBool::new(false),
+            input_watchdog_reset_unix_ms: AtomicU64::new(unix_epoch_ms()),
+            input_open_timeout_ms: input_open_timeout_ms_for_config(config),
+            input_stall_timeout_ms: input_stall_timeout_ms_for_config(config),
+            archive_parent_dir: Mutex::new(None),
+            status: Mutex::new(IngestStatus::Running),
+            metadata: Mutex::new(None),
+            stats: IngestStats::new(
+                config.camera_name.clone(),
+                "test-thread".to_string(),
+                config.copy_audio,
+                config.webrtc_fast_start,
+                config.audio_codec,
+                config.rtsp_transport,
+                rtsp_source(&config.source),
+                input_options_snapshot_for_config(config),
+                config.fallback_source.is_some(),
+                config.output_mode,
+                config.direct_video_timeline_repair_mode_override,
+                &config.timestamp_plan,
+                config.archive_target_plan.is_some(),
+            ),
         }
     }
 

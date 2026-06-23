@@ -52,7 +52,7 @@ defmodule SesameDvr.Timelapse.Generator do
   @slot_presence_cache_ttl_ms @hour_ms
 
   def enabled?(%Camera{timelapse_enabled: true, source_type: source_type})
-      when source_type not in ["image", "multi_bitrate_hls"],
+      when source_type not in ["image", "video_file", "multi_bitrate_hls"],
       do: true
 
   def enabled?(_camera), do: false

@@ -592,6 +592,8 @@
     addSourceFallback: document.getElementById("add-stream-source-fallback"),
     staticImageField: document.getElementById("stream-static-image-field"),
     staticImage: document.getElementById("stream-static-image"),
+    staticVideoField: document.getElementById("stream-static-video-field"),
+    staticVideo: document.getElementById("stream-static-video"),
     retention: document.getElementById("stream-retention"),
     ingestProducer: document.getElementById("stream-ingest-producer"),
     authMode: document.getElementById("stream-auth-mode"),
@@ -7052,6 +7054,7 @@
     els.source.value = stream ? stream.source || "" : "";
     renderSourceFallbacksForm(sourceFallbacksForStream(stream));
     if (els.staticImage) els.staticImage.value = "";
+    if (els.staticVideo) els.staticVideo.value = "";
     els.retention.value = stream && stream.retentionDays != null ? stream.retentionDays : "";
     if (els.ingestProducer) els.ingestProducer.value = stream ? stream.ingestProducer || "" : "";
     els.authMode.value = stream ? stream.authMode || "none" : "none";
@@ -7065,7 +7068,7 @@
     }
     els.enabled.checked = stream ? Boolean(stream.enabled) : true;
     if (els.archiveEnabled) {
-      els.archiveEnabled.checked = stream ? stream.archiveEnabled !== false : !sourceTypeIsImage();
+      els.archiveEnabled.checked = stream ? stream.archiveEnabled !== false : !(sourceTypeIsImage() || sourceTypeIsVideoFile());
     }
     if (els.eventArchiveRetentionEnabled) {
       els.eventArchiveRetentionEnabled.checked = stream ? stream.eventArchiveRetentionEnabled === true : false;
@@ -7112,6 +7115,7 @@
     if (isMultiBitrateStream(stream)) return "multi_bitrate_hls";
     if (stream && stream.sourceType === "push") return "push";
     if (stream && stream.sourceType === "image") return "image";
+    if (stream && stream.sourceType === "video_file") return "video_file";
     if (stream && stream.sourceType === "udp_multicast") return "udp_multicast";
     if (stream && stream.sourceType === "hls_passthrough") return "hls_passthrough";
     return "direct";
@@ -7129,6 +7133,10 @@
     return value === "image";
   }
 
+  function sourceTypeIsVideoFile(value = selectedSourceType()) {
+    return value === "video_file";
+  }
+
   function sourceTypeIsUdpMulticast(value = selectedSourceType()) {
     return value === "udp_multicast";
   }
@@ -7142,7 +7150,12 @@
   }
 
   function timelapseSupportedBySourceType(value = selectedSourceType()) {
-    return !sourceTypeIsImage(value) && !sourceTypeIsMultiBitrateHls(value) && !sourceTypeIsHlsPassthrough(value);
+    return (
+      !sourceTypeIsImage(value) &&
+      !sourceTypeIsVideoFile(value) &&
+      !sourceTypeIsMultiBitrateHls(value) &&
+      !sourceTypeIsHlsPassthrough(value)
+    );
   }
 
   function sourceFallbackLicensed() {
@@ -7182,7 +7195,13 @@
   }
 
   function normalizeFallbackSourceType(value) {
-    if (value === "udp_multicast" || value === "hls_passthrough" || value === "push" || value === "image") {
+    if (
+      value === "udp_multicast" ||
+      value === "hls_passthrough" ||
+      value === "push" ||
+      value === "image" ||
+      value === "video_file"
+    ) {
       return value;
     }
     return "direct";
@@ -7194,7 +7213,8 @@
       ["udp_multicast", tr("sourceTypeUdpMulticast", "UDP multicast")],
       ["hls_passthrough", tr("sourceTypeHlsPassthrough", "HLS passthrough")],
       ["push", tr("sourceTypePush", "Push ingest")],
-      ["image", tr("sourceTypeImage", "JPEG изображение")]
+      ["image", tr("sourceTypeImage", "JPEG изображение")],
+      ["video_file", tr("sourceTypeVideoFile", "Видео-файл по кругу")]
     ];
   }
 
@@ -7237,6 +7257,16 @@
     source.value = fallback.source || "";
     source.placeholder = fallbackSourcePlaceholder(sourceType.value);
 
+    const sourceWrap = document.createElement("div");
+    sourceWrap.className = "stream-source-fallback-source-wrap";
+    sourceWrap.appendChild(source);
+
+    const videoFile = document.createElement("input");
+    videoFile.type = "file";
+    videoFile.accept = "video/mp4,video/webm,video/quicktime,.mp4,.m4v,.mov,.webm,.mkv";
+    videoFile.className = "stream-source-fallback-video";
+    sourceWrap.appendChild(videoFile);
+
     const up = document.createElement("button");
     up.type = "button";
     up.className = "stream-source-fallback-up";
@@ -7257,9 +7287,13 @@
 
     sourceType.addEventListener("change", () => {
       source.placeholder = fallbackSourcePlaceholder(sourceType.value);
+      videoFile.hidden = sourceType.value !== "video_file";
       state.formDirty = true;
     });
     source.addEventListener("input", () => {
+      state.formDirty = true;
+    });
+    videoFile.addEventListener("change", () => {
       state.formDirty = true;
     });
     up.addEventListener("click", () => moveSourceFallbackRow(row, -1));
@@ -7287,7 +7321,8 @@
       state.formDirty = true;
     });
 
-    row.append(drag, sourceType, source, up, down, remove);
+    videoFile.hidden = sourceType.value !== "video_file";
+    row.append(drag, sourceType, sourceWrap, up, down, remove);
     return row;
   }
 
@@ -7296,6 +7331,7 @@
     if (sourceType === "hls_passthrough") return "https://example.com/live/index.m3u8";
     if (sourceType === "udp_multicast") return "udp://239.0.0.1:1234";
     if (sourceType === "image") return "/var/lib/sesame-dvr/static/image.jpg";
+    if (sourceType === "video_file") return "/var/dvr/static-sources/example.loop.mp4";
     return "rtsp://backup.example/stream";
   }
 
@@ -7345,6 +7381,45 @@
       .filter((fallback) => fallback.source !== "");
   }
 
+  async function uploadStaticVideoFallbackSources(streamName) {
+    if (!els.sourceFallbacksList || !sourceFallbackLicensed()) return;
+
+    const rows = [...els.sourceFallbacksList.querySelectorAll(".stream-source-fallback-row")];
+
+    for (const [index, row] of rows.entries()) {
+      const sourceType = normalizeFallbackSourceType(row.querySelector(".stream-source-fallback-type")?.value);
+      if (sourceType !== "video_file") continue;
+
+      const videoInput = row.querySelector(".stream-source-fallback-video");
+      const file = videoInput && videoInput.files && videoInput.files.length ? videoInput.files[0] : null;
+      if (!file) continue;
+
+      const assetName = staticVideoFallbackAssetName(streamName, index);
+      const result = await api(
+        `/api/streams/${encodeURIComponent(streamName)}/static-video?asset=${encodeURIComponent(assetName)}`,
+        {
+          method: "PUT",
+          headers: { "content-type": file.type || "video/mp4" },
+          body: file
+        }
+      );
+
+      if (!result || !result.source) {
+        throw new Error(tr("staticVideoUploadFailed", "Не удалось загрузить видео-источник"));
+      }
+
+      const source = row.querySelector(".stream-source-fallback-source");
+      if (source) source.value = result.source;
+      videoInput.value = "";
+    }
+  }
+
+  function staticVideoFallbackAssetName(streamName, index) {
+    const suffix = `.fallback-${index + 1}`;
+    const maxPrefixLength = Math.max(1, 128 - suffix.length);
+    return `${String(streamName || "stream").slice(0, maxPrefixLength)}${suffix}`;
+  }
+
   function pushStreamName(stream = selectedStream()) {
     const push = stream && stream.push ? stream.push : null;
     return (push && push.streamName) || els.name.value.trim();
@@ -7362,6 +7437,7 @@
     const sourceType = selectedSourceType();
     const push = sourceTypeIsPush(sourceType);
     const image = sourceTypeIsImage(sourceType);
+    const videoFile = sourceTypeIsVideoFile(sourceType);
     const udpMulticast = sourceTypeIsUdpMulticast(sourceType);
     const hlsPassthrough = sourceTypeIsHlsPassthrough(sourceType);
     const multiBitrate = sourceTypeIsMultiBitrateHls(sourceType);
@@ -7373,8 +7449,9 @@
       if (els.addSourceFallback) els.addSourceFallback.disabled = !licensed;
     }
     if (els.staticImageField) els.staticImageField.hidden = !image;
-    els.source.required = !push && !image && !multiBitrate;
-    els.source.disabled = push || image || multiBitrate;
+    if (els.staticVideoField) els.staticVideoField.hidden = !videoFile;
+    els.source.required = !push && !image && !videoFile && !multiBitrate;
+    els.source.disabled = push || image || videoFile || multiBitrate;
     setControlContainerHidden(els.retention, multiBitrate);
     setControlContainerHidden(els.audioCodec, multiBitrate || hlsPassthrough);
     setControlContainerHidden(els.directArchiveVideoTimelineRepairMode, multiBitrate || hlsPassthrough);
@@ -7394,6 +7471,13 @@
         els.source.value = "";
       }
       els.source.placeholder = tr("staticImageSourcePlaceholder", "JPEG будет сохранён на сервере");
+    } else if (videoFile) {
+      if (stream && stream.sourceType === "video_file") {
+        els.source.value = stream.source || "";
+      } else {
+        els.source.value = "";
+      }
+      els.source.placeholder = tr("staticVideoSourcePlaceholder", "Видео будет сохранено на сервере");
     } else if (hlsPassthrough) {
       if (stream) els.source.value = stream.source || "";
       els.source.placeholder = "https://example.com/live/index.m3u8";
@@ -7439,6 +7523,7 @@
     return (
       licenseFeatureEnabled("event_archive_retention") &&
       !sourceTypeIsImage(value) &&
+      !sourceTypeIsVideoFile(value) &&
       !sourceTypeIsMultiBitrateHls(value) &&
       !sourceTypeIsHlsPassthrough(value)
     );
@@ -7461,7 +7546,12 @@
   }
 
   function failoverSupportedBySourceType(value = selectedSourceType()) {
-    return !sourceTypeIsImage(value) && !sourceTypeIsMultiBitrateHls(value) && !sourceTypeIsHlsPassthrough(value);
+    return (
+      !sourceTypeIsImage(value) &&
+      !sourceTypeIsVideoFile(value) &&
+      !sourceTypeIsMultiBitrateHls(value) &&
+      !sourceTypeIsHlsPassthrough(value)
+    );
   }
 
   function failoverLicensed() {
@@ -7815,11 +7905,13 @@
     const sourceType = selectedSourceType();
     const sourceIsPush = sourceTypeIsPush(sourceType);
     const sourceIsImage = sourceTypeIsImage(sourceType);
+    const sourceIsVideoFile = sourceTypeIsVideoFile(sourceType);
     const sourceIsUdpMulticast = sourceTypeIsUdpMulticast(sourceType);
     const sourceIsHlsPassthrough = sourceTypeIsHlsPassthrough(sourceType);
     let payloadSourceType = "direct";
     if (sourceIsPush) payloadSourceType = "push";
     else if (sourceIsImage) payloadSourceType = "image";
+    else if (sourceIsVideoFile) payloadSourceType = "video_file";
     else if (sourceIsUdpMulticast) payloadSourceType = "udp_multicast";
     else if (sourceIsHlsPassthrough) payloadSourceType = "hls_passthrough";
     const streamName = els.name.value.trim();
@@ -7944,6 +8036,11 @@
     return els.staticImage.files[0];
   }
 
+  function selectedStaticVideoFile() {
+    if (!els.staticVideo || !els.staticVideo.files || !els.staticVideo.files.length) return null;
+    return els.staticVideo.files[0];
+  }
+
   async function uploadStaticImageSource(name) {
     const file = selectedStaticImageFile();
     if (!file) return null;
@@ -7962,6 +8059,26 @@
   function staticImageSourceReady(source) {
     const value = String(source || "").trim().split("#")[0].split("?")[0].toLowerCase();
     return value.endsWith(".jpg") || value.endsWith(".jpeg");
+  }
+
+  async function uploadStaticVideoSource(name) {
+    const file = selectedStaticVideoFile();
+    if (!file) return null;
+    const result = await api(`/api/streams/${encodeURIComponent(name)}/static-video`, {
+      method: "PUT",
+      headers: { "content-type": file.type || "video/mp4" },
+      body: file
+    });
+    if (!result || !result.source) {
+      throw new Error(tr("staticVideoUploadFailed", "Не удалось загрузить видео-источник"));
+    }
+    els.source.value = result.source;
+    return result.source;
+  }
+
+  function staticVideoSourceReady(source) {
+    const value = String(source || "").trim().split("#")[0].split("?")[0].toLowerCase();
+    return value.endsWith(".mp4") || value.endsWith(".m4v") || value.endsWith(".mov") || value.endsWith(".webm") || value.endsWith(".mkv");
   }
 
   function updateAuthTokenState() {
@@ -8037,10 +8154,19 @@
       if (uploadedSource) payload.source = uploadedSource;
       if (!staticImageSourceReady(payload.source)) payload.source = "";
     }
+    if (payload.sourceType === "video_file") {
+      const uploadedSource = await uploadStaticVideoSource(name);
+      if (uploadedSource) payload.source = uploadedSource;
+      if (!staticVideoSourceReady(payload.source)) payload.source = "";
+    }
+    await uploadStaticVideoFallbackSources(name);
+    if (sourceFallbackLicensed()) payload.fallbackSources = sourceFallbacksPayload();
     if (payload.sourceType !== "push" && !payload.source) {
       throw new Error(
         payload.sourceType === "image"
           ? tr("nameAndStaticImageRequired", "Укажите имя и выберите JPEG файл")
+          : payload.sourceType === "video_file"
+            ? tr("nameAndStaticVideoRequired", "Укажите имя и выберите видео-файл")
           : "name and source are required"
       );
     }
@@ -14481,10 +14607,17 @@
         state.formDirty = true;
       });
     }
+    if (els.staticVideo) {
+      els.staticVideo.addEventListener("change", () => {
+        state.formDirty = true;
+      });
+    }
     if (els.sourceType) {
       els.sourceType.addEventListener("change", () => {
         state.formDirty = true;
-        if (els.archiveEnabled && (sourceTypeIsImage() || sourceTypeIsMultiBitrateHls())) els.archiveEnabled.checked = false;
+        if (els.archiveEnabled && (sourceTypeIsImage() || sourceTypeIsVideoFile() || sourceTypeIsMultiBitrateHls())) {
+          els.archiveEnabled.checked = false;
+        }
         if (els.eventArchiveRetentionEnabled && !eventArchiveRetentionSupportedBySourceType()) els.eventArchiveRetentionEnabled.checked = false;
         if (els.disableAudio && (sourceTypeIsMultiBitrateHls() || sourceTypeIsHlsPassthrough())) els.disableAudio.checked = false;
         if (els.audioCodec && (sourceTypeIsMultiBitrateHls() || sourceTypeIsHlsPassthrough())) els.audioCodec.value = "";

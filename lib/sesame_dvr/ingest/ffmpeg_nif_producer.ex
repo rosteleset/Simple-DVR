@@ -224,6 +224,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
     %{
       camera_name: camera.name,
       source: source,
+      source_type: camera.source_type || "direct",
       fallback_source: fallback_source,
       playlist_path: Map.fetch!(output, :playlist_path),
       segment_pattern: Map.fetch!(output, :segment_pattern),

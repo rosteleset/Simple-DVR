@@ -430,6 +430,21 @@ defmodule SesameDvr.Streams do
     end
   end
 
+  def store_static_video(name, body) when is_binary(name) and is_binary(body) do
+    with :ok <- validate_new_camera_name(name),
+         {:ok, extension} <- static_video_extension(body),
+         {:ok, source} <- persist_static_video(Store.get(), name, extension, body) do
+      EventLogStore.append(:info, "Looped video source uploaded: #{name}", %{
+        source: "streams",
+        event: "static_video_uploaded",
+        camera: name,
+        bytes: byte_size(body)
+      })
+
+      {:ok, %{name: name, source: source, sourceType: "video_file", bytes: byte_size(body)}}
+    end
+  end
+
   def bulk(payload, opts \\ [])
 
   def bulk(%{"action" => action, "names" => names} = payload, opts)
@@ -2431,6 +2446,14 @@ defmodule SesameDvr.Streams do
 
   defp validate_static_image(_body), do: {:error, :invalid_static_image}
 
+  defp static_video_extension(body) when byte_size(body) == 0, do: {:error, :empty_static_video}
+
+  defp static_video_extension(<<_size::binary-size(4), "ftyp", _rest::binary>>), do: {:ok, ".mp4"}
+
+  defp static_video_extension(<<0x1A, 0x45, 0xDF, 0xA3, _rest::binary>>), do: {:ok, ".webm"}
+
+  defp static_video_extension(_body), do: {:error, :invalid_static_video}
+
   defp persist_static_image(%Config{} = config, name, body) do
     root = Config.static_sources_root(config)
     path = Path.join(root, "#{name}.jpg")
@@ -2444,6 +2467,23 @@ defmodule SesameDvr.Streams do
       {:error, reason} ->
         _ = File.rm(tmp_path)
         {:error, {:static_image_write_failed, reason}}
+    end
+  end
+
+  defp persist_static_video(%Config{} = config, name, extension, body)
+       when extension in [".mp4", ".webm"] do
+    root = Config.static_sources_root(config)
+    path = Path.join(root, "#{name}.loop#{extension}")
+    tmp_path = Path.join(root, ".#{name}.loop.#{System.unique_integer([:positive])}.tmp")
+
+    with :ok <- File.mkdir_p(root),
+         :ok <- File.write(tmp_path, body),
+         :ok <- File.rename(tmp_path, path) do
+      {:ok, "#{path}?v=#{System.system_time(:millisecond)}"}
+    else
+      {:error, reason} ->
+        _ = File.rm(tmp_path)
+        {:error, {:static_video_write_failed, reason}}
     end
   end
 end

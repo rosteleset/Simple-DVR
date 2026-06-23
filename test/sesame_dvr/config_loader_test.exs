@@ -409,6 +409,34 @@ defmodule SesameDvr.Config.LoaderTest do
            ] = config.cameras
   end
 
+  test "loads looped video file stream config" do
+    assert {:ok, config} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "video-cam",
+                   "sourceType" => "video_file",
+                   "source" => "/var/dvr/static-sources/video-cam.loop.mp4",
+                   "archiveEnabled" => true,
+                   "eventArchiveRetentionEnabled" => true,
+                   "timelapseEnabled" => true
+                 }
+               ]
+             })
+
+    assert [
+             %{
+               name: "video-cam",
+               source_type: "video_file",
+               source: "/var/dvr/static-sources/video-cam.loop.mp4",
+               archive_enabled: false,
+               event_archive_retention_enabled: false,
+               timelapse_enabled: false,
+               push: nil
+             }
+           ] = config.cameras
+  end
+
   test "loads UDP multicast stream config" do
     assert {:ok, config} =
              Loader.from_map(%{
@@ -529,6 +557,10 @@ defmodule SesameDvr.Config.LoaderTest do
                      %{
                        "sourceType" => "push",
                        "source" => "push://fallback-push"
+                     },
+                     %{
+                       "sourceType" => "video_file",
+                       "source" => "/var/dvr/static-sources/backup.loop.mp4"
                      }
                    ]
                  }
@@ -556,6 +588,11 @@ defmodule SesameDvr.Config.LoaderTest do
                    source_type: "push",
                    source: "push://fallback-push",
                    push: %{publisher_kind: "external", stream_name: "fallback-push"}
+                 },
+                 %{
+                   source_type: "video_file",
+                   source: "/var/dvr/static-sources/backup.loop.mp4",
+                   push: nil
                  }
                ]
              }

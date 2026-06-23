@@ -6,6 +6,7 @@ defmodule SesameDvr.Web.StreamController do
 
   @max_body_bytes 1_000_000
   @max_static_image_bytes 15_000_000
+  @max_static_video_bytes 250_000_000
 
   def index(conn) do
     conn = Plug.Conn.fetch_query_params(conn)
@@ -66,6 +67,19 @@ defmodule SesameDvr.Web.StreamController do
   def upload_static_image(conn, name) do
     with {:ok, body, conn} <- read_body(conn, "", @max_static_image_bytes),
          {:ok, result} <- Streams.store_static_image(name, body) do
+      ControllerHelpers.send_json(conn, 200, result)
+    else
+      {:error, reason, conn} -> send_error(conn, reason)
+      {:error, reason} -> send_error(conn, reason)
+    end
+  end
+
+  def upload_static_video(conn, name) do
+    conn = Plug.Conn.fetch_query_params(conn)
+
+    with {:ok, asset_name} <- static_asset_name(conn.params["asset"], name),
+         {:ok, body, conn} <- read_body(conn, "", @max_static_video_bytes),
+         {:ok, result} <- Streams.store_static_video(asset_name, body) do
       ControllerHelpers.send_json(conn, 200, result)
     else
       {:error, reason, conn} -> send_error(conn, reason)
@@ -310,6 +324,18 @@ defmodule SesameDvr.Web.StreamController do
   defp truthy_param?(value) when value in [true, "true", "1", "yes", "on"], do: true
   defp truthy_param?(_value), do: false
 
+  defp static_asset_name(asset, _stream_name) when is_binary(asset) do
+    asset = String.trim(asset)
+
+    if SesameDvr.Config.valid_stream_name?(asset) do
+      {:ok, asset}
+    else
+      {:error, :invalid_camera_name}
+    end
+  end
+
+  defp static_asset_name(_asset, stream_name), do: {:ok, stream_name}
+
   defp base_url(conn) do
     scheme = forwarded_header(conn, "x-forwarded-proto") || Atom.to_string(conn.scheme)
     host = forwarded_header(conn, "x-forwarded-host") || host_with_port(conn)
@@ -433,6 +459,21 @@ defmodule SesameDvr.Web.StreamController do
   defp send_error(conn, {:static_image_write_failed, reason}) do
     ControllerHelpers.send_json(conn, 500, %{
       error: "static_image_write_failed",
+      reason: inspect(reason)
+    })
+  end
+
+  defp send_error(conn, :empty_static_video) do
+    ControllerHelpers.send_json(conn, 400, %{error: "empty_static_video"})
+  end
+
+  defp send_error(conn, :invalid_static_video) do
+    ControllerHelpers.send_json(conn, 422, %{error: "invalid_static_video"})
+  end
+
+  defp send_error(conn, {:static_video_write_failed, reason}) do
+    ControllerHelpers.send_json(conn, 500, %{
+      error: "static_video_write_failed",
       reason: inspect(reason)
     })
   end

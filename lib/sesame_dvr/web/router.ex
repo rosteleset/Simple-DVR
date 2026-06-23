@@ -572,6 +572,10 @@ defmodule SesameDvr.Web.Router do
     StreamController.upload_static_image(conn, name)
   end
 
+  put "/api/streams/:name/static-video" do
+    StreamController.upload_static_video(conn, name)
+  end
+
   post "/api/streams/bulk" do
     StreamController.bulk(conn)
   end

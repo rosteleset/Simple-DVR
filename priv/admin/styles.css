@@ -1308,6 +1308,16 @@ video {
   min-width: 0;
 }
 
+.stream-source-fallback-source-wrap {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.stream-source-fallback-video {
+  font-size: 13px;
+}
+
 .stream-source-fallback-row button {
   min-height: 38px;
 }
@@ -1703,7 +1713,7 @@ video {
     grid-template-columns: 38px minmax(0, 1fr) 38px 38px 38px;
   }
 
-  .stream-source-fallback-source {
+  .stream-source-fallback-source-wrap {
     grid-column: 1 / -1;
   }
 

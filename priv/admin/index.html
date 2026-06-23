@@ -303,6 +303,7 @@
                       <option value="multi_bitrate_hls" data-i18n="sourceTypeMultiBitrateHls">Multi-bitrate HLS</option>
                       <option value="push" data-i18n="sourceTypePush">Push ingest</option>
                       <option value="image" data-i18n="sourceTypeImage">JPEG изображение</option>
+                      <option value="video_file" data-i18n="sourceTypeVideoFile">Видео-файл по кругу</option>
                     </select>
                   </label>
                   <label id="stream-source-field">
@@ -312,6 +313,10 @@
                   <label id="stream-static-image-field" hidden>
                     <span data-i18n="staticImageFile">JPEG файл</span>
                     <input id="stream-static-image" type="file" accept="image/jpeg,.jpg,.jpeg" />
+                  </label>
+                  <label id="stream-static-video-field" hidden>
+                    <span data-i18n="staticVideoFile">Видео-файл</span>
+                    <input id="stream-static-video" type="file" accept="video/mp4,video/webm,video/quicktime,.mp4,.m4v,.mov,.webm,.mkv" />
                   </label>
                   <label>
                     Retention
