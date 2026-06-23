@@ -1900,6 +1900,76 @@ defmodule SesameDvr.Web.RouterTest do
     assert archive_end > archive_start
   end
 
+  test "timeline ranges visually merge segment boundary micro gaps", %{
+    camera_name: camera_name,
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+    hour_key = "2026/06/23/11"
+    first_ms = DateTime.to_unix(~U[2026-06-23 11:17:27Z], :millisecond)
+    second_ms = first_ms + 11_000
+    unix = div(first_ms, 1_000)
+    second_unix = div(second_ms, 1_000)
+    hour_path = Path.join([volume.root, "segments", camera_name | String.split(hour_key, "/")])
+    status_snapshot = %{volumes: [%{id: volume.id, online: true, writable: true}]}
+
+    File.mkdir_p!(hour_path)
+    File.write!(Path.join(hour_path, "#{first_ms}.fmp4"), "segment")
+    File.write!(Path.join(hour_path, "#{second_ms}.fmp4"), "segment")
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | storage: %Storage{
+            mode: "multi_volume",
+            volumes: [volume],
+            write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+          }
+      }
+    end)
+
+    config = Store.get()
+
+    assert {:ok, %{segments: [_first, _second]}} =
+             HourIndex.ensure(camera_name, hour_key, hour_path,
+               hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
+               segment_duration: config.segment_duration,
+               force_hour_index_rebuild: true
+             )
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
+
+    CatalogReader.clear_cache()
+    CameraIndexCache.clear()
+    RecordingStatusCache.clear()
+
+    timeline_conn =
+      conn(:get, "/#{camera_name}/timeline_ranges.json?from=#{unix}&to=#{unix + 30}&bucket=1")
+      |> Router.call([])
+
+    assert timeline_conn.status == 200
+
+    assert %{
+             "ranges" => [%{"from" => ^unix, "duration" => 15}],
+             "bucketSeconds" => 1
+           } = Jason.decode!(timeline_conn.resp_body)
+
+    recording_conn =
+      conn(:get, "/#{camera_name}/recording_status.json?from=#{unix}&to=#{unix + 30}")
+      |> Router.call([])
+
+    assert recording_conn.status == 200
+
+    assert [
+             %{
+               "ranges" => [
+                 %{"from" => ^unix, "duration" => 4},
+                 %{"from" => ^second_unix, "duration" => 4}
+               ]
+             }
+           ] = Jason.decode!(recording_conn.resp_body)
+  end
+
   test "storage timeline ranges use camera index without loading per-hour indexes", %{
     camera_name: camera_name,
     dvr_root: dvr_root

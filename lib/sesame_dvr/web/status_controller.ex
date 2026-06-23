@@ -403,7 +403,14 @@ defmodule SesameDvr.Web.StatusController do
         %{
           stream: camera_name,
           archiveEnabled: Map.get(status, :archiveEnabled, true),
-          ranges: timeline_ranges_for_response(response_bounds, window_from, window_to, bucket),
+          ranges:
+            timeline_ranges_for_response(
+              response_bounds,
+              window_from,
+              window_to,
+              bucket,
+              config.segment_duration
+            ),
           archiveStart: archive_start,
           archiveEnd: archive_end,
           rangeCount: length(bounds),
@@ -855,9 +862,9 @@ defmodule SesameDvr.Web.StatusController do
     Enum.count(bounds, fn {from, to} -> to > window_from and from < window_to end)
   end
 
-  defp timeline_ranges_for_response(_bounds, nil, nil, _bucket), do: []
+  defp timeline_ranges_for_response(_bounds, nil, nil, _bucket, _segment_duration), do: []
 
-  defp timeline_ranges_for_response(bounds, window_from, window_to, bucket) do
+  defp timeline_ranges_for_response(bounds, window_from, window_to, bucket, segment_duration) do
     bounds
     |> Enum.flat_map(fn {from, to} ->
       start = max(from, window_from)
@@ -869,9 +876,26 @@ defmodule SesameDvr.Web.StatusController do
         []
       end
     end)
+    |> merge_timeline_visual_gaps(segment_duration)
     |> maybe_bucket_ranges(bucket, window_from, window_to)
     |> Enum.map(fn {from, to} -> %{from: from, duration: max(0, to - from)} end)
   end
+
+  defp merge_timeline_visual_gaps(bounds, segment_duration) do
+    gap_seconds = timeline_visual_gap_seconds(segment_duration)
+
+    bounds
+    |> Enum.sort_by(fn {from, to} -> {from, to} end)
+    |> Enum.reduce([], &merge_range_bounds(&1, &2, gap_seconds))
+    |> Enum.reverse()
+  end
+
+  defp timeline_visual_gap_seconds(segment_duration)
+       when is_number(segment_duration) and segment_duration > 0 do
+    max(1, ceil(segment_duration * 2) + 2)
+  end
+
+  defp timeline_visual_gap_seconds(_segment_duration), do: 1
 
   defp maybe_bucket_ranges(bounds, bucket, window_from, window_to)
        when is_integer(bucket) and bucket > 0 do
@@ -888,6 +912,19 @@ defmodule SesameDvr.Web.StatusController do
   end
 
   defp maybe_bucket_ranges(bounds, _bucket, _window_from, _window_to), do: bounds
+
+  defp merge_range_bounds({from, to}, acc, gap_seconds) do
+    case acc do
+      [] ->
+        [{from, to}]
+
+      [{current_from, current_to} | rest] when from <= current_to + gap_seconds ->
+        [{current_from, max(current_to, to)} | rest]
+
+      _other ->
+        [{from, to} | acc]
+    end
+  end
 
   defp ceil_div(value, divisor) when divisor > 0 do
     div(value + divisor - 1, divisor)
