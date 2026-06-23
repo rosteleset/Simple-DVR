@@ -632,37 +632,47 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
 
     :sys.replace_state(Store, fn _old_state -> config end)
 
+    previous_probe = Application.get_env(:sesame_dvr, :live_buffer_payload_release_probe)
+
+    on_exit(fn ->
+      restore_app_env(:live_buffer_payload_release_probe, previous_probe)
+    end)
+
+    Application.put_env(:sesame_dvr, :live_buffer_payload_release_probe, self())
+
     pid = start_supervised!({SegmentIndex, camera})
-    payload = "native-runtime-stop-media"
+    payload_ref = "native-runtime-stop-ref"
+    payload_bytes = 34
+    segment_path = Path.join([volume.root, "segments", camera.name, relative])
+    File.mkdir_p!(Path.dirname(segment_path))
+    File.write!(segment_path, IO.iodata_to_binary(valid_fmp4()))
 
-    case FFmpegIngest.live_buffer_payload_put_for_test(payload) do
-      {:ok, payload_ref} ->
-        segment_path = Path.join([volume.root, "segments", camera.name, relative])
-        File.mkdir_p!(Path.dirname(segment_path))
-        File.write!(segment_path, IO.iodata_to_binary(valid_fmp4()))
+    SegmentIndex.segment_created_pid(pid, segment_path, %{
+      relative: relative,
+      volume_id: volume.id,
+      layout: :archive_fmp4,
+      duration: 4,
+      duration_exact: true,
+      writer_committed: true,
+      payload_ref: payload_ref,
+      payload_bytes: payload_bytes,
+      init_byterange: %{offset: 0, length: 16},
+      segment_byterange: %{offset: 16, length: payload_bytes - 16}
+    })
 
-        SegmentIndex.segment_created_pid(pid, segment_path, %{
-          relative: relative,
-          volume_id: volume.id,
-          layout: :archive_fmp4,
-          duration: 4,
-          duration_exact: true,
-          writer_committed: true,
-          payload_ref: payload_ref.id,
-          payload_bytes: payload_ref.bytes,
-          init_byterange: %{offset: 0, length: 16},
-          segment_byterange: %{offset: 16, length: max(payload_ref.bytes - 16, 1)}
-        })
+    wait_for_state_total_count(pid, 1)
 
-        wait_for_total_count(camera.name, 1)
-        assert {:ok, ^payload} = FFmpegIngest.live_buffer_payload_get(payload_ref.id)
+    state_entries =
+      pid
+      |> :sys.get_state()
+      |> Map.fetch!(:entries_array)
+      |> :array.to_list()
+      |> Enum.reject(&is_nil/1)
 
-        SegmentIndex.runtime_stopped(camera.name)
-        wait_for_live_buffer_payload_missing(payload_ref.id)
+    assert [%{payload_ref: ^payload_ref}] = state_entries
 
-      :unavailable ->
-        :ok
-    end
+    GenServer.cast(pid, :runtime_stopped)
+    assert_receive {FFmpegIngest, :live_buffer_payload_release, ^payload_ref}, 1_000
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
@@ -1533,23 +1543,6 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     else
       Process.sleep(25)
       wait_for_state_total_count(pid, expected_count, attempts - 1)
-    end
-  end
-
-  defp wait_for_live_buffer_payload_missing(payload_ref, attempts \\ 40)
-
-  defp wait_for_live_buffer_payload_missing(payload_ref, 0) do
-    assert :missing = FFmpegIngest.live_buffer_payload_get(payload_ref)
-  end
-
-  defp wait_for_live_buffer_payload_missing(payload_ref, attempts) do
-    case FFmpegIngest.live_buffer_payload_get(payload_ref) do
-      :missing ->
-        :ok
-
-      _other ->
-        Process.sleep(25)
-        wait_for_live_buffer_payload_missing(payload_ref, attempts - 1)
     end
   end
 

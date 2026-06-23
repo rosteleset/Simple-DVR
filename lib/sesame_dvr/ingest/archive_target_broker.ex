@@ -62,6 +62,13 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
   def pid(_camera_name), do: pid()
 
+  if Code.ensure_loaded?(Mix) and Mix.env() == :test do
+    @doc false
+    def mark_live_buffer_ring_pruned_for_test(entries) when is_list(entries) do
+      mark_live_buffer_ring_pruned(entries, new_live_buffer_ring_prune_result())
+    end
+  end
+
   def stats(_timeout \\ 5_000) do
     shards =
       0..(shard_count() - 1)

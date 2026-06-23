@@ -126,27 +126,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> :unavailable
   end
 
-  if Code.ensure_loaded?(Mix) and Mix.env() == :test do
-    @doc false
-    def live_buffer_payload_put_for_test(payload) when is_binary(payload) do
-      case nif_live_buffer_payload_put_for_test(payload) do
-        %{"id" => id, "bytes" => bytes} when is_binary(id) and is_integer(bytes) ->
-          {:ok, %{id: id, bytes: bytes}}
-
-        {:error, reason} ->
-          {:error, reason}
-
-        other ->
-          {:error, {:unexpected_result, other}}
-      end
-    rescue
-      _error -> :unavailable
-    catch
-      :exit, _reason -> :unavailable
-    end
-  end
-
   def live_buffer_payload_release(payload_ref) when is_binary(payload_ref) do
+    emit_live_buffer_payload_release_probe(payload_ref)
+
     case nif_live_buffer_payload_release(payload_ref) do
       :ok -> :ok
       {:error, reason} -> {:error, reason}
@@ -156,6 +138,26 @@ defmodule SesameDvr.Native.FFmpegIngest do
     _error -> :ok
   catch
     :exit, _reason -> :ok
+  end
+
+  if Code.ensure_loaded?(Mix) and Mix.env() == :test do
+    defp emit_live_buffer_payload_release_probe(payload_ref) do
+      probe =
+        Process.get({__MODULE__, :live_buffer_payload_release_probe}) ||
+          Application.get_env(:sesame_dvr, :live_buffer_payload_release_probe)
+
+      case probe do
+        pid when is_pid(pid) ->
+          send(pid, {__MODULE__, :live_buffer_payload_release, payload_ref})
+
+        _other ->
+          :ok
+      end
+
+      :ok
+    end
+  else
+    defp emit_live_buffer_payload_release_probe(_payload_ref), do: :ok
   end
 
   def live_buffer_payload_stats do
@@ -1445,9 +1447,6 @@ defmodule SesameDvr.Native.FFmpegIngest do
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_live_buffer_payload_get(_payload_ref),
-    do: :erlang.nif_error(:nif_not_loaded)
-
-  defp nif_live_buffer_payload_put_for_test(_payload),
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_live_buffer_payload_release(_payload_ref),

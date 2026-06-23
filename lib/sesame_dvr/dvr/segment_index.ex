@@ -293,7 +293,9 @@ defmodule SesameDvr.DVR.SegmentIndex do
       :init_signature,
       :base_decode_time,
       :fragment_count,
-      :payload
+      :payload,
+      :payload_ref,
+      :payload_bytes
     ])
     |> normalize_segment_metadata()
   end
@@ -3798,7 +3800,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
        full_path: full_path
      }
      |> maybe_put_entry_integer(:unix_ms, Map.get(metadata, :unix_ms))
-     |> apply_storage_metadata(metadata)}
+     |> apply_storage_metadata(metadata)
+     |> apply_mp4_metadata(metadata)}
   end
 
   defp segment_entry_from_path(
@@ -3813,7 +3816,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
       {:ok,
        entry
        |> Map.put(:full_path, full_path)
-       |> apply_storage_metadata(metadata)}
+       |> apply_storage_metadata(metadata)
+       |> apply_mp4_metadata(metadata)}
     else
       _other -> :ignore
     end
@@ -3838,7 +3842,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
       {:ok,
        entry
        |> Map.put(:full_path, full_path)
-       |> apply_storage_metadata(metadata)}
+       |> apply_storage_metadata(metadata)
+       |> apply_mp4_metadata(metadata)}
     else
       _other -> :ignore
     end
