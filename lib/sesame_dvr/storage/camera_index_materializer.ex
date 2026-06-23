@@ -363,7 +363,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp public_stats(state) do
-    pending = CameraIndexActualStateCache.stats()
+    pending = CameraIndexActualStateCache.stats(materializable_only?: true)
     native_pending = native_intent_pending_stats()
 
     %{
@@ -543,7 +543,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp refresh_pending_stats(stats) do
-    pending = CameraIndexActualStateCache.stats()
+    pending = CameraIndexActualStateCache.stats(materializable_only?: true)
     native_pending = native_intent_pending_stats()
 
     stats
@@ -565,10 +565,13 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     native_max = native_intent_flush_limit(:all)
 
     with {:ok, native_stats, state, native_slice} <- apply_native_intents(native_max, state) do
-      keys = CameraIndexActualStateCache.pending_keys(order: :oldest)
+      keys = CameraIndexActualStateCache.pending_keys(order: :oldest, materializable_only?: true)
 
       age_stats =
-        merge_age_stats(CameraIndexActualStateCache.pending_key_age_stats(keys), native_slice)
+        merge_age_stats(
+          CameraIndexActualStateCache.pending_key_age_stats(keys, materializable_only?: true),
+          native_slice
+        )
 
       case apply_delta_keys(keys, state) do
         {:ok, stats, state} ->
@@ -649,12 +652,14 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp materialize_beam_slice(state, cycle, started_ms, lag_ms) do
-    pending_keys = CameraIndexActualStateCache.pending_keys(order: :oldest)
+    pending_keys =
+      CameraIndexActualStateCache.pending_keys(order: :oldest, materializable_only?: true)
 
     {batch, remaining, cursor_window} =
       materializer_slice(pending_keys, state.max_cameras_per_slice)
 
-    age_stats = CameraIndexActualStateCache.pending_key_age_stats(batch)
+    age_stats =
+      CameraIndexActualStateCache.pending_key_age_stats(batch, materializable_only?: true)
 
     # materializer_slice/2 already spreads this batch across volumes. Repeating
     # that grouping here shows up in the hot path at 1000+ cameras without
@@ -1120,7 +1125,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
   defp apply_delta_key_chunk(%Config{} = config, keys) when is_list(keys) do
     keys
-    |> CameraIndexActualStateCache.deltas()
+    |> CameraIndexActualStateCache.deltas(materializable_only?: true)
     |> Enum.group_by(&Map.get(&1, :volume_id))
     |> Enum.reduce({nil, empty_apply_stats()}, fn {_volume_id, deltas}, {error, acc} ->
       case apply_delta_batch(config, deltas) do
@@ -1998,14 +2003,14 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   defp empty_dirty_journal_cycle, do: %{files: [], keys: []}
 
   defp pending_lag_ms do
-    pending = CameraIndexActualStateCache.stats()
+    pending = CameraIndexActualStateCache.stats(materializable_only?: true)
     native_pending = native_intent_pending_stats()
 
     max(pending.oldest_pending_age_ms, native_pending.oldest_age_ms)
   end
 
   defp schedule_next(state) do
-    pending = CameraIndexActualStateCache.stats()
+    pending = CameraIndexActualStateCache.stats(materializable_only?: true)
     native_pending = native_intent_pending_stats()
 
     delay_ms =

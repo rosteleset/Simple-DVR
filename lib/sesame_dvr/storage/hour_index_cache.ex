@@ -135,7 +135,11 @@ defmodule SesameDvr.Storage.HourIndexCache do
           []
         else
           key_tuple = delta_key_tuple(key)
-          entries = pending_delta_entries(delta, include_applied?)
+
+          entries =
+            delta
+            |> pending_delta_entries(include_applied?)
+            |> maybe_filter_materializable_entries(opts)
 
           cond do
             is_nil(key_tuple) ->
@@ -176,7 +180,10 @@ defmodule SesameDvr.Storage.HourIndexCache do
                 :ets.delete(table, key)
                 acc
               else
-                entries = pending_delta_entries(delta, include_applied?)
+                entries =
+                  delta
+                  |> pending_delta_entries(include_applied?)
+                  |> maybe_filter_materializable_entries(opts)
 
                 if entries == [] do
                   acc
@@ -220,7 +227,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
             empty_delta(volume_id, camera)
           else
             increment_counter(:delta_hit)
-            public_delta(volume_id, camera, delta, include_applied?)
+            public_delta(volume_id, camera, delta, include_applied?, opts)
           end
 
         _miss ->
@@ -255,7 +262,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
                 increment_counter(:delta_expired)
                 acc
               else
-                public = public_delta(volume_id, camera, delta, include_applied?)
+                public = public_delta(volume_id, camera, delta, include_applied?, opts)
 
                 if public.entries == [] do
                   acc
@@ -407,7 +414,11 @@ defmodule SesameDvr.Storage.HourIndexCache do
             :ets.delete(table, key)
             acc
           else
-            entries = pending_delta_entries(delta, false)
+            entries =
+              delta
+              |> pending_delta_entries(false)
+              |> maybe_filter_materializable_entries(opts)
+
             oldest_ms = oldest_entry_age_ms(entries, now_ms)
 
             %{
@@ -757,14 +768,14 @@ defmodule SesameDvr.Storage.HourIndexCache do
         entry = Map.get(delta_entries(delta), hour_key)
         maybe_put_dirty_journal(entry, opts)
 
-        case maybe_enqueue_native_cidx_intent(entry, opts) do
-          :ok ->
-            :ok
+        delta =
+          case maybe_enqueue_native_cidx_intent(entry, opts) do
+            :ok -> mark_native_cidx_enqueued(delta, hour_key)
+            _fallback -> delta
+          end
 
-          _fallback ->
-            :ets.insert(table, {key, delta, now_ms})
-            prune_if_over_size(table, now_ms, ttl_ms, delta_max_size(opts))
-        end
+        :ets.insert(table, {key, delta, now_ms})
+        prune_if_over_size(table, now_ms, ttl_ms, delta_max_size(opts))
 
       {:skip, :old_generation} ->
         increment_counter(:delta_skip_old_generation)
@@ -995,14 +1006,29 @@ defmodule SesameDvr.Storage.HourIndexCache do
     :ets.tab2list(table)
   end
 
-  defp public_delta(volume_id, camera, delta, include_applied?) do
+  defp public_delta(volume_id, camera, delta, include_applied?, opts \\ []) do
+    entries =
+      delta
+      |> pending_delta_entries(include_applied?)
+      |> maybe_filter_materializable_entries(opts)
+
     %{
       volume_id: volume_id,
       camera: camera,
-      generation: delta_generation(delta),
+      generation: public_delta_generation(delta, entries, opts),
       applied_generation: delta_applied_generation(delta),
-      entries: pending_delta_entries(delta, include_applied?)
+      entries: entries
     }
+  end
+
+  defp public_delta_generation(delta, entries, opts) do
+    if Keyword.get(opts, :materializable_only?, false) and entries != [] do
+      Enum.reduce(entries, delta_applied_generation(delta), fn entry, acc ->
+        max(acc, Map.get(entry, :generation, 0))
+      end)
+    else
+      delta_generation(delta)
+    end
   end
 
   defp empty_delta(volume_id, camera) do
@@ -1049,6 +1075,21 @@ defmodule SesameDvr.Storage.HourIndexCache do
     |> Map.values()
     |> Enum.filter(&(Map.get(&1, :generation, 0) > applied_generation))
     |> Enum.sort_by(&{Map.get(&1, :camera), Map.get(&1, :hour_key), Map.get(&1, :hour_path)})
+  end
+
+  defp maybe_filter_materializable_entries(entries, opts) when is_list(entries) do
+    if Keyword.get(opts, :materializable_only?, false) do
+      Enum.reject(entries, &Map.get(&1, :native_cidx_enqueued?, false))
+    else
+      entries
+    end
+  end
+
+  defp mark_native_cidx_enqueued(delta, hour_key) when is_map(delta) and is_binary(hour_key) do
+    update_in(delta, [:entries, hour_key], fn
+      entry when is_map(entry) -> Map.put(entry, :native_cidx_enqueued?, true)
+      other -> other
+    end)
   end
 
   defp normalize_restore_entry(

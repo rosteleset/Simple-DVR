@@ -307,6 +307,56 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     assert [] = HourIndexCache.camera_delta_keys()
   end
 
+  test "native cidx enqueue still updates in-memory actual state" do
+    volume_id = "dvr-a"
+    volume_root = "/archive-a"
+    camera = "cam1"
+    hour_key = "2026/06/06/13"
+    hour_path = "segments/#{camera}/#{hour_key}"
+
+    assert :ok =
+             HourIndexCache.put_latest(
+               volume_id,
+               hour_path,
+               %{
+                 camera: camera,
+                 hour_key: hour_key,
+                 hour_path: hour_path,
+                 generation: 1,
+                 summary: %{bytes: 10},
+                 segments: []
+               },
+               io_volume: %{root: volume_root},
+               native_cidx_already_enqueued: true
+             )
+
+    assert [{^volume_id, ^camera}] = HourIndexCache.camera_delta_keys()
+    assert [] = HourIndexCache.camera_delta_keys(materializable_only?: true)
+
+    assert %{
+             generation: 1,
+             entries: [
+               %{
+                 generation: 1,
+                 hour_key: ^hour_key,
+                 native_cidx_enqueued?: true,
+                 hour_index: %{generation: 1, summary: %{bytes: 10}}
+               }
+             ]
+           } = HourIndexCache.camera_delta(volume_id, camera)
+
+    assert %{entries: []} =
+             HourIndexCache.camera_delta(volume_id, camera, materializable_only?: true)
+
+    assert [] =
+             HourIndexCache.camera_deltas([{volume_id, camera}], materializable_only?: true)
+
+    assert %{pending_cameras: 1, pending_entries: 1} = HourIndexCache.camera_delta_stats()
+
+    assert %{pending_cameras: 0, pending_entries: 0} =
+             HourIndexCache.camera_delta_stats(materializable_only?: true)
+  end
+
   test "reads camera deltas in batch without including acked generations" do
     volume_id = "dvr-a"
     volume_root = "/archive-a"
