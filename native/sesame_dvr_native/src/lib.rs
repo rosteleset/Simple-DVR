@@ -5953,6 +5953,18 @@ fn nif_raw_file_rename<'a>(env: Env<'a>, source: String, target: String) -> NifR
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
+fn nif_raw_file_rename_noreplace<'a>(
+    env: Env<'a>,
+    source: String,
+    target: String,
+) -> NifResult<Term<'a>> {
+    Ok(raw_file_io_result_term(
+        env,
+        raw_file_rename_noreplace(&source, &target),
+    ))
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
 fn nif_raw_file_rm<'a>(env: Env<'a>, path: String) -> NifResult<Term<'a>> {
     Ok(raw_file_io_result_term(env, fs::remove_file(path)))
 }
@@ -5996,6 +6008,42 @@ fn raw_file_io_result_term<'a>(env: Env<'a>, result: std::io::Result<()>) -> Ter
     match result {
         Ok(()) => atoms::ok().encode(env),
         Err(error) => (atoms::error(), raw_file_error_atom(&error)).encode(env),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn raw_file_rename_noreplace(source: &str, target: &str) -> std::io::Result<()> {
+    let source_c = CString::new(source).map_err(|_error| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "source contains NUL byte")
+    })?;
+    let target_c = CString::new(target).map_err(|_error| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "target contains NUL byte")
+    })?;
+
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            source_c.as_ptr(),
+            libc::AT_FDCWD,
+            target_c.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn raw_file_rename_noreplace(source: &str, target: &str) -> std::io::Result<()> {
+    match fs::symlink_metadata(target) {
+        Ok(_metadata) => Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => fs::rename(source, target),
+        Err(error) => Err(error),
     }
 }
 

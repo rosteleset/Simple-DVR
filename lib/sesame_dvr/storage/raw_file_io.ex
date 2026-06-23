@@ -7,7 +7,9 @@ defmodule SesameDvr.Storage.RawFileIO do
   @chunk_size 1_048_576
   @stats_table __MODULE__.Stats
   @path_stats_table __MODULE__.PathStats
+  @source_stats_table __MODULE__.SourceStats
   @error_stats_table __MODULE__.ErrorStats
+  @source_process_key {__MODULE__, :source}
 
   def tmp_path(path) when is_binary(path) do
     suffix = :erlang.unique_integer([:monotonic, :positive])
@@ -29,6 +31,13 @@ defmodule SesameDvr.Storage.RawFileIO do
       |> Enum.map(&path_stats_row/1)
       |> Enum.sort_by(fn row -> {-Map.get(row, :totalMs, 0), -Map.get(row, :calls, 0)} end)
 
+    source_rows =
+      @source_stats_table
+      |> ensure_stats_table()
+      |> :ets.tab2list()
+      |> Enum.map(&source_stats_row/1)
+      |> Enum.sort_by(fn row -> {-Map.get(row, :totalMs, 0), -Map.get(row, :calls, 0)} end)
+
     error_rows =
       @error_stats_table
       |> ensure_stats_table()
@@ -42,6 +51,7 @@ defmodule SesameDvr.Storage.RawFileIO do
       errorBreakdown: error_rows,
       operations: rows,
       pathBreakdown: path_rows,
+      sourceBreakdown: source_rows,
       totals: stats_totals(rows)
     }
   end
@@ -55,11 +65,29 @@ defmodule SesameDvr.Storage.RawFileIO do
     |> ensure_stats_table()
     |> :ets.delete_all_objects()
 
+    @source_stats_table
+    |> ensure_stats_table()
+    |> :ets.delete_all_objects()
+
     @error_stats_table
     |> ensure_stats_table()
     |> :ets.delete_all_objects()
 
     :ok
+  end
+
+  def with_source(source, fun) when is_function(fun, 0) do
+    previous = Process.get(@source_process_key, :__raw_file_io_no_source__)
+    Process.put(@source_process_key, source)
+
+    try do
+      fun.()
+    after
+      case previous do
+        :__raw_file_io_no_source__ -> Process.delete(@source_process_key)
+        value -> Process.put(@source_process_key, value)
+      end
+    end
   end
 
   def read(path) when is_binary(path) do
@@ -162,7 +190,7 @@ defmodule SesameDvr.Storage.RawFileIO do
   def write(path, payload, opts \\ []) when is_binary(path) and is_binary(payload) do
     bytes = payload_bytes(payload)
 
-    with_raw_metric(:write, [bytes: bytes, path: path], fn ->
+    with_raw_metric(:write, metric_opts([bytes: bytes, path: path], opts), fn ->
       schedule_raw_io(path, opts, %{bytes: bytes, files: 1, ops: 1}, fn ->
         do_write(path, payload)
       end)
@@ -172,7 +200,7 @@ defmodule SesameDvr.Storage.RawFileIO do
   def append(path, payload, opts \\ []) when is_binary(path) do
     bytes = payload_bytes(payload)
 
-    with_raw_metric(:append, [bytes: bytes, path: path], fn ->
+    with_raw_metric(:append, metric_opts([bytes: bytes, path: path], opts), fn ->
       schedule_raw_io(path, opts, %{bytes: bytes, files: 1, ops: 1}, fn ->
         do_append(path, payload)
       end)
@@ -186,11 +214,15 @@ defmodule SesameDvr.Storage.RawFileIO do
         _other, acc -> acc
       end)
 
-    with_raw_metric(:pwrite, [bytes: bytes, items: length(writes), path: path], fn ->
-      schedule_raw_io(path, opts, %{bytes: bytes, files: 1, ops: length(writes)}, fn ->
-        do_pwrite(path, writes)
-      end)
-    end)
+    with_raw_metric(
+      :pwrite,
+      metric_opts([bytes: bytes, items: length(writes), path: path], opts),
+      fn ->
+        schedule_raw_io(path, opts, %{bytes: bytes, files: 1, ops: length(writes)}, fn ->
+          do_pwrite(path, writes)
+        end)
+      end
+    )
   end
 
   def pwrite_batch(batch, opts \\ []) when is_list(batch) do
@@ -212,7 +244,7 @@ defmodule SesameDvr.Storage.RawFileIO do
 
     with_raw_metric(
       :pwrite_batch,
-      [bytes: bytes, items: ops, path: first_batch_path(normalized_batch)],
+      metric_opts([bytes: bytes, items: ops, path: first_batch_path(normalized_batch)], opts),
       fn ->
         schedule_raw_io(
           first_batch_path(normalized_batch) || "",
@@ -229,12 +261,12 @@ defmodule SesameDvr.Storage.RawFileIO do
     )
   end
 
-  def stat(path) when is_binary(path) do
-    with_raw_metric(:stat, [path: path], fn -> do_stat(path) end)
+  def stat(path, opts \\ []) when is_binary(path) do
+    with_raw_metric(:stat, metric_opts([path: path], opts), fn -> do_stat(path) end)
   end
 
-  def stat_optional(path) when is_binary(path) do
-    with_raw_metric(:stat, [path: path], fn ->
+  def stat_optional(path, opts \\ []) when is_binary(path) do
+    with_raw_metric(:stat, metric_opts([path: path], opts), fn ->
       case do_stat(path) do
         {:error, :enoent} -> :missing
         result -> result
@@ -242,8 +274,8 @@ defmodule SesameDvr.Storage.RawFileIO do
     end)
   end
 
-  def exists?(path) when is_binary(path) do
-    with_raw_metric(:exists, [path: path], fn ->
+  def exists?(path, opts \\ []) when is_binary(path) do
+    with_raw_metric(:exists, metric_opts([path: path], opts), fn ->
       case do_stat(path) do
         {:ok, _stat} -> true
         {:error, _reason} -> false
@@ -251,8 +283,8 @@ defmodule SesameDvr.Storage.RawFileIO do
     end)
   end
 
-  def regular?(path) when is_binary(path) do
-    with_raw_metric(:regular, [path: path], fn ->
+  def regular?(path, opts \\ []) when is_binary(path) do
+    with_raw_metric(:regular, metric_opts([path: path], opts), fn ->
       case do_stat(path) do
         {:ok, %{type: :regular}} -> true
         _other -> false
@@ -260,8 +292,8 @@ defmodule SesameDvr.Storage.RawFileIO do
     end)
   end
 
-  def dir?(path) when is_binary(path) do
-    with_raw_metric(:dir, [path: path], fn ->
+  def dir?(path, opts \\ []) when is_binary(path) do
+    with_raw_metric(:dir, metric_opts([path: path], opts), fn ->
       case do_stat(path) do
         {:ok, %{type: :directory}} -> true
         _other -> false
@@ -269,14 +301,14 @@ defmodule SesameDvr.Storage.RawFileIO do
     end)
   end
 
-  def ls(path) when is_binary(path) do
-    with_raw_metric(:ls, [path: path], fn ->
+  def ls(path, opts \\ []) when is_binary(path) do
+    with_raw_metric(:ls, metric_opts([path: path], opts), fn ->
       do_ls(path)
     end)
   end
 
-  def ls_optional(path) when is_binary(path) do
-    with_raw_metric(:ls, [path: path], fn ->
+  def ls_optional(path, opts \\ []) when is_binary(path) do
+    with_raw_metric(:ls, metric_opts([path: path], opts), fn ->
       case do_ls(path) do
         {:error, :enoent} -> {:ok, []}
         result -> result
@@ -285,7 +317,7 @@ defmodule SesameDvr.Storage.RawFileIO do
   end
 
   def mkdir_p(path, opts \\ []) when is_binary(path) do
-    with_raw_metric(:mkdir_p, [path: path], fn ->
+    with_raw_metric(:mkdir_p, metric_opts([path: path], opts), fn ->
       schedule_raw_io(path, opts, %{dirs: 1, ops: 1}, fn ->
         path
         |> Path.expand()
@@ -295,15 +327,23 @@ defmodule SesameDvr.Storage.RawFileIO do
   end
 
   def rename(source, target, opts \\ []) when is_binary(source) and is_binary(target) do
-    with_raw_metric(:rename, [path: target], fn ->
+    with_raw_metric(:rename, metric_opts([path: target], opts), fn ->
       schedule_raw_io(target, opts, %{files: 1, ops: 1}, fn ->
         do_rename(source, target)
       end)
     end)
   end
 
+  def rename_noreplace(source, target, opts \\ []) when is_binary(source) and is_binary(target) do
+    with_raw_metric(:rename_noreplace, metric_opts([path: target], opts), fn ->
+      schedule_raw_io(target, opts, %{files: 1, ops: 1}, fn ->
+        do_rename_noreplace(source, target)
+      end)
+    end)
+  end
+
   def rm(path, opts \\ []) when is_binary(path) do
-    with_raw_metric(:rm, [path: path], fn ->
+    with_raw_metric(:rm, metric_opts([path: path], opts), fn ->
       schedule_raw_io(path, opts, %{files: 1, ops: 1}, fn ->
         do_rm(path)
       end)
@@ -311,7 +351,7 @@ defmodule SesameDvr.Storage.RawFileIO do
   end
 
   def rmdir(path, opts \\ []) when is_binary(path) do
-    with_raw_metric(:rmdir, [path: path], fn ->
+    with_raw_metric(:rmdir, metric_opts([path: path], opts), fn ->
       schedule_raw_io(path, opts, %{dirs: 1, ops: 1}, fn ->
         do_rmdir(path)
       end)
@@ -319,7 +359,7 @@ defmodule SesameDvr.Storage.RawFileIO do
   end
 
   def rm_rf(path, opts \\ []) when is_binary(path) do
-    with_raw_metric(:rm_rf, [path: path], fn ->
+    with_raw_metric(:rm_rf, metric_opts([path: path], opts), fn ->
       schedule_raw_io(path, opts, &rm_rf_metrics/1, fn ->
         do_rm_rf(path, opts)
       end)
@@ -328,27 +368,31 @@ defmodule SesameDvr.Storage.RawFileIO do
 
   def rm_batch(paths, recursive? \\ false, opts \\ [])
       when is_list(paths) and is_boolean(recursive?) and is_list(opts) do
-    with_raw_metric(:rm_batch, [items: length(paths), path: List.first(paths)], fn ->
-      expanded_paths = Enum.map(paths, &Path.expand/1)
+    with_raw_metric(
+      :rm_batch,
+      metric_opts([items: length(paths), path: List.first(paths)], opts),
+      fn ->
+        expanded_paths = Enum.map(paths, &Path.expand/1)
 
-      cond do
-        Enum.any?(expanded_paths, &unsafe_rm_rf_path?/1) ->
-          {:error, :unsafe_path}
+        cond do
+          Enum.any?(expanded_paths, &unsafe_rm_rf_path?/1) ->
+            {:error, :unsafe_path}
 
-        true ->
-          schedule_raw_io(
-            List.first(expanded_paths) || "",
-            opts,
-            %{ops: length(expanded_paths)},
-            fn ->
-              case FFmpegIngest.raw_file_rm_batch(expanded_paths, recursive?) do
-                :unavailable -> {:error, :unavailable}
-                result -> result
+          true ->
+            schedule_raw_io(
+              List.first(expanded_paths) || "",
+              opts,
+              %{ops: length(expanded_paths)},
+              fn ->
+                case FFmpegIngest.raw_file_rm_batch(expanded_paths, recursive?) do
+                  :unavailable -> {:error, :unavailable}
+                  result -> result
+                end
               end
-            end
-          )
+            )
+        end
       end
-    end)
+    )
   end
 
   defp do_stat(path) do
@@ -480,6 +524,23 @@ defmodule SesameDvr.Storage.RawFileIO do
         else
           File.rename(source, target)
         end
+
+      result ->
+        result
+    end
+  end
+
+  defp do_rename_noreplace(source, target) do
+    case native_raw_file_result(:raw_file_rename_noreplace, [source, target]) do
+      :unavailable ->
+        case do_stat(target) do
+          {:ok, _stat} -> {:error, :target_exists}
+          {:error, :enoent} -> do_rename(source, target)
+          {:error, _reason} -> do_rename(source, target)
+        end
+
+      {:error, :eexist} ->
+        {:error, :target_exists}
 
       result ->
         result
@@ -644,11 +705,31 @@ defmodule SesameDvr.Storage.RawFileIO do
 
     items = Keyword.get(opts, :items, 1)
     path_class = path_class(Keyword.get(opts, :path))
+    source = raw_metric_source(opts)
     record_raw_metric(operation, started_us, result, bytes, items)
     record_raw_path_metric(operation, path_class, started_us, result, bytes, items)
+    record_raw_source_metric(operation, path_class, source, started_us, result, bytes, items)
     maybe_record_raw_error_metric(operation, result, path_class)
     result
   end
+
+  defp metric_opts(base, opts) when is_list(base) and is_list(opts) do
+    case Keyword.get(opts, :source) || Keyword.get(opts, :raw_source) ||
+           Keyword.get(opts, :caller) do
+      nil -> base
+      source -> Keyword.put(base, :source, source)
+    end
+  end
+
+  defp raw_metric_source(opts) do
+    opts
+    |> Keyword.get(:source, Process.get(@source_process_key, :unknown))
+    |> normalize_source()
+  end
+
+  defp normalize_source(source) when is_atom(source), do: source
+  defp normalize_source(source) when is_binary(source), do: source
+  defp normalize_source(source), do: inspect(source)
 
   defp record_raw_metric(operation, started_us, result, bytes, items) do
     elapsed_us = max(System.monotonic_time(:microsecond) - started_us, 0)
@@ -683,6 +764,35 @@ defmodule SesameDvr.Storage.RawFileIO do
     status_position = if error_result?(result), do: 4, else: 3
     table = ensure_stats_table(@path_stats_table)
     key = {operation, path_class}
+    default = {key, 0, 0, 0, 0, 0, 0, 0, 0}
+
+    :ets.update_counter(
+      table,
+      key,
+      [
+        {2, 1},
+        {status_position, 1},
+        {5, max(bytes, 0)},
+        {6, elapsed_us},
+        {9, max(items, 0)}
+      ],
+      default
+    )
+
+    :ets.update_element(table, key, {8, elapsed_us})
+    maybe_update_max_us(table, key, elapsed_us)
+    :ok
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp record_raw_source_metric(operation, path_class, source, started_us, result, bytes, items) do
+    elapsed_us = max(System.monotonic_time(:microsecond) - started_us, 0)
+    status_position = if error_result?(result), do: 4, else: 3
+    table = ensure_stats_table(@source_stats_table)
+    key = {operation, path_class, source}
     default = {key, 0, 0, 0, 0, 0, 0, 0, 0}
 
     :ets.update_counter(
@@ -786,6 +896,29 @@ defmodule SesameDvr.Storage.RawFileIO do
       lastMs: us_to_ms(last_us)
     }
   end
+
+  defp source_stats_row(
+         {{operation, path_class, source}, calls, ok, errors, bytes, total_us, max_us, last_us,
+          items}
+       ) do
+    %{
+      operation: Atom.to_string(operation),
+      pathClass: Atom.to_string(path_class),
+      source: source_to_string(source),
+      calls: calls,
+      ok: ok,
+      errors: errors,
+      bytes: bytes,
+      items: items,
+      totalMs: us_to_ms(total_us),
+      maxMs: us_to_ms(max_us),
+      lastMs: us_to_ms(last_us)
+    }
+  end
+
+  defp source_to_string(source) when is_atom(source), do: Atom.to_string(source)
+  defp source_to_string(source) when is_binary(source), do: source
+  defp source_to_string(source), do: inspect(source)
 
   defp error_stats_row({{operation, reason, path_class}, errors}) do
     %{

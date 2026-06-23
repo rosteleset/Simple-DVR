@@ -144,6 +144,32 @@ defmodule SesameDvr.Ingest.FileContractTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "commit does not overwrite an existing archive segment" do
+    root = tmp_dir()
+    config = %Config{dvr_root: Path.join(root, "legacy")}
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+    volume = %Volume{id: "archive-a", root: Path.join(root, "a")}
+    unix_ms = DateTime.to_unix(~U[2024-06-15 14:30:00Z], :millisecond)
+
+    assert {:ok, target} =
+             FileContract.archive_segment_target(config, camera, unix_ms,
+               volume: volume,
+               tmp_suffix: "writer"
+             )
+
+    File.mkdir_p!(Path.dirname(target.tmp_path))
+    File.write!(target.segment_path, "old")
+    File.write!(target.tmp_path, "new")
+
+    assert FileContract.commit_archive_segment(target, register_index: false) ==
+             {:error, :target_exists}
+
+    assert File.read!(target.segment_path) == "old"
+    assert File.read!(target.tmp_path) == "new"
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "persists self-initializing fmp4 byte ranges in the hour index" do
     root = tmp_dir()
     config = %Config{dvr_root: Path.join(root, "legacy")}

@@ -252,6 +252,7 @@
     rawFileIoSummary: document.getElementById("raw-file-io-summary"),
     rawFileIoOperationTable: document.getElementById("raw-file-io-operation-table"),
     rawFileIoPathTable: document.getElementById("raw-file-io-path-table"),
+    rawFileIoSourceTable: document.getElementById("raw-file-io-source-table"),
     rawFileIoErrorTable: document.getElementById("raw-file-io-error-table"),
     kernelIoSummary: document.getElementById("kernel-io-summary"),
     kernelIoDeviceTable: document.getElementById("kernel-io-device-table"),
@@ -3349,7 +3350,13 @@
   }
 
   function renderRawFileIO(snapshot) {
-    if (!els.rawFileIoSummary && !els.rawFileIoOperationTable && !els.rawFileIoPathTable && !els.rawFileIoErrorTable) return;
+    if (
+      !els.rawFileIoSummary &&
+      !els.rawFileIoOperationTable &&
+      !els.rawFileIoPathTable &&
+      !els.rawFileIoSourceTable &&
+      !els.rawFileIoErrorTable
+    ) return;
 
     if (!snapshot || snapshot.status === "not_loaded") {
       if (els.rawFileIoSummary) {
@@ -3359,6 +3366,7 @@
       }
       renderRawFileIORows([]);
       renderRawFileIOPathRows([]);
+      renderRawFileIOSourceRows([]);
       renderRawFileIOErrorRows([]);
       return;
     }
@@ -3371,6 +3379,7 @@
       }
       renderRawFileIORows([]);
       renderRawFileIOPathRows([]);
+      renderRawFileIOSourceRows([]);
       renderRawFileIOErrorRows([]);
       return;
     }
@@ -3383,6 +3392,7 @@
       }
       renderRawFileIORows([]);
       renderRawFileIOPathRows([]);
+      renderRawFileIOSourceRows([]);
       renderRawFileIOErrorRows([]);
       return;
     }
@@ -3407,6 +3417,15 @@
           (numberOrZero(right.callsPerSecond) - numberOrZero(left.callsPerSecond)) ||
           String(left.operation || "").localeCompare(String(right.operation || "")) ||
           String(left.pathClass || "").localeCompare(String(right.pathClass || ""))
+        )
+      : [];
+    const sourceRows = Array.isArray(snapshot.sourceBreakdown)
+      ? [...snapshot.sourceBreakdown].sort((left, right) =>
+          (numberOrZero(right.wallMsPerSecond) - numberOrZero(left.wallMsPerSecond)) ||
+          (numberOrZero(right.callsPerSecond) - numberOrZero(left.callsPerSecond)) ||
+          String(left.operation || "").localeCompare(String(right.operation || "")) ||
+          String(left.pathClass || "").localeCompare(String(right.pathClass || "")) ||
+          String(left.source || "").localeCompare(String(right.source || ""))
         )
       : [];
     const totals = snapshot.totals || {};
@@ -3443,6 +3462,7 @@
 
     renderRawFileIORows(rows);
     renderRawFileIOPathRows(pathRows);
+    renderRawFileIOSourceRows(sourceRows);
     renderRawFileIOErrorRows(errorRows);
   }
 
@@ -3485,6 +3505,33 @@
       const tr = document.createElement("tr");
       appendCell(tr, row.operation || "-");
       appendCell(tr, row.pathClass || "-");
+      appendCell(tr, `${formatNumber(row.callsPerSecond)} /s · total ${formatCount(row.calls)}`);
+      appendCell(
+        tr,
+        `${formatMsPerSecond(row.wallMsPerSecond)} · avg ${formatMs(row.avgMs)} · max ${formatMs(row.maxMs)}`
+      );
+      appendCell(tr, `${formatRate(row.bytesPerSecond)} · total ${formatBytes(row.bytes)}`);
+      appendCell(tr, `${formatNumber(row.itemsPerSecond)} /s · total ${formatCount(row.items)}`);
+      appendCell(tr, `${formatCount(row.ok)} / ${formatCount(row.errors)}`);
+      tbody.appendChild(tr);
+    });
+  }
+
+  function renderRawFileIOSourceRows(rows) {
+    const tbody = els.rawFileIoSourceTable;
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    if (!Array.isArray(rows) || rows.length === 0) {
+      emptyRow(tbody, 8, tr("noData", "Нет данных"));
+      return;
+    }
+
+    rows.slice(0, 120).forEach((row) => {
+      const tr = document.createElement("tr");
+      appendCell(tr, row.operation || "-");
+      appendCell(tr, row.pathClass || "-");
+      appendCell(tr, row.source || "-");
       appendCell(tr, `${formatNumber(row.callsPerSecond)} /s · total ${formatCount(row.calls)}`);
       appendCell(
         tr,

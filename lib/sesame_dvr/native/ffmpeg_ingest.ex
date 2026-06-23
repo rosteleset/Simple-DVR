@@ -305,6 +305,14 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> :unavailable
   end
 
+  def raw_file_rename_noreplace(source, target) when is_binary(source) and is_binary(target) do
+    normalize_raw_file_result(nif_raw_file_rename_noreplace(source, target))
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
   def raw_file_rm(path) when is_binary(path) do
     normalize_raw_file_result(nif_raw_file_rm(path))
   rescue
@@ -1496,6 +1504,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_raw_file_rename(_source, _target),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_raw_file_rename_noreplace(_source, _target),
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_raw_file_rm(_path),

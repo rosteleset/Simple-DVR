@@ -1503,7 +1503,7 @@ defmodule SesameDvr.Storage.HourIndex do
   defp scan_segment(hour_key, hour_path, filename, opts) do
     full_path = Path.join(hour_path, filename)
 
-    with {:ok, stat} <- RawFileIO.stat_optional(full_path),
+    with {:ok, stat} <- RawFileIO.stat_optional(full_path, source: :hour_index_scan_segment),
          {:ok, entry} <- entry_from_filename(hour_key, filename) do
       segment =
         %{
@@ -1679,7 +1679,7 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp stat_segment(hour_path, filename) do
-    case RawFileIO.stat(Path.join(hour_path, filename)) do
+    case RawFileIO.stat(Path.join(hour_path, filename), source: :hour_index_segment_size) do
       {:ok, %{size: size}} when is_integer(size) and size > 0 -> {:ok, size}
       {:error, reason} -> {:error, reason}
       _other -> {:error, :bad_segment_attrs}
@@ -1737,7 +1737,7 @@ defmodule SesameDvr.Storage.HourIndex do
 
   defp maybe_stat_hour_path(hour_path, opts) do
     if Keyword.get(opts, :fingerprint_dir_stat, true) do
-      case RawFileIO.stat_optional(hour_path) do
+      case RawFileIO.stat_optional(hour_path, source: :hour_index_dir_fingerprint) do
         {:ok, stat} -> stat
         {:error, _reason} -> nil
         _missing -> nil
@@ -1761,7 +1761,7 @@ defmodule SesameDvr.Storage.HourIndex do
     |> Enum.flat_map(fn %{filename: filename} = segment ->
       full_path = Path.join(hour_path, filename)
 
-      case RawFileIO.stat_optional(full_path) do
+      case RawFileIO.stat_optional(full_path, source: :hour_index_sampled_file_stats) do
         {:ok, %File.Stat{} = stat} ->
           [
             %{
@@ -1970,7 +1970,7 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp safe_ls(path) do
-    case RawFileIO.ls_optional(path) do
+    case RawFileIO.ls_optional(path, source: :hour_index_safe_ls) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end
