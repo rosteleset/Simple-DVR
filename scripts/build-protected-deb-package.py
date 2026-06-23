@@ -373,6 +373,7 @@ def default_env(license_server_url: str) -> str:
 # Runtime-specific secrets may also be placed in {DEFAULT_STATE_DIR}/sesame-dvr.env.
 PORT=3000
 SESAME_DVR_LICENSE_SERVER_URL={license_server_url}
+SESAME_DVR_RETENTION_STARTUP_EXPIRED_HOUR_SCAN_ENABLED=0
 # SESAME_DVR_MANAGEMENT_TOKEN=
 """
 

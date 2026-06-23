@@ -595,7 +595,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
       :error ->
         case System.get_env("SESAME_DVR_RETENTION_STARTUP_EXPIRED_HOUR_SCAN_ENABLED") do
           nil ->
-            Application.get_env(:sesame_dvr, :retention_startup_expired_hour_scan_enabled, true) !=
+            Application.get_env(:sesame_dvr, :retention_startup_expired_hour_scan_enabled, false) !=
               false
 
           value ->

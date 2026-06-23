@@ -3278,6 +3278,8 @@ install_state_files() {
     write_env_setting "SESAME_DVR_LICENSE_SERVER_URLS" "$LICENSE_SERVER_URLS"
   fi
 
+  write_env_setting "SESAME_DVR_RETENTION_STARTUP_EXPIRED_HOUR_SCAN_ENABLED" "0"
+
   configure_public_service_env
 
   if [[ -e "$CONFIG_PATH" ]]; then
