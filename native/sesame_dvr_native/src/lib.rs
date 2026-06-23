@@ -5397,6 +5397,15 @@ fn nif_live_buffer_payload_get<'a>(env: Env<'a>, payload_ref: String) -> NifResu
 }
 
 #[rustler::nif]
+fn nif_live_buffer_payload_put_for_test<'a>(env: Env<'a>, payload: Binary) -> NifResult<Term<'a>> {
+    let handle = live_buffer_payload_store_put(payload.as_slice().to_vec());
+
+    Term::map_new(env)
+        .map_put("id", handle.id)?
+        .map_put("bytes", handle.bytes as u64)
+}
+
+#[rustler::nif]
 fn nif_live_buffer_payload_release(payload_ref: String) -> Atom {
     let _ = live_buffer_payload_store_release(&payload_ref);
     atoms::ok()

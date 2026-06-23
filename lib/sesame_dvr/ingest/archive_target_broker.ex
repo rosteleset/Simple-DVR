@@ -736,9 +736,16 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
   defp mark_live_buffer_ring_pruned(entries, result) do
     Enum.reduce(entries, result, fn entry, result ->
+      release_live_buffer_payload_ref(entry)
       Map.update!(result, :deleted_segment_paths, &MapSet.put(&1, entry.segment_path))
     end)
   end
+
+  defp release_live_buffer_payload_ref(%{payload_ref: payload_ref}) when is_binary(payload_ref) do
+    FFmpegIngest.live_buffer_payload_release(payload_ref)
+  end
+
+  defp release_live_buffer_payload_ref(_entry), do: :ok
 
   defp live_buffer_delete_queue_task(entry) do
     %{

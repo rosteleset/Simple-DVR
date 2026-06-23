@@ -724,6 +724,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   @impl true
   def handle_cast(:runtime_stopped, state) do
+    release_live_buffer_payload_refs(entries_array_to_list(state.entries_array))
     {:noreply, %{state | runtime_active: false}, :hibernate}
   end
 
@@ -842,6 +843,12 @@ defmodule SesameDvr.DVR.SegmentIndex do
      |> apply_archive_change_reason(reason)
      |> clear_archive_change()
      |> start_reconciliation("archive changed: #{archive_change_reason(reason)}")}
+  end
+
+  @impl true
+  def terminate(_reason, state) do
+    release_live_buffer_payload_refs(entries_array_to_list(state.entries_array))
+    :ok
   end
 
   @impl true

@@ -14,6 +14,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
   alias SesameDvr.Ingest.ArchiveTargetBroker
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Ingest.LiveBuffer
+  alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexMaterializer
@@ -494,6 +495,94 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
+  test "releases native memory AVIO payload refs when live-buffer ring prunes" do
+    root = tmp_dir()
+    File.rm_rf(root)
+
+    camera = %Camera{
+      name: "live-memory-native-ref",
+      source: "rtsp://example.invalid",
+      archive_enabled: false
+    }
+
+    config = %Config{dvr_root: root, cameras: [camera], segment_duration: 4, live_window: 1}
+    old_config = Store.get()
+    previous_mode = Application.fetch_env(:sesame_dvr, :live_buffer_mode)
+    delete_queue_state = ensure_delete_queue!()
+    base_unix_ms = System.system_time(:millisecond)
+
+    on_exit(fn ->
+      restore_app_env(:live_buffer_mode, previous_mode)
+      replace_delete_queue_state(delete_queue_state)
+      :sys.replace_state(Store, fn _state -> old_config end)
+      File.rm_rf(root)
+    end)
+
+    Application.put_env(:sesame_dvr, :live_buffer_mode, "memory")
+    :sys.replace_state(Store, fn _state -> config end)
+    pid = start_supervised!({SegmentIndex, camera})
+    wait_for_index_idle(pid)
+
+    context =
+      config
+      |> ArchiveTargetBroker.build_config_context()
+      |> Map.put(:segment_index_pids_by_name, %{camera.name => pid})
+
+    {first_path, first_relative, first_hour_key} =
+      memory_live_segment_path(camera.name, base_unix_ms)
+
+    first_payload = "native-first-media"
+
+    case FFmpegIngest.live_buffer_payload_put_for_test(first_payload) do
+      {:ok, first_ref} ->
+        assert {:ok, live_buffer_segments} =
+                 ArchiveTargetBroker.register_committed_segment(
+                   context,
+                   camera.name,
+                   LiveBuffer.memory_volume_id(),
+                   first_path,
+                   first_relative,
+                   first_hour_key,
+                   base_unix_ms,
+                   4.0,
+                   memory_avio_ref_metadata(first_ref),
+                   %{}
+                 )
+
+        assert {:ok, ^first_payload} = FFmpegIngest.live_buffer_payload_get(first_ref.id)
+
+        {second_path, second_relative, second_hour_key} =
+          memory_live_segment_path(camera.name, base_unix_ms + 4_000)
+
+        second_payload = "native-second-media"
+        assert {:ok, second_ref} = FFmpegIngest.live_buffer_payload_put_for_test(second_payload)
+
+        assert {:ok, _live_buffer_segments} =
+                 ArchiveTargetBroker.register_committed_segment(
+                   context,
+                   camera.name,
+                   LiveBuffer.memory_volume_id(),
+                   second_path,
+                   second_relative,
+                   second_hour_key,
+                   base_unix_ms + 4_000,
+                   4.0,
+                   memory_avio_ref_metadata(second_ref),
+                   live_buffer_segments
+                 )
+
+        assert :missing = FFmpegIngest.live_buffer_payload_get(first_ref.id)
+        assert {:ok, ^second_payload} = FFmpegIngest.live_buffer_payload_get(second_ref.id)
+
+        FFmpegIngest.live_buffer_payload_release(second_ref.id)
+
+      :unavailable ->
+        :ok
+    end
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
   test "keeps a safety live buffer for static image streams" do
     root = tmp_dir()
     image_path = Path.join(root, "static-sources/stub.jpg")
@@ -626,6 +715,17 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
       bytes: byte_size(payload),
       init_byterange: %{offset: 0, length: 4},
       segment_byterange: %{offset: 4, length: max(byte_size(payload) - 4, 1)}
+    }
+  end
+
+  defp memory_avio_ref_metadata(%{id: payload_ref, bytes: bytes})
+       when is_binary(payload_ref) and is_integer(bytes) and bytes > 0 do
+    %{
+      payload_ref: payload_ref,
+      payload_bytes: bytes,
+      bytes: bytes,
+      init_byterange: %{offset: 0, length: 4},
+      segment_byterange: %{offset: 4, length: max(bytes - 4, 1)}
     }
   end
 
