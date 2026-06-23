@@ -118,8 +118,7 @@ defmodule SesameDvr.DVR.StorageLayout do
 
   def hour_dir_for_key(camera_path, hour_key)
       when is_binary(camera_path) and is_binary(hour_key) do
-    with true <- valid_hour_key?(hour_key),
-         hour_path = Path.join([camera_path | String.split(hour_key, "/", trim: true)]),
+    with {:ok, hour_path} <- hour_path_for_key(camera_path, hour_key),
          {:ok, %{type: :directory} = stat} <-
            RawFileIO.stat_optional(hour_path, source: :storage_layout_hour_dir_for_key) do
       {:ok,
@@ -134,6 +133,17 @@ defmodule SesameDvr.DVR.StorageLayout do
   end
 
   def hour_dir_for_key(_camera_path, _hour_key), do: :error
+
+  def hour_path_for_key(camera_path, hour_key)
+      when is_binary(camera_path) and is_binary(hour_key) do
+    if valid_hour_key?(hour_key) do
+      {:ok, Path.join([camera_path | String.split(hour_key, "/", trim: true)])}
+    else
+      :error
+    end
+  end
+
+  def hour_path_for_key(_camera_path, _hour_key), do: :error
 
   def recent_hour_keys do
     archive_fmp4_recent_hour_keys()

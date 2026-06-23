@@ -1890,10 +1890,10 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     end)
 
     Enum.each(MapSet.to_list(Map.get(change, :delete_hours, MapSet.new())), fn hour_key ->
-      with {:ok, %{path: hour_path}} <-
+      with {:ok, hour_path} <-
              volume
              |> ArchiveStorage.camera_path(camera)
-             |> StorageLayout.hour_dir_for_key(hour_key) do
+             |> StorageLayout.hour_path_for_key(hour_key) do
         HourIndexCache.mark_latest_deleted(
           volume.id,
           hour_path,

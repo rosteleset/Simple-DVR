@@ -969,6 +969,7 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
     |> Keyword.take([:segment_duration, :hour_index_writer_id])
     |> Keyword.put_new(:validate_loaded_segments, false)
     |> Keyword.put_new(:read_only, true)
+    |> Keyword.put_new(:hour_index_hidx_load_source, :camera_index_dirty_journal_restore)
   end
 
   defp new_cycle_path(root) do

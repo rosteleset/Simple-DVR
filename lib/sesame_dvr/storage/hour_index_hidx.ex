@@ -284,7 +284,9 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   def hidx_path?(_path), do: false
 
   def load(path, opts \\ []) when is_binary(path) do
-    with {:ok, body} <- RawFileIO.read(path, source: :hour_index_hidx_load) do
+    source = Keyword.get(opts, :hour_index_hidx_load_source, :hour_index_hidx_load)
+
+    with {:ok, body} <- RawFileIO.read(path, raw_source_opts(opts, source)) do
       metric_time(:replay, byte_size(body), fn -> load_from_body(body, opts) end)
     else
       _other ->

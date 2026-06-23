@@ -150,7 +150,8 @@ defmodule SesameDvr.Retention.TombstoneCleanup do
   defp read_hour_tombstone_index(path) do
     case HourIndex.load(Path.dirname(path),
            hour_index_paths: [path],
-           validate_loaded_segments: false
+           validate_loaded_segments: false,
+           hour_index_hidx_load_source: :tombstone_cleanup_hour_load
          ) do
       {:ok, index} ->
         if tombstone_index?(index), do: {:ok, index}, else: :error

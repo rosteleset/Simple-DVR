@@ -924,7 +924,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
         opts = [
           fingerprint_samples: false,
-          hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
+          hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
+          hour_index_hidx_load_source: :archive_target_broker_live_buffer_prune_load
         ]
 
         case HourIndex.load(hour_path, opts) do

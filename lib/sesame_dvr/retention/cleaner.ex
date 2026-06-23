@@ -4638,6 +4638,7 @@ defmodule SesameDvr.Retention.Cleaner do
     loader = fn ->
       HourIndex.load(hour_path,
         hour_index_paths: retention_hour_index_paths(volume, camera_name, hour_path, metadata),
+        hour_index_hidx_load_source: :retention_hour_index_segments_load,
         validate_loaded_segments: false,
         fingerprint_dir_stat: false,
         fingerprint_samples: false
@@ -5231,7 +5232,10 @@ defmodule SesameDvr.Retention.Cleaner do
   defp retention_catalog_change_key(%{id: id, root: root}), do: {id, root}
 
   defp load_or_rebuild_hour_index(volume, camera_name, hour_key, hour_path) do
-    opts = [hour_index_writer_id: HourIndex.writer_id_for_volume(volume)]
+    opts = [
+      hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
+      hour_index_hidx_load_source: :retention_catalog_hour_update_load
+    ]
 
     case HourIndex.load(hour_path, opts) do
       {:ok, index} -> {:ok, index}
@@ -6434,7 +6438,9 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp estimated_archive_hour_bytes(hour_path) do
-    case HourIndex.load(hour_path) do
+    case HourIndex.load(hour_path,
+           hour_index_hidx_load_source: :retention_estimated_hour_bytes_load
+         ) do
       {:ok, %{segments: segments}} when is_list(segments) ->
         Enum.reduce(segments, 0, fn segment, acc ->
           case Map.get(segment, :size) do

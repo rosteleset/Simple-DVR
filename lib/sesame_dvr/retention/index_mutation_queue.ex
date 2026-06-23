@@ -629,17 +629,7 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
 
   defp hour_path_for_deleted_key(camera_path, hour_key)
        when is_binary(camera_path) and is_binary(hour_key) do
-    case StorageLayout.hour_dir_for_key(camera_path, hour_key) do
-      {:ok, %{path: hour_path}} ->
-        {:ok, hour_path}
-
-      :error ->
-        if StorageLayout.valid_hour_key?(hour_key) do
-          {:ok, Path.join([camera_path | String.split(hour_key, "/", trim: true)])}
-        else
-          :error
-        end
-    end
+    StorageLayout.hour_path_for_key(camera_path, hour_key)
   end
 
   defp hour_path_for_deleted_key(_camera_path, _hour_key), do: :error
