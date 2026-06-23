@@ -6,6 +6,10 @@
   const PLAYBACK_WATCHDOG_MS = 2000;
   const PLAYBACK_STALL_TIMEOUT_MS = 12000;
   const PLAYBACK_PROGRESS_EPSILON = 0.25;
+  const WEBRTC_WATCHDOG_MS = 2000;
+  const WEBRTC_STALL_TIMEOUT_MS = 12000;
+  const WEBRTC_MAX_RECOVERIES = 4;
+  const WEBRTC_RECOVERY_DELAY_MS = 500;
   const OSD_HIDE_DELAY_MS = 5000;
   const LIVE_STALL_MAX_RECOVERIES = 2;
   const LIVE_MEDIA_ERROR_MAX_RECOVERIES = 3;
@@ -75,6 +79,7 @@
     backLabel: "Back",
     webrtcContext: null,
     webrtcRuntimeUnavailable: false,
+    webrtcWatchdogTimer: null,
     ranges: [],
     archiveGapReasons: [],
     recordingStart: null,
@@ -3804,7 +3809,7 @@
     await playHls(withPlaybackToken(`/${encodeURIComponent(state.cameraName)}/live.m3u8`), "Live HLS", { live: true });
   }
 
-  async function playWebRtcLive() {
+  async function playWebRtcLive(options = {}) {
     if (!webRtcLiveAvailable()) throw new Error("Live WebRTC недоступен");
     hideInitialPreview();
     stopHls();
@@ -3822,6 +3827,11 @@
       label: "Live WebRTC",
       sessionUrl: null,
       candidateQueue: [],
+      recoveries: Math.max(0, Number(options.recoveries) || 0),
+      lastProgressAt: Date.now(),
+      lastFrameObservedAt: state.videoFrameObservedAt || 0,
+      stalled: false,
+      recovering: false,
       closed: false
     };
     state.webrtcContext = context;
@@ -3840,11 +3850,14 @@
       pc.ontrack = (event) => {
         if (state.webrtcContext !== context) return;
         media.addTrack(event.track);
+        event.track?.addEventListener?.("ended", () => recoverWebRtcLive(context, "track-ended"));
       };
 
       pc.onicecandidate = (event) => {
         handleWebRtcIceCandidate(context, event.candidate);
       };
+      pc.onconnectionstatechange = () => handleWebRtcConnectionState(context);
+      pc.oniceconnectionstatechange = () => handleWebRtcConnectionState(context);
 
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
@@ -3861,6 +3874,7 @@
       flushWebRtcIceCandidates(context);
       const answer = await response.text();
       await pc.setRemoteDescription({ type: "answer", sdp: answer });
+      startWebRtcWatchdog(context);
       await maybePlay();
       setStatus("Live WebRTC", "live");
       renderPlaybackModeMenu();
@@ -3918,6 +3932,110 @@
       headers: { "content-type": "application/trickle-ice-sdpfrag" },
       body
     }).catch(() => {});
+  }
+
+  function startWebRtcWatchdog(context) {
+    clearWebRtcWatchdog();
+    state.webrtcWatchdogTimer = window.setInterval(() => checkWebRtcProgress(context), WEBRTC_WATCHDOG_MS);
+  }
+
+  function clearWebRtcWatchdog() {
+    if (!state.webrtcWatchdogTimer) return;
+    window.clearInterval(state.webrtcWatchdogTimer);
+    state.webrtcWatchdogTimer = null;
+  }
+
+  function checkWebRtcProgress(context) {
+    if (state.webrtcContext !== context || context.closed) {
+      clearWebRtcWatchdog();
+      return;
+    }
+
+    if (els.video.paused || els.video.ended) {
+      context.lastProgressAt = Date.now();
+      return;
+    }
+
+    if (webRtcConnectionFailed(context)) {
+      recoverWebRtcLive(context, webRtcConnectionReason(context));
+      return;
+    }
+    if (document.hidden || typeof els.video.requestVideoFrameCallback !== "function") {
+      context.lastProgressAt = Date.now();
+      return;
+    }
+
+    const observedAt = Number(state.videoFrameObservedAt) || 0;
+    if (observedAt > 0 && observedAt !== context.lastFrameObservedAt) {
+      noteWebRtcProgress(context, observedAt);
+      return;
+    }
+
+    if (Date.now() - context.lastProgressAt < WEBRTC_STALL_TIMEOUT_MS) return;
+    recoverWebRtcLive(context, webRtcConnectionReason(context) || "frame-stall");
+  }
+
+  function noteWebRtcProgress(context, observedAt = Number(state.videoFrameObservedAt) || 0) {
+    if (state.webrtcContext !== context || context.closed) return;
+
+    context.lastFrameObservedAt = observedAt;
+    context.lastProgressAt = Date.now();
+    context.recoveries = 0;
+    if (context.stalled || context.recovering) {
+      context.stalled = false;
+      context.recovering = false;
+      restorePlaybackStatus();
+    }
+  }
+
+  function handleWebRtcConnectionState(context) {
+    if (state.webrtcContext !== context || context.closed) return;
+    if (webRtcConnectionFailed(context)) recoverWebRtcLive(context, webRtcConnectionReason(context));
+  }
+
+  function webRtcConnectionFailed(context) {
+    const states = [context.pc?.connectionState, context.pc?.iceConnectionState];
+    return states.some((state) => state === "failed" || state === "closed");
+  }
+
+  function webRtcConnectionReason(context) {
+    const state = context.pc?.connectionState || context.pc?.iceConnectionState || "";
+    if (state === "failed" || state === "closed" || state === "disconnected") {
+      return `connection-${state}`;
+    }
+    return "";
+  }
+
+  function recoverWebRtcLive(context, reason) {
+    if (state.webrtcContext !== context || context.closed || context.recovering) return;
+
+    const recoveries = context.recoveries + 1;
+    if (recoveries > WEBRTC_MAX_RECOVERIES) {
+      state.webrtcRuntimeUnavailable = true;
+      stopWebRtc();
+      playLive("hls").catch((error) => setStatus(error.message || String(error), "error"));
+      return;
+    }
+
+    Object.assign(context, {
+      recoveries,
+      recovering: true,
+      lastRecoveryReason: reason || "recovery",
+      stalled: true,
+      lastProgressAt: Date.now()
+    });
+    setStatus("reconnecting", "");
+
+    const delay = Math.min(WEBRTC_RECOVERY_DELAY_MS * recoveries, 3000);
+    window.setTimeout(() => {
+      if (state.webrtcContext !== context || state.mode !== "live") return;
+      stopWebRtc();
+      playWebRtcLive({ recoveries }).catch((error) => {
+        state.webrtcRuntimeUnavailable = true;
+        setStatus(error.message || String(error), "error");
+        renderPlaybackModeMenu();
+      });
+    }, delay);
   }
 
   function webRtcIceCandidateFragment(candidate) {
@@ -4729,7 +4847,7 @@
     const context = state.hlsContext;
     if (!context) return;
 
-    if (els.video.paused || els.video.ended || els.video.readyState === 0) {
+    if (els.video.paused || els.video.ended) {
       notePlaybackProgress(context);
       return;
     }
@@ -4756,6 +4874,21 @@
     } else {
       failStalledPlayback(context);
     }
+  }
+
+  function archiveHlsPlaybackNeedsRecovery() {
+    const context = state.hlsContext;
+    if (!context || context.live || context.archiveRecovering) return false;
+    if (context.stalled) return true;
+
+    return Boolean(els.video.src && els.video.readyState === 0);
+  }
+
+  function recoverCurrentArchivePlayback(reason) {
+    const context = state.hlsContext;
+    if (!context || context.live) return Promise.resolve();
+    recoverArchivePlayback(context, reason);
+    return Promise.resolve();
   }
 
   function recoverStalledLive(context) {
@@ -5089,6 +5222,9 @@
       }
 
       return state.dvrEnabled && state.requestedStart ? playArchiveAt(state.requestedStart) : activateLive();
+    }
+    if (archiveHlsPlaybackNeedsRecovery()) {
+      return recoverCurrentArchivePlayback(state.hlsContext?.stalled ? "play-stalled" : "play-unready");
     }
     if (els.video.paused) {
       return els.video.play();
@@ -6345,6 +6481,7 @@
   }
 
   function stopWebRtc(options = {}) {
+    clearWebRtcWatchdog();
     const context = state.webrtcContext;
     if (!context) return;
     state.webrtcContext = null;
