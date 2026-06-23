@@ -1601,7 +1601,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     refute Map.has_key?(preview_hours, "2026/04/27/10")
   end
 
-  test "passes indexed hour size estimate to async delete queue", %{dvr_root: dvr_root} do
+  test "passes catalog hour size estimate to async delete queue", %{dvr_root: dvr_root} do
     volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
 
     camera = %Camera{

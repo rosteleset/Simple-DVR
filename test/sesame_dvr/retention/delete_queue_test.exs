@@ -422,6 +422,67 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
            } = DiskFlowMetrics.counters()
   end
 
+  test "counts catalog-confirmed hour directory estimates as physical delete" do
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_catalog_dir_bytes_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    first_dir = Path.join(root, "volume-a/segments/camera/2026/06/02/10")
+    second_dir = Path.join(root, "volume-a/segments/camera/2026/06/02/11")
+    File.mkdir_p!(first_dir)
+    File.mkdir_p!(second_dir)
+    File.write!(Path.join(first_dir, "segment-a.fmp4"), "segment-a")
+    File.write!(Path.join(second_dir, "segment-b.fmp4"), "segment-b")
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         max_workers: 1,
+         max_tasks_per_worker: 2,
+         max_dirs_per_worker: 2,
+         index_feedback_fun: fn _changes -> :ok end,
+         index_feedback_flush_fun: fn -> :ok end}
+      )
+
+    :ok =
+      GenServer.cast(pid, {
+        :enqueue_many,
+        [
+          %{
+            type: :dir,
+            path: first_dir,
+            bytes: 100,
+            metric: :hour_dir,
+            files_estimate: 3,
+            physical_bytes_estimate?: true
+          },
+          %{
+            type: :dir,
+            path: second_dir,
+            bytes: 200,
+            metric: :hour_dir,
+            files_estimate: 4,
+            physical_bytes_estimate?: true
+          }
+        ]
+      })
+
+    send(pid, :drain)
+
+    assert :ok = GenServer.call(pid, :flush, 5_000)
+
+    assert %{deletedFiles: 7, deletedDirs: 2, deletedBytes: 300, enqueuedBytes: 300} =
+             GenServer.call(pid, :stats, 5_000)
+
+    assert %{
+             deletedBytes: 300,
+             retentionLogicalDeletedBytes: 300,
+             retentionLogicalDeleteTasks: 2
+           } = DiskFlowMetrics.counters()
+  end
+
   test "prunes empty date parents after deleting an hour directory" do
     root = Path.join(System.tmp_dir!(), "sesame_delete_queue_hour_parent_prune_#{unique_id()}")
     on_exit(fn -> File.rm_rf(root) end)

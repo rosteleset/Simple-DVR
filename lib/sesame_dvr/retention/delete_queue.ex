@@ -1223,7 +1223,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp remove_task_indexes(state, _key), do: state
 
   defp drop_child_file_tasks(state, dir_path, opts) when is_binary(dir_path) do
-    dir_path = if Keyword.get(opts, :expanded?, false), do: dir_path, else: expanded_path(dir_path)
+    dir_path =
+      if Keyword.get(opts, :expanded?, false), do: dir_path, else: expanded_path(dir_path)
+
     keys = Map.get(state.file_keys_by_parent_dir, dir_path, MapSet.new())
 
     Enum.reduce(keys, state, fn key, state ->
@@ -2499,8 +2501,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
       # A batched `rm -rf` only reports success for the whole batch. It does
       # not tell us which paths actually existed, so index estimates must not
-      # be counted as confirmed physical delete throughput.
-      counters = successful_dir_delete_counters(bytes, physical_bytes: 0)
+      # be counted as confirmed physical delete throughput unless this task was
+      # produced from a catalog-confirmed whole-hour summary.
+      counters =
+        successful_dir_delete_counters(bytes,
+          physical_bytes: dir_physical_bytes(task, bytes),
+          files: dir_files_estimate(task)
+        )
 
       {task.path, maybe_prune_empty_hour_parent_dirs(counters, task)}
     end)
@@ -2570,7 +2577,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
       :ok ->
         counters =
           bytes
-          |> successful_dir_delete_counters(physical_bytes: bytes)
+          |> successful_dir_delete_counters(
+            physical_bytes: dir_physical_bytes(task, bytes),
+            files: dir_files_estimate(task)
+          )
           |> maybe_prune_empty_hour_parent_dirs(task)
 
         {:ok, counters}
@@ -2764,9 +2774,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp successful_dir_delete_counters(bytes, opts) do
     physical_bytes = Keyword.get(opts, :physical_bytes, bytes)
+    files = Keyword.get(opts, :files, 0)
 
     %{
-      files: 0,
+      files: files,
       dirs: 1,
       bytes: bytes,
       physical_bytes: physical_bytes,
@@ -2775,6 +2786,17 @@ defmodule SesameDvr.Retention.DeleteQueue do
       dir_index_tombstones: 1
     }
   end
+
+  defp dir_files_estimate(%{files_estimate: files}) when is_integer(files) and files > 0,
+    do: files
+
+  defp dir_files_estimate(_task), do: 0
+
+  defp dir_physical_bytes(%{physical_bytes_estimate?: true}, bytes)
+       when is_integer(bytes) and bytes > 0,
+       do: bytes
+
+  defp dir_physical_bytes(_task, _bytes), do: 0
 
   defp maybe_prune_empty_hour_parent_dirs(counters, %{type: :dir} = task) do
     pruned = prune_empty_hour_parent_dirs(task)
