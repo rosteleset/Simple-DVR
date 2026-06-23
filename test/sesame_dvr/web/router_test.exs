@@ -2140,6 +2140,29 @@ defmodule SesameDvr.Web.RouterTest do
            } = Jason.decode!(window_conn.resp_body)
 
     assert window_archive_end == unix + 8
+
+    broad_window_conn =
+      conn(:get, "/#{camera_name}/timeline_ranges.json?from=#{unix}&to=#{unix + 3_600}")
+      |> Router.call([])
+
+    assert broad_window_conn.status == 200
+
+    assert %{
+             "ranges" => [%{"from" => ^unix, "duration" => 8}],
+             "archiveStart" => ^unix,
+             "archiveEnd" => broad_window_archive_end
+           } = Jason.decode!(broad_window_conn.resp_body)
+
+    assert broad_window_archive_end == unix + 8
+
+    broad_recording_conn =
+      conn(:get, "/#{camera_name}/recording_status.json?from=#{unix}&to=#{unix + 3_600}")
+      |> Router.call([])
+
+    assert broad_recording_conn.status == 200
+
+    assert [%{"ranges" => [%{"from" => ^unix, "duration" => 8}]}] =
+             Jason.decode!(broad_recording_conn.resp_body)
   end
 
   test "explicit recording and timeline windows do not expose stale camera index bounds", %{

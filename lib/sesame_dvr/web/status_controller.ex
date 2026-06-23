@@ -18,9 +18,9 @@ defmodule SesameDvr.Web.StatusController do
   @timeline_ranges_max_bucket 4_000
   @timeline_direct_cache_table __MODULE__.TimelineDirectCache
   @timeline_direct_cache_stats_table __MODULE__.TimelineDirectCacheStats
-  @timeline_direct_cache_ttl_ms 2_000
+  @timeline_direct_cache_ttl_ms 10_000
   @timeline_direct_cache_max_entries 4_096
-  @timeline_direct_fallback_max_window_seconds 300
+  @timeline_direct_fallback_max_window_seconds 2 * 60 * 60
   @timelapse_segments_default_window_seconds 24 * 60 * 60
   @timelapse_segments_max_window_seconds 7 * 24 * 60 * 60
 
