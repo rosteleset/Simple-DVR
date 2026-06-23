@@ -280,6 +280,14 @@ defmodule SesameDvr.SystemMetrics do
         debug_diagnostics_snapshot(opts, fn -> native_io_gateway_snapshot(disk_io_scheduler) end)
       end)
 
+    {live_buffer_payload_store, timings} =
+      maybe_timed(
+        opts,
+        :live_buffer_payload_store,
+        timings,
+        &live_buffer_payload_store_snapshot/0
+      )
+
     {raw_file_io, timings} =
       maybe_timed(opts, :raw_file_io, timings, fn ->
         debug_diagnostics_snapshot(opts, &raw_file_io_snapshot/0)
@@ -347,6 +355,7 @@ defmodule SesameDvr.SystemMetrics do
       diskFlow: disk_flow,
       diskIoScheduler: disk_io_scheduler,
       nativeIoGateway: native_io_gateway,
+      liveBufferPayloadStore: live_buffer_payload_store,
       rawFileIO: raw_file_io,
       kernelIo: kernel_io,
       debugTraceRegistry: debug_trace_registry,
@@ -463,6 +472,15 @@ defmodule SesameDvr.SystemMetrics do
     |> json_safe()
     |> native_io_gateway_with_rates()
     |> native_io_gateway_with_disk_io_breakdown(disk_io_scheduler)
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
+  defp live_buffer_payload_store_snapshot do
+    FFmpegIngest.live_buffer_payload_stats()
+    |> json_safe()
   rescue
     _error -> %{status: "unavailable"}
   catch

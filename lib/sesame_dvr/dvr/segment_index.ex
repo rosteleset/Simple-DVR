@@ -30,6 +30,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   alias SesameDvr.EventLogStore
   alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Names
+  alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Native.SegmentIndex, as: NativeSegmentIndex
   alias SesameDvr.Profiling
   alias SesameDvr.ReconciliationProfiler
@@ -369,6 +370,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
     |> maybe_put_binary_metadata(:hour_key, Map.get(raw_metadata, :hour_key))
     |> maybe_put_binary_metadata(:init_signature, Map.get(raw_metadata, :init_signature))
     |> maybe_put_binary_metadata(:payload, Map.get(raw_metadata, :payload))
+    |> maybe_put_binary_metadata(:payload_ref, Map.get(raw_metadata, :payload_ref))
+    |> maybe_put_positive_integer_metadata(:payload_bytes, Map.get(raw_metadata, :payload_bytes))
     |> maybe_put_byterange_metadata(:init_byterange, Map.get(raw_metadata, :init_byterange))
     |> maybe_put_byterange_metadata(:segment_byterange, Map.get(raw_metadata, :segment_byterange))
   end
@@ -634,6 +637,10 @@ defmodule SesameDvr.DVR.SegmentIndex do
         %{volume_id: ^volume_id, relative: ^relative, payload: payload} when is_binary(payload) ->
           true
 
+        %{volume_id: ^volume_id, relative: ^relative, payload_ref: payload_ref}
+        when is_binary(payload_ref) ->
+          true
+
         _other ->
           false
       end)
@@ -641,7 +648,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     reply =
       case entry do
         nil -> :error
-        entry -> {:ok, hydrate_entry(entry, state)}
+        entry -> hot_segment_payload_reply(entry, state)
       end
 
     {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
@@ -2733,6 +2740,10 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
     next_state =
       if removed_count > 0 do
+        before_entries
+        |> Enum.filter(&retention_deleted_entry?(&1, hour_keys, segment_relatives))
+        |> release_live_buffer_payload_refs()
+
         state
         |> rebuild_from_entries(after_entries)
         |> maybe_rebuild_native_resource()
@@ -2770,6 +2781,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
             :fallback
 
           true ->
+            release_live_buffer_payload_refs(deleted_entries)
             {:ok, drop_retention_prefix_entries(state, removed_count), removed_count}
         end
     end
@@ -3836,7 +3848,9 @@ defmodule SesameDvr.DVR.SegmentIndex do
     entry
     |> maybe_put_entry_integer(:base_decode_time, Map.get(metadata, :base_decode_time))
     |> maybe_put_entry_integer(:fragment_count, Map.get(metadata, :fragment_count))
+    |> maybe_put_entry_integer(:payload_bytes, Map.get(metadata, :payload_bytes))
     |> maybe_put_entry_string(:init_signature, Map.get(metadata, :init_signature))
+    |> maybe_put_entry_string(:payload_ref, Map.get(metadata, :payload_ref))
     |> maybe_put_entry_binary(:payload, Map.get(metadata, :payload))
     |> maybe_put_entry_byterange(:init_byterange, Map.get(metadata, :init_byterange))
     |> maybe_put_entry_byterange(:segment_byterange, Map.get(metadata, :segment_byterange))
@@ -4870,6 +4884,33 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp hydrate_entry(entry, _state), do: entry
+
+  defp hot_segment_payload_reply(%{payload: payload} = entry, state) when is_binary(payload) do
+    {:ok, hydrate_entry(entry, state)}
+  end
+
+  defp hot_segment_payload_reply(%{payload_ref: payload_ref} = entry, state)
+       when is_binary(payload_ref) do
+    case FFmpegIngest.live_buffer_payload_get(payload_ref) do
+      {:ok, payload} when is_binary(payload) ->
+        {:ok, entry |> hydrate_entry(state) |> Map.put(:payload, payload)}
+
+      _other ->
+        :error
+    end
+  end
+
+  defp hot_segment_payload_reply(_entry, _state), do: :error
+
+  defp release_live_buffer_payload_refs(entries) when is_list(entries) do
+    Enum.each(entries, &release_live_buffer_payload_ref/1)
+  end
+
+  defp release_live_buffer_payload_ref(%{payload_ref: payload_ref}) when is_binary(payload_ref) do
+    FFmpegIngest.live_buffer_payload_release(payload_ref)
+  end
+
+  defp release_live_buffer_payload_ref(_entry), do: :ok
 
   defp entries_array_to_list(entries_array) do
     :array.to_list(entries_array)

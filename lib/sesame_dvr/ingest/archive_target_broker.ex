@@ -410,6 +410,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
              :init_byterange,
              :init_signature,
              :payload,
+             :payload_bytes,
+             :payload_ref,
              :segment_byterange
            ])
            |> Map.merge(%{
@@ -507,6 +509,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     |> maybe_put_positive_integer_metadata(:bytes, Map.get(metadata, :bytes))
     |> maybe_put_binary_metadata(:init_signature, Map.get(metadata, :init_signature))
     |> maybe_put_binary_metadata(:payload, Map.get(metadata, :payload))
+    |> maybe_put_binary_metadata(:payload_ref, Map.get(metadata, :payload_ref))
+    |> maybe_put_positive_integer_metadata(:payload_bytes, Map.get(metadata, :payload_bytes))
     |> maybe_put_positive_integer_metadata(
       :base_decode_time,
       Map.get(metadata, :base_decode_time)
@@ -558,6 +562,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   defp archive_write_metrics(_metadata), do: %{files: 1, ops: 1}
 
   defp metadata_bytes(%{bytes: bytes}) when is_integer(bytes) and bytes > 0, do: bytes
+  defp metadata_bytes(%{payload_bytes: bytes}) when is_integer(bytes) and bytes > 0, do: bytes
   defp metadata_bytes(metadata), do: byterange_length(Map.get(metadata, :segment_byterange))
 
   defp byterange_length(%{length: length}) when is_integer(length) and length > 0, do: length
@@ -689,12 +694,15 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       volume_id: target.volume_id,
       volume_root: target.volume.root,
       memory_avio: live_buffer_memory_avio_entry?(target, segment_metadata),
+      payload_ref: Map.get(segment_metadata, :payload_ref),
       bytes: metadata_bytes(segment_metadata)
     }
   end
 
   defp live_buffer_memory_avio_entry?(%{volume_id: volume_id}, segment_metadata) do
-    volume_id == LiveBuffer.memory_volume_id() and is_binary(Map.get(segment_metadata, :payload))
+    volume_id == LiveBuffer.memory_volume_id() and
+      (is_binary(Map.get(segment_metadata, :payload)) or
+         is_binary(Map.get(segment_metadata, :payload_ref)))
   end
 
   defp enqueue_live_buffer_ring_deletes([]), do: new_live_buffer_ring_prune_result()

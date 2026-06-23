@@ -76,6 +76,8 @@ const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_ENV: &str = "SESAME_DVR_DIRECT_ARCHIVE_AVI
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_DEFAULT: usize = 32 * 1024;
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_MIN: usize = 4 * 1024;
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_MAX: usize = 8 * 1024 * 1024;
+const NATIVE_LIVE_BUFFER_MAX_BYTES_ENV: &str = "SESAME_DVR_NATIVE_LIVE_BUFFER_MAX_BYTES";
+const NATIVE_LIVE_BUFFER_MAX_ENTRIES_ENV: &str = "SESAME_DVR_NATIVE_LIVE_BUFFER_MAX_ENTRIES";
 const DIRECT_ARCHIVE_MP4_METADATA_CAPTURE_MAX_BYTES: usize = 256 * 1024;
 const DIRECT_OUTPUT_WRITE_SLOW_CALL_NS: u64 = 10_000_000;
 const DIRECT_OUTPUT_WRITE_DURATION_BUCKET_LIMITS_NS: [u64; 12] = [
@@ -719,6 +721,166 @@ struct NativeIoGatewayPermit<'a> {
 
 struct NativeIoGatewayPermitResource {
     permit: Mutex<Option<NativeIoGatewayPermit<'static>>>,
+}
+
+#[derive(Debug, Clone)]
+struct LiveBufferPayloadHandle {
+    id: String,
+    bytes: usize,
+}
+
+#[derive(Debug)]
+struct LiveBufferPayloadEntry {
+    data: Vec<u8>,
+    bytes: usize,
+}
+
+#[derive(Debug, Default, Clone)]
+struct LiveBufferPayloadStats {
+    entries: usize,
+    bytes: usize,
+    puts: u64,
+    gets: u64,
+    misses: u64,
+    releases: u64,
+    evictions: u64,
+    max_bytes: usize,
+    max_entries: usize,
+}
+
+#[derive(Debug)]
+struct LiveBufferPayloadStore {
+    next_id: u64,
+    entries: HashMap<String, LiveBufferPayloadEntry>,
+    order: VecDeque<String>,
+    bytes: usize,
+    puts: u64,
+    gets: u64,
+    misses: u64,
+    releases: u64,
+    evictions: u64,
+    max_bytes: usize,
+    max_entries: usize,
+}
+
+impl LiveBufferPayloadStore {
+    fn new() -> Self {
+        Self {
+            next_id: 1,
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            bytes: 0,
+            puts: 0,
+            gets: 0,
+            misses: 0,
+            releases: 0,
+            evictions: 0,
+            max_bytes: env_usize(NATIVE_LIVE_BUFFER_MAX_BYTES_ENV, 0),
+            max_entries: env_usize(NATIVE_LIVE_BUFFER_MAX_ENTRIES_ENV, 0),
+        }
+    }
+
+    fn put(&mut self, data: Vec<u8>) -> LiveBufferPayloadHandle {
+        let bytes = data.len();
+        let id = format!("lbp:{}", self.next_id);
+        self.next_id = self.next_id.saturating_add(1);
+        self.puts = self.puts.saturating_add(1);
+        self.bytes = self.bytes.saturating_add(bytes);
+        if self.max_bytes > 0 || self.max_entries > 0 {
+            self.order.push_back(id.clone());
+        }
+        self.entries
+            .insert(id.clone(), LiveBufferPayloadEntry { data, bytes });
+        self.prune_to_limits();
+        LiveBufferPayloadHandle { id, bytes }
+    }
+
+    fn get(&mut self, id: &str) -> Option<Vec<u8>> {
+        self.gets = self.gets.saturating_add(1);
+        match self.entries.get(id) {
+            Some(entry) => Some(entry.data.clone()),
+            None => {
+                self.misses = self.misses.saturating_add(1);
+                None
+            }
+        }
+    }
+
+    fn release(&mut self, id: &str) -> bool {
+        match self.entries.remove(id) {
+            Some(entry) => {
+                self.releases = self.releases.saturating_add(1);
+                self.bytes = self.bytes.saturating_sub(entry.bytes);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn stats(&self) -> LiveBufferPayloadStats {
+        LiveBufferPayloadStats {
+            entries: self.entries.len(),
+            bytes: self.bytes,
+            puts: self.puts,
+            gets: self.gets,
+            misses: self.misses,
+            releases: self.releases,
+            evictions: self.evictions,
+            max_bytes: self.max_bytes,
+            max_entries: self.max_entries,
+        }
+    }
+
+    fn prune_to_limits(&mut self) {
+        loop {
+            let over_bytes = self.max_bytes > 0 && self.bytes > self.max_bytes;
+            let over_entries = self.max_entries > 0 && self.entries.len() > self.max_entries;
+
+            if !over_bytes && !over_entries {
+                break;
+            }
+
+            let Some(id) = self.order.pop_front() else {
+                break;
+            };
+
+            if let Some(entry) = self.entries.remove(&id) {
+                self.evictions = self.evictions.saturating_add(1);
+                self.bytes = self.bytes.saturating_sub(entry.bytes);
+            }
+        }
+    }
+}
+
+static LIVE_BUFFER_PAYLOAD_STORE: Lazy<Mutex<LiveBufferPayloadStore>> =
+    Lazy::new(|| Mutex::new(LiveBufferPayloadStore::new()));
+
+fn live_buffer_payload_store_put(data: Vec<u8>) -> LiveBufferPayloadHandle {
+    match LIVE_BUFFER_PAYLOAD_STORE.lock() {
+        Ok(mut store) => store.put(data),
+        Err(poisoned) => poisoned.into_inner().put(data),
+    }
+}
+
+fn live_buffer_payload_store_get(id: &str) -> Option<Vec<u8>> {
+    match LIVE_BUFFER_PAYLOAD_STORE.lock() {
+        Ok(mut store) => store.get(id),
+        Err(poisoned) => poisoned.into_inner().get(id),
+    }
+}
+
+fn live_buffer_payload_store_release(id: &str) -> bool {
+    match LIVE_BUFFER_PAYLOAD_STORE.lock() {
+        Ok(mut store) => store.release(id),
+        Err(poisoned) => poisoned.into_inner().release(id),
+    }
+}
+
+fn live_buffer_payload_store_stats() -> LiveBufferPayloadStats {
+    match LIVE_BUFFER_PAYLOAD_STORE.lock() {
+        Ok(store) => store.stats(),
+        Err(poisoned) => poisoned.into_inner().stats(),
+    }
 }
 
 impl NativeIoGatewayPermit<'_> {
@@ -2722,6 +2884,8 @@ mod atoms {
         native_cidx_enqueued,
         offset,
         payload,
+        payload_bytes,
+        payload_ref,
         ranges,
         samples,
         segment_byterange,
@@ -5219,6 +5383,41 @@ fn nif_direct_archive_configure(
     atoms::ok()
 }
 
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_live_buffer_payload_get<'a>(env: Env<'a>, payload_ref: String) -> NifResult<Term<'a>> {
+    match live_buffer_payload_store_get(&payload_ref) {
+        Some(payload) => {
+            let mut binary = OwnedBinary::new(payload.len())
+                .ok_or_else(|| Error::Term(Box::new("live_buffer_payload_alloc_failed")))?;
+            binary.as_mut_slice().copy_from_slice(&payload);
+            Ok((atoms::ok(), binary.release(env)).encode(env))
+        }
+        None => Ok(atoms::missing().encode(env)),
+    }
+}
+
+#[rustler::nif]
+fn nif_live_buffer_payload_release(payload_ref: String) -> Atom {
+    let _ = live_buffer_payload_store_release(&payload_ref);
+    atoms::ok()
+}
+
+#[rustler::nif]
+fn nif_live_buffer_payload_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    let stats = live_buffer_payload_store_stats();
+
+    Term::map_new(env)
+        .map_put("entries", stats.entries as u64)?
+        .map_put("bytes", stats.bytes as u64)?
+        .map_put("puts", stats.puts)?
+        .map_put("gets", stats.gets)?
+        .map_put("misses", stats.misses)?
+        .map_put("releases", stats.releases)?
+        .map_put("evictions", stats.evictions)?
+        .map_put("maxBytes", stats.max_bytes as u64)?
+        .map_put("maxEntries", stats.max_entries as u64)
+}
+
 #[rustler::nif]
 fn nif_native_io_gateway_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
     let config = native_io_gateway_config();
@@ -7486,7 +7685,7 @@ fn notify_archive_segment_committed(
     duration: f64,
     mp4_info: Option<&DirectArchiveMp4Info>,
     native_hour_index: Option<&HidxSummaryIndex>,
-    memory_payload: Option<&[u8]>,
+    memory_payload: Option<Vec<u8>>,
 ) {
     let Some(pid) = config.commit_event_pid.or(config.target_request_pid) else {
         return;
@@ -7500,14 +7699,16 @@ fn notify_archive_segment_committed(
     let hour_key = target.hour_key.clone();
     let mp4_info = mp4_info.cloned();
     let native_hour_index = native_hour_index.cloned();
-    let memory_payload = memory_payload.map(Vec::from);
+    let memory_payload_ref = memory_payload
+        .filter(|payload| !payload.is_empty())
+        .map(live_buffer_payload_store_put);
 
     let _ = env.send_and_clear(&pid, |env| {
         let metadata = direct_archive_metadata_term(
             env,
             mp4_info.as_ref(),
             native_hour_index.as_ref(),
-            memory_payload.as_deref(),
+            memory_payload_ref.as_ref(),
         )
         .unwrap_or_else(|_| Term::map_new(env));
 
@@ -7532,7 +7733,7 @@ fn direct_archive_metadata_term<'a>(
     env: Env<'a>,
     mp4_info: Option<&DirectArchiveMp4Info>,
     native_hour_index: Option<&HidxSummaryIndex>,
-    memory_payload: Option<&[u8]>,
+    memory_payload_ref: Option<&LiveBufferPayloadHandle>,
 ) -> NifResult<Term<'a>> {
     let mut term = Term::map_new(env);
 
@@ -7566,11 +7767,10 @@ fn direct_archive_metadata_term<'a>(
         )?;
     }
 
-    if let Some(payload) = memory_payload.filter(|payload| !payload.is_empty()) {
-        let mut binary =
-            OwnedBinary::new(payload.len()).ok_or(Error::Term(Box::new("payload_alloc_failed")))?;
-        binary.as_mut_slice().copy_from_slice(payload);
-        term = term.map_put(atoms::payload(), binary.release(env))?;
+    if let Some(payload_ref) = memory_payload_ref {
+        term = term
+            .map_put(atoms::payload_ref(), payload_ref.id.clone())?
+            .map_put(atoms::payload_bytes(), payload_ref.bytes as u64)?;
     }
 
     Ok(term)
@@ -13871,7 +14071,7 @@ fn close_direct_archive_segment(
         duration,
         Some(&mp4_info),
         native_hour_index.as_ref(),
-        memory_payload.as_deref(),
+        memory_payload.take(),
     );
     add_elapsed_ns(&shared.stats.archive_commit_notify_ns, commit_start);
     Ok(())

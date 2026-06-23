@@ -113,6 +113,42 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> :ok
   end
 
+  def live_buffer_payload_get(payload_ref) when is_binary(payload_ref) do
+    case nif_live_buffer_payload_get(payload_ref) do
+      {:ok, payload} when is_binary(payload) -> {:ok, payload}
+      :missing -> :missing
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def live_buffer_payload_release(payload_ref) when is_binary(payload_ref) do
+    case nif_live_buffer_payload_release(payload_ref) do
+      :ok -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
+  def live_buffer_payload_stats do
+    case nif_live_buffer_payload_stats() do
+      %{} = stats -> stats
+      other -> %{status: "unavailable", reason: inspect(other)}
+    end
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
   def raw_file_write(path, payload, append? \\ false)
       when is_binary(path) and is_binary(payload) and is_boolean(append?) do
     normalize_raw_file_result(nif_raw_file_write(path, payload, append?))
@@ -1386,6 +1422,15 @@ defmodule SesameDvr.Native.FFmpegIngest do
        do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_raw_file_write(_path, _payload, _append?),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_live_buffer_payload_get(_payload_ref),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_live_buffer_payload_release(_payload_ref),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_live_buffer_payload_stats,
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_raw_file_pwrite_async(_path, _writes),
