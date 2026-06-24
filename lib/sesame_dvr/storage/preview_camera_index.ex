@@ -790,6 +790,21 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
         hours = Map.put(Map.get(index, :hours, %{}), hour_key, [summary])
         {:cont, put_camera_totals(index, hours)}
 
+      %{type: :upsert_preview, hour_key: hour_key, entry: entry} = record, index
+      when is_binary(hour_key) and is_map(entry) ->
+        index = index || empty_pidx_index(record)
+
+        existing_summary =
+          index
+          |> Map.get(:hours, %{})
+          |> Map.get(hour_key, [])
+          |> List.wrap()
+          |> List.first()
+
+        summary = upsert_preview_summary(existing_summary, record, entry)
+        hours = Map.put(Map.get(index, :hours, %{}), hour_key, [summary])
+        {:cont, put_camera_totals(index, hours)}
+
       %{type: :delete_hours, hour_keys: hour_keys}, index when is_list(hour_keys) ->
         if is_map(index) do
           hours = index |> Map.get(:hours, %{}) |> Map.drop(hour_keys)
@@ -804,6 +819,73 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
     |> case do
       nil -> :error
       index -> {:ok, index}
+    end
+  end
+
+  defp upsert_preview_summary(summary, record, entry) do
+    format = Map.get(entry, :format)
+    unix_ms = Map.get(entry, :unix_ms)
+    counts = Map.get(summary || %{}, :counts, %{})
+    latest_by_format = Map.get(summary || %{}, :latest_by_format, %{})
+
+    counts =
+      if format in [:mp4, :jpg] do
+        Map.update(counts, format, 1, &(&1 + 1))
+      else
+        counts
+      end
+
+    latest_by_format =
+      if format in [:mp4, :jpg] and is_integer(unix_ms) do
+        Map.update(latest_by_format, format, entry, fn existing ->
+          if Map.get(entry, :unix_ms, 0) >= Map.get(existing, :unix_ms, 0),
+            do: entry,
+            else: existing
+        end)
+      else
+        latest_by_format
+      end
+
+    (summary || %{})
+    |> Map.put(:hour_key, hour_key_from_summary(summary, record))
+    |> Map.put(:preview_dir, preview_dir_from_summary(summary, record))
+    |> Map.put(
+      :index_file,
+      Map.get(summary || %{}, :index_file) ||
+        PreviewHourIndex.filename(writer_id: Map.get(record, :writer_id))
+    )
+    |> Map.put(:counts, counts)
+    |> Map.put(:latest_by_format, latest_by_format)
+    |> maybe_min_integer(:from_unix_ms, unix_ms)
+    |> maybe_max_integer(:to_unix_ms, unix_ms)
+    |> drop_nil_values()
+  end
+
+  defp hour_key_from_summary(%{hour_key: hour_key}, _record) when is_binary(hour_key),
+    do: hour_key
+
+  defp hour_key_from_summary(_summary, record), do: Map.get(record, :hour_key)
+
+  defp preview_dir_from_summary(%{preview_dir: preview_dir}, _record) when is_binary(preview_dir),
+    do: preview_dir
+
+  defp preview_dir_from_summary(_summary, record), do: Map.get(record, :preview_dir)
+
+  defp maybe_min_integer(map, _key, value) when not is_integer(value), do: map
+
+  defp maybe_min_integer(map, key, value) do
+    case Map.get(map, key) do
+      existing when is_integer(existing) -> Map.put(map, key, min(existing, value))
+      _other -> Map.put(map, key, value)
+    end
+  end
+
+  defp maybe_max_integer(map, _key, value) when not is_integer(value), do: map
+
+  defp maybe_max_integer(map, key, value) do
+    case Map.get(map, key) do
+      existing when is_integer(existing) -> Map.put(map, key, max(existing, value))
+      _other -> Map.put(map, key, value)
     end
   end
 

@@ -14,9 +14,12 @@ defmodule SesameDvr.Previews.Generator do
   alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Previews.MemoryCache
+  alias SesameDvr.Previews.NativeQueue
   alias SesameDvr.Profiling
   alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.PreviewCameraIndex
+  alias SesameDvr.Storage.PreviewHourIndex
   alias SesameDvr.Storage.RawFileIO
 
   @jpeg_preview_widths %{
@@ -38,6 +41,13 @@ defmodule SesameDvr.Previews.Generator do
       when is_binary(camera_name) do
     Profiling.span("previews.generator.generate", %{camera: camera_name}, fn ->
       do_generate(camera_name, entry)
+    end)
+  end
+
+  def generate_async(camera_name, %{relative: _relative, full_path: _full_path} = entry)
+      when is_binary(camera_name) do
+    Profiling.span("previews.generator.enqueue", %{camera: camera_name}, fn ->
+      do_generate_async(camera_name, entry)
     end)
   end
 
@@ -114,6 +124,16 @@ defmodule SesameDvr.Previews.Generator do
 
   defp do_generate(camera_name, %{relative: _relative, full_path: _full_path} = entry) do
     do_generate(camera_name, entry, [:jpg, :mp4])
+  end
+
+  defp do_generate_async(camera_name, %{relative: relative, full_path: full_path} = entry) do
+    config = Store.get()
+
+    if StorageLayout.self_initializing?(relative) do
+      enqueue_self_initializing_previews(config, camera_name, full_path, entry)
+    else
+      :ok
+    end
   end
 
   defp do_generate(camera_name, %{relative: relative, full_path: full_path} = entry, formats) do
@@ -231,6 +251,110 @@ defmodule SesameDvr.Previews.Generator do
     end
   end
 
+  defp enqueue_self_initializing_previews(config, camera_name, segment_path, entry) do
+    cond do
+      memory_live_buffer_preview_entry?(entry) ->
+        generate_memory_live_buffer_previews(
+          config,
+          camera_name,
+          segment_path,
+          entry,
+          MapSet.new([:jpg, :mp4])
+        )
+
+      live_buffer_preview_entry?(config, camera_name, entry) ->
+        generate_file_self_initializing_previews(
+          config,
+          camera_name,
+          segment_path,
+          entry,
+          MapSet.new([:jpg, :mp4])
+        )
+
+      true ->
+        case native_preview_intent(config, camera_name, segment_path, entry) do
+          {:ok, intent} ->
+            case NativeQueue.enqueue(intent) do
+              :ok ->
+                :ok
+
+              :unavailable ->
+                generate_file_self_initializing_previews(
+                  config,
+                  camera_name,
+                  segment_path,
+                  entry,
+                  MapSet.new([:jpg, :mp4])
+                )
+
+              {:error, _reason} ->
+                generate_file_self_initializing_previews(
+                  config,
+                  camera_name,
+                  segment_path,
+                  entry,
+                  MapSet.new([:jpg, :mp4])
+                )
+            end
+
+          :skip ->
+            :ok
+        end
+    end
+  end
+
+  defp native_preview_intent(config, camera_name, segment_path, entry) do
+    with volume_id when is_binary(volume_id) <- Map.get(entry, :volume_id),
+         %Volume{} = volume <- Config.storage_volume(config, volume_id),
+         hour_key when is_binary(hour_key) <- Map.get(entry, :hour_key),
+         unix_ms when is_integer(unix_ms) <- entry_unix_ms(entry) do
+      mp4_path =
+        if config.preview_mp4_cache_enabled do
+          preview_path(config, camera_name, entry, :mp4)
+        end
+
+      jpg_path =
+        if config.preview_jpeg_enabled do
+          preview_path(config, camera_name, entry, :jpg)
+        end
+
+      if is_binary(mp4_path) or is_binary(jpg_path) do
+        preview_dir =
+          [mp4_path, jpg_path]
+          |> Enum.find(&is_binary/1)
+          |> Path.dirname()
+
+        writer_id = HourIndex.writer_id_for_volume(volume)
+
+        {:ok,
+         %{
+           camera: camera_name,
+           volume_id: volume.id,
+           volume_root: volume.root,
+           writer_id: writer_id,
+           segment_path: segment_path,
+           hour_key: hour_key,
+           unix_ms: unix_ms,
+           preview_dir: preview_dir,
+           hour_pidx_path: PreviewHourIndex.path(preview_dir, writer_id: writer_id),
+           camera_pidx_path: PreviewCameraIndex.path(volume, camera_name, writer_id: writer_id),
+           jpg_path: jpg_path,
+           mp4_path: mp4_path,
+           jpg_settings_hash: preview_settings_hash(config, :jpg),
+           mp4_settings_hash: preview_settings_hash(config, :mp4),
+           preview_duration: config.preview_duration,
+           jpeg_width: jpeg_preview_width(config) || 0,
+           overwrite: false,
+           queued_ms: System.system_time(:millisecond)
+         }}
+      else
+        :skip
+      end
+    else
+      _other -> :skip
+    end
+  end
+
   defp generate_memory_live_buffer_previews(config, camera_name, segment_path, entry, formats) do
     jpg_result =
       if MapSet.member?(formats, :jpg) and config.preview_jpeg_enabled do
@@ -328,6 +452,10 @@ defmodule SesameDvr.Previews.Generator do
       hour_key: Map.get(entry, :hour_key)
     }
   end
+
+  defp entry_unix_ms(%{unix_ms: unix_ms}) when is_integer(unix_ms), do: unix_ms
+  defp entry_unix_ms(%{unix: unix}) when is_integer(unix), do: unix * 1_000
+  defp entry_unix_ms(_entry), do: nil
 
   defp maybe_index_preview(config, camera_name, entry, format, preview_path, :ok)
        when is_binary(preview_path) and format in [:mp4, :jpg] do

@@ -23,7 +23,7 @@ use std::os::fd::AsRawFd;
 #[cfg(unix)]
 use std::os::unix::fs::FileExt;
 use std::panic;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, SyncSender};
@@ -119,6 +119,20 @@ const HIDX_FLAG_HAS_FRAGMENT_COUNT: u32 = 0x40;
 const HIDX_HEADER_FLAG_HAS_DELETED_FILENAMES: u32 = 0x01;
 const HIDX_NIL_I64: i64 = -1;
 const HIDX_LAYOUT_ARCHIVE_FMP4: u16 = 1;
+const PIDX_VERSION: u16 = 1;
+const PIDX_HEADER_SIZE: usize = 4096;
+const PIDX_DATA_OFFSET: u64 = (PIDX_HEADER_SIZE * 2) as u64;
+const PIDX_HEADER_MAGIC: &[u8; 16] = b"SESAME_PIDX_HDR1";
+const PIDX_RECORD_MAGIC: &[u8; 8] = b"PIDXREC1";
+const PIDX_KIND_PREVIEW_HOUR: u8 = 1;
+const PIDX_KIND_PREVIEW_CAMERA: u8 = 2;
+const ETF_VERSION: u8 = 131;
+const ETF_SMALL_INTEGER_EXT: u8 = 97;
+const ETF_INTEGER_EXT: u8 = 98;
+const ETF_SMALL_BIG_EXT: u8 = 110;
+const ETF_SMALL_ATOM_UTF8_EXT: u8 = 119;
+const ETF_MAP_EXT: u8 = 116;
+const ETF_BINARY_EXT: u8 = 109;
 const NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_ENV: &str =
     "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_WRITES";
 const NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_ENV: &str =
@@ -1634,10 +1648,122 @@ struct CidxIntentStats {
 
 static CIDX_INTENT_QUEUE: Lazy<Mutex<CidxIntentQueue>> =
     Lazy::new(|| Mutex::new(CidxIntentQueue::default()));
+static PREVIEW_INTENT_QUEUE: Lazy<Mutex<PreviewIntentQueue>> =
+    Lazy::new(|| Mutex::new(PreviewIntentQueue::default()));
 static HIDX_ACTUAL_HEADERS: Lazy<Mutex<HashMap<String, HidxHeader>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 static HIDX_INTENT_QUEUE: Lazy<Mutex<HidxIntentQueue>> =
     Lazy::new(|| Mutex::new(HidxIntentQueue::default()));
+
+type PreviewIntentTerm = (
+    (String, String, String, String, String),
+    (String, String, String, String),
+    (String, String, String, String),
+    (i64, f64, u32, bool, i64),
+);
+
+type PreviewIntentMetaTerm = ((String, String, String, i64), (String, String, String));
+
+#[derive(Clone)]
+struct PreviewNativeIntent {
+    camera: String,
+    volume_id: String,
+    volume_root: String,
+    writer_id: String,
+    segment_path: String,
+    hour_key: String,
+    preview_dir: String,
+    hour_pidx_path: String,
+    camera_pidx_path: String,
+    jpg_path: String,
+    mp4_path: String,
+    jpg_settings_hash: String,
+    mp4_settings_hash: String,
+    unix_ms: i64,
+    preview_duration: f64,
+    jpeg_width: u32,
+    overwrite: bool,
+    queued_ms: i64,
+}
+
+struct PreviewIntentFlushWork {
+    by_volume: HashMap<String, VecDeque<PreviewNativeIntent>>,
+    volume_order: Vec<String>,
+    active_by_volume: HashMap<String, usize>,
+    remaining: usize,
+    max_workers_per_volume: usize,
+    cursor: usize,
+}
+
+#[derive(Default)]
+struct PreviewIntentQueue {
+    intents: HashMap<String, PreviewNativeIntent>,
+    enqueue_calls: u64,
+    enqueued_jobs: u64,
+    coalesced_jobs: u64,
+    flush_calls: u64,
+    flushed_jobs: u64,
+    generated_jpg: u64,
+    generated_mp4: u64,
+    indexed_hour: u64,
+    indexed_camera: u64,
+    failed_jobs: u64,
+    failed_jpg: u64,
+    failed_mp4: u64,
+    failed_index: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct PreviewIntentStats {
+    pending_jobs: usize,
+    oldest_queued_ms: i64,
+    enqueue_calls: u64,
+    enqueued_jobs: u64,
+    coalesced_jobs: u64,
+    flush_calls: u64,
+    flushed_jobs: u64,
+    generated_jpg: u64,
+    generated_mp4: u64,
+    indexed_hour: u64,
+    indexed_camera: u64,
+    failed_jobs: u64,
+    failed_jpg: u64,
+    failed_mp4: u64,
+    failed_index: u64,
+}
+
+#[derive(Default)]
+struct PreviewProcessStats {
+    generated_jpg: u64,
+    generated_mp4: u64,
+    indexed_hour: u64,
+    indexed_camera: u64,
+    failed_jpg: u64,
+    failed_mp4: u64,
+    failed_index: u64,
+}
+
+struct PreviewProcessError {
+    stats: PreviewProcessStats,
+    reason: String,
+}
+
+#[derive(Clone)]
+struct PreviewGeneratedFile {
+    format: &'static str,
+    path: String,
+    settings_hash: String,
+    size: u64,
+    mtime: i64,
+}
+
+#[derive(Clone, Copy)]
+struct PidxHeader {
+    slot: u8,
+    generation: u64,
+    record_count: u64,
+    committed_offset: u64,
+}
 
 #[derive(Clone)]
 struct CidxHeader {
@@ -2127,6 +2253,909 @@ fn cidx_min_positive_ms(left: i64, right: i64) -> i64 {
         (false, true) => right,
         (false, false) => 0,
     }
+}
+
+fn preview_intent_key(intent: &PreviewNativeIntent) -> String {
+    format!(
+        "{}\0{}\0{}\0{}",
+        intent.volume_id, intent.camera, intent.hour_key, intent.unix_ms
+    )
+}
+
+fn preview_intent_enqueue_owned(intent: PreviewNativeIntent) {
+    let key = preview_intent_key(&intent);
+    let mut queue = PREVIEW_INTENT_QUEUE.lock().unwrap();
+    let exists = queue.intents.contains_key(&key);
+    queue.enqueue_calls = queue.enqueue_calls.saturating_add(1);
+
+    if exists {
+        queue.coalesced_jobs = queue.coalesced_jobs.saturating_add(1);
+        if let Some(existing) = queue.intents.get_mut(&key) {
+            existing.queued_ms = cidx_min_positive_ms(existing.queued_ms, intent.queued_ms);
+            existing.jpg_path = prefer_non_empty(existing.jpg_path.clone(), intent.jpg_path);
+            existing.mp4_path = prefer_non_empty(existing.mp4_path.clone(), intent.mp4_path);
+            existing.jpg_settings_hash =
+                prefer_non_empty(existing.jpg_settings_hash.clone(), intent.jpg_settings_hash);
+            existing.mp4_settings_hash =
+                prefer_non_empty(existing.mp4_settings_hash.clone(), intent.mp4_settings_hash);
+            existing.preview_duration = if intent.preview_duration > 0.0 {
+                intent.preview_duration
+            } else {
+                existing.preview_duration
+            };
+            existing.jpeg_width = if intent.jpeg_width > 0 {
+                intent.jpeg_width
+            } else {
+                existing.jpeg_width
+            };
+            existing.overwrite = existing.overwrite || intent.overwrite;
+        }
+    } else {
+        queue.enqueued_jobs = queue.enqueued_jobs.saturating_add(1);
+        queue.intents.insert(key, intent);
+    }
+}
+
+fn prefer_non_empty(current: String, incoming: String) -> String {
+    if incoming.is_empty() {
+        current
+    } else {
+        incoming
+    }
+}
+
+fn preview_intent_flush_owned(
+    max_jobs: usize,
+    max_workers: usize,
+    max_workers_per_volume: usize,
+) -> (
+    Vec<(
+        PreviewIntentMetaTerm,
+        Result<PreviewProcessStats, PreviewProcessError>,
+    )>,
+    PreviewIntentStats,
+) {
+    let intents = {
+        let mut queue = PREVIEW_INTENT_QUEUE.lock().unwrap();
+        queue.flush_calls = queue.flush_calls.saturating_add(1);
+        queue.pop_oldest(max_jobs)
+    };
+
+    if intents.is_empty() {
+        return (Vec::new(), preview_intent_stats_owned());
+    }
+
+    let max_workers = max_workers.max(1).min(intents.len());
+    let max_workers_per_volume = max_workers_per_volume.max(1);
+    let mut results = Vec::with_capacity(intents.len());
+    let mut failed = Vec::new();
+    let mut flushed_jobs = 0_u64;
+    let mut generated_jpg = 0_u64;
+    let mut generated_mp4 = 0_u64;
+    let mut indexed_hour = 0_u64;
+    let mut indexed_camera = 0_u64;
+    let mut failed_jobs = 0_u64;
+    let mut failed_jpg = 0_u64;
+    let mut failed_mp4 = 0_u64;
+    let mut failed_index = 0_u64;
+
+    for (intent, meta, result) in
+        preview_intent_flush_intents_owned(intents, max_workers, max_workers_per_volume)
+    {
+        match &result {
+            Ok(stats) => {
+                flushed_jobs = flushed_jobs.saturating_add(1);
+                generated_jpg = generated_jpg.saturating_add(stats.generated_jpg);
+                generated_mp4 = generated_mp4.saturating_add(stats.generated_mp4);
+                indexed_hour = indexed_hour.saturating_add(stats.indexed_hour);
+                indexed_camera = indexed_camera.saturating_add(stats.indexed_camera);
+                failed_jpg = failed_jpg.saturating_add(stats.failed_jpg);
+                failed_mp4 = failed_mp4.saturating_add(stats.failed_mp4);
+                failed_index = failed_index.saturating_add(stats.failed_index);
+            }
+            Err(error) => {
+                failed_jobs = failed_jobs.saturating_add(1);
+                failed_jpg = failed_jpg.saturating_add(error.stats.failed_jpg);
+                failed_mp4 = failed_mp4.saturating_add(error.stats.failed_mp4);
+                failed_index = failed_index.saturating_add(error.stats.failed_index);
+                failed.push(intent);
+            }
+        }
+
+        results.push((meta, result));
+    }
+
+    {
+        let mut queue = PREVIEW_INTENT_QUEUE.lock().unwrap();
+        queue.flushed_jobs = queue.flushed_jobs.saturating_add(flushed_jobs);
+        queue.generated_jpg = queue.generated_jpg.saturating_add(generated_jpg);
+        queue.generated_mp4 = queue.generated_mp4.saturating_add(generated_mp4);
+        queue.indexed_hour = queue.indexed_hour.saturating_add(indexed_hour);
+        queue.indexed_camera = queue.indexed_camera.saturating_add(indexed_camera);
+        queue.failed_jobs = queue.failed_jobs.saturating_add(failed_jobs);
+        queue.failed_jpg = queue.failed_jpg.saturating_add(failed_jpg);
+        queue.failed_mp4 = queue.failed_mp4.saturating_add(failed_mp4);
+        queue.failed_index = queue.failed_index.saturating_add(failed_index);
+
+        for intent in failed {
+            queue.merge_intent(intent);
+        }
+    }
+
+    let stats = preview_intent_stats_owned();
+    (results, stats)
+}
+
+fn preview_intent_flush_intents_owned(
+    intents: Vec<PreviewNativeIntent>,
+    max_workers: usize,
+    max_workers_per_volume: usize,
+) -> Vec<(
+    PreviewNativeIntent,
+    PreviewIntentMetaTerm,
+    Result<PreviewProcessStats, PreviewProcessError>,
+)> {
+    if intents.is_empty() {
+        return Vec::new();
+    }
+
+    if max_workers <= 1 {
+        return intents
+            .into_iter()
+            .map(preview_intent_flush_one_owned)
+            .collect();
+    }
+
+    let expected = intents.len();
+    let work = Arc::new(Mutex::new(PreviewIntentFlushWork::new(
+        intents,
+        max_workers_per_volume,
+    )));
+    let (sender, receiver) = mpsc::channel();
+
+    thread::scope(|scope| {
+        for _worker_index in 0..max_workers {
+            let work = Arc::clone(&work);
+            let sender = sender.clone();
+
+            scope.spawn(move || {
+                while let Some(intent) = preview_intent_flush_take(&work) {
+                    let volume_id = intent.volume_id.clone();
+                    let result = preview_intent_flush_one_owned(intent);
+                    preview_intent_flush_finish(&work, &volume_id);
+
+                    if sender.send(result).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+
+        drop(sender);
+
+        let mut results = Vec::with_capacity(expected);
+        for result in receiver {
+            results.push(result);
+        }
+        results
+    })
+}
+
+fn preview_intent_flush_one_owned(
+    intent: PreviewNativeIntent,
+) -> (
+    PreviewNativeIntent,
+    PreviewIntentMetaTerm,
+    Result<PreviewProcessStats, PreviewProcessError>,
+) {
+    let meta = preview_intent_meta_term(&intent);
+    let result = preview_process_intent(&intent);
+    (intent, meta, result)
+}
+
+fn preview_intent_flush_take(
+    work: &Arc<Mutex<PreviewIntentFlushWork>>,
+) -> Option<PreviewNativeIntent> {
+    work.lock().unwrap().take_intent()
+}
+
+fn preview_intent_flush_finish(work: &Arc<Mutex<PreviewIntentFlushWork>>, volume_id: &str) {
+    work.lock().unwrap().finish_intent(volume_id);
+}
+
+fn preview_intent_stats_owned() -> PreviewIntentStats {
+    let queue = PREVIEW_INTENT_QUEUE.lock().unwrap();
+    queue.stats()
+}
+
+impl PreviewIntentQueue {
+    fn pop_oldest(&mut self, max_jobs: usize) -> Vec<PreviewNativeIntent> {
+        if max_jobs == 0 || self.intents.is_empty() {
+            return Vec::new();
+        }
+
+        let mut keys = self
+            .intents
+            .iter()
+            .map(|(key, intent)| (intent.queued_ms, key.clone()))
+            .collect::<Vec<_>>();
+        keys.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+
+        keys.into_iter()
+            .take(max_jobs)
+            .filter_map(|(_queued_ms, key)| self.intents.remove(&key))
+            .collect()
+    }
+
+    fn merge_intent(&mut self, intent: PreviewNativeIntent) {
+        let key = preview_intent_key(&intent);
+        if let Some(existing) = self.intents.get_mut(&key) {
+            existing.queued_ms = cidx_min_positive_ms(existing.queued_ms, intent.queued_ms);
+        } else {
+            self.intents.insert(key, intent);
+        }
+    }
+
+    fn stats(&self) -> PreviewIntentStats {
+        let mut stats = PreviewIntentStats {
+            pending_jobs: self.intents.len(),
+            enqueue_calls: self.enqueue_calls,
+            enqueued_jobs: self.enqueued_jobs,
+            coalesced_jobs: self.coalesced_jobs,
+            flush_calls: self.flush_calls,
+            flushed_jobs: self.flushed_jobs,
+            generated_jpg: self.generated_jpg,
+            generated_mp4: self.generated_mp4,
+            indexed_hour: self.indexed_hour,
+            indexed_camera: self.indexed_camera,
+            failed_jobs: self.failed_jobs,
+            failed_jpg: self.failed_jpg,
+            failed_mp4: self.failed_mp4,
+            failed_index: self.failed_index,
+            ..Default::default()
+        };
+
+        for intent in self.intents.values() {
+            stats.oldest_queued_ms = cidx_min_positive_ms(stats.oldest_queued_ms, intent.queued_ms);
+        }
+
+        stats
+    }
+}
+
+impl PreviewIntentFlushWork {
+    fn new(intents: Vec<PreviewNativeIntent>, max_workers_per_volume: usize) -> Self {
+        let mut by_volume: HashMap<String, VecDeque<PreviewNativeIntent>> = HashMap::new();
+        let mut volume_order = Vec::new();
+
+        for intent in intents {
+            let volume_id = intent.volume_id.clone();
+            if !by_volume.contains_key(&volume_id) {
+                volume_order.push(volume_id.clone());
+            }
+            by_volume.entry(volume_id).or_default().push_back(intent);
+        }
+
+        let remaining = by_volume.values().map(VecDeque::len).sum();
+
+        Self {
+            by_volume,
+            volume_order,
+            active_by_volume: HashMap::new(),
+            remaining,
+            max_workers_per_volume: max_workers_per_volume.max(1),
+            cursor: 0,
+        }
+    }
+
+    fn take_intent(&mut self) -> Option<PreviewNativeIntent> {
+        if self.remaining == 0 || self.volume_order.is_empty() {
+            return None;
+        }
+
+        let volume_count = self.volume_order.len();
+
+        for offset in 0..volume_count {
+            let index = (self.cursor + offset) % volume_count;
+            let volume_id = self.volume_order[index].clone();
+            let active = *self.active_by_volume.get(&volume_id).unwrap_or(&0);
+
+            if active >= self.max_workers_per_volume {
+                continue;
+            }
+
+            let Some(queue) = self.by_volume.get_mut(&volume_id) else {
+                continue;
+            };
+
+            let Some(intent) = queue.pop_front() else {
+                continue;
+            };
+
+            self.remaining = self.remaining.saturating_sub(1);
+            *self.active_by_volume.entry(volume_id).or_insert(0) += 1;
+            self.cursor = (index + 1) % volume_count;
+            return Some(intent);
+        }
+
+        None
+    }
+
+    fn finish_intent(&mut self, volume_id: &str) {
+        if let Some(active) = self.active_by_volume.get_mut(volume_id) {
+            *active = active.saturating_sub(1);
+        }
+    }
+}
+
+fn preview_intent_meta_term(intent: &PreviewNativeIntent) -> PreviewIntentMetaTerm {
+    (
+        (
+            intent.camera.clone(),
+            intent.volume_id.clone(),
+            intent.hour_key.clone(),
+            intent.unix_ms,
+        ),
+        (
+            intent.hour_pidx_path.clone(),
+            intent.camera_pidx_path.clone(),
+            intent.preview_dir.clone(),
+        ),
+    )
+}
+
+fn preview_process_intent(
+    intent: &PreviewNativeIntent,
+) -> Result<PreviewProcessStats, PreviewProcessError> {
+    let mut stats = PreviewProcessStats::default();
+
+    if intent.camera.is_empty()
+        || intent.volume_id.is_empty()
+        || intent.volume_root.is_empty()
+        || intent.segment_path.is_empty()
+        || intent.hour_key.is_empty()
+        || intent.preview_dir.is_empty()
+    {
+        return Err(PreviewProcessError {
+            stats,
+            reason: "invalid_preview_intent".to_string(),
+        });
+    }
+
+    if let Err(e) = &*FFMPEG_INIT {
+        return Err(PreviewProcessError {
+            stats,
+            reason: e.clone(),
+        });
+    }
+
+    fs::create_dir_all(&intent.preview_dir).map_err(|e| PreviewProcessError {
+        stats: PreviewProcessStats::default(),
+        reason: format!("preview_mkdir_failed:{e}"),
+    })?;
+
+    let mut generated = Vec::new();
+
+    if !intent.jpg_path.is_empty() {
+        match preview_generate_file(intent, "jpg", &intent.jpg_path, &intent.jpg_settings_hash) {
+            Ok(file) => {
+                stats.generated_jpg = stats.generated_jpg.saturating_add(1);
+                generated.push(file);
+            }
+            Err(reason) => {
+                stats.failed_jpg = stats.failed_jpg.saturating_add(1);
+                return Err(PreviewProcessError { stats, reason });
+            }
+        }
+    }
+
+    if !intent.mp4_path.is_empty() {
+        match preview_generate_file(intent, "mp4", &intent.mp4_path, &intent.mp4_settings_hash) {
+            Ok(file) => {
+                stats.generated_mp4 = stats.generated_mp4.saturating_add(1);
+                generated.push(file);
+            }
+            Err(reason) => {
+                stats.failed_mp4 = stats.failed_mp4.saturating_add(1);
+                return Err(PreviewProcessError { stats, reason });
+            }
+        }
+    }
+
+    for file in generated {
+        let payload = preview_encode_upsert_preview_record(intent, &file);
+        if let Err(reason) =
+            preview_pidx_append_record(&intent.hour_pidx_path, PIDX_KIND_PREVIEW_HOUR, &payload)
+        {
+            stats.failed_index = stats.failed_index.saturating_add(1);
+            return Err(PreviewProcessError { stats, reason });
+        }
+        stats.indexed_hour = stats.indexed_hour.saturating_add(1);
+
+        if let Err(reason) =
+            preview_pidx_append_record(&intent.camera_pidx_path, PIDX_KIND_PREVIEW_CAMERA, &payload)
+        {
+            stats.failed_index = stats.failed_index.saturating_add(1);
+            return Err(PreviewProcessError { stats, reason });
+        }
+        stats.indexed_camera = stats.indexed_camera.saturating_add(1);
+    }
+
+    Ok(stats)
+}
+
+fn preview_generate_file(
+    intent: &PreviewNativeIntent,
+    format: &'static str,
+    path: &str,
+    settings_hash: &str,
+) -> Result<PreviewGeneratedFile, String> {
+    let existed = Path::new(path).is_file();
+
+    if !intent.overwrite && existed {
+        let metadata =
+            fs::metadata(path).map_err(|e| format!("preview_stat_failed:{format}:{e}"))?;
+        return Ok(PreviewGeneratedFile {
+            format,
+            path: path.to_string(),
+            settings_hash: settings_hash.to_string(),
+            size: metadata.len(),
+            mtime: metadata_modified_unix_seconds(&metadata),
+        });
+    }
+
+    let tmp_path = preview_tmp_path(path);
+
+    match format {
+        "jpg" => {
+            license_guard::require_any(&["jpeg_preview", "archive"]).map_err(|error| {
+                format!(
+                    "preview_jpeg_license_failed:{}",
+                    license_guard::error_string(error)
+                )
+            })?;
+            export_jpeg(&intent.segment_path, &tmp_path, intent.jpeg_width)
+        }
+        "mp4" => {
+            license_guard::require_any(&["mp4_export", "archive"]).map_err(|error| {
+                format!(
+                    "preview_mp4_license_failed:{}",
+                    license_guard::error_string(error)
+                )
+            })?;
+
+            let timestamp_plan = license_guard::mp4_export_timestamp_plan(&intent.segment_path)
+                .map_err(|error| {
+                    format!(
+                        "preview_mp4_timestamp_plan_failed:{}",
+                        license_guard::error_string(error)
+                    )
+                })?
+                .unwrap_or_default();
+
+            let max_duration =
+                if intent.preview_duration.is_finite() && intent.preview_duration > 0.0 {
+                    Some(intent.preview_duration)
+                } else {
+                    None
+                };
+
+            export_mp4(
+                &intent.segment_path,
+                &tmp_path,
+                &timestamp_plan,
+                max_duration,
+                true,
+                false,
+                None,
+            )
+        }
+        _other => Err(format!("unsupported_preview_format:{format}")),
+    }
+    .map_err(|reason| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("preview_generate_failed:{format}:{reason}")
+    })?;
+
+    if let Some(parent) = Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("preview_parent_mkdir_failed:{e}"))?;
+        }
+    }
+
+    let rename_result = if intent.overwrite {
+        fs::rename(&tmp_path, path)
+    } else {
+        raw_file_rename_noreplace(&tmp_path, path)
+    };
+
+    match rename_result {
+        Ok(()) => {}
+        Err(error) if !intent.overwrite && error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let _ = fs::remove_file(&tmp_path);
+        }
+        Err(error) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("preview_rename_failed:{format}:{error}"));
+        }
+    }
+
+    let metadata = fs::metadata(path).map_err(|e| format!("preview_stat_failed:{format}:{e}"))?;
+    Ok(PreviewGeneratedFile {
+        format,
+        path: path.to_string(),
+        settings_hash: settings_hash.to_string(),
+        size: metadata.len(),
+        mtime: metadata_modified_unix_seconds(&metadata),
+    })
+}
+
+fn preview_tmp_path(path: &str) -> String {
+    format!(
+        "{}.{}.native-preview-{}.tmp",
+        path,
+        unix_now_milliseconds(),
+        thread_id_hash()
+    )
+}
+
+fn thread_id_hash() -> u64 {
+    let mut hasher = Sha256::new();
+    hasher.update(format!("{:?}", thread::current().id()).as_bytes());
+    let digest = hasher.finalize();
+    u64::from_be_bytes(digest[0..8].try_into().unwrap_or([0; 8]))
+}
+
+fn metadata_modified_unix_seconds(metadata: &fs::Metadata) -> i64 {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or_else(unix_now_seconds)
+}
+
+fn preview_pidx_append_record(path: &str, kind_id: u8, payload: &[u8]) -> Result<(), String> {
+    if path.is_empty() {
+        return Err("pidx_empty_path".to_string());
+    }
+
+    if let Some(parent) = Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("pidx_mkdir_failed:{e}"))?;
+        }
+    }
+
+    let existed = Path::new(path).exists();
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(path)
+        .map_err(|e| format!("pidx_open_failed:{e}"))?;
+
+    let header = match preview_pidx_read_best_header(&file, kind_id) {
+        Ok(Some(header)) => header,
+        Ok(None) if !existed => {
+            file.set_len(PIDX_DATA_OFFSET)
+                .map_err(|e| format!("pidx_init_set_len_failed:{e}"))?;
+            PidxHeader {
+                slot: 1,
+                generation: 0,
+                record_count: 0,
+                committed_offset: PIDX_DATA_OFFSET,
+            }
+        }
+        Ok(None) => {
+            let len = file
+                .metadata()
+                .map(|metadata| metadata.len())
+                .unwrap_or_default();
+
+            if len == 0 {
+                file.set_len(PIDX_DATA_OFFSET)
+                    .map_err(|e| format!("pidx_init_set_len_failed:{e}"))?;
+                PidxHeader {
+                    slot: 1,
+                    generation: 0,
+                    record_count: 0,
+                    committed_offset: PIDX_DATA_OFFSET,
+                }
+            } else {
+                return Err("pidx_invalid_header".to_string());
+            }
+        }
+        Err(reason) => return Err(reason),
+    };
+
+    let sequence = header.generation.saturating_add(1);
+    let record = preview_pidx_encode_record(kind_id, sequence, payload)?;
+    let committed_offset = header.committed_offset.saturating_add(record.len() as u64);
+    let slot = if header.slot == 0 { 1 } else { 0 };
+    let header_payload = preview_pidx_encode_header(
+        kind_id,
+        slot,
+        sequence,
+        header.record_count.saturating_add(1),
+        committed_offset,
+        unix_now_seconds(),
+    );
+
+    raw_file_write_all_at(&mut file, header.committed_offset, &record)
+        .map_err(|e| format!("pidx_record_write_failed:{e}"))?;
+    raw_file_write_all_at(
+        &mut file,
+        (slot as usize * PIDX_HEADER_SIZE) as u64,
+        &header_payload,
+    )
+    .map_err(|e| format!("pidx_header_write_failed:{e}"))?;
+
+    Ok(())
+}
+
+fn preview_pidx_read_best_header(
+    file: &fs::File,
+    kind_id: u8,
+) -> Result<Option<PidxHeader>, String> {
+    let mut best: Option<PidxHeader> = None;
+
+    for slot in 0..=1_u8 {
+        let offset = slot as u64 * PIDX_HEADER_SIZE as u64;
+        let mut payload = vec![0_u8; PIDX_HEADER_SIZE];
+
+        match raw_file_read_exact_at(file, offset, &mut payload) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("pidx_header_read_failed:{error}")),
+        }
+
+        if let Some(header) = preview_pidx_decode_header(&payload, kind_id) {
+            if best
+                .as_ref()
+                .map(|current| header.generation > current.generation)
+                .unwrap_or(true)
+            {
+                best = Some(header);
+            }
+        }
+    }
+
+    Ok(best)
+}
+
+fn preview_pidx_decode_header(input: &[u8], kind_id: u8) -> Option<PidxHeader> {
+    if input.len() < PIDX_HEADER_SIZE {
+        return None;
+    }
+
+    if input.get(0..16)? != PIDX_HEADER_MAGIC {
+        return None;
+    }
+
+    let version = read_u16(input, 16)?;
+    let header_kind = *input.get(18)?;
+    let slot = *input.get(19)?;
+    let generation = read_u64(input, 20)?;
+    let _updated_at_unix = read_i64(input, 28)?;
+    let record_count = read_u64(input, 36)?;
+    let committed_offset = read_u64(input, 44)?;
+    let crc = read_u32(input, 52)?;
+    let prefix_len = 16 + 2 + 1 + 1 + 8 + 8 + 8 + 8;
+
+    if version != PIDX_VERSION
+        || header_kind != kind_id
+        || !matches!(slot, 0 | 1)
+        || committed_offset < PIDX_DATA_OFFSET
+        || crc32fast::hash(&input[0..prefix_len]) != crc
+    {
+        return None;
+    }
+
+    Some(PidxHeader {
+        slot,
+        generation,
+        record_count,
+        committed_offset,
+    })
+}
+
+fn preview_pidx_encode_header(
+    kind_id: u8,
+    slot: u8,
+    generation: u64,
+    record_count: u64,
+    committed_offset: u64,
+    updated_at_unix: i64,
+) -> Vec<u8> {
+    let mut prefix = Vec::with_capacity(56);
+    prefix.extend_from_slice(PIDX_HEADER_MAGIC);
+    prefix.extend_from_slice(&PIDX_VERSION.to_be_bytes());
+    prefix.push(kind_id);
+    prefix.push(slot);
+    prefix.extend_from_slice(&generation.to_be_bytes());
+    prefix.extend_from_slice(&updated_at_unix.to_be_bytes());
+    prefix.extend_from_slice(&record_count.to_be_bytes());
+    prefix.extend_from_slice(&committed_offset.to_be_bytes());
+    let crc = crc32fast::hash(&prefix);
+    prefix.extend_from_slice(&crc.to_be_bytes());
+    prefix.resize(PIDX_HEADER_SIZE, 0);
+    prefix
+}
+
+fn preview_pidx_encode_record(
+    kind_id: u8,
+    sequence: u64,
+    payload: &[u8],
+) -> Result<Vec<u8>, String> {
+    if payload.len() > u32::MAX as usize {
+        return Err("pidx_payload_too_large".to_string());
+    }
+
+    let mut record = Vec::with_capacity(8 + 2 + 1 + 1 + 8 + 4 + 4 + payload.len());
+    record.extend_from_slice(PIDX_RECORD_MAGIC);
+    record.extend_from_slice(&PIDX_VERSION.to_be_bytes());
+    record.push(kind_id);
+    record.push(0);
+    record.extend_from_slice(&sequence.to_be_bytes());
+    record.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    record.extend_from_slice(&crc32fast::hash(payload).to_be_bytes());
+    record.extend_from_slice(payload);
+    Ok(record)
+}
+
+fn preview_encode_upsert_preview_record(
+    intent: &PreviewNativeIntent,
+    file: &PreviewGeneratedFile,
+) -> Vec<u8> {
+    let mut payload = Vec::new();
+    payload.push(ETF_VERSION);
+    etf_map_start(&mut payload, 7);
+    etf_atom_key(&mut payload, "type");
+    etf_atom(&mut payload, "upsert_preview");
+    etf_atom_key(&mut payload, "volume_id");
+    etf_binary(&mut payload, &intent.volume_id);
+    etf_atom_key(&mut payload, "writer_id");
+    etf_binary(&mut payload, &intent.writer_id);
+    etf_atom_key(&mut payload, "camera");
+    etf_binary(&mut payload, &intent.camera);
+    etf_atom_key(&mut payload, "hour_key");
+    etf_binary(&mut payload, &intent.hour_key);
+    etf_atom_key(&mut payload, "preview_dir");
+    etf_binary(
+        &mut payload,
+        &relative_to_root(&intent.preview_dir, &intent.volume_root),
+    );
+    etf_atom_key(&mut payload, "entry");
+    preview_encode_entry_map(&mut payload, intent, file);
+    payload
+}
+
+fn preview_encode_entry_map(
+    payload: &mut Vec<u8>,
+    intent: &PreviewNativeIntent,
+    file: &PreviewGeneratedFile,
+) {
+    let arity = if file.settings_hash.is_empty() { 8 } else { 9 };
+    etf_map_start(payload, arity);
+    etf_atom_key(payload, "unix_ms");
+    etf_integer_i64(payload, intent.unix_ms);
+    etf_atom_key(payload, "format");
+    etf_atom(payload, file.format);
+    etf_atom_key(payload, "path");
+    etf_binary(payload, &relative_to_root(&file.path, &intent.volume_root));
+    etf_atom_key(payload, "source_segment_unix_ms");
+    etf_integer_i64(payload, intent.unix_ms);
+    etf_atom_key(payload, "source_segment_relative");
+    etf_binary(
+        payload,
+        &relative_to_root(&intent.segment_path, &intent.volume_root),
+    );
+
+    if !file.settings_hash.is_empty() {
+        etf_atom_key(payload, "settings_hash");
+        etf_binary(payload, &file.settings_hash);
+    }
+
+    etf_atom_key(payload, "size");
+    etf_unsigned_u64(payload, file.size);
+    etf_atom_key(payload, "mtime");
+    etf_integer_i64(payload, file.mtime);
+    etf_atom_key(payload, "status");
+    etf_atom(payload, "ready");
+}
+
+fn relative_to_root(path: &str, root: &str) -> String {
+    let path_ref = Path::new(path);
+    let root_ref = Path::new(root);
+
+    path_ref
+        .strip_prefix(root_ref)
+        .ok()
+        .and_then(|relative| relative.to_str())
+        .map(|relative| relative.trim_start_matches('/').to_string())
+        .unwrap_or_else(|| path.to_string())
+}
+
+fn etf_map_start(payload: &mut Vec<u8>, arity: u32) {
+    payload.push(ETF_MAP_EXT);
+    payload.extend_from_slice(&arity.to_be_bytes());
+}
+
+fn etf_atom_key(payload: &mut Vec<u8>, name: &str) {
+    etf_atom(payload, name);
+}
+
+fn etf_atom(payload: &mut Vec<u8>, name: &str) {
+    let bytes = name.as_bytes();
+    let len = bytes.len().min(u8::MAX as usize);
+    payload.push(ETF_SMALL_ATOM_UTF8_EXT);
+    payload.push(len as u8);
+    payload.extend_from_slice(&bytes[0..len]);
+}
+
+fn etf_binary(payload: &mut Vec<u8>, value: &str) {
+    let bytes = value.as_bytes();
+    let len = bytes.len().min(u32::MAX as usize);
+    payload.push(ETF_BINARY_EXT);
+    payload.extend_from_slice(&(len as u32).to_be_bytes());
+    payload.extend_from_slice(&bytes[0..len]);
+}
+
+fn etf_integer_i64(payload: &mut Vec<u8>, value: i64) {
+    if (0..=255).contains(&value) {
+        payload.push(ETF_SMALL_INTEGER_EXT);
+        payload.push(value as u8);
+    } else if (i32::MIN as i64..=i32::MAX as i64).contains(&value) {
+        payload.push(ETF_INTEGER_EXT);
+        payload.extend_from_slice(&(value as i32).to_be_bytes());
+    } else {
+        etf_big_integer(payload, value as i128);
+    }
+}
+
+fn etf_unsigned_u64(payload: &mut Vec<u8>, value: u64) {
+    if value <= 255 {
+        payload.push(ETF_SMALL_INTEGER_EXT);
+        payload.push(value as u8);
+    } else if value <= i32::MAX as u64 {
+        payload.push(ETF_INTEGER_EXT);
+        payload.extend_from_slice(&(value as i32).to_be_bytes());
+    } else {
+        etf_big_unsigned(payload, value);
+    }
+}
+
+fn etf_big_integer(payload: &mut Vec<u8>, value: i128) {
+    let sign = if value < 0 { 1 } else { 0 };
+    let magnitude = if value < 0 {
+        value.wrapping_neg() as u128
+    } else {
+        value as u128
+    };
+    etf_big_magnitude(payload, magnitude, sign);
+}
+
+fn etf_big_unsigned(payload: &mut Vec<u8>, value: u64) {
+    etf_big_magnitude(payload, value as u128, 0);
+}
+
+fn etf_big_magnitude(payload: &mut Vec<u8>, mut magnitude: u128, sign: u8) {
+    let mut digits = Vec::new();
+    while magnitude > 0 {
+        digits.push((magnitude & 0xff) as u8);
+        magnitude >>= 8;
+    }
+
+    if digits.is_empty() {
+        digits.push(0);
+    }
+
+    let len = digits.len().min(u8::MAX as usize);
+    payload.push(ETF_SMALL_BIG_EXT);
+    payload.push(len as u8);
+    payload.push(sign);
+    payload.extend_from_slice(&digits[0..len]);
 }
 
 struct CidxPatchResult {
@@ -6097,6 +7126,40 @@ fn nif_cidx_intent_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         .encode(env))
 }
 
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_preview_intent_enqueue(intent: Term) -> NifResult<Atom> {
+    let intent = preview_decode_intent(intent)?;
+    preview_intent_enqueue_owned(intent);
+    Ok(atoms::ok())
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_preview_intent_flush<'a>(
+    env: Env<'a>,
+    max_jobs: usize,
+    max_workers: usize,
+    max_workers_per_volume: usize,
+) -> NifResult<Term<'a>> {
+    let (results, stats) =
+        preview_intent_flush_owned(max_jobs, max_workers, max_workers_per_volume);
+
+    let results = results
+        .into_iter()
+        .map(|(meta, result)| (meta, preview_process_result_term(env, result)).encode(env))
+        .collect::<Vec<_>>();
+
+    Ok((atoms::ok(), results, preview_intent_stats_term(stats)).encode(env))
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_preview_intent_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    Ok((
+        atoms::ok(),
+        preview_intent_stats_term(preview_intent_stats_owned()),
+    )
+        .encode(env))
+}
+
 fn cidx_decode_patch_request(term: Term) -> NifResult<CidxNativeRequest> {
     let (path, volume_id, camera, writer_id, deleted_hour_keys, updates): (
         String,
@@ -6180,6 +7243,36 @@ fn cidx_decode_patch_update(term: Term) -> NifResult<CidxNativeUpdate> {
             ranges,
         ),
     ))
+}
+
+fn preview_decode_intent(term: Term) -> NifResult<PreviewNativeIntent> {
+    let (
+        (camera, volume_id, volume_root, writer_id, segment_path),
+        (hour_key, preview_dir, hour_pidx_path, camera_pidx_path),
+        (jpg_path, mp4_path, jpg_settings_hash, mp4_settings_hash),
+        (unix_ms, preview_duration, jpeg_width, overwrite, queued_ms),
+    ): PreviewIntentTerm = term.decode()?;
+
+    Ok(PreviewNativeIntent {
+        camera,
+        volume_id,
+        volume_root,
+        writer_id,
+        segment_path,
+        hour_key,
+        preview_dir,
+        hour_pidx_path,
+        camera_pidx_path,
+        jpg_path,
+        mp4_path,
+        jpg_settings_hash,
+        mp4_settings_hash,
+        unix_ms,
+        preview_duration,
+        jpeg_width,
+        overwrite,
+        queued_ms,
+    })
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
@@ -6371,6 +7464,38 @@ fn cidx_intent_stats_term(
     )
 }
 
+fn preview_intent_stats_term(
+    stats: PreviewIntentStats,
+) -> (
+    (usize, i64),
+    (u64, u64, u64),
+    (u64, u64, u64, u64, u64, u64),
+    (u64, u64, u64, u64),
+) {
+    (
+        (stats.pending_jobs, stats.oldest_queued_ms),
+        (
+            stats.enqueue_calls,
+            stats.enqueued_jobs,
+            stats.coalesced_jobs,
+        ),
+        (
+            stats.flush_calls,
+            stats.flushed_jobs,
+            stats.generated_jpg,
+            stats.generated_mp4,
+            stats.indexed_hour,
+            stats.indexed_camera,
+        ),
+        (
+            stats.failed_jobs,
+            stats.failed_jpg,
+            stats.failed_mp4,
+            stats.failed_index,
+        ),
+    )
+}
+
 fn cidx_patch_result_term<'a>(env: Env<'a>, result: Result<CidxPatchResult, Atom>) -> Term<'a> {
     match result {
         Ok(result) => (
@@ -6401,6 +7526,28 @@ fn cidx_patch_result_term<'a>(env: Env<'a>, result: Result<CidxPatchResult, Atom
         )
             .encode(env),
         Err(reason) => (atoms::error(), reason).encode(env),
+    }
+}
+
+fn preview_process_result_term<'a>(
+    env: Env<'a>,
+    result: Result<PreviewProcessStats, PreviewProcessError>,
+) -> Term<'a> {
+    match result {
+        Ok(stats) => (
+            atoms::ok(),
+            (
+                stats.generated_jpg,
+                stats.generated_mp4,
+                stats.indexed_hour,
+                stats.indexed_camera,
+                stats.failed_jpg,
+                stats.failed_mp4,
+                stats.failed_index,
+            ),
+        )
+            .encode(env),
+        Err(error) => (atoms::error(), error.reason).encode(env),
     }
 }
 

@@ -238,7 +238,7 @@ defmodule SesameDvr.Previews.Scheduler do
       |> Task.async_stream(
         fn {camera, latest_key, entry} ->
           Process.flag(:priority, :low)
-          _ = Generator.generate(camera.name, entry)
+          _ = Generator.generate_async(camera.name, entry)
           {camera.name, latest_key}
         end,
         max_concurrency: max(config.preview_max_concurrency, 1),

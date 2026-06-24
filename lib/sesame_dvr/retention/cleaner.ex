@@ -5165,7 +5165,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
     paths =
       context.previews
-      |> Enum.filter(&preview_matches_segment?(&1, file_name))
+      |> Enum.filter(&preview_matches_segment?(&1, file_name, context.volume))
       |> Enum.flat_map(&absolute_preview_path(context.volume, &1))
       |> Enum.uniq()
 
@@ -5193,12 +5193,11 @@ defmodule SesameDvr.Retention.Cleaner do
     {context, result}
   end
 
-  defp preview_matches_segment?(preview, file_name) when is_map(preview) do
+  defp preview_matches_segment?(preview, file_name, %Volume{} = volume) when is_map(preview) do
     segment_basename = Path.basename(file_name, Path.extname(file_name))
     preview_path = Map.get(preview, :path) || Map.get(preview, "path")
 
-    source_segment_path =
-      Map.get(preview, :source_segment_path) || Map.get(preview, "source_segment_path")
+    source_segment_path = preview_source_segment_path(volume, preview)
 
     source_segment_unix_ms =
       Map.get(preview, :source_segment_unix_ms) || Map.get(preview, "source_segment_unix_ms")
@@ -5215,7 +5214,32 @@ defmodule SesameDvr.Retention.Cleaner do
       ]
   end
 
-  defp preview_matches_segment?(_preview, _file_name), do: false
+  defp preview_matches_segment?(_preview, _file_name, _volume), do: false
+
+  defp preview_source_segment_path(%Volume{} = volume, preview) when is_map(preview) do
+    path = Map.get(preview, :source_segment_path) || Map.get(preview, "source_segment_path")
+
+    relative =
+      Map.get(preview, :source_segment_relative) ||
+        Map.get(preview, "source_segment_relative")
+
+    cond do
+      is_binary(path) and path != "" ->
+        volume_relative_or_absolute_path(volume, path)
+
+      is_binary(relative) and relative != "" ->
+        volume_relative_or_absolute_path(volume, relative)
+
+      true ->
+        nil
+    end
+  end
+
+  defp preview_source_segment_path(_volume, _preview), do: nil
+
+  defp volume_relative_or_absolute_path(%Volume{root: root}, path) when is_binary(path) do
+    if Path.type(path) == :absolute, do: path, else: Path.join(root, path)
+  end
 
   defp preview_segment_unix_ms(file_name) do
     file_name

@@ -300,6 +300,55 @@ defmodule SesameDvr.Retention.CleanerTest do
              CatalogReader.entries_in_range(config, camera.name, 1_777_282_200, 1_777_282_300)
   end
 
+  test "removes adjacent preview indexed by relative source segment", %{dvr_root: dvr_root} do
+    volume = %Volume{id: "archive-relative-preview", root: Path.join(dvr_root, "volume-a")}
+
+    camera = %Camera{
+      name: "cam-relative-preview",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.125
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+
+    segments_root = Path.join(volume.root, "segments")
+    expired = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:29:00Z])
+    retained = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:31:00Z])
+    expired_preview = write_adjacent_preview(expired, "jpg")
+    preview_dir = Path.dirname(expired_preview)
+    expired_ms = DateTime.to_unix(~U[2026-04-27 09:29:00Z], :millisecond)
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+
+    assert {:ok, _preview_index} =
+             PreviewHourIndex.save(preview_dir, %{
+               volume_id: volume.id,
+               camera: camera.name,
+               hour_key: "2026/04/27/09",
+               preview_dir: Path.relative_to(preview_dir, volume.root),
+               previews: [
+                 %{
+                   unix_ms: expired_ms,
+                   format: :jpg,
+                   path: Path.relative_to(expired_preview, volume.root),
+                   source_segment_unix_ms: expired_ms,
+                   source_segment_relative: Path.relative_to(expired, volume.root),
+                   status: :ready
+                 }
+               ]
+             })
+
+    PreviewIndexCache.clear()
+
+    report = cleanup_with_report(config, now_ms)
+
+    refute File.exists?(expired)
+    refute File.exists?(expired_preview)
+    assert File.exists?(retained)
+    assert %{deleted_files: 1, changed_hours: 1} = report
+  end
+
   test "does not scan preview directory when preview hour index is absent", %{dvr_root: dvr_root} do
     volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
 
