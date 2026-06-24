@@ -16,9 +16,9 @@ defmodule SesameDvr.Config.Loader do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
 
-  @source_types ~w(direct push image video_file udp_multicast hls_passthrough)
-  @source_required_types ~w(direct image video_file udp_multicast hls_passthrough)
-  @non_push_source_types ~w(direct image video_file udp_multicast hls_passthrough)
+  @source_types ~w(direct push image video_file udp_multicast hls_passthrough udp_multicast_passthrough)
+  @source_required_types ~w(direct image video_file udp_multicast hls_passthrough udp_multicast_passthrough)
+  @non_push_source_types ~w(direct image video_file udp_multicast hls_passthrough udp_multicast_passthrough)
   @failover_modes ~w(none master backup)
 
   def load(path \\ SesameDvr.config_path()) do
@@ -205,6 +205,7 @@ defmodule SesameDvr.Config.Loader do
              event_archive_retention_enabled:
                source_type not in ["image", "video_file"] and
                  source_type != "hls_passthrough" and
+                 source_type != "udp_multicast_passthrough" and
                  boolean_value(raw, "eventArchiveRetentionEnabled", false),
              event_archive_max_bytes: event_archive_max_bytes,
              event_archive_max_duration: event_archive_max_duration,
@@ -213,6 +214,7 @@ defmodule SesameDvr.Config.Loader do
                source_type not in ["image", "video_file"] and
                  source_type != "multi_bitrate_hls" and
                  source_type != "hls_passthrough" and
+                 source_type != "udp_multicast_passthrough" and
                  boolean_value(raw, "timelapseEnabled", false),
              timelapse_frames_per_hour: timelapse_frames_per_hour,
              timelapse_retention_days: timelapse_retention_days,
@@ -730,6 +732,17 @@ defmodule SesameDvr.Config.Loader do
       value when value in ["udp", "multicast", "udpmulticast"] ->
         "udp_multicast"
 
+      value
+      when value in [
+             "udp_passthrough",
+             "udppassthrough",
+             "udp_multicast_passthrough",
+             "udpmulticastpassthrough",
+             "udp_ts_passthrough",
+             "udptspassthrough"
+           ] ->
+        "udp_multicast_passthrough"
+
       value when value in ["hls", "hls_passthrough", "hlspassthrough"] ->
         "hls_passthrough"
 
@@ -754,6 +767,14 @@ defmodule SesameDvr.Config.Loader do
       :ok
     else
       {:error, :invalid_udp_multicast_source}
+    end
+  end
+
+  defp validate_source_value("udp_multicast_passthrough", source) do
+    if udp_multicast_source?(source) do
+      :ok
+    else
+      {:error, :invalid_udp_multicast_passthrough_source}
     end
   end
 

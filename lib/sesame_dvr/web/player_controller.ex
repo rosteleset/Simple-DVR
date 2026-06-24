@@ -182,6 +182,7 @@ defmodule SesameDvr.Web.PlayerController do
   end
 
   defp preview_available?(%Camera{source_type: "hls_passthrough"}), do: false
+  defp preview_available?(%Camera{source_type: "udp_multicast_passthrough"}), do: false
   defp preview_available?(%Camera{}), do: true
 
   defp log_playback_warning(conn, camera) do

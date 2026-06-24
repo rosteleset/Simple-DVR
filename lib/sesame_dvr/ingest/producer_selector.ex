@@ -11,6 +11,9 @@ defmodule SesameDvr.Ingest.ProducerSelector do
 
       "hls_passthrough" ->
         "hls_passthrough"
+
+      "udp_multicast_passthrough" ->
+        "udp_multicast_passthrough"
     end
   end
 
@@ -27,6 +30,9 @@ defmodule SesameDvr.Ingest.ProducerSelector do
       camera.source_type == "hls_passthrough" ->
         "hls_passthrough"
 
+      camera.source_type == "udp_multicast_passthrough" ->
+        "udp_multicast_passthrough"
+
       true ->
         case camera.ingest_producer do
           value when is_binary(value) -> normalize(value, config.ingest_producer)
@@ -39,6 +45,7 @@ defmodule SesameDvr.Ingest.ProducerSelector do
     case value |> String.trim() |> String.downcase() |> String.replace(~r/[\s-]+/, "_") do
       "ffmpeg_nif" -> "ffmpeg_nif"
       "hls_passthrough" -> "hls_passthrough"
+      "udp_multicast_passthrough" -> "udp_multicast_passthrough"
       _other -> raise ArgumentError, "invalid ingest producer: #{inspect(value)}"
     end
   end

@@ -6,6 +6,7 @@ defmodule SesameDvr.Ingest.Producer do
   alias SesameDvr.Ingest.FFmpegNifProducer
   alias SesameDvr.Ingest.HlsPassthroughProducer
   alias SesameDvr.Ingest.ProducerSelector
+  alias SesameDvr.Ingest.UdpMulticastPassthroughProducer
 
   @callback name() :: String.t()
   @callback log_source() :: String.t()
@@ -41,6 +42,9 @@ defmodule SesameDvr.Ingest.Producer do
 
       "hls_passthrough" ->
         HlsPassthroughProducer
+
+      "udp_multicast_passthrough" ->
+        UdpMulticastPassthroughProducer
 
       other ->
         raise ArgumentError, "invalid ingest producer: #{inspect(other)}"

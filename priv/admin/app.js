@@ -7119,6 +7119,7 @@
     if (stream && stream.sourceType === "video_file") return "video_file";
     if (stream && stream.sourceType === "udp_multicast") return "udp_multicast";
     if (stream && stream.sourceType === "hls_passthrough") return "hls_passthrough";
+    if (stream && stream.sourceType === "udp_multicast_passthrough") return "udp_multicast_passthrough";
     return "direct";
   }
 
@@ -7144,6 +7145,10 @@
 
   function sourceTypeIsHlsPassthrough(value = selectedSourceType()) {
     return value === "hls_passthrough";
+  }
+
+  function sourceTypeIsUdpMulticastPassthrough(value = selectedSourceType()) {
+    return value === "udp_multicast_passthrough";
   }
 
   function sourceTypeIsMultiBitrateHls(value = selectedSourceType()) {
@@ -7199,6 +7204,7 @@
     if (
       value === "udp_multicast" ||
       value === "hls_passthrough" ||
+      value === "udp_multicast_passthrough" ||
       value === "push" ||
       value === "image" ||
       value === "video_file"
@@ -7212,6 +7218,7 @@
     return [
       ["direct", tr("sourceTypeDirect", "Прямой RTSP/HTTP")],
       ["udp_multicast", tr("sourceTypeUdpMulticast", "UDP multicast")],
+      ["udp_multicast_passthrough", tr("sourceTypeUdpMulticastPassthrough", "UDP multicast passthrough")],
       ["hls_passthrough", tr("sourceTypeHlsPassthrough", "HLS passthrough")],
       ["push", tr("sourceTypePush", "Push ingest")],
       ["image", tr("sourceTypeImage", "JPEG изображение")],
@@ -7460,6 +7467,7 @@
   function fallbackSourcePlaceholder(sourceType) {
     if (sourceType === "push") return "push://stream-name";
     if (sourceType === "hls_passthrough") return "https://example.com/live/index.m3u8";
+    if (sourceType === "udp_multicast_passthrough") return "udp://@239.0.0.1:1234";
     if (sourceType === "udp_multicast") return "udp://239.0.0.1:1234";
     if (sourceType === "image") return "/var/lib/sesame-dvr/static/image.jpg";
     if (sourceType === "video_file") return "/var/dvr/static-sources/example.loop.mp4";
@@ -7622,6 +7630,8 @@
     const videoFile = sourceTypeIsVideoFile(sourceType);
     const udpMulticast = sourceTypeIsUdpMulticast(sourceType);
     const hlsPassthrough = sourceTypeIsHlsPassthrough(sourceType);
+    const udpMulticastPassthrough = sourceTypeIsUdpMulticastPassthrough(sourceType);
+    const passthrough = hlsPassthrough || udpMulticastPassthrough;
     const multiBitrate = sourceTypeIsMultiBitrateHls(sourceType);
     const streamName = pushStreamName(stream);
     if (els.sourceField) els.sourceField.hidden = push || multiBitrate;
@@ -7636,10 +7646,10 @@
     els.source.required = !push && !image && !videoFile && !multiBitrate;
     els.source.disabled = push || image || videoFile || multiBitrate;
     setControlContainerHidden(els.retention, multiBitrate);
-    setControlContainerHidden(els.audioCodec, multiBitrate || hlsPassthrough);
-    setControlContainerHidden(els.directArchiveVideoTimelineRepairMode, multiBitrate || hlsPassthrough);
-    setControlContainerHidden(els.disableAudio, multiBitrate || hlsPassthrough);
-    setControlContainerHidden(els.webrtcFastStart, multiBitrate || hlsPassthrough);
+    setControlContainerHidden(els.audioCodec, multiBitrate || passthrough);
+    setControlContainerHidden(els.directArchiveVideoTimelineRepairMode, multiBitrate || passthrough);
+    setControlContainerHidden(els.disableAudio, multiBitrate || passthrough);
+    setControlContainerHidden(els.webrtcFastStart, multiBitrate || passthrough);
     setControlContainerHidden(els.archiveEnabled, multiBitrate);
     if (push) {
       els.source.placeholder = "";
@@ -7666,14 +7676,14 @@
       els.source.placeholder = "https://example.com/live/index.m3u8";
     } else if (stream) {
       els.source.value = stream.source || "";
-      els.source.placeholder = udpMulticast
+      els.source.placeholder = udpMulticast || udpMulticastPassthrough
         ? tr(
             "udpMulticastSourcePlaceholder",
             "udp://@239.10.10.10:5000?localaddr=192.168.0.1&overrun_nonfatal=1&fifo_size=5000000"
           )
         : "";
     } else {
-      els.source.placeholder = udpMulticast
+      els.source.placeholder = udpMulticast || udpMulticastPassthrough
         ? tr(
             "udpMulticastSourcePlaceholder",
             "udp://@239.10.10.10:5000?localaddr=192.168.0.1&overrun_nonfatal=1&fifo_size=5000000"
@@ -7708,7 +7718,8 @@
       !sourceTypeIsImage(value) &&
       !sourceTypeIsVideoFile(value) &&
       !sourceTypeIsMultiBitrateHls(value) &&
-      !sourceTypeIsHlsPassthrough(value)
+      !sourceTypeIsHlsPassthrough(value) &&
+      !sourceTypeIsUdpMulticastPassthrough(value)
     );
   }
 
@@ -7733,7 +7744,8 @@
       !sourceTypeIsImage(value) &&
       !sourceTypeIsVideoFile(value) &&
       !sourceTypeIsMultiBitrateHls(value) &&
-      !sourceTypeIsHlsPassthrough(value)
+      !sourceTypeIsHlsPassthrough(value) &&
+      !sourceTypeIsUdpMulticastPassthrough(value)
     );
   }
 
@@ -8091,12 +8103,15 @@
     const sourceIsVideoFile = sourceTypeIsVideoFile(sourceType);
     const sourceIsUdpMulticast = sourceTypeIsUdpMulticast(sourceType);
     const sourceIsHlsPassthrough = sourceTypeIsHlsPassthrough(sourceType);
+    const sourceIsUdpMulticastPassthrough = sourceTypeIsUdpMulticastPassthrough(sourceType);
+    const sourceIsPassthrough = sourceIsHlsPassthrough || sourceIsUdpMulticastPassthrough;
     let payloadSourceType = "direct";
     if (sourceIsPush) payloadSourceType = "push";
     else if (sourceIsImage) payloadSourceType = "image";
     else if (sourceIsVideoFile) payloadSourceType = "video_file";
     else if (sourceIsUdpMulticast) payloadSourceType = "udp_multicast";
     else if (sourceIsHlsPassthrough) payloadSourceType = "hls_passthrough";
+    else if (sourceIsUdpMulticastPassthrough) payloadSourceType = "udp_multicast_passthrough";
     const streamName = els.name.value.trim();
     const existingPush = selectedStream() && selectedStream().push ? selectedStream().push : null;
     const onvifEventsRequested = Boolean(existingPush && existingPush.onvifEventsRequested);
@@ -8107,11 +8122,11 @@
       push: null,
       enabled: els.enabled.checked,
       archiveEnabled: els.archiveEnabled ? els.archiveEnabled.checked : true,
-      disableAudio: sourceIsHlsPassthrough ? false : els.disableAudio.checked,
-      webrtcFastStart: sourceIsHlsPassthrough ? false : els.webrtcFastStart ? els.webrtcFastStart.checked : false,
-      audioCodec: sourceIsHlsPassthrough ? null : els.audioCodec ? els.audioCodec.value || null : null,
+      disableAudio: sourceIsPassthrough ? false : els.disableAudio.checked,
+      webrtcFastStart: sourceIsPassthrough ? false : els.webrtcFastStart ? els.webrtcFastStart.checked : false,
+      audioCodec: sourceIsPassthrough ? null : els.audioCodec ? els.audioCodec.value || null : null,
       directArchiveVideoTimelineRepairMode: els.directArchiveVideoTimelineRepairMode
-        ? sourceIsHlsPassthrough
+        ? sourceIsPassthrough
           ? null
           : els.directArchiveVideoTimelineRepairMode.value || null
         : null,
@@ -14836,9 +14851,10 @@
           els.archiveEnabled.checked = false;
         }
         if (els.eventArchiveRetentionEnabled && !eventArchiveRetentionSupportedBySourceType()) els.eventArchiveRetentionEnabled.checked = false;
-        if (els.disableAudio && (sourceTypeIsMultiBitrateHls() || sourceTypeIsHlsPassthrough())) els.disableAudio.checked = false;
-        if (els.audioCodec && (sourceTypeIsMultiBitrateHls() || sourceTypeIsHlsPassthrough())) els.audioCodec.value = "";
-        if (els.directArchiveVideoTimelineRepairMode && (sourceTypeIsMultiBitrateHls() || sourceTypeIsHlsPassthrough())) {
+        const passthrough = sourceTypeIsHlsPassthrough() || sourceTypeIsUdpMulticastPassthrough();
+        if (els.disableAudio && (sourceTypeIsMultiBitrateHls() || passthrough)) els.disableAudio.checked = false;
+        if (els.audioCodec && (sourceTypeIsMultiBitrateHls() || passthrough)) els.audioCodec.value = "";
+        if (els.directArchiveVideoTimelineRepairMode && (sourceTypeIsMultiBitrateHls() || passthrough)) {
           els.directArchiveVideoTimelineRepairMode.value = "";
         }
         if (els.timelapseEnabled && !timelapseSupportedBySourceType()) els.timelapseEnabled.checked = false;

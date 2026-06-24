@@ -195,12 +195,16 @@ https://<domain>/admin?token=...
 - `Имя` - стабильный идентификатор камеры в URL и архиве. Используйте латиницу,
   цифры, дефис или подчёркивание.
 - `Тип источника` - `direct` для RTSP/HTTP, `udp_multicast` для UDP multicast,
+  `udp_multicast_passthrough` для TS/UDP multicast без перекодирования,
   `push` для RTMP/SRT push или `image` для статического JPEG-источника.
 - `Source` - RTSP/URL источника, например
   `rtsp://user:password@10.0.0.10:554/stream1`. Для `udp_multicast` используйте
   URL вида
   `udp://@239.10.10.10:5000?localaddr=192.168.0.1&overrun_nonfatal=1&fifo_size=5000000`.
-  Для `image` это путь к загруженному JPEG в `dvrRoot/static-sources`; после
+  Для `udp_multicast_passthrough` используйте такой же UDP multicast URL; сервер
+  принимает MPEG-TS, режет его в TS/HLS сегменты без изменения A/V кодеков и
+  хранит/отдаёт их тем же HLS passthrough path. Для `image` это путь к
+  загруженному JPEG в `dvrRoot/static-sources`; после
   загрузки к нему может добавляться version query, чтобы running-поток
   перезапустился при замене файла.
 - `JPEG файл` - файл, который web UI загружает на сервер для `sourceType=image`;

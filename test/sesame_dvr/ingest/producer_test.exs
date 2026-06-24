@@ -6,6 +6,7 @@ defmodule SesameDvr.Ingest.ProducerTest do
   alias SesameDvr.Ingest.FFmpegNifProducer
   alias SesameDvr.Ingest.HlsPassthroughProducer
   alias SesameDvr.Ingest.Producer
+  alias SesameDvr.Ingest.UdpMulticastPassthroughProducer
 
   test "selects ffmpeg_nif by default when camera options are compatible" do
     config = %Config{}
@@ -75,6 +76,20 @@ defmodule SesameDvr.Ingest.ProducerTest do
 
     assert Producer.module(config, camera) == HlsPassthroughProducer
     assert Producer.name(config, camera) == "hls_passthrough"
+  end
+
+  test "selects UDP multicast passthrough producer for UDP multicast passthrough source type" do
+    config = %Config{ingest_producer: "ffmpeg_nif"}
+
+    camera = %Camera{
+      name: "udp_ts_cam",
+      source: "udp://@239.10.10.10:5000",
+      source_type: "udp_multicast_passthrough",
+      ingest_producer: "ffmpeg_nif"
+    }
+
+    assert Producer.module(config, camera) == UdpMulticastPassthroughProducer
+    assert Producer.name(config, camera) == "udp_multicast_passthrough"
   end
 
   test "rejects removed membrane global setting" do

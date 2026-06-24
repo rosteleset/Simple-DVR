@@ -23,6 +23,10 @@ defmodule SesameDvr.Ingest.SourceCandidatesTest do
           source: "https://backup.example.invalid/live.m3u8"
         },
         %SourceFallback{
+          source_type: "udp_multicast_passthrough",
+          source: "udp://@239.10.10.10:5000"
+        },
+        %SourceFallback{
           source_type: "push",
           source: "push://backup-push",
           push: %Push{publisher_kind: "external", stream_name: "backup-push"}
@@ -34,7 +38,8 @@ defmodule SesameDvr.Ingest.SourceCandidatesTest do
              %{index: 0, role: :primary, source_type: "direct"},
              %{index: 1, role: :fallback, label: "Backup RTSP"},
              %{index: 2, role: :fallback, source_type: "hls_passthrough"},
-             %{index: 3, role: :fallback, source_type: "push"}
+             %{index: 3, role: :fallback, source_type: "udp_multicast_passthrough"},
+             %{index: 4, role: :fallback, source_type: "push"}
            ] = SourceCandidates.candidates(camera)
 
     assert %{
@@ -42,7 +47,7 @@ defmodule SesameDvr.Ingest.SourceCandidatesTest do
              activeRole: "fallback",
              activeLabel: "fallback 2",
              activeSourceType: "hls_passthrough",
-             candidateCount: 4
+             candidateCount: 5
            } = SourceCandidates.candidate_status(camera, 2)
 
     assert %Camera{
@@ -55,15 +60,21 @@ defmodule SesameDvr.Ingest.SourceCandidatesTest do
            } = SourceCandidates.camera_for_index(camera, 2)
 
     assert %Camera{
+             source_type: "udp_multicast_passthrough",
+             source: "udp://@239.10.10.10:5000",
+             fallback_sources: []
+           } = SourceCandidates.camera_for_index(camera, 3)
+
+    assert %Camera{
              source_type: "push",
              source: "push://backup-push",
              push: %Push{stream_name: "backup-push"},
              fallback_sources: []
-           } = SourceCandidates.camera_for_index(camera, 3)
+           } = SourceCandidates.camera_for_index(camera, 4)
 
     assert SourceCandidates.next_index(camera, 0) == 1
-    assert SourceCandidates.next_index(camera, 3) == 3
-    assert SourceCandidates.higher_priority_indices(3) == [0, 1, 2]
+    assert SourceCandidates.next_index(camera, 4) == 4
+    assert SourceCandidates.higher_priority_indices(4) == [0, 1, 2, 3]
   end
 
   test "ignores incomplete fallback candidates" do

@@ -799,6 +799,63 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert reason =~ "invalid_udp_multicast_source"
   end
 
+  test "adds UDP multicast passthrough stream source through API" do
+    name = "udp_ts.cam_#{System.unique_integer([:positive])}"
+    source = "udp://@239.10.10.10:5000?localaddr=192.168.0.1"
+
+    create_conn =
+      conn(
+        :post,
+        "/api/streams",
+        Jason.encode!(%{
+          "name" => name,
+          "sourceType" => "udp_multicast_passthrough",
+          "source" => source,
+          "enabled" => false,
+          "timelapseEnabled" => true,
+          "eventArchiveRetentionEnabled" => true
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert create_conn.status == 201
+
+    assert %{
+             "name" => ^name,
+             "sourceType" => "udp_multicast_passthrough",
+             "source" => ^source,
+             "enabled" => false,
+             "timelapseEnabled" => false,
+             "eventArchiveRetentionEnabled" => false
+           } = Jason.decode!(create_conn.resp_body)
+
+    assert {:ok, added} = Store.fetch_camera(name)
+    assert added.source_type == "udp_multicast_passthrough"
+    assert added.source == source
+
+    invalid_conn =
+      conn(
+        :post,
+        "/api/streams",
+        Jason.encode!(%{
+          "name" => "#{name}_bad",
+          "sourceType" => "udp_multicast_passthrough",
+          "source" => "udp://192.168.8.10:5000",
+          "enabled" => false
+        })
+      )
+      |> put_json_content_type()
+      |> Router.call([])
+
+    assert invalid_conn.status == 422
+
+    assert %{"error" => "invalid_stream", "reason" => reason} =
+             Jason.decode!(invalid_conn.resp_body)
+
+    assert reason =~ "invalid_udp_multicast_passthrough_source"
+  end
+
   test "adds, modifies, starts, stops, enables, disables, and deletes a stream", %{
     config_path: config_path
   } do
@@ -1130,6 +1187,10 @@ defmodule SesameDvr.Web.StreamControllerTest do
               "source" => "hls://backup.example.invalid/live/index.m3u8"
             },
             %{
+              "sourceType" => "udp_multicast_passthrough",
+              "source" => "udp://@239.10.10.11:5000"
+            },
+            %{
               "sourceType" => "push",
               "source" => "push://fallback-push"
             }
@@ -1157,6 +1218,10 @@ defmodule SesameDvr.Web.StreamControllerTest do
                  "source" => "https://backup.example.invalid/live/index.m3u8"
                },
                %{
+                 "sourceType" => "udp_multicast_passthrough",
+                 "source" => "udp://@239.10.10.11:5000"
+               },
+               %{
                  "sourceType" => "push",
                  "source" => "push://fallback-push",
                  "push" => %{"publisherKind" => "external", "streamName" => "fallback-push"}
@@ -1172,6 +1237,10 @@ defmodule SesameDvr.Web.StreamControllerTest do
              %{
                source_type: "hls_passthrough",
                source: "https://backup.example.invalid/live/index.m3u8"
+             },
+             %{
+               source_type: "udp_multicast_passthrough",
+               source: "udp://@239.10.10.11:5000"
              },
              %{
                source_type: "push",

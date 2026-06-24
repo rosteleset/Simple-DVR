@@ -717,6 +717,7 @@
     "sourceType": "Source type",
     "sourceTypeDirect": "Direct RTSP/HTTP",
     "sourceTypeHlsPassthrough": "HLS passthrough",
+    "sourceTypeUdpMulticastPassthrough": "UDP multicast passthrough",
     "sourceTypeImage": "JPEG image",
     "sourceTypeMultiBitrateHls": "Multi-bitrate HLS",
     "sourceTypePush": "Push ingest",

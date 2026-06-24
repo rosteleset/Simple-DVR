@@ -491,6 +491,33 @@ defmodule SesameDvr.Config.LoaderTest do
            ] = config.cameras
   end
 
+  test "loads UDP multicast passthrough stream config" do
+    assert {:ok, config} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "udp-ts-cam",
+                   "sourceType" => "udp_multicast_passthrough",
+                   "source" => "udp://@239.10.10.10:5000",
+                   "timelapseEnabled" => true,
+                   "eventArchiveRetentionEnabled" => true
+                 }
+               ]
+             })
+
+    assert [
+             %{
+               name: "udp-ts-cam",
+               source_type: "udp_multicast_passthrough",
+               source: "udp://@239.10.10.10:5000",
+               archive_enabled: true,
+               timelapse_enabled: false,
+               event_archive_retention_enabled: false,
+               push: nil
+             }
+           ] = config.cameras
+  end
+
   test "loads fallback source for direct RTSP or HTTP stream config" do
     assert {:ok, config} =
              Loader.from_map(%{
@@ -555,6 +582,10 @@ defmodule SesameDvr.Config.LoaderTest do
                        "source" => "hls://backup.example.invalid/live/index.m3u8"
                      },
                      %{
+                       "sourceType" => "udp_multicast_passthrough",
+                       "source" => "udp://@239.10.10.11:5000"
+                     },
+                     %{
                        "sourceType" => "push",
                        "source" => "push://fallback-push"
                      },
@@ -582,6 +613,11 @@ defmodule SesameDvr.Config.LoaderTest do
                  %{
                    source_type: "hls_passthrough",
                    source: "https://backup.example.invalid/live/index.m3u8",
+                   push: nil
+                 },
+                 %{
+                   source_type: "udp_multicast_passthrough",
+                   source: "udp://@239.10.10.11:5000",
                    push: nil
                  },
                  %{
@@ -640,6 +676,19 @@ defmodule SesameDvr.Config.LoaderTest do
                    "name" => "bad-raw-hls-cam",
                    "sourceType" => "hls_passthrough",
                    "source" => "rtsp://example.invalid/live"
+                 }
+               ]
+             })
+  end
+
+  test "rejects UDP multicast passthrough stream config with unicast address" do
+    assert {:error, {:invalid_camera, 0, :invalid_udp_multicast_passthrough_source}} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "bad-udp-ts-cam",
+                   "sourceType" => "udp_multicast_passthrough",
+                   "source" => "udp://192.168.8.10:5000"
                  }
                ]
              })
