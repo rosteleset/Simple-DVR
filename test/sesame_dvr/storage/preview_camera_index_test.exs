@@ -72,6 +72,81 @@ defmodule SesameDvr.Storage.PreviewCameraIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "preview upsert writes pidx indexes and reloads them after cache clear" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    camera = "cam1"
+    hour_key = "2026/05/09/12"
+    first_unix_ms = 1_778_342_400_000
+    second_unix_ms = first_unix_ms + 10_000
+
+    first_preview_path =
+      write_adjacent_preview(volume.root, camera, hour_key, first_unix_ms, "jpg")
+
+    second_preview_path =
+      write_adjacent_preview(volume.root, camera, hour_key, second_unix_ms, "jpg")
+
+    first_segment_path = write_segment(volume.root, camera, hour_key, first_unix_ms)
+    second_segment_path = write_segment(volume.root, camera, hour_key, second_unix_ms)
+
+    config = %Config{
+      storage: %Storage{mode: "multi_volume", volumes: [volume]}
+    }
+
+    first_entry = %{
+      volume_id: volume.id,
+      hour_key: hour_key,
+      unix_ms: first_unix_ms,
+      full_path: first_segment_path
+    }
+
+    assert :ok =
+             PreviewCameraIndex.upsert_preview(
+               config,
+               camera,
+               first_entry,
+               :jpg,
+               first_preview_path
+             )
+
+    [hour_index_path] = PreviewHourIndex.paths(Path.dirname(first_preview_path))
+    [camera_index_path] = PreviewCameraIndex.paths(volume, camera)
+
+    assert Path.extname(hour_index_path) == ".pidx"
+    assert Path.extname(camera_index_path) == ".pidx"
+    assert File.exists?(hour_index_path)
+    assert File.exists?(camera_index_path)
+    refute File.exists?(Path.join(Path.dirname(hour_index_path), ".preview_index.term"))
+    refute File.exists?(Path.join(Path.dirname(camera_index_path), ".preview_camera_index.term"))
+
+    second_entry = %{
+      volume_id: volume.id,
+      hour_key: hour_key,
+      unix_ms: second_unix_ms,
+      full_path: second_segment_path
+    }
+
+    assert :ok =
+             PreviewCameraIndex.upsert_preview(
+               config,
+               camera,
+               second_entry,
+               :jpg,
+               second_preview_path
+             )
+
+    PreviewIndexCache.clear()
+
+    assert PreviewCameraIndex.nearest_preview_path(
+             config,
+             camera,
+             div(second_unix_ms, 1_000),
+             :jpg
+           ) == {:ok, second_preview_path}
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "preview lookup does not rebuild whole-camera index on read-path miss" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}

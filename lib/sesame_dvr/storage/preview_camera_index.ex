@@ -7,15 +7,18 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.IndexNaming
-  alias SesameDvr.Storage.IndexWriteBudget
   alias SesameDvr.Storage.PreviewHourIndex
   alias SesameDvr.Storage.PreviewIndexCache
+  alias SesameDvr.Storage.PreviewPidx
   alias SesameDvr.Storage.RawFileIO
 
   @version 1
-  @filename ".preview_camera_index.term"
+  @filename ".preview_camera_index.pidx"
   @filename_prefix ".preview_camera_index."
-  @filename_suffix ".term"
+  @filename_suffix ".pidx"
+  @legacy_filename ".preview_camera_index.term"
+  @legacy_filename_suffix ".term"
+  @path_cache_key :preview_camera_index_paths_v2
 
   def filename(opts \\ []), do: filename_for_writer_id(Keyword.get(opts, :writer_id))
 
@@ -33,6 +36,16 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
 
   def load(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
     volume
+    |> load_candidates(camera_name, opts)
+    |> case do
+      [] -> :error
+      [{_path, index}] -> {:ok, index}
+      loaded_indexes -> {:ok, merge_loaded_indexes(volume, camera_name, loaded_indexes, opts)}
+    end
+  end
+
+  defp load_candidates(%Volume{} = volume, camera_name, opts) do
+    volume
     |> ArchiveStorage.camera_path(camera_name)
     |> index_paths()
     |> Enum.flat_map(fn index_path ->
@@ -41,11 +54,6 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
         :error -> []
       end
     end)
-    |> case do
-      [] -> :error
-      [{_path, index}] -> {:ok, index}
-      loaded_indexes -> {:ok, merge_loaded_indexes(volume, camera_name, loaded_indexes, opts)}
-    end
   end
 
   def save(%Volume{} = volume, camera_name, index, opts \\ [])
@@ -62,16 +70,19 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
       |> Map.put_new(:updated_at_unix, System.system_time(:second))
 
     index_path = path(volume, camera_name, writer_id: writer_id)
-    tmp_path = RawFileIO.tmp_path(index_path)
-    payload = encode(index, Keyword.get(opts, :compression_level, 6))
 
-    with :ok <- IndexWriteBudget.charge(opts, :preview_camera_index, byte_size(payload)),
-         :ok <- write_tmp_index(index_path, tmp_path, payload, opts),
-         :ok <- RawFileIO.rename(tmp_path, index_path, opts) do
+    with {:ok, index} <-
+           PreviewPidx.write_snapshot(
+             index_path,
+             :preview_camera,
+             index,
+             :preview_camera_index,
+             opts
+           ) do
       PreviewIndexCache.put_loaded(index_path, {:ok, index}, opts)
 
       PreviewIndexCache.remember_listed_path(
-        :preview_camera_index_paths,
+        @path_cache_key,
         Path.dirname(index_path),
         index_path,
         opts
@@ -79,9 +90,7 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
 
       {:ok, index}
     else
-      {:error, _reason} = error ->
-        _ = RawFileIO.rm(tmp_path, opts)
-        error
+      {:error, _reason} = error -> error
     end
   end
 
@@ -169,23 +178,30 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
     else
       writer_id = writer_id(volume, opts)
 
-      case load(volume, camera_name, opts) do
-        {:ok, index} ->
+      case load_candidates(volume, camera_name, opts) do
+        [{source_path, index} | _rest] ->
           hours =
             index
             |> Map.get(:hours, %{})
             |> Map.drop(hour_keys)
 
-          index
-          |> Map.put(:writer_id, writer_id)
-          |> put_camera_totals(hours)
-          |> then(&save(volume, camera_name, &1, opts))
-          |> case do
-            {:ok, _index} -> :ok
-            {:error, _reason} = error -> error
+          index = index |> Map.put(:writer_id, writer_id) |> put_camera_totals(hours)
+
+          if pidx_source_path?(source_path) do
+            append_camera_record(
+              source_path,
+              index,
+              %{type: :delete_hours, hour_keys: hour_keys},
+              opts
+            )
+          else
+            case save(volume, camera_name, index, opts) do
+              {:ok, _index} -> :ok
+              {:error, _reason} = error -> error
+            end
           end
 
-        :error ->
+        [] ->
           :ok
       end
     end
@@ -378,10 +394,10 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
   defp upsert_hour(%Volume{} = volume, camera_name, hour_key, preview_dir, hour_index, opts) do
     writer_id = writer_id(volume, opts)
 
-    index =
-      case load(volume, camera_name, opts) do
-        {:ok, index} -> index
-        :error -> empty_index(volume, camera_name, writer_id)
+    {source_path, index} =
+      case load_candidates(volume, camera_name, opts) do
+        [{source_path, index} | _rest] -> {source_path, index}
+        [] -> {nil, empty_index(volume, camera_name, writer_id)}
       end
 
     summary = hour_summary(volume, preview_dir, hour_index, writer_id)
@@ -389,10 +405,19 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
 
     index = put_camera_totals(index, hours)
 
-    save(volume, camera_name, index, opts)
-    |> case do
-      {:ok, _index} -> :ok
-      {:error, _reason} = error -> error
+    if pidx_source_path?(source_path) do
+      append_camera_record(
+        source_path,
+        index,
+        %{type: :upsert_hour, hour_key: hour_key, summary: summary},
+        opts
+      )
+    else
+      save(volume, camera_name, index, opts)
+      |> case do
+        {:ok, _index} -> :ok
+        {:error, _reason} = error -> error
+      end
     end
   end
 
@@ -650,20 +675,42 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
   end
 
   defp index_paths(camera_path) do
-    PreviewIndexCache.get_or_list_paths(:preview_camera_index_paths, camera_path, fn ->
-      camera_path
-      |> safe_ls()
-      |> Enum.map(&Path.join(camera_path, &1))
-      |> Enum.filter(&preview_camera_index_term_path?/1)
-      |> Enum.sort_by(&index_path_sort_key/1)
+    PreviewIndexCache.get_or_list_paths(@path_cache_key, camera_path, fn ->
+      paths =
+        camera_path
+        |> safe_ls()
+        |> Enum.map(&Path.join(camera_path, &1))
+
+      pidx_paths =
+        paths
+        |> Enum.filter(&preview_camera_index_pidx_path?/1)
+        |> Enum.sort_by(&index_path_sort_key/1)
+
+      case pidx_paths do
+        [] ->
+          paths
+          |> Enum.filter(&preview_camera_index_legacy_path?/1)
+          |> Enum.sort_by(&index_path_sort_key/1)
+
+        _pidx_paths ->
+          pidx_paths
+      end
     end)
   end
 
-  defp preview_camera_index_term_path?(path) do
+  defp preview_camera_index_pidx_path?(path) do
     name = Path.basename(path)
 
     name == @filename or
       (String.starts_with?(name, @filename_prefix) and String.ends_with?(name, @filename_suffix))
+  end
+
+  defp preview_camera_index_legacy_path?(path) do
+    name = Path.basename(path)
+
+    name == @legacy_filename or
+      (String.starts_with?(name, @filename_prefix) and
+         String.ends_with?(name, @legacy_filename_suffix))
   end
 
   defp index_path_sort_key(path) do
@@ -674,6 +721,36 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
   end
 
   defp load_index_path(index_path, volume_id, camera_name, opts) do
+    if PreviewPidx.pidx_path?(index_path) do
+      load_pidx_index_path(index_path, volume_id, camera_name, opts)
+    else
+      load_legacy_index_path(index_path, volume_id, camera_name, opts)
+    end
+  end
+
+  defp load_pidx_index_path(index_path, volume_id, camera_name, opts) do
+    with {:ok, index} <-
+           PreviewIndexCache.get_or_load(
+             index_path,
+             fn ->
+               with {:ok, %{records: records}} <-
+                      PreviewPidx.load_records(index_path, :preview_camera, opts),
+                    {:ok, index} <- materialize_pidx_records(records) do
+                 {:ok, index}
+               else
+                 _other -> :error
+               end
+             end,
+             opts
+           ),
+         :ok <- validate(index, volume_id, camera_name) do
+      {:ok, index}
+    else
+      _other -> :error
+    end
+  end
+
+  defp load_legacy_index_path(index_path, volume_id, camera_name, opts) do
     with {:ok, index} <-
            PreviewIndexCache.get_or_load(
              index_path,
@@ -701,6 +778,76 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
 
   defp validate(_index, _volume_id, _camera_name), do: :error
 
+  defp materialize_pidx_records(records) do
+    records
+    |> Enum.reduce_while(nil, fn
+      %{type: :snapshot, index: index}, _acc when is_map(index) ->
+        {:cont, index}
+
+      %{type: :upsert_hour, hour_key: hour_key, summary: summary} = record, index
+      when is_binary(hour_key) and is_map(summary) ->
+        index = index || empty_pidx_index(record)
+        hours = Map.put(Map.get(index, :hours, %{}), hour_key, [summary])
+        {:cont, put_camera_totals(index, hours)}
+
+      %{type: :delete_hours, hour_keys: hour_keys}, index when is_list(hour_keys) ->
+        if is_map(index) do
+          hours = index |> Map.get(:hours, %{}) |> Map.drop(hour_keys)
+          {:cont, put_camera_totals(index, hours)}
+        else
+          {:cont, index}
+        end
+
+      _record, index ->
+        {:cont, index}
+    end)
+    |> case do
+      nil -> :error
+      index -> {:ok, index}
+    end
+  end
+
+  defp empty_pidx_index(record) do
+    %{
+      version: @version,
+      volume_id: Map.get(record, :volume_id),
+      writer_id: Map.get(record, :writer_id),
+      camera: Map.get(record, :camera),
+      hours: %{}
+    }
+  end
+
+  defp append_camera_record(index_path, index, record, opts) do
+    record =
+      record
+      |> Map.put(:volume_id, Map.get(index, :volume_id))
+      |> Map.put(:writer_id, Map.get(index, :writer_id))
+      |> Map.put(:camera, Map.get(index, :camera))
+
+    case PreviewPidx.append_record(
+           index_path,
+           :preview_camera,
+           record,
+           :preview_camera_index,
+           opts
+         ) do
+      :ok ->
+        camera_path = Path.dirname(index_path)
+        PreviewIndexCache.put_loaded(index_path, {:ok, index}, opts)
+        PreviewIndexCache.remember_listed_path(@path_cache_key, camera_path, index_path, opts)
+        :ok
+
+      {:error, :pidx_not_found} ->
+        {:error, :pidx_not_found}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp pidx_source_path?(path) when is_binary(path), do: PreviewPidx.pidx_path?(path)
+  defp pidx_source_path?(_path), do: false
+
   defp writer_id(%Volume{} = volume, opts) do
     Keyword.get_lazy(opts, :writer_id, fn -> HourIndex.writer_id_for_volume(volume) end)
   end
@@ -715,39 +862,6 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
   defp entry_unix_ms(%{unix_ms: unix_ms}) when is_integer(unix_ms), do: unix_ms
   defp entry_unix_ms(%{unix: unix}) when is_integer(unix), do: unix * 1_000
   defp entry_unix_ms(_entry), do: nil
-
-  defp encode(index, compression_level)
-       when is_integer(compression_level) and compression_level > 0,
-       do: :erlang.term_to_binary(index, compressed: min(compression_level, 9))
-
-  defp encode(index, _compression_level), do: :erlang.term_to_binary(index)
-
-  defp write_tmp_index(index_path, tmp_path, payload, opts) do
-    index_dir = Path.dirname(index_path)
-
-    if Keyword.get(opts, :assume_index_dir_exists, false) do
-      write_tmp_index_assuming_dir(index_dir, tmp_path, payload, opts)
-    else
-      with :ok <- RawFileIO.mkdir_p(index_dir, opts) do
-        RawFileIO.write(tmp_path, payload, opts)
-      end
-    end
-  end
-
-  defp write_tmp_index_assuming_dir(index_dir, tmp_path, payload, opts) do
-    case RawFileIO.write(tmp_path, payload, opts) do
-      :ok ->
-        :ok
-
-      {:error, :enoent} ->
-        with :ok <- RawFileIO.mkdir_p(index_dir, opts) do
-          RawFileIO.write(tmp_path, payload, opts)
-        end
-
-      {:error, _reason} = error ->
-        error
-    end
-  end
 
   defp decode(body) do
     case :erlang.binary_to_term(body) do

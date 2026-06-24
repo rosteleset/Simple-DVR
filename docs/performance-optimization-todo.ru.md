@@ -777,36 +777,41 @@ systemctl is-active irqbalance
 
 Preview index `.pidx` / native preview path:
 
-- Текущий production hotfix для preview indexes не меняет disk format:
-  `PreviewHourIndex` и `PreviewCameraIndex` всё ещё пишут legacy `.term`, но
-  после успешного save они обновляют `PreviewIndexCache` decoded-entry и
-  path-entry вместо полного invalidate. Это убирает повторные `safe_ls`/load
-  после собственного write и снижает фон от preview scheduler.
-- Следующий форматный шаг: сделать preview-аналог `.hidx` - бинарный `.pidx`
-  для hour-level preview records. Цель такая же, как у `.hidx`: не
-  переписывать весь term при добавлении одного preview, а делать cheap append
-  record + header/summary patch.
-- `.pidx` должен хранить:
-  - metadata/header с version, writer_id, committed_offset, generation,
-    preview_count, from/to, checksum/active superblock;
-  - append-only records preview entries (`segment filename/ref`, preview type
-    `jpg/mp4`, path/relative path, from/to/unix_ms, bytes, mtime/generation);
-  - tombstone/delete records для cleanup/rebuild без полного rewrite.
-- `PreviewCameraIndex` тоже надо вывести из rewrite-per-preview режима:
-  сначала coalesced BEAM materializer по `{volume,camera,hour}`, затем
-  бинарный camera-level preview summary/index или full rebuild из `.pidx`,
-  если live metrics покажут, что camera preview index остаётся bottleneck.
+- Current implementation:
+  - `PreviewHourIndex` primary disk format теперь `.preview_index*.pidx`.
+    Legacy `.preview_index*.term` читается только как fallback/migration input.
+  - `PreviewCameraIndex` primary disk format теперь `.preview_camera_index*.pidx`.
+    Legacy `.preview_camera_index*.term` читается только как fallback/migration
+    input.
+  - `.pidx` хранит dual superblock header (`generation`, active slot,
+    `committed_offset`, `record_count`, crc) и append-only term records. Rebuild
+    / first migration пишет snapshot record; normal preview upsert пишет append
+    record + alternate-superblock header patch.
+  - Физический write/append идёт через `RawFileIO` с `io_lane: :preview`, то
+    есть через существующий `DiskIoScheduler` + `NativeIoGateway` raw/native IO
+    path. Старый full `.term` rewrite в normal preview upsert-path убран.
+- `.pidx` сейчас хранит:
+  - snapshot records для rebuild/migration;
+  - hour preview upsert records (`jpg/mp4`, relative path, unix_ms, bytes,
+    mtime, source segment metadata);
+  - camera preview `upsert_hour` records;
+  - camera preview `delete_hours` tombstone records.
 - Native boundary:
-  - `ffmpeg_nif`/preview generator после успешного preview file write отдаёт
-    preview metadata в native preview-index append queue;
-  - physical `.pidx` append/header patch идёт через `NativeIoGateway`
-    `index_write` lane, с per-path serialization и per-volume limits;
-  - BEAM получает compact summary/result для cache/materializer handoff;
-  - BEAM legacy `.term` read остаётся только fallback/runtime migration path.
+  - done: physical `.pidx` write/append/header patch проходит через native
+    RawFileIO / `NativeIoGateway` raw path;
+  - done: BEAM legacy `.term` read остаётся только fallback/runtime migration
+    path;
+  - pending: dedicated native preview-index intent queue, если live metrics
+    покажут, что BEAM-side record materialization или pidx read replay стали
+    bottleneck.
 - Метрики для rollout:
-  - `.pidx` append/headerPatch/rewriteFallback ms, bytes/op, ops/sec,
-    failures;
-  - preview index queue pending groups/intents, oldest age, coalescing ratio;
+  - available now: `RawFileIO` source/path breakdown по
+    `preview_pidx_snapshot`, `preview_pidx_append`, `preview_hour_index_load`,
+    `preview_camera_index_load`;
+  - pending: отдельные `.pidx` append/headerPatch/rewriteFallback ms,
+    bytes/op, ops/sec, failures;
+  - pending: preview index queue pending groups/intents, oldest age,
+    coalescing ratio;
   - preview cache hit/miss/expired плюс `safe_ls` calls после rollout должны
     стремиться к нулю на steady-state preview generation.
 
@@ -1025,7 +1030,7 @@ Live-only buffer optimizations for `archiveEnabled=false`:
     `metadata/volumes/<volume_id>/volume_index.term`,
     `metadata/cameras/<camera>/.camera_index.cidx`,
     `metadata/hours/<camera>/<yyyy>/<mm>/<dd>/<hh>.hidx`,
-    `metadata/previews/<camera>/.preview_camera_index.term`;
+    `metadata/previews/<camera>/.preview_camera_index.pidx`;
   - главный выигрыш должен идти от смены cardinality, а не только от SSD:
     `.cidx` может стать camera-local вместо `{volume,camera}` и уменьшить
     число файлов/patch writes примерно до `cameras` вместо
