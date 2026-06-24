@@ -1,6 +1,7 @@
 defmodule SesameDvr.Web.StreamControllerTest do
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
   import Plug.Conn
   import Plug.Test
 
@@ -318,6 +319,32 @@ defmodule SesameDvr.Web.StreamControllerTest do
       |> Router.call([])
 
     assert internal_api_conn.status == 401
+  end
+
+  test "logs sanitized Flussonic-compatible auth failures", %{camera: camera} do
+    Application.put_env(:sesame_dvr, :management_allow_remote, true)
+    Application.put_env(:sesame_dvr, :management_token, "secret-token")
+
+    bad_basic = "Basic " <> Base.encode64("secret-token:wrong-token")
+
+    log =
+      capture_log(fn ->
+        conn =
+          conn(:get, "/streamer/api/v3/streams/#{camera.name}")
+          |> Plug.Conn.put_req_header("authorization", bad_basic)
+          |> Plug.Conn.put_req_header("user-agent", "go-resty/2.7.0")
+          |> Map.put(:remote_ip, {203, 0, 113, 10})
+          |> Router.call([])
+
+        assert conn.status == 401
+      end)
+
+    assert log =~ "flussonic_api_auth_failed"
+    assert log =~ "scheme: :basic"
+    assert log =~ "username_matches_management_token: true"
+    assert log =~ "password_matches_management_token: false"
+    refute log =~ "secret-token"
+    refute log =~ "wrong-token"
   end
 
   test "supports Flussonic-compatible problematic stream list filters", %{camera: camera} do

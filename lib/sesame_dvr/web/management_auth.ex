@@ -2,6 +2,7 @@ defmodule SesameDvr.Web.ManagementAuth do
   @moduledoc false
 
   import Plug.Conn
+  require Logger
 
   alias SesameDvr.Web.AdminPassword
   alias SesameDvr.Web.ControllerHelpers
@@ -63,12 +64,20 @@ defmodule SesameDvr.Web.ManagementAuth do
   end
 
   def call(%Plug.Conn{path_info: ["streamer", "api", "v3" | _rest]} = conn, _opts) do
-    require_authorized_management(conn, &flussonic_api_authorized?/1)
+    require_authorized_management(
+      conn,
+      &flussonic_api_authorized?/1,
+      &log_flussonic_auth_failure/1
+    )
   end
 
   def call(conn, _opts), do: conn
 
-  defp require_authorized_management(conn, auth_check \\ &authorized?/1) do
+  defp require_authorized_management(
+         conn,
+         auth_check \\ &authorized?/1,
+         auth_failure \\ fn _conn -> :ok end
+       ) do
     cond do
       not remote_allowed?(conn) ->
         conn
@@ -76,6 +85,8 @@ defmodule SesameDvr.Web.ManagementAuth do
         |> halt()
 
       not auth_check.(conn) ->
+        auth_failure.(conn)
+
         conn
         |> ControllerHelpers.send_json(401, %{error: "management_api_unauthorized"})
         |> halt()
@@ -215,6 +226,27 @@ defmodule SesameDvr.Web.ManagementAuth do
     |> Enum.any?(&secure_equal?(&1, expected_token))
   end
 
+  defp log_flussonic_auth_failure(conn) do
+    Logger.warning(fn ->
+      [
+        "flussonic_api_auth_failed ",
+        inspect(
+          %{
+            method: conn.method,
+            path: conn.request_path,
+            remote_ip: ip_to_string(conn.remote_ip),
+            forwarded_for: joined_req_header(conn, "x-forwarded-for"),
+            real_ip: joined_req_header(conn, "x-real-ip"),
+            user_agent: joined_req_header(conn, "user-agent"),
+            auth: auth_diagnostics(conn),
+            x_management_token: token_header_diagnostics(conn, "x-management-token")
+          },
+          limit: :infinity
+        )
+      ]
+    end)
+  end
+
   defp provided_tokens(conn) do
     bearer_tokens =
       conn
@@ -231,6 +263,82 @@ defmodule SesameDvr.Web.ManagementAuth do
     |> get_req_header("authorization")
     |> Enum.flat_map(&basic_credentials/1)
     |> Enum.map(fn {_username, password} -> password end)
+  end
+
+  defp auth_diagnostics(conn) do
+    conn
+    |> get_req_header("authorization")
+    |> Enum.map(&authorization_header_diagnostic/1)
+  end
+
+  defp authorization_header_diagnostic("Basic " <> encoded), do: basic_diagnostic(encoded)
+  defp authorization_header_diagnostic("basic " <> encoded), do: basic_diagnostic(encoded)
+
+  defp authorization_header_diagnostic("Bearer " <> token), do: bearer_diagnostic(token)
+  defp authorization_header_diagnostic("bearer " <> token), do: bearer_diagnostic(token)
+
+  defp authorization_header_diagnostic(header) when is_binary(header) do
+    trimmed = String.trim(header)
+
+    %{
+      scheme: :raw_or_unknown,
+      token_len: byte_size(trimmed),
+      outer_whitespace: trimmed != header,
+      token_matches_management_token: token_matches_management_token?(trimmed)
+    }
+  end
+
+  defp basic_diagnostic(encoded) do
+    trimmed = String.trim(encoded)
+
+    with {:ok, decoded} <- Base.decode64(trimmed),
+         [username, password] <- String.split(decoded, ":", parts: 2) do
+      %{
+        scheme: :basic,
+        decoded: true,
+        username_len: byte_size(username),
+        username_equals_admin: username == "admin",
+        username_outer_whitespace: username != String.trim(username),
+        username_matches_management_token: token_matches_management_token?(username),
+        password_len: byte_size(password),
+        password_present: password != "",
+        password_outer_whitespace: password != String.trim(password),
+        password_matches_management_token: token_matches_management_token?(password)
+      }
+    else
+      _other ->
+        %{
+          scheme: :basic,
+          decoded: false,
+          encoded_len: byte_size(trimmed),
+          encoded_outer_whitespace: trimmed != encoded
+        }
+    end
+  end
+
+  defp bearer_diagnostic(token) do
+    trimmed = String.trim(token)
+
+    %{
+      scheme: :bearer,
+      token_len: byte_size(trimmed),
+      outer_whitespace: trimmed != token,
+      token_matches_management_token: token_matches_management_token?(trimmed)
+    }
+  end
+
+  defp token_header_diagnostics(conn, header) do
+    conn
+    |> get_req_header(header)
+    |> Enum.map(fn token ->
+      trimmed = String.trim(token)
+
+      %{
+        token_len: byte_size(trimmed),
+        outer_whitespace: trimmed != token,
+        token_matches_management_token: token_matches_management_token?(trimmed)
+      }
+    end)
   end
 
   defp basic_credentials("Basic " <> encoded), do: decode_basic_credentials(encoded)
@@ -260,6 +368,35 @@ defmodule SesameDvr.Web.ManagementAuth do
   end
 
   defp bearer_token(_header), do: []
+
+  defp token_matches_management_token?(token) when is_binary(token) and token != "" do
+    case configured_management_token_hash() do
+      hash when is_binary(hash) and hash != "" ->
+        ManagementToken.verify_token(token, hash)
+
+      _other ->
+        case SesameDvr.management_token() do
+          expected when is_binary(expected) and expected != "" -> secure_equal?(token, expected)
+          _other -> false
+        end
+    end
+  end
+
+  defp token_matches_management_token?(_token), do: false
+
+  defp joined_req_header(conn, header) do
+    conn
+    |> get_req_header(header)
+    |> Enum.join(",")
+  end
+
+  defp ip_to_string(ip) do
+    ip
+    |> :inet.ntoa()
+    |> to_string()
+  rescue
+    _error -> inspect(ip)
+  end
 
   defp secure_equal?(left, right)
        when is_binary(left) and is_binary(right) and byte_size(left) == byte_size(right) do
