@@ -63,8 +63,15 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
     with :ok <- IndexWriteBudget.charge(opts, :preview_hour_index, byte_size(payload)),
          :ok <- write_tmp_index(preview_dir, tmp_path, payload, raw_opts),
          :ok <- RawFileIO.rename(tmp_path, index_path, raw_opts) do
-      PreviewIndexCache.invalidate(index_path)
-      PreviewIndexCache.invalidate_dir(Path.dirname(index_path))
+      PreviewIndexCache.put_loaded(index_path, {:ok, index}, raw_opts)
+
+      PreviewIndexCache.remember_listed_path(
+        :preview_hour_index_paths,
+        preview_dir,
+        index_path,
+        raw_opts
+      )
+
       {:ok, index}
     else
       {:error, _reason} = error ->

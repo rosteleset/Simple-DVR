@@ -190,6 +190,38 @@ defmodule SesameDvr.Storage.PreviewCameraIndexTest do
     assert PreviewIndexCache.size() == 1
   end
 
+  test "preview index cache can be refreshed after save without directory invalidation" do
+    PreviewIndexCache.clear()
+
+    dir = Path.join(tmp_dir(), "preview-cache-refresh")
+    index_path = Path.join(dir, ".preview_index.writer.term")
+    index = %{camera: "cam1", previews: []}
+
+    assert [] =
+             PreviewIndexCache.get_or_list_paths(:preview_hour_index_paths, dir, fn ->
+               []
+             end)
+
+    assert :ok = PreviewIndexCache.put_loaded(index_path, {:ok, index})
+
+    assert :ok =
+             PreviewIndexCache.remember_listed_path(
+               :preview_hour_index_paths,
+               dir,
+               index_path
+             )
+
+    assert [^index_path] =
+             PreviewIndexCache.get_or_list_paths(:preview_hour_index_paths, dir, fn ->
+               flunk("path cache should be refreshed by save")
+             end)
+
+    assert {:ok, ^index} =
+             PreviewIndexCache.get_or_load(index_path, fn ->
+               flunk("decoded index cache should be refreshed by save")
+             end)
+  end
+
   test "preview index cache clear is safe during concurrent reads" do
     PreviewIndexCache.clear()
 
@@ -218,7 +250,7 @@ defmodule SesameDvr.Storage.PreviewCameraIndexTest do
     Enum.each(tasks, &Task.await(&1, 5_000))
   end
 
-  test "preview index cache is invalidated after preview upsert" do
+  test "preview index cache is refreshed after preview upsert" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
     camera = "cam1"

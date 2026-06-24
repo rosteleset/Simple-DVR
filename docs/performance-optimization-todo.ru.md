@@ -775,6 +775,41 @@ systemctl is-active irqbalance
   6. [ ] Non-prefix `.hidx` delete/replace остаётся full rewrite fallback; трогать
      только если live metrics покажут заметные rewrite spikes.
 
+Preview index `.pidx` / native preview path:
+
+- Текущий production hotfix для preview indexes не меняет disk format:
+  `PreviewHourIndex` и `PreviewCameraIndex` всё ещё пишут legacy `.term`, но
+  после успешного save они обновляют `PreviewIndexCache` decoded-entry и
+  path-entry вместо полного invalidate. Это убирает повторные `safe_ls`/load
+  после собственного write и снижает фон от preview scheduler.
+- Следующий форматный шаг: сделать preview-аналог `.hidx` - бинарный `.pidx`
+  для hour-level preview records. Цель такая же, как у `.hidx`: не
+  переписывать весь term при добавлении одного preview, а делать cheap append
+  record + header/summary patch.
+- `.pidx` должен хранить:
+  - metadata/header с version, writer_id, committed_offset, generation,
+    preview_count, from/to, checksum/active superblock;
+  - append-only records preview entries (`segment filename/ref`, preview type
+    `jpg/mp4`, path/relative path, from/to/unix_ms, bytes, mtime/generation);
+  - tombstone/delete records для cleanup/rebuild без полного rewrite.
+- `PreviewCameraIndex` тоже надо вывести из rewrite-per-preview режима:
+  сначала coalesced BEAM materializer по `{volume,camera,hour}`, затем
+  бинарный camera-level preview summary/index или full rebuild из `.pidx`,
+  если live metrics покажут, что camera preview index остаётся bottleneck.
+- Native boundary:
+  - `ffmpeg_nif`/preview generator после успешного preview file write отдаёт
+    preview metadata в native preview-index append queue;
+  - physical `.pidx` append/header patch идёт через `NativeIoGateway`
+    `index_write` lane, с per-path serialization и per-volume limits;
+  - BEAM получает compact summary/result для cache/materializer handoff;
+  - BEAM legacy `.term` read остаётся только fallback/runtime migration path.
+- Метрики для rollout:
+  - `.pidx` append/headerPatch/rewriteFallback ms, bytes/op, ops/sec,
+    failures;
+  - preview index queue pending groups/intents, oldest age, coalescing ratio;
+  - preview cache hit/miss/expired плюс `safe_ls` calls после rollout должны
+    стремиться к нулю на steady-state preview generation.
+
 Live-only buffer optimizations for `archiveEnabled=false`:
 
 - [ ] `P0`: добавить отдельные runtime/env настройки для live-only buffer:

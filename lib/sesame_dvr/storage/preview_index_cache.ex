@@ -45,6 +45,55 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
     end
   end
 
+  def put_loaded(index_path, result, opts \\ [])
+
+  def put_loaded(index_path, {:ok, _index} = result, opts) when is_binary(index_path) do
+    if cache_enabled?(opts) do
+      table = ensure_table(@table)
+      now_ms = System.monotonic_time(:millisecond)
+      ttl_ms = ttl_ms(opts)
+
+      ets_insert(table, {index_path, result, now_ms})
+      prune_expired(table, now_ms, ttl_ms)
+      prune_to_max_size(table, max_size(opts))
+    end
+
+    :ok
+  end
+
+  def put_loaded(index_path, _result, _opts) when is_binary(index_path), do: :ok
+
+  def remember_listed_path(cache_key, dir_path, index_path, opts \\ [])
+      when is_atom(cache_key) and is_binary(dir_path) and is_binary(index_path) do
+    if cache_enabled?(opts) do
+      table = ensure_table(@path_table)
+      key = {cache_key, dir_path}
+      now_ms = System.monotonic_time(:millisecond)
+      ttl_ms = ttl_ms(opts)
+
+      paths =
+        case ets_lookup(table, key) do
+          [{^key, cached_paths, inserted_at_ms}] when now_ms - inserted_at_ms <= ttl_ms ->
+            cached_paths
+
+          _miss_or_expired ->
+            []
+        end
+
+      paths =
+        paths
+        |> List.wrap()
+        |> Kernel.++([index_path])
+        |> Enum.uniq()
+
+      ets_insert(table, {key, paths, now_ms})
+      prune_expired(table, now_ms, ttl_ms)
+      prune_to_max_size(table, max_size(opts))
+    end
+
+    :ok
+  end
+
   def clear do
     clear_table(@table)
     clear_table(@path_table)
