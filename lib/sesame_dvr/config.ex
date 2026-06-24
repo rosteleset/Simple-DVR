@@ -35,6 +35,7 @@ defmodule SesameDvr.Config do
             preview_jpeg_scale: "320p",
             preview_check_interval: 15_000,
             preview_max_concurrency: 1,
+            preview_max_candidates_per_scan: 50,
             preview_min_interval_ms: 60_000,
             ffprobe_max_concurrency: 3,
             onvif_event_pull_interval_ms: 10_000,

@@ -62,6 +62,7 @@
     previewJpegScale: "string",
     previewCheckInterval: "integer",
     previewMaxConcurrency: "integer",
+    previewMaxCandidatesPerScan: "integer",
     previewMinIntervalMs: "integer",
     ffprobeMaxConcurrency: "integer",
     onvifEventPullIntervalMs: "seconds-to-ms",

@@ -2486,6 +2486,7 @@
     const hourIndexHidx = snapshot.hourIndexHidx || {};
     const previousHourIndexHidx = (previousSnapshot && previousSnapshot.hourIndexHidx) || {};
     const cameraIndexCidx = snapshot.cameraIndexCidx || {};
+    const previewScheduler = snapshot.previewScheduler || {};
     const catalogCache = retention.catalogCache || {};
     const caches = normalizedCacheStats(
       snapshot,
@@ -2561,6 +2562,18 @@
       ],
       cardOptions
     );
+    const previewSchedulerSection = diagnosticsSection(
+      "preview_scheduler",
+      "Preview scheduler",
+      [
+        ["Status", previewSchedulerStatusText(previewScheduler)],
+        ["Config", previewSchedulerConfigText(previewScheduler.config || {})],
+        ["Last scan", previewSchedulerLastScanText(previewScheduler.lastScan || {})],
+        ["State", previewSchedulerStateText(previewScheduler)],
+        ["Totals", previewSchedulerTotalsText(previewScheduler.totals || {})]
+      ],
+      cardOptions
+    );
     const deleteQueueSection = diagnosticsSection(
       "delete_queue",
       tr("deleteQueue", "DeleteQueue"),
@@ -2604,6 +2617,7 @@
     const sectionsByKey = {
       archive_write_catalog: archiveWriteCatalogSection,
       planner_timing: plannerTimingSection,
+      preview_scheduler: previewSchedulerSection,
       delete_queue: deleteQueueSection,
       retention_index: retentionIndexSection,
       caches: cachesSection
@@ -2623,7 +2637,7 @@
     }
 
     els.retentionDiagnosticsGrid.replaceChildren(
-      diagnosticsColumn(archiveWriteCatalogSection, plannerTimingSection, deleteQueueSection),
+      diagnosticsColumn(archiveWriteCatalogSection, plannerTimingSection, previewSchedulerSection, deleteQueueSection),
       diagnosticsColumn(retentionIndexSection),
       diagnosticsColumn(cachesSection)
     );
@@ -4321,6 +4335,55 @@
       `hour update ${formatMs(archive.hourIndexUpdateMs)} / ${formatCount(archive.hourIndexUpdateCount)}`,
       `catalog flush ${formatMs(archive.catalogFlushMs)} / ${formatCount(archive.catalogFlushCount)}`
     ].join(" · ");
+  }
+
+  function previewSchedulerStatusText(scheduler) {
+    if (!scheduler || scheduler.status === "unavailable") return "unavailable";
+    return [
+      scheduler.enabled === false ? "disabled" : "enabled",
+      scheduler.running ? `running ${formatMs(scheduler.runningMs)}` : "idle",
+      scheduler.skippedTicks ? `skipped ${formatCount(scheduler.skippedTicks)}` : null
+    ].filter(Boolean).join(" · ");
+  }
+
+  function previewSchedulerConfigText(config) {
+    return [
+      `interval ${formatMs(config.checkIntervalMs)}`,
+      `min per camera ${formatMs(config.minIntervalMs)}`,
+      `concurrency ${formatCount(config.maxConcurrency)}`,
+      `batch ${formatCount(config.maxCandidatesPerScan)}`,
+      config.mp4CacheEnabled === false ? "mp4 off" : "mp4 on",
+      config.jpegEnabled === false ? "jpg off" : "jpg on"
+    ].filter(Boolean).join(" · ");
+  }
+
+  function previewSchedulerLastScanText(scan) {
+    return [
+      `duration ${formatMs(scan.durationMs)}`,
+      `${formatCount(scan.candidates)} candidates`,
+      `${formatCount(scan.generated)} generated`,
+      scan.failures ? `${formatCount(scan.failures)} failures` : null,
+      scan.timeouts ? `${formatCount(scan.timeouts)} timeouts` : null,
+      `cursor ${formatCount(scan.nextCameraCursor)}`
+    ].filter(Boolean).join(" · ");
+  }
+
+  function previewSchedulerStateText(scheduler) {
+    return [
+      `cursor ${formatCount(scheduler.cameraCursor)}`,
+      `${formatCount(scheduler.latestSeenEntries)} seen`,
+      `${formatCount(scheduler.lastAttemptedEntries)} attempted`
+    ].join(" · ");
+  }
+
+  function previewSchedulerTotalsText(totals) {
+    return [
+      `${formatCount(totals.scans)} scans`,
+      `${formatCount(totals.candidates)} candidates`,
+      `${formatCount(totals.generated)} generated`,
+      totals.failures ? `${formatCount(totals.failures)} failures` : null,
+      totals.timeouts ? `${formatCount(totals.timeouts)} timeouts` : null
+    ].filter(Boolean).join(" · ");
   }
 
   function retentionDeletedSomething(archive) {

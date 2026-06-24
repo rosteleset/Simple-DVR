@@ -20,6 +20,7 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Onvif.MotionEventRangeStore
   alias SesameDvr.Onvif.MotionTimelineCache
+  alias SesameDvr.Previews.Scheduler, as: PreviewScheduler
   alias SesameDvr.Retention.CatalogWarmup, as: RetentionCatalogWarmup
   alias SesameDvr.Retention.Cleaner, as: RetentionCleaner
   alias SesameDvr.Retention.DeleteQueue, as: RetentionDeleteQueue
@@ -272,6 +273,9 @@ defmodule SesameDvr.SystemMetrics do
     {disks, timings} = maybe_timed(opts, :disks, timings, fn -> disk_snapshot(opts) end)
     {disk_flow, timings} = maybe_timed(opts, :disk_flow, timings, &DiskFlowMetrics.counters/0)
 
+    {preview_scheduler, timings} =
+      maybe_timed(opts, :preview_scheduler, timings, &preview_scheduler_snapshot/0)
+
     {disk_io_scheduler, timings} =
       maybe_timed(opts, :disk_io_scheduler, timings, &disk_io_scheduler_snapshot/0)
 
@@ -353,6 +357,7 @@ defmodule SesameDvr.SystemMetrics do
       network: network,
       disks: disks,
       diskFlow: disk_flow,
+      previewScheduler: preview_scheduler,
       diskIoScheduler: disk_io_scheduler,
       nativeIoGateway: native_io_gateway,
       liveBufferPayloadStore: live_buffer_payload_store,
@@ -775,6 +780,15 @@ defmodule SesameDvr.SystemMetrics do
     RawFileIO.stats()
     |> json_safe()
     |> raw_file_io_with_rates()
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
+  defp preview_scheduler_snapshot do
+    PreviewScheduler.stats()
+    |> json_safe()
   rescue
     _error -> %{status: "unavailable"}
   catch

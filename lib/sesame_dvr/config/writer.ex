@@ -45,6 +45,7 @@ defmodule SesameDvr.Config.Writer do
       "previewJpegScale" => config.preview_jpeg_scale,
       "previewCheckInterval" => config.preview_check_interval,
       "previewMaxConcurrency" => config.preview_max_concurrency,
+      "previewMaxCandidatesPerScan" => config.preview_max_candidates_per_scan,
       "previewMinIntervalMs" => config.preview_min_interval_ms,
       "ffprobeMaxConcurrency" => config.ffprobe_max_concurrency,
       "onvifEventPullIntervalMs" => config.onvif_event_pull_interval_ms,

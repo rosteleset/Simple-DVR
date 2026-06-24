@@ -18,6 +18,12 @@ defmodule SesameDvr.Previews.Scheduler do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
   end
 
+  def stats(timeout \\ 100) do
+    GenServer.call(__MODULE__, :stats, timeout)
+  catch
+    :exit, _reason -> %{status: :unavailable}
+  end
+
   @impl true
   def init(state) do
     config = Store.get()
@@ -32,10 +38,52 @@ defmodule SesameDvr.Previews.Scheduler do
          skipped_ticks: 0,
          camera_cursor: 0,
          latest_seen: %{},
-         last_attempted_at_ms: %{}
+         last_attempted_at_ms: %{},
+         running_started_at_ms: nil,
+         last_scan: %{},
+         total_scans: 0,
+         total_candidates: 0,
+         total_generated: 0,
+         total_failures: 0,
+         total_timeouts: 0
        },
        state
      )}
+  end
+
+  @impl true
+  def handle_call(:stats, _from, state) do
+    now_ms = System.monotonic_time(:millisecond)
+    config = Store.get()
+
+    stats = %{
+      status: :ok,
+      enabled: config.preview_enabled != false,
+      running: state.running?,
+      runningMs: monotonic_age_ms(state.running_started_at_ms, now_ms),
+      skippedTicks: state.skipped_ticks,
+      cameraCursor: state.camera_cursor,
+      latestSeenEntries: map_size(state.latest_seen),
+      lastAttemptedEntries: map_size(state.last_attempted_at_ms),
+      lastScan: state.last_scan,
+      totals: %{
+        scans: state.total_scans,
+        candidates: state.total_candidates,
+        generated: state.total_generated,
+        failures: state.total_failures,
+        timeouts: state.total_timeouts
+      },
+      config: %{
+        checkIntervalMs: config.preview_check_interval,
+        maxConcurrency: config.preview_max_concurrency,
+        minIntervalMs: config.preview_min_interval_ms,
+        maxCandidatesPerScan: max_candidates_per_scan(config),
+        mp4CacheEnabled: config.preview_mp4_cache_enabled,
+        jpegEnabled: config.preview_jpeg_enabled
+      }
+    }
+
+    {:reply, stats, state}
   end
 
   @impl true
@@ -89,6 +137,7 @@ defmodule SesameDvr.Previews.Scheduler do
              | running?: true,
                current_ref: ref,
                monitor_ref: monitor_ref,
+               running_started_at_ms: System.monotonic_time(:millisecond),
                latest_seen: latest_seen,
                last_attempted_at_ms: last_attempted_at_ms
            }}
@@ -127,10 +176,17 @@ defmodule SesameDvr.Previews.Scheduler do
        | running?: false,
          current_ref: nil,
          monitor_ref: nil,
+         running_started_at_ms: nil,
          skipped_ticks: 0,
          camera_cursor: Map.get(result, :next_camera_cursor, Map.get(state, :camera_cursor, 0)),
          latest_seen: Map.merge(state.latest_seen, latest_done),
-         last_attempted_at_ms: Map.merge(state.last_attempted_at_ms, attempted_done)
+         last_attempted_at_ms: Map.merge(state.last_attempted_at_ms, attempted_done),
+         last_scan: Map.drop(result, [:latest_seen, :last_attempted_at_ms]),
+         total_scans: state.total_scans + 1,
+         total_candidates: state.total_candidates + Map.get(result, :candidates, 0),
+         total_generated: state.total_generated + Map.get(result, :generated, 0),
+         total_failures: state.total_failures + Map.get(result, :failures, 0),
+         total_timeouts: state.total_timeouts + Map.get(result, :timeouts, 0)
      }}
   end
 
@@ -177,7 +233,7 @@ defmodule SesameDvr.Previews.Scheduler do
 
     :erlang.garbage_collect(self())
 
-    latest_done =
+    {latest_done, generated, failures, timeouts} =
       candidates
       |> Task.async_stream(
         fn {camera, latest_key, entry} ->
@@ -190,12 +246,23 @@ defmodule SesameDvr.Previews.Scheduler do
         timeout: @preview_task_timeout_ms,
         on_timeout: :kill_task
       )
-      |> Enum.reduce(%{}, fn
-        {:ok, {camera_name, latest_key}}, acc -> Map.put(acc, camera_name, latest_key)
-        _other, acc -> acc
+      |> Enum.reduce({%{}, 0, 0, 0}, fn
+        {:ok, {camera_name, latest_key}}, {acc, generated, failures, timeouts} ->
+          {Map.put(acc, camera_name, latest_key), generated + 1, failures, timeouts}
+
+        {:exit, :timeout}, {acc, generated, failures, timeouts} ->
+          {acc, generated, failures + 1, timeouts + 1}
+
+        _other, {acc, generated, failures, timeouts} ->
+          {acc, generated, failures + 1, timeouts}
       end)
 
     %{
+      durationMs: System.monotonic_time(:millisecond) - started_at_ms,
+      candidates: length(candidates),
+      generated: generated,
+      failures: failures,
+      timeouts: timeouts,
       latest_seen: latest_done,
       next_camera_cursor: next_camera_cursor,
       last_attempted_at_ms:
@@ -220,12 +287,13 @@ defmodule SesameDvr.Previews.Scheduler do
       last_attempted_at_ms,
       now_ms,
       min_interval_ms,
-      camera_cursor
+      camera_cursor,
+      max_candidates_per_scan(config)
     )
   end
 
   defp preview_candidates(
-         %{cameras: cameras},
+         %{cameras: cameras} = config,
          latest_seen,
          last_attempted_at_ms,
          now_ms,
@@ -238,7 +306,8 @@ defmodule SesameDvr.Previews.Scheduler do
       last_attempted_at_ms,
       now_ms,
       min_interval_ms,
-      camera_cursor
+      camera_cursor,
+      max_candidates_per_scan(config)
     )
   end
 
@@ -248,7 +317,8 @@ defmodule SesameDvr.Previews.Scheduler do
          last_attempted_at_ms,
          now_ms,
          min_interval_ms,
-         camera_cursor
+         camera_cursor,
+         max_candidates
        ) do
     preview_candidates_from_latest(
       cameras,
@@ -257,7 +327,8 @@ defmodule SesameDvr.Previews.Scheduler do
       now_ms,
       min_interval_ms,
       camera_cursor,
-      &segment_index_latest_preview_entry/1
+      &segment_index_latest_preview_entry/1,
+      max_candidates
     )
   end
 
@@ -267,7 +338,8 @@ defmodule SesameDvr.Previews.Scheduler do
          last_attempted_at_ms,
          now_ms,
          min_interval_ms,
-         camera_cursor
+         camera_cursor,
+         max_candidates
        ) do
     preview_candidates_from_latest(
       cameras,
@@ -276,7 +348,8 @@ defmodule SesameDvr.Previews.Scheduler do
       now_ms,
       min_interval_ms,
       camera_cursor,
-      &segment_index_hot_preview_entry/1
+      &segment_index_hot_preview_entry/1,
+      max_candidates
     )
   end
 
@@ -287,10 +360,11 @@ defmodule SesameDvr.Previews.Scheduler do
          now_ms,
          min_interval_ms,
          camera_cursor,
-         latest_preview_entry
+         latest_preview_entry,
+         max_candidates
        ) do
     min_interval_ms = max(min_interval_ms, 0)
-    max_candidates = max_candidates_per_scan()
+    max_candidates = normalize_max_candidates_per_scan(max_candidates)
     cameras = Enum.filter(cameras, & &1.enabled)
     total = length(cameras)
     cursor = normalize_camera_cursor(camera_cursor, total)
@@ -393,7 +467,10 @@ defmodule SesameDvr.Previews.Scheduler do
     :exit, _reason -> cameras
   end
 
-  defp max_candidates_per_scan do
+  defp max_candidates_per_scan(%{preview_max_candidates_per_scan: value}),
+    do: normalize_max_candidates_per_scan(value)
+
+  defp max_candidates_per_scan(_config) do
     :sesame_dvr
     |> Application.get_env(:preview_max_candidates_per_scan, @default_max_candidates_per_scan)
     |> normalize_max_candidates_per_scan()
@@ -401,6 +478,13 @@ defmodule SesameDvr.Previews.Scheduler do
 
   defp normalize_max_candidates_per_scan(value) when is_integer(value), do: max(value, 1)
   defp normalize_max_candidates_per_scan(_value), do: @default_max_candidates_per_scan
+
+  defp monotonic_age_ms(nil, _now_ms), do: nil
+
+  defp monotonic_age_ms(started_at_ms, now_ms) when is_integer(started_at_ms),
+    do: now_ms - started_at_ms
+
+  defp monotonic_age_ms(_started_at_ms, _now_ms), do: nil
 
   defp throttled?(nil, _now_ms, _min_interval_ms), do: false
   defp throttled?(_last_attempted_at_ms, _now_ms, 0), do: false

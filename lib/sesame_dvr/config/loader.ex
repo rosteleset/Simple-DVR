@@ -77,6 +77,7 @@ defmodule SesameDvr.Config.Loader do
          preview_jpeg_scale: preview_jpeg_scale_value(raw, "previewJpegScale", "320p"),
          preview_check_interval: integer_value(raw, "previewCheckInterval", 15_000),
          preview_max_concurrency: integer_value(raw, "previewMaxConcurrency", 1),
+         preview_max_candidates_per_scan: integer_value(raw, "previewMaxCandidatesPerScan", 50),
          preview_min_interval_ms: integer_value(raw, "previewMinIntervalMs", 60_000),
          ffprobe_max_concurrency: integer_value(raw, "ffprobeMaxConcurrency", 3),
          onvif_event_pull_interval_ms: integer_value(raw, "onvifEventPullIntervalMs", 10_000),
