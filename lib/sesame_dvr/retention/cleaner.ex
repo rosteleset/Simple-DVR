@@ -4287,7 +4287,7 @@ defmodule SesameDvr.Retention.Cleaner do
          true <- hour >= 0 and hour <= hour_limit,
          hour_key = Path.join([year_name, month_name, day_name, hour_name]),
          {:ok, hour_dir} <- StorageLayout.hour_dir_for_key(base_dir, hour_key) do
-      [hour_dir]
+      [maybe_put_retention_hour_source(hour_dir, :filesystem_fallback)]
     else
       _other -> []
     end
@@ -4399,6 +4399,7 @@ defmodule SesameDvr.Retention.Cleaner do
          event_archive_policy
        ) do
     hour_metadata = Map.get(hour_dir, :metadata, %{})
+    hour_source = Map.get(hour_dir, :source)
 
     case StorageLayout.hour_end_ms(hour_key) do
       {:ok, hour_end_ms} when now_ms - hour_end_ms > retention_ms ->
@@ -4419,6 +4420,7 @@ defmodule SesameDvr.Retention.Cleaner do
             result,
             active_paths,
             hour_metadata,
+            hour_source,
             event_archive_policy
           )
         else
@@ -4460,6 +4462,7 @@ defmodule SesameDvr.Retention.Cleaner do
           result,
           active_paths,
           hour_metadata,
+          hour_source,
           event_archive_policy
         )
 
@@ -4479,6 +4482,7 @@ defmodule SesameDvr.Retention.Cleaner do
          result,
          active_paths,
          hour_metadata,
+         hour_source,
          event_archive_policy
        ) do
     before_hour_changed? = MapSet.member?(result.changed_hour_keys, hour_key)
@@ -4494,6 +4498,7 @@ defmodule SesameDvr.Retention.Cleaner do
           camera_name,
           hour_path,
           hour_metadata,
+          hour_source,
           retention_ms,
           active_paths
         )
@@ -4627,7 +4632,7 @@ defmodule SesameDvr.Retention.Cleaner do
     end)
   end
 
-  defp retention_hour_index_segments(volume, camera_name, hour_path, metadata) do
+  defp retention_hour_index_segments(volume, camera_name, hour_path, metadata, hour_source) do
     # Retention cleanup is already walking known hour directories. Loading an
     # existing hour index is enough here; HourIndex.ensure/3 would rescan the
     # whole folder, and default HourIndex.load/2 validates every indexed segment
@@ -4638,7 +4643,8 @@ defmodule SesameDvr.Retention.Cleaner do
     loader = fn ->
       HourIndex.load(hour_path,
         hour_index_paths: retention_hour_index_paths(volume, camera_name, hour_path, metadata),
-        hour_index_hidx_load_source: :retention_hour_index_segments_load,
+        hour_index_hidx_load_source:
+          retention_hour_index_segments_load_source(hour_source, metadata),
         validate_loaded_segments: false,
         fingerprint_dir_stat: false,
         fingerprint_samples: false
@@ -4648,15 +4654,44 @@ defmodule SesameDvr.Retention.Cleaner do
     HourIndexCache.get_or_load(volume.id, hour_path, Map.get(metadata, :generation), loader)
   end
 
+  defp retention_hour_index_segments_load_source(:catalog_hours, metadata) do
+    if is_integer(Map.get(metadata, :generation)) do
+      :retention_hour_index_segments_catalog_hours
+    else
+      :retention_hour_index_segments_catalog_hours_no_generation
+    end
+  end
+
+  defp retention_hour_index_segments_load_source(:catalog_layout_path, _metadata),
+    do: :retention_hour_index_segments_catalog_layout_path
+
+  defp retention_hour_index_segments_load_source(:catalog_storage_layout, _metadata),
+    do: :retention_hour_index_segments_catalog_storage_layout
+
+  defp retention_hour_index_segments_load_source(:cutoff_synthetic, _metadata),
+    do: :retention_hour_index_segments_cutoff_synthetic
+
+  defp retention_hour_index_segments_load_source(:filesystem_fallback, _metadata),
+    do: :retention_hour_index_segments_filesystem_fallback
+
+  defp retention_hour_index_segments_load_source(_source, metadata) do
+    if is_integer(Map.get(metadata, :generation)) do
+      :retention_hour_index_segments_load_with_generation
+    else
+      :retention_hour_index_segments_load_without_generation
+    end
+  end
+
   defp retention_hour_segments(
          volume,
          camera_name,
          hour_path,
          metadata,
+         hour_source,
          _retention_ms,
          _active_paths
        ) do
-    retention_hour_index_segments(volume, camera_name, hour_path, metadata)
+    retention_hour_index_segments(volume, camera_name, hour_path, metadata, hour_source)
   end
 
   defp retention_hour_index_paths(volume, camera_name, hour_path, metadata) do
