@@ -71,8 +71,9 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
     case Keyword.get(opts, :writer_id) do
       writer_id when is_binary(writer_id) and writer_id != "" ->
         index_path = path(preview_dir, writer_id: writer_id)
+        fast_opts = Keyword.put(opts, :preview_index_cache_errors, true)
 
-        case load_index_path(index_path, opts) do
+        case load_index_path(index_path, fast_opts) do
           {:ok, index} -> {:ok, {index_path, index}}
           :error -> :error
         end

@@ -136,6 +136,15 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
             prune_to_max_size(table, max_size(opts))
             result
 
+          :error = result ->
+            if Keyword.get(opts, :preview_index_cache_errors, false) do
+              ets_insert(table, {index_path, result, now_ms})
+              prune_expired(table, now_ms, ttl_ms)
+              prune_to_max_size(table, max_size(opts))
+            end
+
+            result
+
           other ->
             other
         end
