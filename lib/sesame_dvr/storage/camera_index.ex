@@ -779,6 +779,63 @@ defmodule SesameDvr.Storage.CameraIndex do
     |> merge_ranges(config.segment_duration)
   end
 
+  def ranges_with_actual_overlay(%Config{} = config, camera_name, opts \\ [])
+      when is_binary(camera_name) do
+    durable_pairs = indexes_for_config(config, camera_name, opts)
+    actual_deltas = actual_delta_overlays(config, camera_name, opts)
+
+    durable_volume_ids =
+      durable_pairs
+      |> Enum.map(fn {volume, _index} -> volume.id end)
+      |> MapSet.new()
+
+    overlaid_pairs =
+      Enum.map(durable_pairs, fn {volume, index} ->
+        {volume,
+         apply_actual_delta_overlay(
+           index,
+           volume,
+           get_in(actual_deltas, [volume.id, :delta]),
+           opts
+         )}
+      end)
+
+    actual_only_pairs =
+      actual_deltas
+      |> Enum.reject(fn {volume_id, _delta} -> MapSet.member?(durable_volume_ids, volume_id) end)
+      |> Enum.map(fn {_volume_id, %{volume: volume, delta: delta}} ->
+        index = empty_index(volume, camera_name, writer_id(volume, opts))
+        {volume, apply_actual_delta_overlay(index, volume, delta, opts)}
+      end)
+
+    (overlaid_pairs ++ actual_only_pairs)
+    |> Enum.flat_map(fn {_volume, index} -> index_ranges(index) end)
+    |> merge_ranges(config.segment_duration)
+  end
+
+  def overlay_actual_ranges(config, camera_name, ranges, opts \\ [])
+
+  def overlay_actual_ranges(%Config{} = config, camera_name, ranges, opts)
+      when is_binary(camera_name) and is_list(ranges) do
+    actual_ranges =
+      config
+      |> actual_delta_overlays(camera_name, opts)
+      |> Enum.flat_map(fn {_volume_id, %{delta: %{entries: entries}}} ->
+        Enum.flat_map(entries, &actual_delta_present_ranges/1)
+      end)
+
+    if actual_ranges == [] do
+      ranges
+    else
+      ranges
+      |> Enum.flat_map(&normalize_index_range/1)
+      |> Kernel.++(actual_ranges)
+      |> merge_ranges(config.segment_duration)
+    end
+  end
+
+  def overlay_actual_ranges(_config, _camera_name, ranges, _opts), do: ranges
+
   def entries_in_range(%Config{} = config, camera_name, from_unix, to_unix, opts \\ [])
       when is_binary(camera_name) and is_integer(from_unix) and is_integer(to_unix) do
     segment_duration = Keyword.get(opts, :segment_duration, config.segment_duration)
@@ -1871,6 +1928,110 @@ defmodule SesameDvr.Storage.CameraIndex do
     VolumeIndex.load(volume, opts)
   end
 
+  defp actual_delta_overlays(%Config{} = config, camera_name, opts) do
+    online_ids = online_volume_ids(Keyword.get(opts, :status_snapshot))
+    delta_opts = actual_delta_overlay_opts(opts)
+
+    config
+    |> Config.storage_volumes()
+    |> Enum.filter(fn volume ->
+      volume.enabled != false and (is_nil(online_ids) or MapSet.member?(online_ids, volume.id))
+    end)
+    |> Enum.reduce(%{}, fn volume, acc ->
+      case HourIndexCache.camera_delta(volume.id, camera_name, delta_opts) do
+        %{entries: entries} = delta when is_list(entries) and entries != [] ->
+          Map.put(acc, volume.id, %{volume: volume, delta: delta})
+
+        _empty ->
+          acc
+      end
+    end)
+  end
+
+  defp actual_delta_overlay_opts(opts) do
+    opts
+    |> Keyword.put(:include_applied?, true)
+    |> Keyword.delete(:materializable_only?)
+  end
+
+  defp apply_actual_delta_overlay(index, _volume, nil, _opts), do: index
+
+  defp apply_actual_delta_overlay(index, %Volume{} = volume, %{entries: entries}, opts)
+       when is_map(index) and is_list(entries) do
+    writer_id = writer_id(volume, opts)
+    hour_writer_id = hour_index_writer_id(volume, opts)
+
+    hours =
+      Enum.reduce(entries, Map.get(index, :hours, %{}), fn entry, hours ->
+        apply_actual_delta_entry(hours, volume, entry, writer_id, hour_writer_id)
+      end)
+
+    put_camera_totals(index, hours)
+  end
+
+  defp apply_actual_delta_overlay(index, _volume, _delta, _opts), do: index
+
+  defp actual_delta_present_ranges(%{state: :present, hour_index: hour_index})
+       when is_map(hour_index) do
+    hour_index
+    |> Map.get(:summary)
+    |> summary_ranges()
+    |> Enum.flat_map(&normalize_index_range/1)
+  end
+
+  defp actual_delta_present_ranges(_entry), do: []
+
+  defp apply_actual_delta_entry(
+         hours,
+         %Volume{} = volume,
+         %{state: :present} = entry,
+         writer_id,
+         hour_writer_id
+       )
+       when is_map(hours) do
+    with hour_key when is_binary(hour_key) <- Map.get(entry, :hour_key),
+         hour_path when is_binary(hour_path) <- Map.get(entry, :hour_path),
+         hour_index when is_map(hour_index) <- Map.get(entry, :hour_index),
+         true <- actual_delta_fresher_or_same?(hours, hour_key, hour_index) do
+      placement =
+        hour_placement(volume, hour_key, hour_path, hour_index, writer_id, hour_writer_id)
+
+      Map.put(hours, hour_key, [placement])
+    else
+      _other -> hours
+    end
+  end
+
+  defp apply_actual_delta_entry(
+         hours,
+         _volume,
+         %{state: :deleted, hour_key: hour_key},
+         _writer_id,
+         _hour_writer_id
+       )
+       when is_map(hours) and is_binary(hour_key) do
+    Map.delete(hours, hour_key)
+  end
+
+  defp apply_actual_delta_entry(hours, _volume, _entry, _writer_id, _hour_writer_id), do: hours
+
+  defp actual_delta_fresher_or_same?(hours, hour_key, hour_index) do
+    actual_generation = Map.get(hour_index, :generation)
+    durable_generation = durable_hour_generation(hours, hour_key)
+
+    not is_integer(actual_generation) or not is_integer(durable_generation) or
+      actual_generation >= durable_generation
+  end
+
+  defp durable_hour_generation(hours, hour_key) when is_map(hours) and is_binary(hour_key) do
+    hours
+    |> Map.get(hour_key, [])
+    |> List.wrap()
+    |> Enum.map(&Map.get(&1, :generation))
+    |> Enum.filter(&is_integer/1)
+    |> Enum.max(fn -> nil end)
+  end
+
   defp online_volume_ids(%{volumes: volumes}) when is_list(volumes) do
     volumes
     |> Enum.filter(&Map.get(&1, :online))
@@ -2141,6 +2302,18 @@ defmodule SesameDvr.Storage.CameraIndex do
   defp summary_ranges(%{summary: %{ranges: ranges}}) when is_list(ranges), do: ranges
   defp summary_ranges(%{ranges: ranges}) when is_list(ranges), do: ranges
   defp summary_ranges(_placement), do: []
+
+  defp normalize_index_range(%{from: from, duration: duration})
+       when is_number(from) and is_number(duration) and duration > 0 do
+    [%{from: from, duration: duration}]
+  end
+
+  defp normalize_index_range(%{"from" => from, "duration" => duration})
+       when is_number(from) and is_number(duration) and duration > 0 do
+    [%{from: from, duration: duration}]
+  end
+
+  defp normalize_index_range(_range), do: []
 
   defp merge_ranges([], _segment_duration), do: []
 

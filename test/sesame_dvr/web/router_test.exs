@@ -2099,6 +2099,58 @@ defmodule SesameDvr.Web.RouterTest do
     assert is_integer(total_build_ms) and total_build_ms >= first_build_ms
   end
 
+  test "recording status overlays actual hour cache before cidx catches up", %{
+    camera_name: camera_name,
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+    hour_key = "2026/05/09/12"
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+    unix = div(first_ms, 1_000)
+    hour_path = Path.join([volume.root, "segments", camera_name | String.split(hour_key, "/")])
+    status_snapshot = %{volumes: [%{id: volume.id, online: true, writable: true}]}
+
+    File.mkdir_p!(hour_path)
+    File.write!(Path.join(hour_path, "#{first_ms}.fmp4"), "segment")
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | storage: %Storage{
+            mode: "multi_volume",
+            volumes: [volume],
+            write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+          }
+      }
+    end)
+
+    config = Store.get()
+
+    assert %{status: "ok"} = CatalogAudit.audit(config, status_snapshot: status_snapshot)
+
+    assert [%{from: ^unix, duration: 4}] =
+             RecordingStatusCache.ranges(config, camera_name, status_snapshot: status_snapshot)
+
+    File.write!(Path.join(hour_path, "#{second_ms}.fmp4"), "segment")
+
+    assert {:ok, fresh_hour_index} =
+             HourIndex.ensure(camera_name, hour_key, hour_path,
+               hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
+               segment_duration: config.segment_duration,
+               force_hour_index_rebuild: true
+             )
+
+    HourIndexCache.put_latest(volume.id, hour_path, fresh_hour_index,
+      native_cidx_already_enqueued: true
+    )
+
+    assert [%{from: ^unix, duration: 8}] =
+             RecordingStatusCache.ranges(config, camera_name, status_snapshot: status_snapshot)
+
+    assert %{syncBuilds: 1} = RecordingStatusCache.stats()
+  end
+
   test "recording status treats stale volume index as a conservative prefilter", %{
     camera_name: camera_name,
     dvr_root: dvr_root
