@@ -159,6 +159,59 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     assert HourIndexCache.size() == 0
   end
 
+  test "can cache latest loaded index when lookup generation is missing" do
+    parent = self()
+    volume_id = "dvr-a"
+    hour_path = "segments/cam1/2026/05/09/12"
+
+    loader = fn ->
+      send(parent, :loaded)
+      {:ok, %{generation: 7, segments: ["segment.mp4"]}}
+    end
+
+    opts = [cache_latest_without_generation?: true]
+
+    assert {:ok, %{generation: 7, segments: ["segment.mp4"]}} =
+             HourIndexCache.get_or_load(volume_id, hour_path, nil, loader, opts)
+
+    assert {:ok, %{generation: 7, segments: ["segment.mp4"]}} =
+             HourIndexCache.get_or_load(volume_id, hour_path, nil, loader, opts)
+
+    assert_receive :loaded
+    refute_receive :loaded
+    assert HourIndexCache.size() == 1
+  end
+
+  test "latest cache lookup prefers newest loaded generation" do
+    parent = self()
+    volume_id = "dvr-a"
+    hour_path = "segments/cam1/2026/05/09/12"
+
+    assert :ok =
+             HourIndexCache.put_loaded(volume_id, hour_path, 6, %{
+               generation: 6,
+               path: "old"
+             })
+
+    assert :ok =
+             HourIndexCache.put_loaded(volume_id, hour_path, 8, %{
+               generation: 8,
+               path: "new"
+             })
+
+    loader = fn ->
+      send(parent, :loaded)
+      {:ok, %{generation: 9, path: "loaded"}}
+    end
+
+    assert {:ok, %{generation: 8, path: "new"}} =
+             HourIndexCache.get_or_load(volume_id, hour_path, nil, loader,
+               cache_latest_without_generation?: true
+             )
+
+    refute_receive :loaded
+  end
+
   test "does not cache loaded index without generation even when lookup generation is present" do
     parent = self()
 

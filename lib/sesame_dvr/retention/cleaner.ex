@@ -3052,7 +3052,7 @@ defmodule SesameDvr.Retention.Cleaner do
               deleted_hour_keys
             )
           )
-          |> Kernel.++(retention_cutoff_hour_dirs(base_dir, cutoff_ms))
+          |> Kernel.++(retention_cutoff_hour_dirs(base_dir, cutoff_ms, deleted_hour_keys))
           |> uniq_retention_hour_dirs()
 
         is_map(exact_hours_result) ->
@@ -3875,7 +3875,7 @@ defmodule SesameDvr.Retention.Cleaner do
         {:ok,
          hours
          |> retention_catalog_candidate_hour_dirs(volume, base_dir, cutoff_ms, deleted_hour_keys)
-         |> Kernel.++(retention_cutoff_hour_dirs(base_dir, cutoff_ms))
+         |> Kernel.++(retention_cutoff_hour_dirs(base_dir, cutoff_ms, deleted_hour_keys))
          |> uniq_retention_hour_dirs()}
 
       {:summary, summary} when is_map(summary) ->
@@ -4119,10 +4119,11 @@ defmodule SesameDvr.Retention.Cleaner do
     retention_storage_layout_hour_dir(base_dir, hour_key, source: :catalog_storage_layout)
   end
 
-  defp retention_cutoff_hour_dirs(base_dir, cutoff_ms) do
+  defp retention_cutoff_hour_dirs(base_dir, cutoff_ms, deleted_hour_keys) do
     with {:ok, relative} <- StorageLayout.archive_fmp4_relative_for_unix_ms(cutoff_ms),
          hour_key <- Path.dirname(relative),
-         true <- StorageLayout.valid_hour_key?(hour_key) do
+         true <- StorageLayout.valid_hour_key?(hour_key),
+         false <- MapSet.member?(deleted_hour_keys, hour_key) do
       retention_storage_layout_hour_dir(base_dir, hour_key,
         stat: false,
         source: :cutoff_synthetic
@@ -4440,7 +4441,7 @@ defmodule SesameDvr.Retention.Cleaner do
             )
 
           if result.expired_dirs_left < before_dirs_left do
-            HourIndexCache.drop(volume.id, hour_path)
+            HourIndexCache.drop(HourIndex.writer_id_for_volume(volume), hour_path)
           end
 
           if result.delete_mode == :sync and result.expired_dirs_left < before_dirs_left do
@@ -4651,7 +4652,20 @@ defmodule SesameDvr.Retention.Cleaner do
       )
     end
 
-    HourIndexCache.get_or_load(volume.id, hour_path, Map.get(metadata, :generation), loader)
+    cache_opts =
+      if hour_source == :cutoff_synthetic do
+        [cache_latest_without_generation?: true]
+      else
+        []
+      end
+
+    HourIndexCache.get_or_load(
+      HourIndex.writer_id_for_volume(volume),
+      hour_path,
+      Map.get(metadata, :generation),
+      loader,
+      cache_opts
+    )
   end
 
   defp retention_hour_index_segments_load_source(:catalog_hours, metadata) do
@@ -4739,6 +4753,7 @@ defmodule SesameDvr.Retention.Cleaner do
       fingerprint_dir_stat: false,
       fingerprint_samples: false,
       hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
+      hour_index_cache_volume_id: HourIndex.writer_id_for_volume(volume),
       validate_loaded_segments: false
     )
   end
@@ -4759,6 +4774,7 @@ defmodule SesameDvr.Retention.Cleaner do
       fingerprint_dir_stat: false,
       fingerprint_samples: false,
       hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
+      hour_index_cache_volume_id: HourIndex.writer_id_for_volume(volume),
       validate_loaded_segments: false
     )
   end
@@ -4779,7 +4795,8 @@ defmodule SesameDvr.Retention.Cleaner do
       hour_index,
       deleted_filenames,
       fingerprint_samples: false,
-      hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
+      hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
+      hour_index_cache_volume_id: HourIndex.writer_id_for_volume(volume)
     )
   end
 
@@ -4794,7 +4811,8 @@ defmodule SesameDvr.Retention.Cleaner do
        ) do
     HourIndex.rebuild(camera_name, hour_key, hour_path,
       fingerprint_samples: false,
-      hour_index_writer_id: HourIndex.writer_id_for_volume(volume)
+      hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
+      hour_index_cache_volume_id: HourIndex.writer_id_for_volume(volume)
     )
   end
 
@@ -5077,7 +5095,12 @@ defmodule SesameDvr.Retention.Cleaner do
       hour_index: retention_catalog_hour_index(hour_index)
     }
 
-    HourIndexCache.put_loaded(volume.id, hour_path, Map.get(hour_index, :generation), hour_index)
+    HourIndexCache.put_loaded(
+      HourIndex.writer_id_for_volume(volume),
+      hour_path,
+      Map.get(hour_index, :generation),
+      hour_index
+    )
 
     key = {volume.id, camera_name, hour_key, hour_path}
     Map.update!(result, :changed_hour_indexes, &Map.put(&1, key, update))

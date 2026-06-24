@@ -470,7 +470,7 @@ defmodule SesameDvr.Storage.CatalogReader do
       HourIndex.ensure(camera_name, hour_key, full_path, opts)
     else
       HourIndexCache.get_or_load(
-        volume.id,
+        HourIndex.writer_id_for_volume(volume),
         hour_path,
         generation,
         fn -> HourIndex.load(full_path, opts) end,

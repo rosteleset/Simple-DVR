@@ -5,6 +5,7 @@ defmodule SesameDvr.Storage.HourIndex do
   alias SesameDvr.DVR.RangeBuilder
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.Retention.DeleteQueue
+  alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.HourIndexHidx
   alias SesameDvr.Storage.IndexNaming
   alias SesameDvr.Storage.IndexWriteBudget
@@ -160,6 +161,7 @@ defmodule SesameDvr.Storage.HourIndex do
     with :ok <- IndexWriteBudget.charge(opts, :hour_index, hidx_estimated_bytes(index)),
          :ok <- HourIndexHidx.rewrite(hidx_path, index, opts, reason) do
       maybe_cache_writer_index(hidx_path, index, opts)
+      maybe_cache_loaded_index(hour_path, index, opts)
       maybe_enqueue_legacy_term_delete(index_path, legacy_term_exists?)
       :ok
     end
@@ -519,6 +521,19 @@ defmodule SesameDvr.Storage.HourIndex do
         |> prune_writer_cache(now, writer_cache_ttl_ms(opts), writer_cache_max_entries(opts))
 
       Process.put(@writer_cache_key, cache)
+    end
+  end
+
+  defp maybe_cache_loaded_index(hour_path, index, opts) do
+    cache_volume_id =
+      Keyword.get(opts, :hour_index_cache_volume_id) || Keyword.get(opts, :hour_index_writer_id)
+
+    case cache_volume_id do
+      volume_id when is_binary(volume_id) and volume_id != "" ->
+        HourIndexCache.put_loaded(volume_id, hour_path, Map.get(index, :generation), index)
+
+      _other ->
+        :ok
     end
   end
 
@@ -1220,6 +1235,7 @@ defmodule SesameDvr.Storage.HourIndex do
     with :ok <- IndexWriteBudget.charge(opts, :hour_index, hidx_prefix_trim_estimated_bytes()),
          :ok <- HourIndexHidx.prefix_trim(hidx_path, index, deleted_count, opts) do
       maybe_cache_writer_index(hidx_path, index, opts)
+      maybe_cache_loaded_index(hour_path, index, opts)
       :ok
     end
   end

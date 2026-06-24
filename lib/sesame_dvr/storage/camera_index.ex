@@ -2097,7 +2097,7 @@ defmodule SesameDvr.Storage.CameraIndex do
         end
       else
         case HourIndexCache.get_or_load(
-               volume.id,
+               HourIndex.writer_id_for_volume(volume),
                hour_path,
                generation,
                fn -> HourIndex.load(full_path, opts) end,

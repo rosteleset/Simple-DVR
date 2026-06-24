@@ -49,10 +49,15 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   def get_or_load(volume_id, hour_path, generation, loader, opts \\ [])
       when is_binary(volume_id) and is_binary(hour_path) and is_function(loader, 0) do
-    if cache_enabled?(generation, opts) do
-      get_or_load_cached(volume_id, hour_path, generation, loader, opts)
-    else
-      loader.()
+    cond do
+      cache_enabled?(generation, opts) ->
+        get_or_load_cached(volume_id, hour_path, generation, loader, opts)
+
+      cache_latest_without_generation?(generation, opts) ->
+        get_or_load_latest_cached(volume_id, hour_path, loader, opts)
+
+      true ->
+        loader.()
     end
   end
 
@@ -530,6 +535,77 @@ defmodule SesameDvr.Storage.HourIndexCache do
     end
   end
 
+  defp get_or_load_latest_cached(volume_id, hour_path, loader, opts) do
+    table = ensure_table()
+    now_ms = System.monotonic_time(:millisecond)
+    ttl_ms = ttl_ms(opts)
+
+    case latest_cached_hour_index(table, volume_id, hour_path, now_ms, ttl_ms) do
+      {:ok, _generation, index} ->
+        increment_counter(:full_hit)
+        {:ok, index}
+
+      {:expired, expired_generations} ->
+        Enum.each(expired_generations, fn generation ->
+          :ets.delete(table, {volume_id, hour_path, generation})
+        end)
+
+        increment_counter(:full_expired, length(expired_generations))
+        increment_counter(:full_miss)
+        load_and_cache_latest(volume_id, hour_path, loader, now_ms, ttl_ms, opts)
+
+      :missing ->
+        increment_counter(:full_miss)
+        load_and_cache_latest(volume_id, hour_path, loader, now_ms, ttl_ms, opts)
+    end
+  end
+
+  defp latest_cached_hour_index(table, volume_id, hour_path, now_ms, ttl_ms) do
+    entries = :ets.match_object(table, {{volume_id, hour_path, :_}, :_, :_})
+
+    Enum.reduce(entries, :missing, fn
+      {{^volume_id, ^hour_path, generation}, index, inserted_at_ms}, acc
+      when is_integer(generation) and is_integer(inserted_at_ms) ->
+        cond do
+          now_ms - inserted_at_ms > ttl_ms ->
+            add_expired_generation(acc, generation)
+
+          match?({:ok, current_generation, _index} when current_generation >= generation, acc) ->
+            acc
+
+          true ->
+            {:ok, generation, index}
+        end
+
+      _entry, acc ->
+        acc
+    end)
+  end
+
+  defp add_expired_generation({:expired, generations}, generation),
+    do: {:expired, [generation | generations]}
+
+  defp add_expired_generation(:missing, generation), do: {:expired, [generation]}
+
+  defp add_expired_generation({:ok, _cached_generation, _index} = acc, _expired_generation),
+    do: acc
+
+  defp load_and_cache_latest(volume_id, hour_path, loader, now_ms, ttl_ms, opts) do
+    case loader.() do
+      {:ok, %{generation: generation} = index} = result when is_integer(generation) ->
+        table = ensure_table()
+        key = {volume_id, hour_path, generation}
+        drop_old_generations(table, volume_id, hour_path)
+        :ets.insert(table, {key, index, now_ms})
+        increment_counter(:full_write)
+        prune_if_over_size(table, now_ms, ttl_ms, max_size(opts))
+        result
+
+      other ->
+        other
+    end
+  end
+
   defp load_and_cache(volume_id, hour_path, key, loader, now_ms, ttl_ms, opts) do
     case loader.() do
       {:ok, index} = result ->
@@ -553,6 +629,12 @@ defmodule SesameDvr.Storage.HourIndexCache do
   defp cache_enabled?(_generation, opts) do
     Keyword.get(opts, :hour_index_cache, true) and max_size(opts) > 0 and ttl_ms(opts) > 0
   end
+
+  defp cache_latest_without_generation?(nil, opts) do
+    Keyword.get(opts, :cache_latest_without_generation?, false) and cache_enabled?(0, opts)
+  end
+
+  defp cache_latest_without_generation?(_generation, _opts), do: false
 
   defp valid_generation?(%{generation: generation}) when is_integer(generation), do: true
   defp valid_generation?(_hour_index), do: false
