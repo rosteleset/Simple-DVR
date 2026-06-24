@@ -273,7 +273,7 @@ config `:onvif_event_pull_interval_ms`, затем app env
 Параметры: нет.
 
 Источник значения: `SESAME_DVR_SEGMENT_INDEX_RECONCILE_CHECK_MS`, затем app env
-`:segment_index_reconcile_check_ms`, затем дефолт `10000`.
+`:segment_index_reconcile_check_ms`, затем дефолт `60000`.
 
 ### `segment_index_recent_mtime_grace_ms()`
 

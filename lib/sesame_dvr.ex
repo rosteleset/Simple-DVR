@@ -9,7 +9,7 @@ defmodule SesameDvr do
   @default_segment_index_event_driven true
   @default_segment_index_apply_delay_ms 250
   @default_segment_index_reconcile_pause_ms 100
-  @default_segment_index_reconcile_check_ms 10_000
+  @default_segment_index_reconcile_check_ms 60_000
   @default_segment_index_recent_mtime_grace_ms 2_000
   @default_segment_index_heap_shrink_after_ms 15_000
   @default_segment_index_heap_shrink_threshold_bytes 64 * 1024 * 1024
