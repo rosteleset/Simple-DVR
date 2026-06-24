@@ -2156,6 +2156,8 @@ fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPatchResult, A
             atoms::einval()
         }
     })?;
+    let original_header = header.clone();
+    let original_capacity = header.capacity;
 
     let mut by_epoch: HashMap<i64, usize> = HashMap::new();
     for (slot, entry) in header.table.iter().enumerate() {
@@ -2187,13 +2189,11 @@ fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPatchResult, A
     };
 
     for hour_key in changed {
-        let epoch_hour = cidx_epoch_hour_for_key(&hour_key).ok_or(atoms::einval())?;
+        let epoch_hour = cidx_epoch_hour_for_key(&hour_key).ok_or_else(atoms::einval)?;
         let existing_slot = by_epoch.get(&epoch_hour).copied();
 
         if let Some(update) = update_by_hour.get(&hour_key) {
-            let slot = existing_slot
-                .or_else(|| cidx_reusable_slot(&header.table))
-                .ok_or(atoms::enospc())?;
+            let slot = cidx_patch_slot(&mut header, existing_slot).ok_or_else(atoms::enospc)?;
             let block = cidx_block_from_update(epoch_hour, update);
             let encoded_block = cidx_encode_block(&block);
             let table_entry = cidx_table_entry_from_block(
@@ -2215,9 +2215,7 @@ fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPatchResult, A
             stats.written_bytes += encoded_block.len() as u64;
             blocks.push((slot as u32, encoded_block));
         } else {
-            let slot = existing_slot
-                .or_else(|| cidx_reusable_slot(&header.table))
-                .ok_or(atoms::enospc())?;
+            let slot = cidx_patch_slot(&mut header, existing_slot).ok_or_else(atoms::enospc)?;
             header.table[slot] = cidx_deleted_table_entry(epoch_hour, slot as u32);
             by_epoch.insert(epoch_hour, slot);
         }
@@ -2255,6 +2253,25 @@ fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPatchResult, A
         .unwrap_or(true)
     {
         file.set_len(logical_len).map_err(|_| atoms::eio())?;
+    }
+
+    if header.capacity > original_capacity {
+        let previous_header_payload =
+            cidx_grown_previous_header_payload(original_header, header.capacity)
+                .ok_or_else(atoms::enospc)?;
+        let previous_header_offset = if previous_header_payload.0 == 0 {
+            CIDX_HEADER_A_OFFSET
+        } else {
+            CIDX_HEADER_B_OFFSET
+        } as u64;
+
+        raw_file_write_all_at(
+            &mut file,
+            previous_header_offset,
+            &previous_header_payload.1,
+        )
+        .map_err(|_| atoms::eio())?;
+        stats.written_bytes += previous_header_payload.1.len() as u64;
     }
 
     for (slot, payload) in blocks {
@@ -2627,6 +2644,51 @@ fn cidx_reusable_slot(table: &[CidxTableEntry]) -> Option<usize> {
                 .iter()
                 .position(|entry| entry.state == CIDX_STATE_DELETED)
         })
+}
+
+fn cidx_patch_slot(header: &mut CidxHeader, existing_slot: Option<usize>) -> Option<usize> {
+    if let Some(slot) = existing_slot {
+        return Some(slot);
+    }
+
+    if let Some(slot) = cidx_reusable_slot(&header.table) {
+        return Some(slot);
+    }
+
+    cidx_grow_slot(header)
+}
+
+fn cidx_grow_slot(header: &mut CidxHeader) -> Option<usize> {
+    let slot = header.table.len();
+
+    if header.capacity as usize != slot || header.capacity >= CIDX_MAX_CAPACITY {
+        return None;
+    }
+
+    let slot_u32 = u32::try_from(slot).ok()?;
+
+    if slot_u32 >= CIDX_MAX_CAPACITY {
+        return None;
+    }
+
+    header.table.push(cidx_empty_table_entry(slot_u32));
+    header.capacity = header.capacity.checked_add(1)?;
+
+    Some(slot)
+}
+
+fn cidx_grown_previous_header_payload(
+    mut header: CidxHeader,
+    target_capacity: u32,
+) -> Option<(u16, Vec<u8>)> {
+    while header.capacity < target_capacity {
+        cidx_grow_slot(&mut header)?;
+    }
+
+    let slot = header.slot;
+    let summary = cidx_summary_from_table(&header.table);
+
+    Some((slot, cidx_encode_header(&header, &summary)))
 }
 
 fn cidx_coverage_bitmap(
@@ -20806,6 +20868,118 @@ mod tests {
     use super::*;
 
     static NATIVE_IO_GATEWAY_TEST_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+
+    fn cidx_test_update(
+        hour_key: &str,
+        generation: u64,
+        segment_count: u32,
+        bytes: u64,
+    ) -> CidxNativeUpdate {
+        let epoch_hour = cidx_epoch_hour_for_key(hour_key).unwrap();
+        let from_unix_ms = epoch_hour * 3_600 * 1_000;
+        let to_unix_ms = from_unix_ms + 8_000;
+
+        (
+            hour_key.to_string(),
+            (
+                generation,
+                from_unix_ms,
+                to_unix_ms,
+                to_unix_ms,
+                segment_count,
+                bytes,
+                false,
+                vec![(epoch_hour as f64 * 3_600.0, 8.0)],
+            ),
+        )
+    }
+
+    #[test]
+    fn cidx_patch_grows_capacity_when_no_reusable_slot_remains() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "sesame_cidx_grow_{}_{}",
+            std::process::id(),
+            unix_epoch_ms()
+        ));
+        fs::create_dir_all(&temp_dir).unwrap();
+        let path = temp_dir.join("index.cidx");
+        let path_string = path.to_string_lossy().into_owned();
+
+        let first_update = cidx_test_update("2026/05/09/12", 1, 10, 1_000);
+        let first_epoch_hour = cidx_epoch_hour_for_key(&first_update.0).unwrap();
+        let first_block = cidx_block_from_update(first_epoch_hour, &first_update);
+        let first_encoded_block = cidx_encode_block(&first_block);
+        let first_table_entry =
+            cidx_table_entry_from_block(CIDX_STATE_PRESENT, 0, &first_block, &first_encoded_block);
+
+        let initial_header = CidxHeader {
+            slot: 0,
+            generation: 1,
+            capacity: 1,
+            retention_hours: 1,
+            created_at_unix: unix_now_seconds(),
+            updated_at_unix: unix_now_seconds(),
+            flags: 0,
+            table: vec![first_table_entry],
+        };
+        let initial_summary = cidx_summary_from_table(&initial_header.table);
+        let initial_header_payload = cidx_encode_header(&initial_header, &initial_summary);
+        let mut file_payload = vec![0_u8; CIDX_BLOCKS_OFFSET + CIDX_BLOCK_SIZE];
+        file_payload[CIDX_HEADER_A_OFFSET..CIDX_HEADER_A_OFFSET + initial_header_payload.len()]
+            .copy_from_slice(&initial_header_payload);
+        file_payload[CIDX_BLOCKS_OFFSET..CIDX_BLOCKS_OFFSET + first_encoded_block.len()]
+            .copy_from_slice(&first_encoded_block);
+        fs::write(&path, file_payload).unwrap();
+
+        let second_update = cidx_test_update("2026/05/09/13", 2, 11, 1_100);
+        let result = cidx_patch_one_owned((
+            path_string.clone(),
+            "Archive".to_string(),
+            "cam1".to_string(),
+            "writer-a".to_string(),
+            Vec::new(),
+            vec![second_update],
+        ))
+        .unwrap();
+
+        assert_eq!(result.added_hours, 1);
+        assert_eq!(result.updated_hours, 0);
+        assert_eq!(result.hour_count, 2);
+        assert_eq!(result.segment_count, 21);
+        assert_eq!(result.patched_blocks, 1);
+        assert_eq!(
+            fs::metadata(&path).unwrap().len(),
+            (CIDX_BLOCKS_OFFSET + 2 * CIDX_BLOCK_SIZE) as u64
+        );
+
+        let grown_header = cidx_read_header(&path_string).unwrap();
+        assert_eq!(grown_header.capacity, 2);
+        assert_eq!(grown_header.table.len(), 2);
+        assert_eq!(
+            grown_header
+                .table
+                .iter()
+                .filter(|entry| entry.state == CIDX_STATE_PRESENT)
+                .count(),
+            2
+        );
+
+        let body = fs::read(&path).unwrap();
+        let header_a = cidx_decode_header_slot(
+            &body[CIDX_HEADER_A_OFFSET..CIDX_HEADER_A_OFFSET + CIDX_HEADER_SIZE],
+        )
+        .unwrap();
+        let header_b = cidx_decode_header_slot(
+            &body[CIDX_HEADER_B_OFFSET..CIDX_HEADER_B_OFFSET + CIDX_HEADER_SIZE],
+        )
+        .unwrap();
+        assert_eq!(header_a.generation, 1);
+        assert_eq!(header_a.capacity, 2);
+        assert_eq!(header_b.generation, 2);
+        assert_eq!(header_b.capacity, 2);
+
+        let _ = fs::remove_dir_all(temp_dir);
+    }
 
     fn native_io_gateway_test_config() -> NativeIoGatewayConfig {
         NativeIoGatewayConfig {
