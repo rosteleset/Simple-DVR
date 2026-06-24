@@ -63,28 +63,35 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
   end
 
   defp load_candidates(preview_dir, opts) do
-    case fast_load_candidate(preview_dir, opts) do
-      {:ok, candidate} ->
-        [candidate]
+    case exact_writer_load_candidates(preview_dir, opts) do
+      {:ok, candidates} ->
+        candidates
 
-      :error ->
+      :fallback ->
         list_load_candidates(preview_dir, opts)
     end
   end
 
-  defp fast_load_candidate(preview_dir, opts) do
+  defp exact_writer_load_candidates(preview_dir, opts) do
     case Keyword.get(opts, :writer_id) do
       writer_id when is_binary(writer_id) and writer_id != "" ->
-        index_path = path(preview_dir, writer_id: writer_id)
+        pidx_path = path(preview_dir, writer_id: writer_id)
+        legacy_path = legacy_path(preview_dir, writer_id: writer_id)
         fast_opts = Keyword.put(opts, :preview_index_cache_errors, true)
 
-        case load_index_path(index_path, fast_opts) do
-          {:ok, index} -> {:ok, {index_path, index}}
-          :error -> :error
+        case load_index_path(pidx_path, fast_opts) do
+          {:ok, index} ->
+            {:ok, [{pidx_path, index}]}
+
+          :error ->
+            case load_index_path(legacy_path, fast_opts) do
+              {:ok, index} -> {:ok, [{legacy_path, index}]}
+              :error -> {:ok, []}
+            end
         end
 
       _other ->
-        :error
+        :fallback
     end
   end
 
@@ -528,8 +535,16 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
   defp pidx_source_path?(path) when is_binary(path), do: PreviewPidx.pidx_path?(path)
   defp pidx_source_path?(_path), do: false
 
+  defp legacy_path(preview_dir, opts) do
+    Path.join(preview_dir, legacy_filename_for_writer_id(Keyword.get(opts, :writer_id)))
+  end
+
   defp filename_for_writer_id(writer_id),
     do: IndexNaming.filename(@filename, @filename_prefix, @filename_suffix, writer_id)
+
+  defp legacy_filename_for_writer_id(writer_id),
+    do:
+      IndexNaming.filename(@legacy_filename, @filename_prefix, @legacy_filename_suffix, writer_id)
 
   defp decode(body) do
     case :erlang.binary_to_term(body) do
