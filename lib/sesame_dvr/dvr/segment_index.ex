@@ -1079,45 +1079,12 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   @impl true
-  def handle_info(:reconcile_check, %{catalog_storage_mode: true} = state) do
-    {:noreply, state, :hibernate}
-  end
-
-  @impl true
-  def handle_info(:reconcile_check, %{runtime_active: false} = state) do
-    {:noreply, state, :hibernate}
-  end
-
-  @impl true
-  def handle_info(:reconcile_check, %{recent_reconciliation_enabled: false} = state) do
-    {:noreply, state, :hibernate}
-  end
-
-  @impl true
-  def handle_info(:reconcile_check, %{refresh_in_progress: true} = state) do
-    schedule_reconcile_check(state)
-    {:noreply, state}
-  end
-
-  @impl true
-  def handle_info(:reconcile_check, %{reconciliation_in_progress: true} = state) do
-    schedule_reconcile_check(state)
-    {:noreply, state}
-  end
-
-  @impl true
   def handle_info(:reconcile_check, state) do
-    next_state =
-      case recent_reconciliation_reason(state) do
-        nil ->
-          state
-
-        reason ->
-          maybe_start_recent_reconciliation(state, reason)
-      end
-
-    schedule_reconcile_check(next_state)
-    {:noreply, next_state}
+    if SesameDvr.segment_index_recent_reconciliation_enabled?() do
+      handle_reconcile_check_enabled(state)
+    else
+      {:noreply, Map.put(state, :recent_reconciliation_enabled, false), :hibernate}
+    end
   end
 
   @impl true
@@ -1158,6 +1125,42 @@ defmodule SesameDvr.DVR.SegmentIndex do
   @impl true
   def handle_info({:heap_shrink, _token}, state) do
     {:noreply, state}
+  end
+
+  defp handle_reconcile_check_enabled(%{catalog_storage_mode: true} = state) do
+    {:noreply, state, :hibernate}
+  end
+
+  defp handle_reconcile_check_enabled(%{runtime_active: false} = state) do
+    {:noreply, state, :hibernate}
+  end
+
+  defp handle_reconcile_check_enabled(%{recent_reconciliation_enabled: false} = state) do
+    {:noreply, state, :hibernate}
+  end
+
+  defp handle_reconcile_check_enabled(%{refresh_in_progress: true} = state) do
+    schedule_reconcile_check(state)
+    {:noreply, state}
+  end
+
+  defp handle_reconcile_check_enabled(%{reconciliation_in_progress: true} = state) do
+    schedule_reconcile_check(state)
+    {:noreply, state}
+  end
+
+  defp handle_reconcile_check_enabled(state) do
+    next_state =
+      case recent_reconciliation_reason(state) do
+        nil ->
+          state
+
+        reason ->
+          maybe_start_recent_reconciliation(state, reason)
+      end
+
+    schedule_reconcile_check(next_state)
+    {:noreply, next_state}
   end
 
   defp maybe_schedule_heap_shrink(state) do
@@ -1337,7 +1340,12 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp hls_passthrough_camera?(%{source_type: source_type}) do
-    source_type in [:hls_passthrough, "hls_passthrough"]
+    source_type in [
+      :hls_passthrough,
+      "hls_passthrough",
+      :udp_multicast_passthrough,
+      "udp_multicast_passthrough"
+    ]
   end
 
   defp hls_passthrough_camera?(_camera), do: false
