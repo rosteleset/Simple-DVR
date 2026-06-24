@@ -28,6 +28,15 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
     |> Path.join(filename(opts))
   end
 
+  def remember_index_path(index_path, opts \\ []) when is_binary(index_path) do
+    PreviewIndexCache.remember_listed_path(
+      @path_cache_key,
+      Path.dirname(index_path),
+      index_path,
+      opts
+    )
+  end
+
   def paths(%Volume{} = volume, camera_name) when is_binary(camera_name) do
     volume
     |> ArchiveStorage.camera_path(camera_name)

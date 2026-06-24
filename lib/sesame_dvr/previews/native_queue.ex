@@ -6,6 +6,8 @@ defmodule SesameDvr.Previews.NativeQueue do
   require Logger
 
   alias SesameDvr.Native.FFmpegIngest
+  alias SesameDvr.Storage.PreviewCameraIndex
+  alias SesameDvr.Storage.PreviewHourIndex
   alias SesameDvr.Storage.PreviewIndexCache
 
   @default_interval_ms 1_000
@@ -126,8 +128,8 @@ defmodule SesameDvr.Previews.NativeQueue do
        }) do
     invalidate_index_path(hour_pidx_path)
     invalidate_index_path(camera_pidx_path)
-    invalidate_dir(preview_dir)
-    invalidate_dir(Path.dirname(camera_pidx_path))
+    remember_hour_index_path(preview_dir, hour_pidx_path)
+    remember_camera_index_path(camera_pidx_path)
   end
 
   defp invalidate_completed_result(_result), do: :ok
@@ -138,11 +140,19 @@ defmodule SesameDvr.Previews.NativeQueue do
 
   defp invalidate_index_path(_path), do: :ok
 
-  defp invalidate_dir(path) when is_binary(path) and path != "." and path != "" do
-    PreviewIndexCache.invalidate_dir(path)
+  defp remember_hour_index_path(preview_dir, index_path)
+       when is_binary(preview_dir) and preview_dir != "" and is_binary(index_path) and
+              index_path != "" do
+    PreviewHourIndex.remember_index_path(preview_dir, index_path)
   end
 
-  defp invalidate_dir(_path), do: :ok
+  defp remember_hour_index_path(_preview_dir, _index_path), do: :ok
+
+  defp remember_camera_index_path(index_path) when is_binary(index_path) and index_path != "" do
+    PreviewCameraIndex.remember_index_path(index_path)
+  end
+
+  defp remember_camera_index_path(_index_path), do: :ok
 
   defp app_int(key, default) do
     case Application.get_env(:sesame_dvr, key, default) do

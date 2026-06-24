@@ -23,6 +23,11 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
     Path.join(preview_dir, filename(opts))
   end
 
+  def remember_index_path(preview_dir, index_path, opts \\ [])
+      when is_binary(preview_dir) and is_binary(index_path) do
+    PreviewIndexCache.remember_listed_path(@path_cache_key, preview_dir, index_path, opts)
+  end
+
   def paths(preview_dir) when is_binary(preview_dir) do
     PreviewIndexCache.get_or_list_paths(@path_cache_key, preview_dir, fn ->
       paths =
