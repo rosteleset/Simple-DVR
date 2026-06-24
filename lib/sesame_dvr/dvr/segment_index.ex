@@ -3063,7 +3063,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp sync_retention_hour_metadata(hour_metadata, camera_path, hour_keys) do
     Enum.reduce(hour_keys, hour_metadata, fn hour_key, acc ->
-      case hour_metadata_for_key(camera_path, hour_key) do
+      case hour_metadata_for_key(camera_path, hour_key, :segment_index_retention_hour_metadata) do
         {:ok, metadata} -> Map.put(acc, hour_key, metadata)
         :error -> Map.delete(acc, hour_key)
       end
@@ -4489,7 +4489,11 @@ defmodule SesameDvr.DVR.SegmentIndex do
     else
       hour_metadata =
         Enum.reduce(dirty_keys, state.hour_metadata, fn hour_key, acc ->
-          case hour_metadata_for_key(state.camera_path, hour_key) do
+          case hour_metadata_for_key(
+                 state.camera_path,
+                 hour_key,
+                 :segment_index_dirty_hour_metadata
+               ) do
             {:ok, metadata} -> Map.put(acc, hour_key, metadata)
             :error -> Map.delete(acc, hour_key)
           end
@@ -4767,17 +4771,15 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp recent_hour_metadata(camera_path, recent_hour_keys) do
     recent_hour_keys
     |> Enum.reduce(%{}, fn hour_key, acc ->
-      case hour_metadata_for_key(camera_path, hour_key) do
+      case hour_metadata_for_key(camera_path, hour_key, :segment_index_recent_hour_metadata) do
         {:ok, metadata} -> Map.put(acc, hour_key, metadata)
         :error -> acc
       end
     end)
   end
 
-  defp hour_metadata_for_key(camera_path, hour_key) do
-    case StorageLayout.hour_dir_for_key(camera_path, hour_key,
-           source: :segment_index_recent_hour_metadata
-         ) do
+  defp hour_metadata_for_key(camera_path, hour_key, source) do
+    case StorageLayout.hour_dir_for_key(camera_path, hour_key, source: source) do
       {:ok, %{metadata: metadata}} -> {:ok, metadata}
       :error -> :error
     end
