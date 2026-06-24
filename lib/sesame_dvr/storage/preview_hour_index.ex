@@ -58,6 +58,31 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
   end
 
   defp load_candidates(preview_dir, opts) do
+    case fast_load_candidate(preview_dir, opts) do
+      {:ok, candidate} ->
+        [candidate]
+
+      :error ->
+        list_load_candidates(preview_dir, opts)
+    end
+  end
+
+  defp fast_load_candidate(preview_dir, opts) do
+    case Keyword.get(opts, :writer_id) do
+      writer_id when is_binary(writer_id) and writer_id != "" ->
+        index_path = path(preview_dir, writer_id: writer_id)
+
+        case load_index_path(index_path, opts) do
+          {:ok, index} -> {:ok, {index_path, index}}
+          :error -> :error
+        end
+
+      _other ->
+        :error
+    end
+  end
+
+  defp list_load_candidates(preview_dir, opts) do
     preview_dir
     |> paths()
     |> Enum.flat_map(fn index_path ->

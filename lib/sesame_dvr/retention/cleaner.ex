@@ -5139,6 +5139,7 @@ defmodule SesameDvr.Retention.Cleaner do
   defp put_preview_delete_context(result, %Volume{} = volume, hour_path) do
     Map.put(result, :preview_delete_context, %{
       volume: volume,
+      writer_id: HourIndex.writer_id_for_volume(volume),
       hour_path: hour_path,
       preview_dir: Path.join(hour_path, ".previews"),
       status: :not_loaded,
@@ -5178,7 +5179,7 @@ defmodule SesameDvr.Retention.Cleaner do
          %{preview_delete_context: %{status: :not_loaded} = context} = result
        ) do
     context =
-      case PreviewHourIndex.load(context.preview_dir) do
+      case PreviewHourIndex.load(context.preview_dir, writer_id: context.writer_id) do
         {:ok, index} ->
           %{context | status: :loaded, previews: Map.get(index, :previews, [])}
 
