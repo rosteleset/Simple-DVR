@@ -63,19 +63,19 @@ defmodule SesameDvr.Web.ManagementAuth do
   end
 
   def call(%Plug.Conn{path_info: ["streamer", "api", "v3" | _rest]} = conn, _opts) do
-    require_authorized_management(conn)
+    require_authorized_management(conn, &flussonic_api_authorized?/1)
   end
 
   def call(conn, _opts), do: conn
 
-  defp require_authorized_management(conn) do
+  defp require_authorized_management(conn, auth_check \\ &authorized?/1) do
     cond do
       not remote_allowed?(conn) ->
         conn
         |> ControllerHelpers.send_json(403, %{error: "management_api_local_only"})
         |> halt()
 
-      not authorized?(conn) ->
+      not auth_check.(conn) ->
         conn
         |> ControllerHelpers.send_json(401, %{error: "management_api_unauthorized"})
         |> halt()
@@ -140,6 +140,12 @@ defmodule SesameDvr.Web.ManagementAuth do
     end
   end
 
+  defp flussonic_api_authorized?(conn) do
+    remote_allowed_request?(conn) and
+      (admin_session_allowed?(conn) or token_allowed?(conn) or
+         basic_management_token_allowed?(conn))
+  end
+
   defp token_allowed?(conn) do
     explicit_token_allowed?(conn) or local_token_fallback_allowed?(conn)
   end
@@ -187,6 +193,28 @@ defmodule SesameDvr.Web.ManagementAuth do
     |> Enum.any?(&secure_equal?(&1, expected_token))
   end
 
+  defp basic_management_token_allowed?(conn) do
+    case configured_management_token_hash() do
+      hash when is_binary(hash) and hash != "" ->
+        conn
+        |> basic_passwords()
+        |> Enum.any?(&ManagementToken.verify_token(&1, hash))
+
+      _other ->
+        case SesameDvr.management_token() do
+          nil -> false
+          "" -> false
+          token -> basic_password_valid?(conn, token)
+        end
+    end
+  end
+
+  defp basic_password_valid?(conn, expected_token) do
+    conn
+    |> basic_passwords()
+    |> Enum.any?(&secure_equal?(&1, expected_token))
+  end
+
   defp provided_tokens(conn) do
     bearer_tokens =
       conn
@@ -196,6 +224,26 @@ defmodule SesameDvr.Web.ManagementAuth do
     header_tokens = get_req_header(conn, "x-management-token")
 
     bearer_tokens ++ header_tokens
+  end
+
+  defp basic_passwords(conn) do
+    conn
+    |> get_req_header("authorization")
+    |> Enum.flat_map(&basic_credentials/1)
+    |> Enum.map(fn {_username, password} -> password end)
+  end
+
+  defp basic_credentials("Basic " <> encoded), do: decode_basic_credentials(encoded)
+  defp basic_credentials("basic " <> encoded), do: decode_basic_credentials(encoded)
+  defp basic_credentials(_header), do: []
+
+  defp decode_basic_credentials(encoded) do
+    with {:ok, decoded} <- Base.decode64(String.trim(encoded)),
+         [username, password] <- String.split(decoded, ":", parts: 2) do
+      [{username, password}]
+    else
+      _other -> []
+    end
   end
 
   defp bearer_token("Bearer " <> token), do: [String.trim(token)]

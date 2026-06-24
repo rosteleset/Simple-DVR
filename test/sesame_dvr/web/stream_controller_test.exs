@@ -285,6 +285,41 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert Store.get().auth_backend_url == "https://ws-dev2.freedom1.ru/api/check-token"
   end
 
+  test "supports Flussonic-compatible Basic auth on streamer API", %{camera: camera} do
+    Application.put_env(:sesame_dvr, :management_allow_remote, true)
+    Application.put_env(:sesame_dvr, :management_token, "secret-token")
+
+    good_basic = "Basic " <> Base.encode64("flussonic:secret-token")
+
+    conn =
+      conn(:get, "/streamer/api/v3/streams/#{camera.name}")
+      |> Plug.Conn.put_req_header("authorization", good_basic)
+      |> Map.put(:remote_ip, {203, 0, 113, 10})
+      |> Router.call([])
+
+    assert conn.status == 200
+    assert %{"name" => name} = Jason.decode!(conn.resp_body)
+    assert name == camera.name
+
+    bad_basic = "Basic " <> Base.encode64("flussonic:wrong-token")
+
+    rejected_conn =
+      conn(:get, "/streamer/api/v3/streams/#{camera.name}")
+      |> Plug.Conn.put_req_header("authorization", bad_basic)
+      |> Map.put(:remote_ip, {203, 0, 113, 10})
+      |> Router.call([])
+
+    assert rejected_conn.status == 401
+
+    internal_api_conn =
+      conn(:get, "/api/streams")
+      |> Plug.Conn.put_req_header("authorization", good_basic)
+      |> Map.put(:remote_ip, {203, 0, 113, 10})
+      |> Router.call([])
+
+    assert internal_api_conn.status == 401
+  end
+
   test "supports Flussonic-compatible problematic stream list filters", %{camera: camera} do
     Application.put_env(:sesame_dvr, :management_allow_remote, true)
     Application.put_env(:sesame_dvr, :management_token, "secret-token")
