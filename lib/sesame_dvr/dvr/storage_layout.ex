@@ -116,11 +116,15 @@ defmodule SesameDvr.DVR.StorageLayout do
 
   def list_hour_dirs(_camera_path), do: []
 
-  def hour_dir_for_key(camera_path, hour_key)
+  def hour_dir_for_key(camera_path, hour_key, opts \\ [])
+
+  def hour_dir_for_key(camera_path, hour_key, opts)
       when is_binary(camera_path) and is_binary(hour_key) do
+    source = Keyword.get(opts, :source, :storage_layout_hour_dir_for_key)
+
     with {:ok, hour_path} <- hour_path_for_key(camera_path, hour_key),
          {:ok, %{type: :directory} = stat} <-
-           RawFileIO.stat_optional(hour_path, source: :storage_layout_hour_dir_for_key) do
+           RawFileIO.stat_optional(hour_path, source: source) do
       {:ok,
        %{
          hour_key: hour_key,
@@ -132,7 +136,7 @@ defmodule SesameDvr.DVR.StorageLayout do
     end
   end
 
-  def hour_dir_for_key(_camera_path, _hour_key), do: :error
+  def hour_dir_for_key(_camera_path, _hour_key, _opts), do: :error
 
   def hour_path_for_key(camera_path, hour_key)
       when is_binary(camera_path) and is_binary(hour_key) do

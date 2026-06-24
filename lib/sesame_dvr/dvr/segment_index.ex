@@ -2483,7 +2483,9 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp reconcile_work_for_hour(camera_path, hour_key) do
-    case StorageLayout.hour_dir_for_key(camera_path, hour_key) do
+    case StorageLayout.hour_dir_for_key(camera_path, hour_key,
+           source: :segment_index_reconcile_hour_dir
+         ) do
       {:ok, hour_dir} -> {:scan, hour_dir}
       :error -> {:missing, hour_key}
     end
@@ -4764,7 +4766,9 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp hour_metadata_for_key(camera_path, hour_key) do
-    case StorageLayout.hour_dir_for_key(camera_path, hour_key) do
+    case StorageLayout.hour_dir_for_key(camera_path, hour_key,
+           source: :segment_index_recent_hour_metadata
+         ) do
       {:ok, %{metadata: metadata}} -> {:ok, metadata}
       :error -> :error
     end
@@ -4782,7 +4786,9 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp scan_hour_dir(camera_name, camera_path, hour_key) when is_binary(hour_key) do
-    case StorageLayout.hour_dir_for_key(camera_path, hour_key) do
+    case StorageLayout.hour_dir_for_key(camera_path, hour_key,
+           source: :segment_index_scan_hour_dir
+         ) do
       {:ok, hour_dir} -> scan_hour_dir(camera_name, camera_path, hour_dir)
       :error -> {hour_key, []}
     end

@@ -4116,7 +4116,10 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp retention_catalog_placement_hour_dir(_volume, base_dir, hour_key, _placement) do
-    retention_storage_layout_hour_dir(base_dir, hour_key, source: :catalog_storage_layout)
+    retention_storage_layout_hour_dir(base_dir, hour_key,
+      stat: false,
+      source: :catalog_storage_layout
+    )
   end
 
   defp retention_cutoff_hour_dirs(base_dir, cutoff_ms, deleted_hour_keys) do
@@ -4151,7 +4154,9 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp retention_storage_layout_hour_dir(base_dir, hour_key, opts) do
     if Keyword.get(opts, :stat, true) do
-      case StorageLayout.hour_dir_for_key(base_dir, hour_key) do
+      source = Keyword.get(opts, :source, :retention_storage_layout_hour_dir)
+
+      case StorageLayout.hour_dir_for_key(base_dir, hour_key, source: source) do
         {:ok, hour_dir} -> [maybe_put_retention_hour_source(hour_dir, Keyword.get(opts, :source))]
         :error -> []
       end
@@ -4287,7 +4292,10 @@ defmodule SesameDvr.Retention.Cleaner do
     with {:ok, hour} <- parse_fixed_int(hour_name, 2),
          true <- hour >= 0 and hour <= hour_limit,
          hour_key = Path.join([year_name, month_name, day_name, hour_name]),
-         {:ok, hour_dir} <- StorageLayout.hour_dir_for_key(base_dir, hour_key) do
+         {:ok, hour_dir} <-
+           StorageLayout.hour_dir_for_key(base_dir, hour_key,
+             source: :retention_filesystem_hour_dir
+           ) do
       [maybe_put_retention_hour_source(hour_dir, :filesystem_fallback)]
     else
       _other -> []
@@ -5063,7 +5071,10 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp retention_catalog_hour_update(volume, camera_name, camera_path, hour_key) do
-    with {:ok, %{path: hour_path}} <- StorageLayout.hour_dir_for_key(camera_path, hour_key),
+    with {:ok, %{path: hour_path}} <-
+           StorageLayout.hour_dir_for_key(camera_path, hour_key,
+             source: :retention_catalog_hour_update_dir
+           ),
          {:ok, index} <- load_or_rebuild_hour_index(volume, camera_name, hour_key, hour_path) do
       [
         %{
