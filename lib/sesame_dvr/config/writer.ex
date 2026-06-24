@@ -158,6 +158,8 @@ defmodule SesameDvr.Config.Writer do
     |> put_optional("id", fallback.id)
     |> put_optional("label", fallback.label)
     |> put_optional("push", push_to_map(fallback.push))
+    |> put_optional("switchAfterInputAbsentSec", fallback.switch_after_input_absent_sec)
+    |> put_optional("switchAfterVideoAbsentSec", fallback.switch_after_video_absent_sec)
   end
 
   defp put_failover(map, %Failover{mode: "none"} = failover) do

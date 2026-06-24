@@ -1050,6 +1050,8 @@ defmodule SesameDvr.Streams do
       label: fallback.label,
       source: fallback.source,
       sourceType: fallback.source_type,
+      switchAfterInputAbsentSec: fallback.switch_after_input_absent_sec,
+      switchAfterVideoAbsentSec: fallback.switch_after_video_absent_sec,
       push: push_status(fallback.push)
     }
   end
@@ -1060,6 +1062,12 @@ defmodule SesameDvr.Streams do
       label: Map.get(fallback, :label) || Map.get(fallback, "label"),
       source: Map.get(fallback, :source) || Map.get(fallback, "source"),
       sourceType: Map.get(fallback, :source_type) || Map.get(fallback, "sourceType") || "direct",
+      switchAfterInputAbsentSec:
+        Map.get(fallback, :switch_after_input_absent_sec) ||
+          Map.get(fallback, "switchAfterInputAbsentSec") || 10,
+      switchAfterVideoAbsentSec:
+        Map.get(fallback, :switch_after_video_absent_sec) ||
+          Map.get(fallback, "switchAfterVideoAbsentSec") || 20,
       push: push_status(Map.get(fallback, :push) || Map.get(fallback, "push"))
     }
   end

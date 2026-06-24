@@ -162,7 +162,9 @@ defmodule SesameDvr.Config.WriterTest do
               id: "backup-rtsp",
               label: "backup RTSP",
               source_type: "direct",
-              source: "rtsp://backup.example.invalid/stream"
+              source: "rtsp://backup.example.invalid/stream",
+              switch_after_input_absent_sec: 12,
+              switch_after_video_absent_sec: 18
             },
             %SourceFallback{
               source_type: "hls_passthrough",
@@ -187,15 +189,21 @@ defmodule SesameDvr.Config.WriterTest do
                "id" => "backup-rtsp",
                "label" => "backup RTSP",
                "sourceType" => "direct",
-               "source" => "rtsp://backup.example.invalid/stream"
+               "source" => "rtsp://backup.example.invalid/stream",
+               "switchAfterInputAbsentSec" => 12,
+               "switchAfterVideoAbsentSec" => 18
              },
              %{
                "sourceType" => "hls_passthrough",
-               "source" => "https://backup.example.invalid/live/index.m3u8"
+               "source" => "https://backup.example.invalid/live/index.m3u8",
+               "switchAfterInputAbsentSec" => 10,
+               "switchAfterVideoAbsentSec" => 20
              },
              %{
                "sourceType" => "push",
                "source" => "push://backup-push",
+               "switchAfterInputAbsentSec" => 10,
+               "switchAfterVideoAbsentSec" => 20,
                "push" => %{
                  "publisherKind" => "external",
                  "streamName" => "backup-push"

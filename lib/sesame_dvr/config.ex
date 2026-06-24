@@ -119,7 +119,9 @@ defmodule SesameDvr.Config do
                 label: nil,
                 source: nil,
                 source_type: "direct",
-                push: nil
+                push: nil,
+                switch_after_input_absent_sec: 10,
+                switch_after_video_absent_sec: 20
     end
 
     defstruct name: nil,

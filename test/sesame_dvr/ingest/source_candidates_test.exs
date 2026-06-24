@@ -16,7 +16,9 @@ defmodule SesameDvr.Ingest.SourceCandidatesTest do
           id: "backup-rtsp",
           label: "Backup RTSP",
           source_type: "direct",
-          source: "rtsp://backup.example.invalid/stream"
+          source: "rtsp://backup.example.invalid/stream",
+          switch_after_input_absent_sec: 12,
+          switch_after_video_absent_sec: 18
         },
         %SourceFallback{
           source_type: "hls_passthrough",
@@ -43,10 +45,17 @@ defmodule SesameDvr.Ingest.SourceCandidatesTest do
            ] = SourceCandidates.candidates(camera)
 
     assert %{
+             switchAfterInputAbsentSec: 12,
+             switchAfterVideoAbsentSec: 18
+           } = SourceCandidates.candidate_status(camera, 1)
+
+    assert %{
              activeIndex: 2,
              activeRole: "fallback",
              activeLabel: "fallback 2",
              activeSourceType: "hls_passthrough",
+             switchAfterInputAbsentSec: 10,
+             switchAfterVideoAbsentSec: 20,
              candidateCount: 5
            } = SourceCandidates.candidate_status(camera, 2)
 

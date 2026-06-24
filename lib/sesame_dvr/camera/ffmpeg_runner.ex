@@ -42,6 +42,8 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   @supervisor_shutdown_ms 15_000
   @source_recovery_probe_ms 60_000
   @source_recovery_probe_timeout_ms 10_000
+  @default_source_failover_input_absent_ms 10_000
+  @default_source_failover_video_absent_ms 20_000
 
   def child_spec(%Camera{} = camera) do
     %{
@@ -134,7 +136,8 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       last_source_failover_at_unix: nil,
       source_recovery_probe_ref: nil,
       source_recovery_probe_started_at_ms: nil,
-      last_source_recovery_probe_at_ms: nil
+      last_source_recovery_probe_at_ms: nil,
+      source_health: initial_source_health(0)
     }
 
     publish_runtime_status(state)
@@ -188,6 +191,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     state =
       state
       |> refresh_runtime_state()
+      |> maybe_failover_unhealthy_source()
       |> recover_missing_ffmpeg()
       |> maybe_probe_primary_recovery()
       |> maybe_persist_runtime_metadata()
@@ -356,7 +360,8 @@ defmodule SesameDvr.Camera.FFmpegRunner do
             last_producer_failure_at_unix: nil,
             log_partial: "",
             metadata_persisted: false,
-            metadata_persist_attempt_ms: nil
+            metadata_persist_attempt_ms: nil,
+            source_health: source_health_on_start(state)
           })
           |> maybe_hold_start_gate(start_gate_ref)
 
@@ -530,19 +535,10 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     |> Map.put(:stopping_for_restart, false)
   end
 
-  defp schedule_restart_after_source_failure(state, reason) do
-    case advance_source_after_failure(state, reason) do
-      {true, state} ->
-        if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
-        timer = Process.send_after(self(), :start_ffmpeg, 0)
-
-        state
-        |> Map.put(:restart_timer, timer)
-        |> Map.put(:stopping_for_restart, false)
-
-      {false, state} ->
-        schedule_restart(state)
-    end
+  defp schedule_restart_after_source_failure(state, _reason) do
+    state
+    |> note_source_input_absent()
+    |> schedule_restart()
   end
 
   defp advance_source_after_failure(state, reason) do
@@ -568,6 +564,140 @@ defmodule SesameDvr.Camera.FFmpegRunner do
        |> Map.put(:last_source_failover_at_unix, System.system_time(:second))}
     else
       {false, state}
+    end
+  end
+
+  defp maybe_failover_unhealthy_source(state) do
+    current_index = source_failover_index(state)
+    next_index = SourceCandidates.next_index(state.camera, current_index)
+
+    cond do
+      not state.recording_enabled ->
+        state
+
+      next_index <= current_index ->
+        state
+
+      true ->
+        thresholds = source_failover_thresholds(state.camera, next_index)
+        {state, reason} = source_health_failure_reason(state, thresholds)
+
+        case reason do
+          nil -> state
+          reason -> switch_source_after_health_failure(state, reason)
+        end
+    end
+  end
+
+  defp source_health_failure_reason(state, thresholds) do
+    if producer_alive?(state) do
+      runtime_info = producer_runtime_info(state, persist_metadata: false)
+      stats = Map.get(runtime_info, :ingest_stats, %{})
+      now_ms = System.monotonic_time(:millisecond)
+      now_unix_ms = System.system_time(:millisecond)
+      state = update_source_health_from_stats(state, stats, now_ms, now_unix_ms, thresholds)
+      health = source_health(state)
+      input_absent_ms = input_absent_ms(stats, health, now_ms, now_unix_ms)
+      video_absent_ms = video_absent_ms(stats, health, now_ms)
+
+      cond do
+        input_absent_ms >= thresholds.input_absent_ms ->
+          {state, "no input packets for #{div(input_absent_ms, 1_000)}s"}
+
+        video_absent_ms >= thresholds.video_absent_ms ->
+          {state, "no video packets for #{div(video_absent_ms, 1_000)}s"}
+
+        true ->
+          {state, nil}
+      end
+    else
+      state = note_source_input_absent(state)
+      health = source_health(state)
+      absent_ms = monotonic_elapsed_ms(Map.get(health, :input_absent_since_ms))
+
+      if absent_ms >= thresholds.input_absent_ms do
+        {state, "no running input producer for #{div(absent_ms, 1_000)}s"}
+      else
+        {state, nil}
+      end
+    end
+  end
+
+  defp source_failover_thresholds(%Camera{} = camera, target_index) do
+    status = SourceCandidates.candidate_status(camera, target_index)
+
+    %{
+      input_absent_ms:
+        positive_seconds_to_ms(
+          Map.get(status, :switchAfterInputAbsentSec),
+          @default_source_failover_input_absent_ms
+        ),
+      video_absent_ms:
+        positive_seconds_to_ms(
+          Map.get(status, :switchAfterVideoAbsentSec),
+          @default_source_failover_video_absent_ms
+        )
+    }
+  end
+
+  defp positive_seconds_to_ms(value, _default_ms) when is_integer(value) and value > 0,
+    do: value * 1_000
+
+  defp positive_seconds_to_ms(value, _default_ms) when is_float(value) and value > 0,
+    do: trunc(value * 1_000)
+
+  defp positive_seconds_to_ms(value, default_ms) when is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {seconds, ""} when seconds > 0 -> seconds * 1_000
+      _other -> default_ms
+    end
+  end
+
+  defp positive_seconds_to_ms(_value, default_ms), do: default_ms
+
+  defp switch_source_after_health_failure(state, reason) do
+    case advance_source_after_failure(state, reason) do
+      {true, state} ->
+        if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
+
+        state = release_start_gate(state)
+
+        case stop_ffmpeg(state) do
+          :ok ->
+            timer = Process.send_after(self(), :start_ffmpeg, 0)
+
+            state
+            |> Map.put(:port, nil)
+            |> Map.put(:os_pid, nil)
+            |> Map.put(:producer_handle, nil)
+            |> Map.put(:ffmpeg_started_at_unix, nil)
+            |> Map.put(:restart_timer, timer)
+            |> Map.put(:stopping_for_restart, false)
+            |> Map.put(:metadata_persisted, false)
+            |> Map.put(:metadata_persist_attempt_ms, nil)
+            |> reset_source_health()
+
+          {:error, stop_reason} ->
+            stop_reason = redacted_reason(stop_reason)
+
+            log_event(
+              state.camera.name,
+              :warning,
+              "source failover switch stop pending: #{stop_reason}"
+            )
+
+            timer = Process.send_after(self(), :start_ffmpeg, @signal_poll_ms)
+
+            state
+            |> Map.put(:restart_timer, timer)
+            |> Map.put(:stopping_for_restart, true)
+            |> Map.put(:metadata_persisted, false)
+            |> Map.put(:metadata_persist_attempt_ms, nil)
+            |> reset_source_health()
+        end
+
+      {false, state} ->
+        state
     end
   end
 
@@ -1002,6 +1132,147 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   end
 
   defp stat_int(_stats, _key), do: 0
+
+  defp source_health(state) do
+    index = source_failover_index(state)
+
+    case Map.get(state, :source_health) do
+      %{index: ^index} = health -> health
+      _other -> initial_source_health(index)
+    end
+  end
+
+  defp initial_source_health(index) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    %{
+      index: index,
+      input_absent_since_ms: now_ms,
+      input_progressed: false,
+      last_input_packets: 0,
+      last_audio_packets: 0,
+      last_bytes_in: 0,
+      last_packet_unix_ms: 0,
+      last_video_packets: 0,
+      last_video_seen_at_ms: now_ms
+    }
+  end
+
+  defp source_health_on_start(state) do
+    current = source_health(state)
+    now_ms = System.monotonic_time(:millisecond)
+
+    current
+    |> Map.put(:index, source_failover_index(state))
+    |> Map.update(:input_absent_since_ms, now_ms, &(&1 || now_ms))
+    |> Map.put_new(:input_progressed, false)
+    |> Map.put_new(:last_input_packets, 0)
+    |> Map.put_new(:last_audio_packets, 0)
+    |> Map.put_new(:last_bytes_in, 0)
+    |> Map.put_new(:last_packet_unix_ms, 0)
+    |> Map.put_new(:last_video_packets, 0)
+    |> Map.update(:last_video_seen_at_ms, now_ms, &(&1 || now_ms))
+  end
+
+  defp reset_source_health(state) do
+    Map.put(state, :source_health, initial_source_health(source_failover_index(state)))
+  end
+
+  defp note_source_input_absent(state) do
+    health = source_health(state)
+
+    health =
+      Map.update(
+        health,
+        :input_absent_since_ms,
+        System.monotonic_time(:millisecond),
+        &(&1 || System.monotonic_time(:millisecond))
+      )
+
+    Map.put(state, :source_health, health)
+  end
+
+  defp update_source_health_from_stats(state, stats, now_ms, now_unix_ms, thresholds) do
+    health = source_health(state)
+    video_packets = stat_int(stats, :videoPackets)
+    input_progressed = input_progressed?(stats, health)
+
+    health =
+      if input_progressed or input_recent?(stats, now_unix_ms, thresholds.input_absent_ms) do
+        Map.put(health, :input_absent_since_ms, nil)
+      else
+        Map.update(health, :input_absent_since_ms, now_ms, &(&1 || now_ms))
+      end
+
+    health =
+      if video_packets > (Map.get(health, :last_video_packets) || 0) do
+        health
+        |> Map.put(:last_video_packets, video_packets)
+        |> Map.put(:last_video_seen_at_ms, now_ms)
+      else
+        health
+      end
+
+    health =
+      health
+      |> Map.put(:input_progressed, input_progressed)
+      |> Map.put(:last_input_packets, stat_int(stats, :packetsTotal))
+      |> Map.put(:last_audio_packets, stat_int(stats, :audioPackets))
+      |> Map.put(:last_bytes_in, stat_int(stats, :bytesIn))
+      |> Map.put(:last_packet_unix_ms, stat_int(stats, :lastPacketUnixMs))
+
+    Map.put(state, :source_health, health)
+  end
+
+  defp input_recent?(stats, now_unix_ms, threshold_ms) do
+    case stat_int(stats, :lastPacketUnixMs) do
+      last_packet_ms when last_packet_ms > 0 ->
+        max(now_unix_ms - last_packet_ms, 0) < threshold_ms
+
+      _other ->
+        false
+    end
+  end
+
+  defp input_absent_ms(stats, health, now_ms, now_unix_ms) do
+    case stat_int(stats, :lastPacketUnixMs) do
+      last_packet_ms when last_packet_ms > 0 -> max(now_unix_ms - last_packet_ms, 0)
+      _other -> monotonic_elapsed_ms(Map.get(health, :input_absent_since_ms), now_ms)
+    end
+  end
+
+  defp video_absent_ms(stats, health, now_ms) do
+    if Map.get(health, :input_progressed, false) and
+         input_seen?(stats) and
+         stat_int(stats, :videoPackets) <= (Map.get(health, :last_video_packets) || 0) do
+      monotonic_elapsed_ms(Map.get(health, :last_video_seen_at_ms), now_ms)
+    else
+      0
+    end
+  end
+
+  defp input_seen?(stats) do
+    Enum.any?([:lastPacketUnixMs, :packetsTotal, :bytesIn, :audioPackets], fn key ->
+      stat_int(stats, key) > 0
+    end)
+  end
+
+  defp input_progressed?(stats, health) do
+    stat_int(stats, :lastPacketUnixMs) > (Map.get(health, :last_packet_unix_ms) || 0) or
+      stat_int(stats, :packetsTotal) > (Map.get(health, :last_input_packets) || 0) or
+      stat_int(stats, :audioPackets) > (Map.get(health, :last_audio_packets) || 0) or
+      stat_int(stats, :bytesIn) > (Map.get(health, :last_bytes_in) || 0)
+  end
+
+  defp monotonic_elapsed_ms(since_ms) do
+    monotonic_elapsed_ms(since_ms, System.monotonic_time(:millisecond))
+  end
+
+  defp monotonic_elapsed_ms(since_ms, now_ms) when is_integer(since_ms) do
+    max(now_ms - since_ms, 0)
+  end
+
+  defp monotonic_elapsed_ms(_since_ms, _now_ms), do: 0
 
   defp producer_module(%{producer_module: producer_module}) when is_atom(producer_module) do
     producer_module

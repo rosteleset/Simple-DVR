@@ -1334,6 +1334,13 @@ video {
   white-space: normal;
 }
 
+.stream-source-fallback-switch-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(80px, 120px));
+  gap: 6px;
+  align-items: center;
+}
+
 .stream-source-fallback-row button {
   min-height: 38px;
 }

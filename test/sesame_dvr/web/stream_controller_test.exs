@@ -1242,7 +1242,9 @@ defmodule SesameDvr.Web.StreamControllerTest do
               "id" => "backup-rtsp",
               "label" => "Backup RTSP",
               "sourceType" => "direct",
-              "source" => "rtsp://backup.example.invalid/stream"
+              "source" => "rtsp://backup.example.invalid/stream",
+              "switchAfterInputAbsentSec" => 12,
+              "switchAfterVideoAbsentSec" => 18
             },
             %{
               "sourceType" => "hls_passthrough",
@@ -1273,7 +1275,9 @@ defmodule SesameDvr.Web.StreamControllerTest do
                  "id" => "backup-rtsp",
                  "label" => "Backup RTSP",
                  "sourceType" => "direct",
-                 "source" => "rtsp://backup.example.invalid/stream"
+                 "source" => "rtsp://backup.example.invalid/stream",
+                 "switchAfterInputAbsentSec" => 12,
+                 "switchAfterVideoAbsentSec" => 18
                },
                %{
                  "sourceType" => "hls_passthrough",
@@ -1295,7 +1299,12 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert camera.source_type == "udp_multicast"
 
     assert [
-             %{id: "backup-rtsp", source_type: "direct"},
+             %{
+               id: "backup-rtsp",
+               source_type: "direct",
+               switch_after_input_absent_sec: 12,
+               switch_after_video_absent_sec: 18
+             },
              %{
                source_type: "hls_passthrough",
                source: "https://backup.example.invalid/live/index.m3u8"

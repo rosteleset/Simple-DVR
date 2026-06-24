@@ -5,6 +5,7 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
   alias SesameDvr.Camera.FFmpegLogStore
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.Camera.SourceFallback
   alias SesameDvr.Config.Store
 
   defmodule TestProducer do
@@ -22,7 +23,17 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     def alive?(%{alive: true}), do: true
     def alive?(_handle), do: false
 
+    def runtime_info(%{runtime_info: runtime_info}, _opts) when is_map(runtime_info) do
+      Map.merge(default_runtime_info(), runtime_info)
+    end
+
     def runtime_info(_handle, _opts) do
+      default_runtime_info()
+    end
+
+    def runtime_info(handle), do: runtime_info(handle, [])
+
+    defp default_runtime_info do
       %{
         native_thread_id: nil,
         native_thread_name: nil,
@@ -30,8 +41,6 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
         ingest_stats: %{}
       }
     end
-
-    def runtime_info(handle), do: runtime_info(handle, [])
   end
 
   test "ignores stale port messages" do
@@ -193,6 +202,243 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     Process.cancel_timer(second_state.restart_timer)
   end
 
+  test "producer exit restarts current source without immediate fallback switch" do
+    camera =
+      camera_with_fallback("cam_source_exit_#{System.unique_integer([:positive])}")
+
+    state = %{
+      camera: camera,
+      recording_enabled: true,
+      port: :old_port,
+      os_pid: nil,
+      producer_handle: nil,
+      ffmpeg_started_at_unix: nil,
+      restart_timer: nil,
+      restart_delay_ms: 1_000,
+      source_failover_index: 0,
+      log_partial: ""
+    }
+
+    assert {:noreply, next_state} = FFmpegRunner.handle_info({:EXIT, :old_port, :normal}, state)
+    assert next_state.source_failover_index == 0
+    assert is_reference(next_state.restart_timer)
+
+    Process.cancel_timer(next_state.restart_timer)
+  end
+
+  test "health check switches source after input has been absent for ten seconds" do
+    camera =
+      camera_with_fallback("cam_source_no_input_#{System.unique_integer([:positive])}")
+
+    old_config = Store.get()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+    end)
+
+    :sys.replace_state(Store, fn _state -> %{old_config | cameras: [camera]} end)
+
+    now_unix_ms = System.system_time(:millisecond)
+
+    state = %{
+      camera: camera,
+      recording_enabled: true,
+      producer_module: TestProducer,
+      producer_handle: %{
+        alive: true,
+        runtime_info: %{
+          ingest_stats: %{
+            lastPacketUnixMs: now_unix_ms - 11_000,
+            packetsTotal: 120,
+            videoPackets: 120
+          }
+        }
+      },
+      port: nil,
+      os_pid: nil,
+      ffmpeg_started_at_unix: System.system_time(:second) - 30,
+      restart_timer: nil,
+      restart_delay_ms: 1_000,
+      camera_stop_timeout_ms: 3_000,
+      source_failover_index: 0,
+      source_health: %{index: 0, input_absent_since_ms: nil, last_video_packets: 120},
+      log_partial: "",
+      metadata_persisted: false,
+      metadata_persist_attempt_ms: nil
+    }
+
+    assert {:noreply, next_state} = FFmpegRunner.handle_info(:health_check, state)
+    assert next_state.source_failover_index == 1
+    assert next_state.last_source_failover_reason == "no input packets for 11s"
+    assert is_reference(next_state.restart_timer)
+
+    Process.cancel_timer(next_state.restart_timer)
+  end
+
+  test "health check uses target fallback input absence threshold" do
+    camera =
+      camera_with_fallback("cam_source_custom_no_input_#{System.unique_integer([:positive])}",
+        switch_after_input_absent_sec: 30
+      )
+
+    old_config = Store.get()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+    end)
+
+    :sys.replace_state(Store, fn _state -> %{old_config | cameras: [camera]} end)
+
+    now_unix_ms = System.system_time(:millisecond)
+
+    state = %{
+      camera: camera,
+      recording_enabled: true,
+      producer_module: TestProducer,
+      producer_handle: %{
+        alive: true,
+        runtime_info: %{
+          ingest_stats: %{
+            lastPacketUnixMs: now_unix_ms - 11_000,
+            packetsTotal: 120,
+            videoPackets: 120
+          }
+        }
+      },
+      port: nil,
+      os_pid: nil,
+      ffmpeg_started_at_unix: System.system_time(:second) - 30,
+      restart_timer: nil,
+      restart_delay_ms: 1_000,
+      camera_stop_timeout_ms: 3_000,
+      source_failover_index: 0,
+      source_health: %{index: 0, input_absent_since_ms: nil, last_video_packets: 120},
+      log_partial: "",
+      metadata_persisted: false,
+      metadata_persist_attempt_ms: nil
+    }
+
+    assert {:noreply, next_state} = FFmpegRunner.handle_info(:health_check, state)
+    assert next_state.source_failover_index == 0
+    refute Map.get(next_state, :last_source_failover_reason)
+  end
+
+  test "health check does not use video absence threshold when input is fully stopped" do
+    camera =
+      camera_with_fallback("cam_source_stopped_input_#{System.unique_integer([:positive])}",
+        switch_after_input_absent_sec: 30,
+        switch_after_video_absent_sec: 20
+      )
+
+    old_config = Store.get()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+    end)
+
+    :sys.replace_state(Store, fn _state -> %{old_config | cameras: [camera]} end)
+
+    now_ms = System.monotonic_time(:millisecond)
+    now_unix_ms = System.system_time(:millisecond)
+    last_packet_unix_ms = now_unix_ms - 21_000
+
+    state = %{
+      camera: camera,
+      recording_enabled: true,
+      producer_module: TestProducer,
+      producer_handle: %{
+        alive: true,
+        runtime_info: %{
+          ingest_stats: %{
+            lastPacketUnixMs: last_packet_unix_ms,
+            packetsTotal: 120,
+            audioPackets: 100,
+            videoPackets: 5
+          }
+        }
+      },
+      port: nil,
+      os_pid: nil,
+      ffmpeg_started_at_unix: System.system_time(:second) - 30,
+      restart_timer: nil,
+      restart_delay_ms: 1_000,
+      camera_stop_timeout_ms: 3_000,
+      source_failover_index: 0,
+      source_health: %{
+        index: 0,
+        input_absent_since_ms: nil,
+        last_input_packets: 120,
+        last_audio_packets: 100,
+        last_packet_unix_ms: last_packet_unix_ms,
+        last_video_packets: 5,
+        last_video_seen_at_ms: now_ms - 21_000
+      },
+      log_partial: "",
+      metadata_persisted: false,
+      metadata_persist_attempt_ms: nil
+    }
+
+    assert {:noreply, next_state} = FFmpegRunner.handle_info(:health_check, state)
+    assert next_state.source_failover_index == 0
+    refute Map.get(next_state, :last_source_failover_reason)
+  end
+
+  test "health check switches source after video packets stop for twenty seconds" do
+    camera =
+      camera_with_fallback("cam_source_no_video_#{System.unique_integer([:positive])}")
+
+    old_config = Store.get()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+    end)
+
+    :sys.replace_state(Store, fn _state -> %{old_config | cameras: [camera]} end)
+
+    now_ms = System.monotonic_time(:millisecond)
+    now_unix_ms = System.system_time(:millisecond)
+
+    state = %{
+      camera: camera,
+      recording_enabled: true,
+      producer_module: TestProducer,
+      producer_handle: %{
+        alive: true,
+        runtime_info: %{
+          ingest_stats: %{
+            lastPacketUnixMs: now_unix_ms,
+            packetsTotal: 240,
+            audioPackets: 235,
+            videoPackets: 5
+          }
+        }
+      },
+      port: nil,
+      os_pid: nil,
+      ffmpeg_started_at_unix: System.system_time(:second) - 30,
+      restart_timer: nil,
+      restart_delay_ms: 1_000,
+      camera_stop_timeout_ms: 3_000,
+      source_failover_index: 0,
+      source_health: %{
+        index: 0,
+        input_absent_since_ms: nil,
+        last_video_packets: 5,
+        last_video_seen_at_ms: now_ms - 21_000
+      },
+      log_partial: "",
+      metadata_persisted: false,
+      metadata_persist_attempt_ms: nil
+    }
+
+    assert {:noreply, next_state} = FFmpegRunner.handle_info(:health_check, state)
+    assert next_state.source_failover_index == 1
+    assert next_state.last_source_failover_reason == "no video packets for 21s"
+    assert is_reference(next_state.restart_timer)
+
+    Process.cancel_timer(next_state.restart_timer)
+  end
+
   test "caps configured restart backoff during runner startup recovery window" do
     camera = %Camera{name: "cam1", source: "rtsp://example.invalid/stream", enabled: true}
 
@@ -245,5 +491,22 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     assert delay_ms <= 150_000
 
     Process.cancel_timer(next_state.restart_timer)
+  end
+
+  defp camera_with_fallback(name, opts \\ []) do
+    %Camera{
+      name: name,
+      source: "rtsp://primary.example.invalid/stream",
+      enabled: true,
+      fallback_sources: [
+        %SourceFallback{
+          label: "fallback 1",
+          source: "udp://@239.10.10.10:5000",
+          source_type: "udp_multicast",
+          switch_after_input_absent_sec: Keyword.get(opts, :switch_after_input_absent_sec, 10),
+          switch_after_video_absent_sec: Keyword.get(opts, :switch_after_video_absent_sec, 20)
+        }
+      ]
+    }
   end
 end

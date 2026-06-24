@@ -11,7 +11,9 @@ defmodule SesameDvr.Ingest.SourceCandidates do
       label: "primary",
       source: camera.source,
       source_type: camera.source_type,
-      push: camera.push
+      push: camera.push,
+      switch_after_input_absent_sec: nil,
+      switch_after_video_absent_sec: nil
     }
 
     fallbacks =
@@ -25,7 +27,9 @@ defmodule SesameDvr.Ingest.SourceCandidates do
           label: fallback_label(fallback, index),
           source: fallback.source,
           source_type: fallback.source_type,
-          push: fallback.push
+          push: fallback.push,
+          switch_after_input_absent_sec: fallback.switch_after_input_absent_sec,
+          switch_after_video_absent_sec: fallback.switch_after_video_absent_sec
         }
       end)
 
@@ -50,6 +54,8 @@ defmodule SesameDvr.Ingest.SourceCandidates do
       activeRole: Atom.to_string(candidate.role),
       activeLabel: candidate.label,
       activeSourceType: candidate.source_type,
+      switchAfterInputAbsentSec: candidate.switch_after_input_absent_sec,
+      switchAfterVideoAbsentSec: candidate.switch_after_video_absent_sec,
       candidateCount: length(candidates)
     }
   end

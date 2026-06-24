@@ -7208,7 +7208,15 @@
       label: fallback.label || "",
       sourceType,
       source,
-      push
+      push,
+      switchAfterInputAbsentSec: positiveInteger(
+        fallback.switchAfterInputAbsentSec || fallback.switch_after_input_absent_sec,
+        10
+      ),
+      switchAfterVideoAbsentSec: positiveInteger(
+        fallback.switchAfterVideoAbsentSec || fallback.switch_after_video_absent_sec,
+        20
+      )
     };
   }
 
@@ -7358,6 +7366,30 @@
     pushFields.append(pushTransport, pushPublisherKind, pushStreamName, pushUrl, pushToken);
     sourceWrap.appendChild(pushFields);
 
+    const switchFields = document.createElement("div");
+    switchFields.className = "stream-source-fallback-switch-fields";
+
+    const inputAbsent = document.createElement("input");
+    inputAbsent.type = "number";
+    inputAbsent.min = "1";
+    inputAbsent.step = "1";
+    inputAbsent.className = "stream-source-fallback-input-absent";
+    inputAbsent.value = String(positiveInteger(fallback.switchAfterInputAbsentSec, 10));
+    inputAbsent.placeholder = "10";
+    inputAbsent.title = tr("sourceFallbackInputAbsentTitle", "Секунд без входящих пакетов до переключения");
+
+    const videoAbsent = document.createElement("input");
+    videoAbsent.type = "number";
+    videoAbsent.min = "1";
+    videoAbsent.step = "1";
+    videoAbsent.className = "stream-source-fallback-video-absent";
+    videoAbsent.value = String(positiveInteger(fallback.switchAfterVideoAbsentSec, 20));
+    videoAbsent.placeholder = "20";
+    videoAbsent.title = tr("sourceFallbackVideoAbsentTitle", "Секунд без новых video packets до переключения");
+
+    switchFields.append(inputAbsent, videoAbsent);
+    sourceWrap.appendChild(switchFields);
+
     const up = document.createElement("button");
     up.type = "button";
     up.className = "stream-source-fallback-up";
@@ -7397,6 +7429,14 @@
       });
       input.addEventListener("change", () => {
         updateSourceFallbackRowMode(row);
+        state.formDirty = true;
+      });
+    }
+    for (const input of [inputAbsent, videoAbsent]) {
+      input.addEventListener("input", () => {
+        state.formDirty = true;
+      });
+      input.addEventListener("change", () => {
         state.formDirty = true;
       });
     }
@@ -7524,6 +7564,10 @@
     return [...els.sourceFallbacksList.querySelectorAll(".stream-source-fallback-row")]
       .map((row) => {
         const sourceType = normalizeFallbackSourceType(row.querySelector(".stream-source-fallback-type")?.value);
+        const switchCriteria = {
+          switchAfterInputAbsentSec: positiveInteger(row.querySelector(".stream-source-fallback-input-absent")?.value, 10),
+          switchAfterVideoAbsentSec: positiveInteger(row.querySelector(".stream-source-fallback-video-absent")?.value, 20)
+        };
         if (sourceType === "push") {
           const streamName = (row.querySelector(".stream-source-fallback-push-stream-name")?.value || "").trim();
           const transport = row.querySelector(".stream-source-fallback-push-transport")?.value || "rtmp";
@@ -7532,6 +7576,7 @@
             id: row.dataset.fallbackId || null,
             sourceType,
             source: streamName ? `push://${streamName}` : "",
+            ...switchCriteria,
             push: {
               transport,
               publisherKind,
@@ -7544,7 +7589,8 @@
         return {
           id: row.dataset.fallbackId || null,
           sourceType,
-          source
+          source,
+          ...switchCriteria
         };
       })
       .filter((fallback) => fallback.source !== "");

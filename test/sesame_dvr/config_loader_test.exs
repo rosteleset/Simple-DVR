@@ -575,7 +575,9 @@ defmodule SesameDvr.Config.LoaderTest do
                        "id" => "backup-rtsp",
                        "label" => "backup RTSP",
                        "sourceType" => "direct",
-                       "source" => "rtsp://backup.example.invalid/stream"
+                       "source" => "rtsp://backup.example.invalid/stream",
+                       "switchAfterInputAbsentSec" => 12,
+                       "switchAfterVideoAbsentSec" => 18
                      },
                      %{
                        "sourceType" => "hls_passthrough",
@@ -608,12 +610,16 @@ defmodule SesameDvr.Config.LoaderTest do
                    label: "backup RTSP",
                    source_type: "direct",
                    source: "rtsp://backup.example.invalid/stream",
-                   push: nil
+                   push: nil,
+                   switch_after_input_absent_sec: 12,
+                   switch_after_video_absent_sec: 18
                  },
                  %{
                    source_type: "hls_passthrough",
                    source: "https://backup.example.invalid/live/index.m3u8",
-                   push: nil
+                   push: nil,
+                   switch_after_input_absent_sec: 10,
+                   switch_after_video_absent_sec: 20
                  },
                  %{
                    source_type: "udp_multicast_passthrough",
@@ -648,6 +654,26 @@ defmodule SesameDvr.Config.LoaderTest do
                      %{
                        "sourceType" => "hls_passthrough",
                        "source" => "rtsp://backup.example.invalid/stream"
+                     }
+                   ]
+                 }
+               ]
+             })
+  end
+
+  test "rejects invalid fallback source switch thresholds" do
+    assert {:error,
+            {:invalid_camera, 0,
+             {:invalid_fallback_source, 0, :invalid_fallback_switch_after_input_absent_sec}}} =
+             Loader.from_map(%{
+               "cameras" => [
+                 %{
+                   "name" => "raw-rtsp-cam",
+                   "source" => "rtsp://primary.example.invalid/stream",
+                   "fallbackSources" => [
+                     %{
+                       "source" => "rtsp://backup.example.invalid/stream",
+                       "switchAfterInputAbsentSec" => 0
                      }
                    ]
                  }

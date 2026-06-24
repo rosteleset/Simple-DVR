@@ -664,14 +664,30 @@ defmodule SesameDvr.Config.Loader do
     raw_source = source_value(raw)
 
     with :ok <- validate_fallback_candidate_source(source_type, raw_source),
-         {:ok, push} <- fallback_push_value(raw, source_type, raw_source) do
+         {:ok, push} <- fallback_push_value(raw, source_type, raw_source),
+         {:ok, switch_after_input_absent_sec} <-
+           positive_int_value(
+             raw,
+             "switchAfterInputAbsentSec",
+             10,
+             :invalid_fallback_switch_after_input_absent_sec
+           ),
+         {:ok, switch_after_video_absent_sec} <-
+           positive_int_value(
+             raw,
+             "switchAfterVideoAbsentSec",
+             20,
+             :invalid_fallback_switch_after_video_absent_sec
+           ) do
       {:ok,
        %SourceFallback{
          id: optional_string(raw, "id"),
          label: optional_string(raw, "label"),
          source: raw_source || push_source(push),
          source_type: source_type,
-         push: push
+         push: push,
+         switch_after_input_absent_sec: switch_after_input_absent_sec,
+         switch_after_video_absent_sec: switch_after_video_absent_sec
        }}
     end
   end
