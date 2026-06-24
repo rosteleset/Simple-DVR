@@ -22,6 +22,7 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.PreviewCameraIndex
+  alias SesameDvr.Storage.PreviewHourIndex
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Storage.VolumeStatus
@@ -4497,9 +4498,6 @@ defmodule SesameDvr.Retention.Cleaner do
     before_hour_changed? = MapSet.member?(result.changed_hour_keys, hour_key)
     before_deleted_segment_paths = result.deleted_segment_paths
 
-    preview_dir_exists? =
-      RawFileIO.dir?(Path.join(hour_path, ".previews"), source: :retention_archive_preview_dir)
-
     {hour_segments_result, result} =
       timed_cleanup_result(result, :hour_index_load_ms, :hour_index_load_count, fn ->
         retention_hour_segments(
@@ -4512,6 +4510,8 @@ defmodule SesameDvr.Retention.Cleaner do
           active_paths
         )
       end)
+
+    result = put_preview_delete_context(result, volume, hour_path)
 
     {result, index_update_mode} =
       case hour_segments_result do
@@ -4528,7 +4528,6 @@ defmodule SesameDvr.Retention.Cleaner do
                      retention_ms,
                      now_ms,
                      result,
-                     preview_dir_exists?,
                      active_paths,
                      event_archive_policy,
                      event_ranges
@@ -4557,7 +4556,6 @@ defmodule SesameDvr.Retention.Cleaner do
                      retention_ms,
                      now_ms,
                      result,
-                     preview_dir_exists?,
                      active_paths,
                      event_archive_policy,
                      event_ranges
@@ -4569,6 +4567,8 @@ defmodule SesameDvr.Retention.Cleaner do
 
           {result, :rebuild}
       end
+
+    result = clear_preview_delete_context(result)
 
     if MapSet.member?(result.changed_hour_keys, hour_key) and not before_hour_changed? do
       deleted_filenames =
@@ -4831,7 +4831,6 @@ defmodule SesameDvr.Retention.Cleaner do
          retention_ms,
          now_ms,
          result,
-         preview_dir_exists?,
          active_paths,
          event_archive_policy,
          event_ranges
@@ -4859,7 +4858,6 @@ defmodule SesameDvr.Retention.Cleaner do
       retention_ms,
       now_ms,
       result,
-      preview_dir_exists?,
       active_paths,
       event_archive_policy,
       event_ranges
@@ -4873,7 +4871,6 @@ defmodule SesameDvr.Retention.Cleaner do
          retention_ms,
          now_ms,
          result,
-         preview_dir_exists?,
          active_paths,
          event_archive_policy,
          event_ranges
@@ -4888,7 +4885,6 @@ defmodule SesameDvr.Retention.Cleaner do
       retention_ms,
       now_ms,
       result,
-      preview_dir_exists?,
       active_paths,
       event_archive_policy,
       event_ranges
@@ -4905,7 +4901,6 @@ defmodule SesameDvr.Retention.Cleaner do
          _retention_ms,
          _now_ms,
          result,
-         _preview_dir_exists?,
          _active_paths,
          _event_archive_policy,
          _event_ranges
@@ -4924,7 +4919,6 @@ defmodule SesameDvr.Retention.Cleaner do
          retention_ms,
          now_ms,
          result,
-         preview_dir_exists?,
          active_paths,
          event_archive_policy,
          event_ranges
@@ -4945,7 +4939,7 @@ defmodule SesameDvr.Retention.Cleaner do
           else
             deleted_count_before = MapSet.size(result.deleted_segment_paths)
             result = delete_expired_file(segment_path, result, segment_size)
-            result = delete_adjacent_previews(hour_path, file_name, preview_dir_exists?, result)
+            result = delete_adjacent_previews(hour_path, file_name, result)
             maybe_mark_changed_hour(result, hour_key, deleted_count_before)
           end
 
@@ -5004,18 +4998,111 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp retention_configured_segment_duration_ms(_duration), do: 1
 
-  defp delete_adjacent_previews(_hour_path, _file_name, false, result), do: result
+  defp put_preview_delete_context(result, %Volume{} = volume, hour_path) do
+    Map.put(result, :preview_delete_context, %{
+      volume: volume,
+      hour_path: hour_path,
+      preview_dir: Path.join(hour_path, ".previews"),
+      status: :not_loaded,
+      previews: []
+    })
+  end
 
-  defp delete_adjacent_previews(hour_path, file_name, true, result) do
-    basename = Path.basename(file_name, Path.extname(file_name))
-    preview_dir = Path.join(hour_path, ".previews")
+  defp clear_preview_delete_context(result), do: Map.delete(result, :preview_delete_context)
 
-    Enum.reduce(["mp4", "jpg"], result, fn extension, result ->
-      delete_file_for_disk_metrics(
-        Path.join(preview_dir, "#{basename}_preview.#{extension}"),
-        result
-      )
+  defp delete_adjacent_previews(hour_path, file_name, result) do
+    {preview_paths, result} = adjacent_preview_paths(hour_path, file_name, result)
+
+    Enum.reduce(preview_paths, result, fn preview_path, result ->
+      delete_file_for_disk_metrics(preview_path, result)
     end)
+  end
+
+  defp adjacent_preview_paths(
+         hour_path,
+         file_name,
+         %{preview_delete_context: %{hour_path: hour_path}} = result
+       ) do
+    {context, result} = ensure_preview_delete_context_loaded(result)
+
+    paths =
+      context.previews
+      |> Enum.filter(&preview_matches_segment?(&1, file_name))
+      |> Enum.flat_map(&absolute_preview_path(context.volume, &1))
+      |> Enum.uniq()
+
+    {paths, result}
+  end
+
+  defp adjacent_preview_paths(_hour_path, _file_name, result), do: {[], result}
+
+  defp ensure_preview_delete_context_loaded(
+         %{preview_delete_context: %{status: :not_loaded} = context} = result
+       ) do
+    context =
+      case PreviewHourIndex.load(context.preview_dir) do
+        {:ok, index} ->
+          %{context | status: :loaded, previews: Map.get(index, :previews, [])}
+
+        :error ->
+          %{context | status: :missing, previews: []}
+      end
+
+    {context, Map.put(result, :preview_delete_context, context)}
+  end
+
+  defp ensure_preview_delete_context_loaded(%{preview_delete_context: context} = result) do
+    {context, result}
+  end
+
+  defp preview_matches_segment?(preview, file_name) when is_map(preview) do
+    segment_basename = Path.basename(file_name, Path.extname(file_name))
+    preview_path = Map.get(preview, :path) || Map.get(preview, "path")
+
+    source_segment_path =
+      Map.get(preview, :source_segment_path) || Map.get(preview, "source_segment_path")
+
+    source_segment_unix_ms =
+      Map.get(preview, :source_segment_unix_ms) || Map.get(preview, "source_segment_unix_ms")
+
+    preview_unix_ms = Map.get(preview, :unix_ms) || Map.get(preview, "unix_ms")
+    segment_unix_ms = preview_segment_unix_ms(file_name)
+
+    Path.basename(to_string(source_segment_path || "")) == file_name or
+      preview_source_unix_match?(source_segment_unix_ms, segment_unix_ms) or
+      preview_source_unix_match?(preview_unix_ms, segment_unix_ms) or
+      Path.basename(to_string(preview_path || "")) in [
+        "#{segment_basename}_preview.mp4",
+        "#{segment_basename}_preview.jpg"
+      ]
+  end
+
+  defp preview_matches_segment?(_preview, _file_name), do: false
+
+  defp preview_segment_unix_ms(file_name) do
+    file_name
+    |> Path.basename(Path.extname(file_name))
+    |> Integer.parse()
+    |> case do
+      {unix_ms, ""} -> unix_ms
+      _other -> nil
+    end
+  end
+
+  defp preview_source_unix_match?(left, right)
+       when is_integer(left) and is_integer(right) and left == right,
+       do: true
+
+  defp preview_source_unix_match?(_left, _right), do: false
+
+  defp absolute_preview_path(%Volume{} = volume, preview) when is_map(preview) do
+    case Map.get(preview, :path) || Map.get(preview, "path") do
+      path when is_binary(path) ->
+        [if(Path.type(path) == :absolute, do: path, else: Path.join(volume.root, path))]
+
+      _other ->
+        []
+    end
   end
 
   defp maybe_mark_changed_hour(result, hour_key, deleted_count_before) do

@@ -1187,6 +1187,25 @@ defmodule SesameDvr.RuntimeTuning do
     }
   ]
 
+  @preview_index_cache_fields [
+    %{
+      key: "storage_preview_index_cache_ttl_ms",
+      label: "Preview index cache TTL, ms",
+      type: :integer,
+      min: 0,
+      default: 3_600_000,
+      apply: :app_env
+    },
+    %{
+      key: "storage_preview_index_cache_max_size",
+      label: "Preview index cache max entries",
+      type: :integer,
+      min: 0,
+      default: 32_000,
+      apply: :app_env
+    }
+  ]
+
   @recording_status_cache_fields [
     %{
       key: "recording_status_cache_ttl_ms",
@@ -1481,6 +1500,10 @@ defmodule SesameDvr.RuntimeTuning do
       "Максимальное число latest HourIndex payload entries. Значение 0 отключает HourIndexCache; слишком большое значение может увеличить RSS, потому что payload может включать segment list.",
     "hourIndexCache.storage_hour_index_cache_delta_max_size" =>
       "Максимальное число pending {volume,camera} delta rows для CameraIndex/VolumeIndex materializers. Должно покрывать число камер на volumes с запасом.",
+    "previewIndexCache.storage_preview_index_cache_ttl_ms" =>
+      "TTL PreviewHourIndex cache entries. Больше TTL снижает повторные чтения .preview_index при retention cleanup и playback preview lookups.",
+    "previewIndexCache.storage_preview_index_cache_max_size" =>
+      "Максимальное число PreviewHourIndex/path cache entries. Значение 0 отключает PreviewIndexCache.",
     "recordingStatusCache.recording_status_cache_ttl_ms" =>
       "TTL готовых merged ranges для recording_status/timeline reads. Значение 0 отключает cache path.",
     "recordingStatusCache.recording_status_cache_max_entries" =>
@@ -1605,6 +1628,13 @@ defmodule SesameDvr.RuntimeTuning do
       description:
         "Controls shared HourIndex latest/delta cache used by catalog and materializers.",
       fields: @hour_index_cache_fields
+    },
+    %{
+      id: "previewIndexCache",
+      title: "Preview index cache",
+      description:
+        "Controls cached PreviewHourIndex entries used by retention and preview reads.",
+      fields: @preview_index_cache_fields
     },
     %{
       id: "recordingStatusCache",

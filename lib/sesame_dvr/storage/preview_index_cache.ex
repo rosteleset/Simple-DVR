@@ -5,8 +5,8 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
 
   @table :sesame_dvr_storage_preview_index_cache
   @path_table :sesame_dvr_storage_preview_index_path_cache
-  @default_max_size 2048
-  @default_ttl_ms 60_000
+  @default_max_size 32_000
+  @default_ttl_ms 60 * 60 * 1_000
 
   def start_link(opts) do
     case GenServer.start_link(__MODULE__, opts, name: __MODULE__) do

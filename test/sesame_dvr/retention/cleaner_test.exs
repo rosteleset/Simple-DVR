@@ -27,6 +27,7 @@ defmodule SesameDvr.Retention.CleanerTest do
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.PreviewCameraIndex
+  alias SesameDvr.Storage.PreviewIndexCache
   alias SesameDvr.Storage.PreviewHourIndex
   alias SesameDvr.Storage.VolumeIndex
 
@@ -38,6 +39,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     DiskFlowMetrics.reset!()
     Cleaner.reset_retention_catalog_cache_metrics_for_test()
     HourIndexCache.clear()
+    PreviewIndexCache.clear()
 
     dvr_root =
       Path.join(System.tmp_dir!(), "sms_retention_cleaner_#{System.unique_integer([:positive])}")
@@ -296,6 +298,43 @@ defmodule SesameDvr.Retention.CleanerTest do
              }
            ] =
              CatalogReader.entries_in_range(config, camera.name, 1_777_282_200, 1_777_282_300)
+  end
+
+  test "does not scan preview directory when preview hour index is absent", %{dvr_root: dvr_root} do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+
+    camera = %Camera{
+      name: "cam-mv-no-preview-index",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 0.125
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-04-27 12:30:00Z], :millisecond)
+
+    segments_root = Path.join(volume.root, "segments")
+    expired = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:29:00Z])
+    retained = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:31:00Z])
+    expired_preview = write_adjacent_preview(expired, "jpg")
+
+    camera_name = camera.name
+
+    assert {:ok, %{cameras: %{^camera_name => _summary}}} =
+             VolumeIndex.rebuild(volume, rebuild_preview_indexes: false)
+
+    Path.dirname(expired_preview)
+    |> Path.join(".preview_index*.term")
+    |> Path.wildcard()
+    |> Enum.each(&File.rm/1)
+
+    PreviewIndexCache.clear()
+
+    report = cleanup_with_report(config, now_ms)
+
+    refute File.exists?(expired)
+    assert File.exists?(expired_preview)
+    assert File.exists?(retained)
+    assert %{deleted_files: 1, changed_hours: 1} = report
   end
 
   test "sync multi-volume retention records physical file deletes through disk IO scheduler", %{
