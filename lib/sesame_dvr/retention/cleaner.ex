@@ -3,6 +3,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
+  alias SesameDvr.Config.OnvifDevice
   alias SesameDvr.Config.RetentionDuration
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DiskFlowMetrics
@@ -710,10 +711,147 @@ defmodule SesameDvr.Retention.Cleaner do
         end
       )
 
+    onvif_motion_report = cleanup_onvif_motion_ranges_with_report(config, cameras, now_ms, opts)
+
     report
     |> merge_retention_reports(flush_retention_catalog_changes(catalog_changes, opts))
+    |> merge_retention_reports(onvif_motion_report)
     |> put_retention_catalog_cache_counter_deltas(cache_counters_before)
   end
+
+  defp cleanup_onvif_motion_ranges_with_report(%Config{} = config, cameras, now_ms, opts)
+       when is_list(cameras) do
+    camera_names =
+      cameras
+      |> Enum.flat_map(fn
+        %Camera{name: name} when is_binary(name) -> [name]
+        _other -> []
+      end)
+      |> MapSet.new()
+
+    config
+    |> onvif_motion_range_retention_targets()
+    |> Enum.filter(fn {camera_name, _retention_days} ->
+      MapSet.member?(camera_names, camera_name)
+    end)
+    |> Enum.reduce(new_retention_report(:onvif_motion_ranges), fn {camera_name, retention_days},
+                                                                  report ->
+      merge_retention_reports(
+        report,
+        cleanup_onvif_motion_range_camera(camera_name, retention_days, now_ms, opts)
+      )
+    end)
+  end
+
+  defp cleanup_onvif_motion_ranges_with_report(_config, _cameras, _now_ms, _opts),
+    do: new_retention_report(:onvif_motion_ranges)
+
+  defp onvif_motion_range_retention_targets(%Config{onvif_devices: devices})
+       when is_list(devices) do
+    default_days = SesameDvr.onvif_event_retention_days()
+
+    devices
+    |> Enum.flat_map(fn
+      %OnvifDevice{source_streams: streams} = device when is_list(streams) ->
+        retention_days = onvif_motion_range_retention_days(device, default_days)
+
+        streams
+        |> Enum.filter(&is_binary/1)
+        |> Enum.map(&{&1, retention_days})
+
+      _other ->
+        []
+    end)
+    |> Enum.reduce(%{}, fn {camera_name, retention_days}, acc ->
+      Map.update(acc, camera_name, retention_days, &max(&1, retention_days))
+    end)
+  end
+
+  defp onvif_motion_range_retention_targets(_config), do: %{}
+
+  defp onvif_motion_range_retention_days(
+         %OnvifDevice{events_retention_days: configured_days},
+         default_days
+       ) do
+    days = RetentionDuration.to_days(configured_days)
+
+    cond do
+      valid_retention_days?(days) -> days
+      valid_retention_days?(default_days) -> default_days
+      true -> 7
+    end
+  end
+
+  defp cleanup_onvif_motion_range_camera(camera_name, retention_days, now_ms, _opts)
+       when is_binary(camera_name) and is_number(retention_days) do
+    cutoff_ms = now_ms - trunc(retention_days * @day_ms)
+
+    case MotionEventRangeStore.expired_index_entries(camera_name, cutoff_ms) do
+      {:ok, [], rebuilt?} ->
+        report =
+          new_retention_report(:onvif_motion_ranges)
+          |> increment_report(:onvif_motion_range_cameras, 1)
+
+        if rebuilt?,
+          do: increment_report(report, :onvif_motion_range_index_rebuilt, 1),
+          else: report
+
+      {:ok, entries, rebuilt?} ->
+        tasks =
+          Enum.map(entries, fn entry ->
+            %{
+              type: :file,
+              path: entry.path,
+              bytes: :unknown,
+              metric: :onvif_motion_range,
+              source: :onvif_motion_range_retention,
+              camera: camera_name,
+              day: entry.day
+            }
+          end)
+
+        accepted_entries =
+          case DeleteQueue.enqueue_many(tasks) do
+            :ok ->
+              entries
+
+            {:limited, %{rejected: rejected}} ->
+              rejected_paths = rejected |> Enum.map(& &1.path) |> MapSet.new()
+              Enum.reject(entries, &MapSet.member?(rejected_paths, Path.expand(&1.path)))
+
+            {:error, _reason} ->
+              []
+          end
+
+        if accepted_entries != [] do
+          :ok = MotionEventRangeStore.delete_index_days(camera_name, accepted_entries)
+        end
+
+        report =
+          new_retention_report(:onvif_motion_ranges)
+          |> increment_report(:onvif_motion_range_cameras, 1)
+          |> increment_report(:onvif_motion_range_files, length(accepted_entries))
+          |> increment_report(:deleted_files, length(accepted_entries))
+          |> increment_report(:deleted_bytes_unknown_dirs, length(accepted_entries))
+
+        report =
+          if rebuilt?,
+            do: increment_report(report, :onvif_motion_range_index_rebuilt, 1),
+            else: report
+
+        if accepted_entries == [] and entries != [],
+          do: increment_report(report, :onvif_motion_range_enqueue_errors, 1),
+          else: report
+
+      {:error, _reason, _error} ->
+        new_retention_report(:onvif_motion_ranges)
+        |> increment_report(:onvif_motion_range_cameras, 1)
+        |> increment_report(:onvif_motion_range_index_errors, 1)
+    end
+  end
+
+  defp cleanup_onvif_motion_range_camera(_camera_name, _retention_days, _now_ms, _opts),
+    do: new_retention_report(:onvif_motion_ranges)
 
   defp cleanup_storage_camera_with_report(
          storage_volumes,
@@ -5707,6 +5845,11 @@ defmodule SesameDvr.Retention.Cleaner do
       deleted_hours: 0,
       deleted_segments: 0,
       changed_hours: 0,
+      onvif_motion_range_cameras: 0,
+      onvif_motion_range_files: 0,
+      onvif_motion_range_index_rebuilt: 0,
+      onvif_motion_range_index_errors: 0,
+      onvif_motion_range_enqueue_errors: 0,
       budget_exhausted: 0,
       deleted_bytes_unknown_dirs: 0,
       index_write_errors: 0,

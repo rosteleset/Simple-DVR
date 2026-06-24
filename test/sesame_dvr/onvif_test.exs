@@ -321,6 +321,72 @@ defmodule SesameDvr.OnvifTest do
              )
   end
 
+  test "maintains and rebuilds motion event day index" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_onvif_motion_index_#{System.unique_integer([:positive])}"
+      )
+
+    motion_dir = Path.join(root, "motion-ranges")
+    camera_name = "cam.motion-index"
+    first_ms = DateTime.to_unix(~U[2026-05-01 18:00:10Z], :millisecond)
+    second_ms = DateTime.to_unix(~U[2026-05-02 00:00:10Z], :millisecond)
+
+    on_exit(fn -> File.rm_rf(root) end)
+
+    assert :ok =
+             MotionEventRangeStore.append(
+               camera_name,
+               %{from_unix_ms: first_ms, to_unix_ms: first_ms + 1_000},
+               dir: motion_dir
+             )
+
+    assert :ok =
+             MotionEventRangeStore.append(
+               camera_name,
+               %{from_unix_ms: first_ms + 5_000, to_unix_ms: first_ms + 6_000},
+               dir: motion_dir
+             )
+
+    assert {:ok, %{entries: entries}} =
+             MotionEventRangeStore.load_index(camera_name, dir: motion_dir)
+
+    assert Enum.sort(Map.keys(entries)) == ["2026-05-01"]
+
+    assert :ok =
+             MotionEventRangeStore.append(
+               camera_name,
+               %{from_unix_ms: second_ms, to_unix_ms: second_ms + 1_000},
+               dir: motion_dir
+             )
+
+    assert {:ok, %{entries: entries}} =
+             MotionEventRangeStore.load_index(camera_name, dir: motion_dir)
+
+    assert Enum.sort(Map.keys(entries)) == ["2026-05-01", "2026-05-02"]
+
+    File.rm!(MotionEventRangeStore.index_path(camera_name, dir: motion_dir))
+
+    assert {:ok, rebuilt, true} =
+             MotionEventRangeStore.rebuild_index(camera_name, dir: motion_dir)
+
+    assert Enum.sort(Map.keys(rebuilt.entries)) == ["2026-05-01", "2026-05-02"]
+
+    cutoff_ms = DateTime.to_unix(~U[2026-05-02 00:00:00Z], :millisecond)
+
+    assert {:ok, [expired], false} =
+             MotionEventRangeStore.expired_index_entries(camera_name, cutoff_ms, dir: motion_dir)
+
+    assert expired.day == "2026-05-01"
+    assert :ok = MotionEventRangeStore.delete_index_days(camera_name, [expired], dir: motion_dir)
+
+    assert {:ok, %{entries: entries}} =
+             MotionEventRangeStore.load_index(camera_name, dir: motion_dir)
+
+    assert Enum.sort(Map.keys(entries)) == ["2026-05-02"]
+  end
+
   test "rebuilds camera-level motion ranges from legacy event jsonl" do
     root =
       Path.join(

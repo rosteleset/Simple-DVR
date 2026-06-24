@@ -572,6 +572,76 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert File.exists?(overlapping_left_padding)
   end
 
+  test "expires ONVIF motion event range files through day index without repeat enqueue", %{
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{id: "motion-index-retention", root: Path.join(dvr_root, "volume")}
+
+    camera = %Camera{
+      name: "cam-motion-index-retention",
+      source: "rtsp://example.invalid/stream",
+      retention_days: 30
+    }
+
+    config =
+      volume
+      |> storage_config([camera])
+      |> Map.put(:onvif_devices, [
+        %Config.OnvifDevice{
+          id: "motion-index-retention-device",
+          host: "camera.local",
+          events_enabled: true,
+          events_retention_days: 1,
+          source_streams: [camera.name]
+        }
+      ])
+
+    motion_dir = Path.join(dvr_root, "motion-event-ranges")
+    old_motion_dir = Application.get_env(:sesame_dvr, :motion_event_ranges_dir)
+
+    Application.put_env(:sesame_dvr, :motion_event_ranges_dir, motion_dir)
+
+    on_exit(fn ->
+      restore_app_env(:motion_event_ranges_dir, old_motion_dir)
+    end)
+
+    old_ms = DateTime.to_unix(~U[2026-05-01 12:00:00Z], :millisecond)
+    retained_ms = DateTime.to_unix(~U[2026-05-02 18:00:00Z], :millisecond)
+    now_ms = DateTime.to_unix(~U[2026-05-03 12:00:00Z], :millisecond)
+
+    assert :ok =
+             MotionEventRangeStore.append(camera.name, %{
+               from_unix_ms: old_ms,
+               to_unix_ms: old_ms + 1_000
+             })
+
+    assert :ok =
+             MotionEventRangeStore.append(camera.name, %{
+               from_unix_ms: retained_ms,
+               to_unix_ms: retained_ms + 1_000
+             })
+
+    old_path = Path.join(MotionEventRangeStore.camera_dir(camera.name), "2026-05-01.mev")
+    retained_path = Path.join(MotionEventRangeStore.camera_dir(camera.name), "2026-05-02.mev")
+
+    assert File.exists?(old_path)
+    assert File.exists?(retained_path)
+
+    report = cleanup_with_report(config, now_ms)
+    assert report.onvif_motion_range_files == 1
+
+    assert :ok = DeleteQueue.flush()
+
+    refute File.exists?(old_path)
+    assert File.exists?(retained_path)
+
+    assert {:ok, %{entries: entries}} = MotionEventRangeStore.load_index(camera.name)
+    assert Enum.sort(Map.keys(entries)) == ["2026-05-02"]
+
+    second_report = cleanup_with_report(config, now_ms)
+    assert second_report.onvif_motion_range_files == 0
+  end
+
   test "async multi-volume retention patches primary hour index before physical delete", %{
     dvr_root: dvr_root
   } do
