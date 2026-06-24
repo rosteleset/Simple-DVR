@@ -3051,7 +3051,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     hour_metadata =
       state.hour_metadata
       |> Map.drop(deleted_hour_list)
-      |> sync_retention_hour_metadata(state.camera_path, metadata_hour_keys)
+      |> maybe_sync_retention_hour_metadata(state, metadata_hour_keys)
 
     dirty_keys =
       state.hour_metadata_dirty_keys
@@ -3059,6 +3059,17 @@ defmodule SesameDvr.DVR.SegmentIndex do
       |> MapSet.difference(metadata_hour_keys)
 
     %{state | hour_metadata: hour_metadata, hour_metadata_dirty_keys: dirty_keys}
+  end
+
+  defp maybe_sync_retention_hour_metadata(
+         hour_metadata,
+         %{catalog_storage_mode: true},
+         _hour_keys
+       ),
+       do: hour_metadata
+
+  defp maybe_sync_retention_hour_metadata(hour_metadata, state, hour_keys) do
+    sync_retention_hour_metadata(hour_metadata, state.camera_path, hour_keys)
   end
 
   defp sync_retention_hour_metadata(hour_metadata, camera_path, hour_keys) do
@@ -4462,6 +4473,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
     StorageLayout.hour_key_from_relative(relative)
   end
 
+  defp update_hour_metadata_for_entry(%{catalog_storage_mode: true} = state, _entry), do: state
+
   defp update_hour_metadata_for_entry(state, entry) do
     case entry_hour_key(entry) do
       nil ->
@@ -4471,6 +4484,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
         Map.update!(state, :hour_metadata_dirty_keys, &MapSet.put(&1, hour_key))
     end
   end
+
+  defp maybe_sync_dirty_hour_metadata(%{catalog_storage_mode: true} = state), do: state
 
   defp maybe_sync_dirty_hour_metadata(%{dirty_segment_count: count} = state) do
     count = count + 1

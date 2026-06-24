@@ -17,6 +17,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
   alias SesameDvr.Retention.Cleaner
   alias SesameDvr.Storage.CatalogAudit
   alias SesameDvr.Storage.GlobalCatalog
+  alias SesameDvr.Storage.RawFileIO
 
   setup do
     EventLogStore.clear()
@@ -602,12 +603,19 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
               segment_byterange: %{offset: 16}
             }} = SegmentIndex.hot_segment_payload(camera.name, volume.id, relative)
 
+    RawFileIO.reset_stats()
+
     SegmentIndex.retention_deleted(camera.name, %{
       segment_paths: [segment_path]
     })
 
     wait_for_state_total_count(pid, 0)
     assert :error = SegmentIndex.hot_segment_payload(camera.name, volume.id, relative)
+
+    refute Enum.any?(RawFileIO.stats().sourceBreakdown, fn row ->
+             row.operation == "stat" and
+               row.source == "segment_index_retention_hour_metadata"
+           end)
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
