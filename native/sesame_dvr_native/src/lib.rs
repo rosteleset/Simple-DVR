@@ -4810,7 +4810,7 @@ struct AudioAacTranscoder {
     output_time_base: Rational,
     output_parameters: codec::Parameters,
     generated_duration: i64,
-    next_pts: i64,
+    next_pts: Option<i64>,
 }
 
 impl AudioAacTranscoder {
@@ -4892,7 +4892,7 @@ impl AudioAacTranscoder {
             output_time_base,
             output_parameters,
             generated_duration,
-            next_pts: 0,
+            next_pts: None,
         })
     }
 
@@ -4999,7 +4999,7 @@ impl AudioAacTranscoder {
             let mut encoded = ffmpeg::Packet::empty();
             match self.encoder.receive_packet(&mut encoded) {
                 Ok(()) => {
-                    stamp_generated_audio_packet(
+                    stamp_transcoded_audio_packet(
                         &mut encoded,
                         &mut self.next_pts,
                         self.generated_duration,
@@ -5016,17 +5016,28 @@ impl AudioAacTranscoder {
     }
 }
 
-fn stamp_generated_audio_packet(
+fn stamp_transcoded_audio_packet(
     packet: &mut ffmpeg::Packet,
-    next_pts: &mut i64,
+    next_pts: &mut Option<i64>,
     fallback_duration: i64,
 ) {
     let duration = sane_duration(packet.duration(), fallback_duration).max(1);
-    let pts = *next_pts;
-    packet.set_pts(Some(pts));
-    packet.set_dts(Some(pts));
+    let timestamp = packet
+        .dts()
+        .or_else(|| packet.pts())
+        .or(*next_pts)
+        .unwrap_or(0);
+
+    if packet.dts().is_none() {
+        packet.set_dts(Some(timestamp));
+    }
+    if packet.pts().is_none() {
+        packet.set_pts(Some(timestamp));
+    }
     packet.set_duration(duration);
-    *next_pts = next_pts.saturating_add(duration);
+
+    let anchor = packet.dts().or_else(|| packet.pts()).unwrap_or(timestamp);
+    *next_pts = Some(anchor.saturating_add(duration));
 }
 
 fn build_audio_aac_filter(
@@ -23081,15 +23092,15 @@ mod tests {
     }
 
     #[test]
-    fn generated_audio_packets_get_contiguous_timestamps() {
-        let mut next_pts = 0;
+    fn transcoded_audio_packets_generate_contiguous_timestamps_when_encoder_omits_them() {
+        let mut next_pts = None;
         let mut first = Packet::empty();
         first.set_duration(0);
-        stamp_generated_audio_packet(&mut first, &mut next_pts, 1024);
+        stamp_transcoded_audio_packet(&mut first, &mut next_pts, 1024);
 
         let mut second = Packet::empty();
         second.set_duration(2048);
-        stamp_generated_audio_packet(&mut second, &mut next_pts, 1024);
+        stamp_transcoded_audio_packet(&mut second, &mut next_pts, 1024);
 
         assert_eq!(first.pts(), Some(0));
         assert_eq!(first.dts(), Some(0));
@@ -23097,7 +23108,23 @@ mod tests {
         assert_eq!(second.pts(), Some(1024));
         assert_eq!(second.dts(), Some(1024));
         assert_eq!(second.duration(), 2048);
-        assert_eq!(next_pts, 3072);
+        assert_eq!(next_pts, Some(3072));
+    }
+
+    #[test]
+    fn transcoded_audio_packets_keep_encoder_timestamps() {
+        let mut next_pts = None;
+        let mut packet = Packet::empty();
+        packet.set_pts(Some(48_000));
+        packet.set_dts(Some(48_000));
+        packet.set_duration(960);
+
+        stamp_transcoded_audio_packet(&mut packet, &mut next_pts, 1024);
+
+        assert_eq!(packet.pts(), Some(48_000));
+        assert_eq!(packet.dts(), Some(48_000));
+        assert_eq!(packet.duration(), 960);
+        assert_eq!(next_pts, Some(48_960));
     }
 
     #[test]
