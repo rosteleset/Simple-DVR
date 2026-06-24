@@ -13,6 +13,7 @@ defmodule SesameDvr.Previews.Generator do
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Native.FFmpegIngest
+  alias SesameDvr.Previews.MemoryCache
   alias SesameDvr.Profiling
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.PreviewCameraIndex
@@ -162,6 +163,15 @@ defmodule SesameDvr.Previews.Generator do
 
   defp generate_self_initializing_previews(config, camera_name, segment_path, entry, formats) do
     formats = MapSet.new(formats)
+
+    if memory_live_buffer_preview_entry?(entry) do
+      generate_memory_live_buffer_previews(config, camera_name, segment_path, entry, formats)
+    else
+      generate_file_self_initializing_previews(config, camera_name, segment_path, entry, formats)
+    end
+  end
+
+  defp generate_file_self_initializing_previews(config, camera_name, segment_path, entry, formats) do
     live_buffer_preview? = live_buffer_preview_entry?(config, camera_name, entry)
 
     mp4_path =
@@ -221,6 +231,104 @@ defmodule SesameDvr.Previews.Generator do
     end
   end
 
+  defp generate_memory_live_buffer_previews(config, camera_name, segment_path, entry, formats) do
+    jpg_result =
+      if MapSet.member?(formats, :jpg) and config.preview_jpeg_enabled do
+        run_memory_live_buffer_jpeg_preview(config, camera_name, segment_path, entry)
+      else
+        :ok
+      end
+
+    mp4_result =
+      if MapSet.member?(formats, :mp4) and config.preview_mp4_cache_enabled do
+        run_memory_live_buffer_mp4_preview(config, camera_name, segment_path, entry)
+      else
+        :ok
+      end
+
+    combined_result([mp4_result, jpg_result])
+  end
+
+  defp run_memory_live_buffer_mp4_preview(config, camera_name, segment_path, entry) do
+    with payload_ref when is_binary(payload_ref) <- Map.get(entry, :payload_ref),
+         true <- preview_mp4_memory_export_available?(),
+         {:ok, payload} <-
+           preview_mp4_memory_export(payload_ref, segment_path, config.preview_duration) do
+      MemoryCache.put_latest(
+        camera_name,
+        :mp4,
+        payload,
+        memory_preview_attrs(entry, segment_path)
+      )
+    else
+      false ->
+        Logger.debug("preview ffmpeg_nif memory mp4 unavailable for #{camera_name}")
+        :error
+
+      nil ->
+        Logger.debug("preview memory mp4 skipped for #{camera_name}: missing live payload ref")
+        :error
+
+      {:error, reason} ->
+        Logger.debug(
+          "preview ffmpeg_nif memory mp4 failed for #{camera_name}: #{inspect(reason)}"
+        )
+
+        :error
+
+      other ->
+        Logger.debug("preview ffmpeg_nif memory mp4 failed for #{camera_name}: #{inspect(other)}")
+        :error
+    end
+  end
+
+  defp run_memory_live_buffer_jpeg_preview(config, camera_name, segment_path, entry) do
+    with payload_ref when is_binary(payload_ref) <- Map.get(entry, :payload_ref),
+         true <- preview_jpeg_memory_export_available?(),
+         {:ok, payload} <-
+           preview_jpeg_memory_export(payload_ref, segment_path, jpeg_preview_width(config) || 0) do
+      MemoryCache.put_latest(
+        camera_name,
+        :jpg,
+        payload,
+        memory_preview_attrs(entry, segment_path)
+      )
+    else
+      false ->
+        Logger.debug("preview ffmpeg_nif memory jpeg unavailable for #{camera_name}")
+        :error
+
+      nil ->
+        Logger.debug("preview memory jpeg skipped for #{camera_name}: missing live payload ref")
+        :error
+
+      {:error, reason} ->
+        Logger.debug(
+          "preview ffmpeg_nif memory jpeg failed for #{camera_name}: #{inspect(reason)}"
+        )
+
+        :error
+
+      other ->
+        Logger.debug(
+          "preview ffmpeg_nif memory jpeg failed for #{camera_name}: #{inspect(other)}"
+        )
+
+        :error
+    end
+  end
+
+  defp memory_preview_attrs(entry, segment_path) do
+    %{
+      source_path: segment_path,
+      relative: Map.get(entry, :relative),
+      payload_ref: Map.get(entry, :payload_ref),
+      unix: Map.get(entry, :unix),
+      unix_ms: Map.get(entry, :unix_ms),
+      hour_key: Map.get(entry, :hour_key)
+    }
+  end
+
   defp maybe_index_preview(config, camera_name, entry, format, preview_path, :ok)
        when is_binary(preview_path) and format in [:mp4, :jpg] do
     if RawFileIO.regular?(preview_path, source: :preview_generator_index_regular_check) do
@@ -276,6 +384,13 @@ defmodule SesameDvr.Previews.Generator do
   defp live_buffer_preview_entry?(%Config{} = config, camera_name, entry) do
     is_binary(live_buffer_preview_path(config, camera_name, entry, :mp4))
   end
+
+  defp memory_live_buffer_preview_entry?(%{volume_id: volume_id, payload_ref: payload_ref})
+       when is_binary(payload_ref) do
+    LiveBuffer.memory_volume_id() == volume_id
+  end
+
+  defp memory_live_buffer_preview_entry?(_entry), do: false
 
   defp camera_by_name(%Config{cameras: cameras}, camera_name) when is_list(cameras) do
     Enum.find(cameras, &match?(%Camera{name: ^camera_name}, &1))
@@ -478,6 +593,28 @@ defmodule SesameDvr.Previews.Generator do
     end
   end
 
+  defp preview_mp4_memory_export_available? do
+    match?(
+      fun when is_function(fun, 3),
+      Application.get_env(:sesame_dvr, :preview_mp4_memory_export_fun)
+    ) or
+      FFmpegIngest.available?()
+  end
+
+  defp preview_mp4_memory_export(payload_ref, input_label, preview_duration) do
+    case Application.get_env(:sesame_dvr, :preview_mp4_memory_export_fun) do
+      fun when is_function(fun, 3) ->
+        fun.(payload_ref, input_label, preview_duration)
+
+      _other ->
+        FFmpegIngest.export_mp4_preview_from_live_buffer(
+          payload_ref,
+          input_label,
+          preview_duration
+        )
+    end
+  end
+
   defp run_jpeg_export(
          camera_name,
          input_url,
@@ -525,6 +662,24 @@ defmodule SesameDvr.Previews.Generator do
     case Application.get_env(:sesame_dvr, :preview_jpeg_export_fun) do
       fun when is_function(fun, 3) -> fun.(input_url, preview_path, preview_jpeg_width)
       _other -> FFmpegIngest.export_jpeg(input_url, preview_path, preview_jpeg_width)
+    end
+  end
+
+  defp preview_jpeg_memory_export_available? do
+    match?(
+      fun when is_function(fun, 3),
+      Application.get_env(:sesame_dvr, :preview_jpeg_memory_export_fun)
+    ) or
+      FFmpegIngest.available?()
+  end
+
+  defp preview_jpeg_memory_export(payload_ref, input_label, preview_jpeg_width) do
+    case Application.get_env(:sesame_dvr, :preview_jpeg_memory_export_fun) do
+      fun when is_function(fun, 3) ->
+        fun.(payload_ref, input_label, preview_jpeg_width)
+
+      _other ->
+        FFmpegIngest.export_jpeg_from_live_buffer(payload_ref, input_label, preview_jpeg_width)
     end
   end
 end

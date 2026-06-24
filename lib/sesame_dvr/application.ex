@@ -73,6 +73,7 @@ defmodule SesameDvr.Application do
       {SesameDvr.DiskIoScheduler, []},
       {SesameDvr.Storage.CameraIndexIntentFlusher, []},
       {SesameDvr.Timelapse.Cache, []},
+      {SesameDvr.Previews.MemoryCache, []},
       {SesameDvr.Storage.PreviewIndexCache, []},
       {SesameDvr.Storage.CatalogJobStore, []},
       {SesameDvr.Ingest.ArchiveCommitQueue, []},

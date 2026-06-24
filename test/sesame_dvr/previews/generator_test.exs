@@ -10,6 +10,7 @@ defmodule SesameDvr.Previews.GeneratorTest do
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Previews.Generator
+  alias SesameDvr.Previews.MemoryCache
   alias SesameDvr.Storage.CatalogAudit
   alias SesameDvr.Storage.PreviewCameraIndex
 
@@ -134,6 +135,117 @@ defmodule SesameDvr.Previews.GeneratorTest do
 
     refute File.exists?(Path.join(Path.dirname(segment_path), ".previews"))
     assert PreviewCameraIndex.paths(live_volume, camera.name) == []
+  end
+
+  test "stores memory live-buffer preview only in memory cache" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "volume-a")}
+    memory_volume = LiveBuffer.memory_volume(%Config{})
+
+    camera = %Camera{
+      name: "cam-memory-live-preview",
+      source: "rtsp://example.invalid/stream",
+      archive_enabled: false
+    }
+
+    unix_ms = 1_778_342_400_000
+
+    virtual_segment_path =
+      Path.join([
+        memory_volume.root,
+        "segments",
+        camera.name,
+        "2026/05/09/12",
+        "#{unix_ms}.fmp4"
+      ])
+
+    config = %Config{
+      dvr_root: Path.join(root, "legacy"),
+      segment_duration: 4,
+      preview_duration: 1.5,
+      preview_jpeg_enabled: true,
+      preview_mp4_cache_enabled: true,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    entry = %{
+      relative: "2026/05/09/12/#{unix_ms}.fmp4",
+      full_path: virtual_segment_path,
+      hour_key: "2026/05/09/12",
+      unix: div(unix_ms, 1_000),
+      unix_ms: unix_ms,
+      layout: :archive_fmp4,
+      volume_id: LiveBuffer.memory_volume_id(),
+      payload_ref: "lbp-test-preview"
+    }
+
+    old_config = :sys.get_state(Store)
+    old_mp4_fun = Application.fetch_env(:sesame_dvr, :preview_mp4_memory_export_fun)
+    old_jpeg_fun = Application.fetch_env(:sesame_dvr, :preview_jpeg_memory_export_fun)
+    test_pid = self()
+
+    on_exit(fn ->
+      restore_app_env(:preview_mp4_memory_export_fun, old_mp4_fun)
+      restore_app_env(:preview_jpeg_memory_export_fun, old_jpeg_fun)
+      MemoryCache.clear()
+      :sys.replace_state(Store, fn _state -> old_config end)
+      File.rm_rf(root)
+    end)
+
+    MemoryCache.clear()
+
+    Application.put_env(:sesame_dvr, :preview_mp4_memory_export_fun, fn payload_ref,
+                                                                        input_label,
+                                                                        duration_seconds ->
+      send(test_pid, {:memory_mp4_export, payload_ref, input_label, duration_seconds})
+      {:ok, "mp4-preview"}
+    end)
+
+    Application.put_env(:sesame_dvr, :preview_jpeg_memory_export_fun, fn payload_ref,
+                                                                         input_label,
+                                                                         target_width ->
+      send(test_pid, {:memory_jpeg_export, payload_ref, input_label, target_width})
+      {:ok, "jpg-preview"}
+    end)
+
+    :sys.replace_state(Store, fn _state -> config end)
+
+    refute File.exists?(virtual_segment_path)
+
+    assert :ok = Generator.generate(camera.name, entry, :mp4)
+    assert_receive {:memory_mp4_export, "lbp-test-preview", ^virtual_segment_path, 1.5}
+
+    assert {:ok,
+            %{
+              payload: "mp4-preview",
+              payload_ref: "lbp-test-preview",
+              source_path: ^virtual_segment_path,
+              bytes: 11
+            }} = MemoryCache.get_latest(camera.name, :mp4)
+
+    preview_path = Generator.preview_path(config, camera.name, entry, :mp4)
+    refute is_binary(preview_path) and File.exists?(preview_path)
+
+    assert :ok = Generator.generate(camera.name, entry, :jpg)
+    assert_receive {:memory_jpeg_export, "lbp-test-preview", ^virtual_segment_path, 320}
+
+    assert {:ok, %{payload: "jpg-preview", bytes: 11}} =
+             MemoryCache.get_latest(camera.name, :jpg)
+
+    Application.put_env(:sesame_dvr, :preview_mp4_memory_export_fun, fn _payload_ref,
+                                                                        _input_label,
+                                                                        _duration_seconds ->
+      {:ok, "new-mp4"}
+    end)
+
+    assert :ok = Generator.generate(camera.name, entry, :mp4)
+    assert {:ok, %{payload: "new-mp4", bytes: 7}} = MemoryCache.get_latest(camera.name, :mp4)
+    assert %{entries: 2, mp4: 1, jpg: 1, bytes: 18} = MemoryCache.stats()
   end
 
   test "regenerates missing source-shard preview from online fmp4 segment" do

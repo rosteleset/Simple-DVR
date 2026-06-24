@@ -5,7 +5,9 @@ defmodule SesameDvr.Web.PreviewController do
 
   alias SesameDvr.Config
   alias SesameDvr.DVR.SegmentIndex
+  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Previews.Generator
+  alias SesameDvr.Previews.MemoryCache
   alias SesameDvr.Profiling
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.Storage.ArchiveStorage
@@ -56,9 +58,9 @@ defmodule SesameDvr.Web.PreviewController do
     Profiling.span("web.preview_controller.latest_jpeg", %{camera: camera_name}, fn ->
       with {:ok, config, camera} <- fetch_camera_config(camera_name),
            {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "preview", true),
-           {:ok, preview_path} <-
+           {:ok, preview} <-
              latest_preview_path(config, camera_name, :jpg) do
-        serve_preview(conn, preview_path, :jpg)
+        serve_preview(conn, preview, :jpg)
       else
         {:error, conn, status, body} -> send_resp(conn, status, body)
         :error -> send_resp(conn, 404, "Camera not found")
@@ -86,9 +88,9 @@ defmodule SesameDvr.Web.PreviewController do
     Profiling.span("web.preview_controller.latest", %{camera: camera_name}, fn ->
       with {:ok, config, camera} <- fetch_camera_config(camera_name),
            {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "preview", true),
-           {:ok, preview_path} <-
+           {:ok, preview} <-
              latest_preview_path(config, camera_name, :mp4) do
-        serve_preview(conn, preview_path, :mp4)
+        serve_preview(conn, preview, :mp4)
       else
         {:error, conn, status, body} -> send_resp(conn, status, body)
         :error -> send_resp(conn, 404, "Camera not found")
@@ -629,14 +631,70 @@ defmodule SesameDvr.Web.PreviewController do
   end
 
   defp preview_path_from_entry(%Config{} = config, camera_name, entry, format) do
-    config
-    |> preview_path_candidates_from_entry(camera_name, entry, format)
-    |> Enum.find(&RawFileIO.exists?/1)
-    |> case do
-      path when is_binary(path) -> {:ok, path}
-      nil -> {:error, :preview_not_found}
+    case memory_preview_from_entry(config, camera_name, entry, format) do
+      {:ok, _preview} = ok ->
+        ok
+
+      {:error, _reason} ->
+        config
+        |> preview_path_candidates_from_entry(camera_name, entry, format)
+        |> Enum.find(&RawFileIO.exists?/1)
+        |> case do
+          path when is_binary(path) -> {:ok, path}
+          nil -> {:error, :preview_not_found}
+        end
     end
   end
+
+  defp memory_preview_from_entry(_config, camera_name, entry, format)
+       when format in [:mp4, :jpg] do
+    if memory_live_buffer_preview_entry?(entry) do
+      case MemoryCache.get_latest(camera_name, format) do
+        {:ok, preview} ->
+          if memory_preview_matches_entry?(preview, entry) do
+            {:ok, {:memory, preview}}
+          else
+            generate_memory_preview(camera_name, entry, format)
+          end
+
+        {:error, _reason} ->
+          generate_memory_preview(camera_name, entry, format)
+      end
+    else
+      {:error, :preview_not_found}
+    end
+  end
+
+  defp generate_memory_preview(camera_name, entry, format) do
+    with :ok <- Generator.generate(camera_name, entry, format),
+         {:ok, preview} <- MemoryCache.get_latest(camera_name, format),
+         true <- memory_preview_matches_entry?(preview, entry) do
+      {:ok, {:memory, preview}}
+    else
+      _other -> {:error, :preview_not_found}
+    end
+  rescue
+    _error -> {:error, :preview_not_found}
+  catch
+    :exit, _reason -> {:error, :preview_not_found}
+  end
+
+  defp memory_live_buffer_preview_entry?(%{volume_id: volume_id, payload_ref: payload_ref})
+       when is_binary(payload_ref) do
+    volume_id == LiveBuffer.memory_volume_id()
+  end
+
+  defp memory_live_buffer_preview_entry?(_entry), do: false
+
+  defp memory_preview_matches_entry?(%{payload_ref: payload_ref}, %{payload_ref: payload_ref})
+       when is_binary(payload_ref),
+       do: true
+
+  defp memory_preview_matches_entry?(%{relative: relative}, %{relative: relative})
+       when is_binary(relative),
+       do: true
+
+  defp memory_preview_matches_entry?(_preview, _entry), do: false
 
   defp preview_path_candidates_from_entry(%Config{} = config, camera_name, entry, format) do
     [entry, second_aligned_preview_entry(entry)]
@@ -1206,7 +1264,7 @@ defmodule SesameDvr.Web.PreviewController do
     |> String.to_integer()
   end
 
-  defp serve_preview(conn, preview_path, format) do
+  defp serve_preview(conn, preview_path, format) when is_binary(preview_path) do
     with {:ok, %{size: size}} <- RawFileIO.stat(preview_path) do
       conn
       |> put_resp_header("accept-ranges", "bytes")
@@ -1214,6 +1272,39 @@ defmodule SesameDvr.Web.PreviewController do
       |> send_preview_file(preview_path, size)
     else
       {:error, _reason} -> send_resp(conn, 404, "Preview not found")
+    end
+  end
+
+  defp serve_preview(conn, {:memory, %{payload: payload}}, format) when is_binary(payload) do
+    size = byte_size(payload)
+
+    conn
+    |> put_resp_header("accept-ranges", "bytes")
+    |> put_resp_header("content-type", content_type(format))
+    |> put_resp_header("cache-control", "no-store")
+    |> send_preview_binary(payload, size)
+  end
+
+  defp serve_preview(conn, {:memory, _preview}, _format),
+    do: send_resp(conn, 404, "Preview not found")
+
+  defp send_preview_binary(conn, payload, size) do
+    case preview_range(conn, size) do
+      :full ->
+        conn
+        |> put_resp_header("content-length", Integer.to_string(size))
+        |> send_resp(200, payload)
+
+      {:ok, offset, length, content_range} ->
+        conn
+        |> put_resp_header("content-range", content_range)
+        |> put_resp_header("content-length", Integer.to_string(length))
+        |> send_resp(206, binary_part(payload, offset, length))
+
+      :invalid ->
+        conn
+        |> put_resp_header("content-range", "bytes */#{size}")
+        |> send_resp(416, "")
     end
   end
 

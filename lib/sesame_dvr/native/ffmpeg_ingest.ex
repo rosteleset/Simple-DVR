@@ -874,6 +874,20 @@ defmodule SesameDvr.Native.FFmpegIngest do
     error -> {:error, error}
   end
 
+  def export_mp4_preview_from_live_buffer(payload_ref, input_label, duration_seconds)
+      when is_binary(payload_ref) and is_binary(input_label) and
+             (is_integer(duration_seconds) or is_float(duration_seconds)) do
+    duration_seconds = max(duration_seconds * 1.0, 0.0)
+
+    case nif_export_mp4_preview_from_live_buffer(payload_ref, input_label, duration_seconds) do
+      {:ok, payload} when is_binary(payload) -> {:ok, payload}
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    error -> {:error, error}
+  end
+
   def export_fmp4_preview(input_url, output_path, duration_seconds)
       when is_binary(input_url) and is_binary(output_path) and
              (is_integer(duration_seconds) or is_float(duration_seconds)) do
@@ -944,6 +958,21 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
     case nif_export_jpeg(input_url, output_path, target_width) do
       :ok -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    error -> {:error, error}
+  end
+
+  def export_jpeg_from_live_buffer(payload_ref, input_label, target_width \\ 0)
+
+  def export_jpeg_from_live_buffer(payload_ref, input_label, target_width)
+      when is_binary(payload_ref) and is_binary(input_label) and is_integer(target_width) do
+    target_width = max(target_width, 0)
+
+    case nif_export_jpeg_from_live_buffer(payload_ref, input_label, target_width) do
+      {:ok, payload} when is_binary(payload) -> {:ok, payload}
       {:error, reason} -> {:error, reason}
       other -> {:error, {:unexpected_result, other}}
     end
@@ -1619,6 +1648,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp nif_export_mp4_preview(_input_url, _output_path, _duration_seconds),
     do: :erlang.nif_error(:nif_not_loaded)
 
+  defp nif_export_mp4_preview_from_live_buffer(_payload_ref, _input_label, _duration_seconds),
+    do: :erlang.nif_error(:nif_not_loaded)
+
   defp nif_export_fmp4_preview(_input_url, _output_path, _duration_seconds),
     do: :erlang.nif_error(:nif_not_loaded)
 
@@ -1636,6 +1668,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
        do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_export_jpeg(_input_url, _output_path, _target_width),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_export_jpeg_from_live_buffer(_payload_ref, _input_label, _target_width),
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_segment_index_scan_hour(_camera_path, _hour_key, _hour_path),

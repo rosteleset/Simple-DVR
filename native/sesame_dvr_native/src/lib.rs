@@ -3332,6 +3332,8 @@ unsafe impl Send for CustomAvioOutput {}
 
 type AvioWritePacketCallback =
     unsafe extern "C" fn(*mut libc::c_void, *mut u8, libc::c_int) -> libc::c_int;
+type AvioReadPacketCallback =
+    unsafe extern "C" fn(*mut libc::c_void, *mut u8, libc::c_int) -> libc::c_int;
 
 enum AvioWriter {
     File(AvioFileWriter),
@@ -3349,6 +3351,161 @@ struct AvioFileWriter {
 struct AvioMemoryWriter {
     data: Vec<u8>,
     position: usize,
+}
+
+struct AvioMemoryReader {
+    data: Vec<u8>,
+    position: usize,
+}
+
+struct CustomAvioInput {
+    avio_ctx: *mut ffi::AVIOContext,
+    opaque: *mut AvioMemoryReader,
+}
+
+impl CustomAvioInput {
+    fn create(data: Vec<u8>) -> Result<Self, String> {
+        let buffer_size = direct_archive_avio_buffer_size().max(32 * 1024);
+        let buffer = unsafe { ffi::av_malloc(buffer_size) };
+        if buffer.is_null() {
+            return Err("memory_input_avio_buffer_alloc_failed".to_string());
+        }
+
+        let reader = Box::new(AvioMemoryReader { data, position: 0 });
+        let opaque = Box::into_raw(reader);
+        let read_packet =
+            Some(unsafe { std::mem::transmute(avio_memory_read_packet as AvioReadPacketCallback) });
+        let avio_ctx = unsafe {
+            ffi::avio_alloc_context(
+                buffer as *mut libc::c_uchar,
+                buffer_size as libc::c_int,
+                0,
+                opaque as *mut libc::c_void,
+                read_packet,
+                None,
+                Some(avio_memory_seek),
+            )
+        };
+
+        if avio_ctx.is_null() {
+            unsafe {
+                ffi::av_free(buffer);
+                drop(Box::from_raw(opaque));
+            }
+            return Err("memory_input_avio_context_alloc_failed".to_string());
+        }
+
+        Ok(Self { avio_ctx, opaque })
+    }
+
+    fn as_ptr(&self) -> *mut ffi::AVIOContext {
+        self.avio_ctx
+    }
+}
+
+impl Drop for CustomAvioInput {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.avio_ctx.is_null() {
+                let mut ctx = self.avio_ctx;
+                if !(*ctx).buffer.is_null() {
+                    ffi::av_freep(&mut (*ctx).buffer as *mut _ as *mut libc::c_void);
+                }
+                ffi::avio_context_free(&mut ctx);
+                self.avio_ctx = ptr::null_mut();
+            }
+
+            if !self.opaque.is_null() {
+                drop(Box::from_raw(self.opaque));
+                self.opaque = ptr::null_mut();
+            }
+        }
+    }
+}
+
+unsafe impl Send for CustomAvioInput {}
+
+struct MemoryInputContext {
+    ictx: ManuallyDrop<format::context::Input>,
+    _avio: CustomAvioInput,
+}
+
+impl MemoryInputContext {
+    fn context_mut(&mut self) -> &mut format::context::Input {
+        &mut self.ictx
+    }
+}
+
+impl Drop for MemoryInputContext {
+    fn drop(&mut self) {
+        unsafe {
+            let mut context_ptr = self.ictx.as_mut_ptr();
+            if !context_ptr.is_null() {
+                (*context_ptr).pb = ptr::null_mut();
+                ffi::avformat_close_input(&mut context_ptr);
+            }
+        }
+    }
+}
+
+unsafe extern "C" fn avio_memory_read_packet(
+    opaque: *mut libc::c_void,
+    buf: *mut u8,
+    buf_size: libc::c_int,
+) -> libc::c_int {
+    if opaque.is_null() || buf.is_null() || buf_size < 0 {
+        return -libc::EINVAL;
+    }
+
+    let reader = &mut *(opaque as *mut AvioMemoryReader);
+    if reader.position >= reader.data.len() {
+        return ffi::AVERROR_EOF;
+    }
+
+    let requested = buf_size as usize;
+    let remaining = reader.data.len().saturating_sub(reader.position);
+    let count = requested.min(remaining);
+    if count == 0 {
+        return ffi::AVERROR_EOF;
+    }
+
+    ptr::copy_nonoverlapping(reader.data.as_ptr().add(reader.position), buf, count);
+    reader.position += count;
+    count as libc::c_int
+}
+
+unsafe extern "C" fn avio_memory_seek(
+    opaque: *mut libc::c_void,
+    offset: i64,
+    whence: libc::c_int,
+) -> i64 {
+    if opaque.is_null() {
+        return i64::from(-libc::EINVAL);
+    }
+
+    let reader = &mut *(opaque as *mut AvioMemoryReader);
+    if whence == ffi::AVSEEK_SIZE {
+        return reader.data.len() as i64;
+    }
+
+    let whence = whence & !ffi::AVSEEK_FORCE;
+    let next = match whence {
+        value if value == libc::SEEK_SET => offset,
+        value if value == libc::SEEK_CUR => reader.position as i64 + offset,
+        value if value == libc::SEEK_END => reader.data.len() as i64 + offset,
+        _ => return i64::from(-libc::EINVAL),
+    };
+
+    if next < 0 {
+        return i64::from(-libc::EINVAL);
+    }
+
+    let Ok(position) = usize::try_from(next) else {
+        return i64::from(-libc::EOVERFLOW);
+    };
+
+    reader.position = position;
+    next
 }
 
 unsafe extern "C" fn avio_file_write_packet(
@@ -3630,6 +3787,56 @@ fn direct_archive_output_as_memory(
         Ok(DirectArchiveOutput {
             octx: ManuallyDrop::new(format::context::Output::wrap(context_ptr)),
             io: Some(custom_io),
+        })
+    }
+}
+
+fn input_from_memory(
+    input_label: &str,
+    payload: Vec<u8>,
+    options: Dictionary,
+) -> Result<MemoryInputContext, String> {
+    let avio = CustomAvioInput::create(payload)?;
+    let source = CString::new(input_label).map_err(|_| "memory_input_label_contains_nul")?;
+
+    unsafe {
+        let mut ps = ffi::avformat_alloc_context();
+        if ps.is_null() {
+            return Err("memory_input_context_alloc_failed".to_string());
+        }
+
+        (*ps).pb = avio.as_ptr();
+        (*ps).flags |= ffi::AVFMT_FLAG_CUSTOM_IO;
+
+        let mut opts = options.disown();
+        let open_result =
+            ffi::avformat_open_input(&mut ps, source.as_ptr(), ptr::null_mut(), &mut opts);
+        Dictionary::own(opts);
+
+        if open_result != 0 {
+            if !ps.is_null() {
+                (*ps).pb = ptr::null_mut();
+            }
+            close_or_free_input_context(&mut ps);
+            return Err(format!(
+                "memory_input_open_failed:{}",
+                ffmpeg::Error::from(open_result)
+            ));
+        }
+
+        let stream_info_result = ffi::avformat_find_stream_info(ps, ptr::null_mut());
+        if stream_info_result < 0 {
+            (*ps).pb = ptr::null_mut();
+            ffi::avformat_close_input(&mut ps);
+            return Err(format!(
+                "memory_stream_info_failed:{}",
+                ffmpeg::Error::from(stream_info_result)
+            ));
+        }
+
+        Ok(MemoryInputContext {
+            ictx: ManuallyDrop::new(format::context::Input::wrap(ps)),
+            _avio: avio,
         })
     }
 }
@@ -5395,6 +5602,17 @@ fn nif_live_buffer_payload_get<'a>(env: Env<'a>, payload_ref: String) -> NifResu
         }
         None => Ok(atoms::missing().encode(env)),
     }
+}
+
+fn ok_binary_term<'a>(
+    env: Env<'a>,
+    payload: Vec<u8>,
+    alloc_error: &'static str,
+) -> NifResult<Term<'a>> {
+    let mut binary =
+        OwnedBinary::new(payload.len()).ok_or_else(|| Error::Term(Box::new(alloc_error)))?;
+    binary.as_mut_slice().copy_from_slice(&payload);
+    Ok((atoms::ok(), binary.release(env)).encode(env))
 }
 
 #[rustler::nif]
@@ -9558,6 +9776,50 @@ fn nif_export_mp4_preview<'a>(
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
+fn nif_export_mp4_preview_from_live_buffer<'a>(
+    env: Env<'a>,
+    payload_ref: String,
+    input_label: String,
+    duration_seconds: f64,
+) -> NifResult<Term<'a>> {
+    if let Err(error) = license_guard::require_any(&["mp4_export", "archive"]) {
+        return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
+    }
+
+    if let Err(e) = &*FFMPEG_INIT {
+        return Ok((atoms::error(), e.clone()).encode(env));
+    }
+
+    let Some(payload) = live_buffer_payload_store_get(&payload_ref) else {
+        return Ok((atoms::error(), "live_buffer_payload_missing").encode(env));
+    };
+
+    let timestamp_plan = match license_guard::mp4_export_timestamp_plan(&input_label) {
+        Ok(Some(plan)) => plan,
+        Ok(None) => license_guard::IngestTimestampPlan::default(),
+        Err(error) => {
+            return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
+        }
+    };
+
+    let max_duration = if duration_seconds.is_finite() && duration_seconds > 0.0 {
+        Some(duration_seconds)
+    } else {
+        None
+    };
+
+    match export_mp4_preview_from_memory_payload(
+        &input_label,
+        payload,
+        &timestamp_plan,
+        max_duration,
+    ) {
+        Ok(payload) => ok_binary_term(env, payload, "memory_mp4_preview_alloc_failed"),
+        Err(reason) => Ok((atoms::error(), reason).encode(env)),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
 fn nif_export_fmp4_preview<'a>(
     env: Env<'a>,
     input_url: String,
@@ -9669,6 +9931,31 @@ fn nif_export_jpeg<'a>(
 
     match export_jpeg(&input_url, &output_path, target_width) {
         Ok(()) => Ok(atoms::ok().encode(env)),
+        Err(reason) => Ok((atoms::error(), reason).encode(env)),
+    }
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_export_jpeg_from_live_buffer<'a>(
+    env: Env<'a>,
+    payload_ref: String,
+    input_label: String,
+    target_width: u32,
+) -> NifResult<Term<'a>> {
+    if let Err(error) = license_guard::require_any(&["jpeg_preview", "archive"]) {
+        return Ok((atoms::error(), license_guard::error_term(env, error)).encode(env));
+    }
+
+    if let Err(e) = &*FFMPEG_INIT {
+        return Ok((atoms::error(), e.clone()).encode(env));
+    }
+
+    let Some(payload) = live_buffer_payload_store_get(&payload_ref) else {
+        return Ok((atoms::error(), "live_buffer_payload_missing").encode(env));
+    };
+
+    match export_jpeg_from_memory_payload(&input_label, payload, target_width) {
+        Ok(payload) => ok_binary_term(env, payload, "memory_jpeg_preview_alloc_failed"),
         Err(reason) => Ok((atoms::error(), reason).encode(env)),
     }
 }
@@ -16534,6 +16821,26 @@ fn export_mp4(
     let mut octx =
         format::output_as(output_path, "mp4").map_err(|e| format!("output_open_failed:{e}"))?;
 
+    export_mp4_context(
+        &mut ictx,
+        &mut octx,
+        timestamp_plan,
+        max_duration_seconds,
+        video_only,
+        fragmented,
+        force_single_video_frame_duration_seconds,
+    )
+}
+
+fn export_mp4_context(
+    ictx: &mut format::context::Input,
+    octx: &mut format::context::Output,
+    timestamp_plan: &license_guard::IngestTimestampPlan,
+    max_duration_seconds: Option<f64>,
+    video_only: bool,
+    fragmented: bool,
+    force_single_video_frame_duration_seconds: Option<f64>,
+) -> Result<(), String> {
     let mut stream_mapping = vec![-1; ictx.nb_streams() as usize];
     let mut ist_time_bases = vec![Rational(0, 1); ictx.nb_streams() as usize];
     let mut generated_durations = vec![1_i64; ictx.nb_streams() as usize];
@@ -16656,7 +16963,7 @@ fn export_mp4(
         write_packet_with_next_duration(
             packet,
             &mut pending_packets[mapped as usize],
-            &mut octx,
+            &mut *octx,
             interleaved_output,
         )?;
 
@@ -16665,12 +16972,60 @@ fn export_mp4(
         }
     }
 
-    flush_pending_packets(&mut pending_packets, &mut octx)?;
+    flush_pending_packets(&mut pending_packets, &mut *octx)?;
 
     octx.write_trailer()
         .map_err(|e| format!("write_trailer_failed:{e}"))?;
 
     Ok(())
+}
+
+fn export_mp4_preview_from_memory_payload(
+    input_label: &str,
+    payload: Vec<u8>,
+    timestamp_plan: &license_guard::IngestTimestampPlan,
+    max_duration_seconds: Option<f64>,
+) -> Result<Vec<u8>, String> {
+    let mut input_options = Dictionary::new();
+    input_options.set("fflags", "+genpts");
+
+    let mut ictx = input_from_memory(input_label, payload, input_options)?;
+    let preview_stats = preview_memory_output_stats();
+    let mut output = direct_archive_output_as_memory(input_label, "mp4", &preview_stats)?;
+
+    export_mp4_context(
+        ictx.context_mut(),
+        output.context_mut(),
+        timestamp_plan,
+        max_duration_seconds,
+        true,
+        false,
+        None,
+    )?;
+
+    output
+        .take_memory_payload()
+        .ok_or_else(|| "memory_preview_payload_missing".to_string())
+}
+
+fn preview_memory_output_stats() -> IngestStats {
+    let timestamp_plan = license_guard::IngestTimestampPlan::default();
+
+    IngestStats::new(
+        "preview".to_string(),
+        "preview".to_string(),
+        false,
+        false,
+        AudioCodecMode::Disabled,
+        RtspTransport::Tcp,
+        false,
+        Vec::new(),
+        false,
+        IngestOutputMode::ArchiveFmp4LiveBuffer,
+        None,
+        &timestamp_plan,
+        false,
+    )
 }
 
 fn export_fmp4_concat(
@@ -17214,7 +17569,26 @@ fn duration_limit_ticks(seconds: f64, time_base: Rational) -> Option<i64> {
 
 fn export_jpeg(input_url: &str, output_path: &str, target_width: u32) -> Result<(), String> {
     let mut ictx = format::input(input_url).map_err(|e| format!("input_open_failed:{e}"))?;
+    let data = export_jpeg_from_context(&mut ictx, target_width)?;
+    fs::write(output_path, data).map_err(|e| format!("jpeg_write_failed:{e}"))?;
+    Ok(())
+}
 
+fn export_jpeg_from_memory_payload(
+    input_label: &str,
+    payload: Vec<u8>,
+    target_width: u32,
+) -> Result<Vec<u8>, String> {
+    let mut input_options = Dictionary::new();
+    input_options.set("fflags", "+genpts");
+    let mut ictx = input_from_memory(input_label, payload, input_options)?;
+    export_jpeg_from_context(ictx.context_mut(), target_width)
+}
+
+fn export_jpeg_from_context(
+    ictx: &mut format::context::Input,
+    target_width: u32,
+) -> Result<Vec<u8>, String> {
     let input = ictx
         .streams()
         .best(media::Type::Video)
@@ -17237,7 +17611,7 @@ fn export_jpeg(input_url: &str, output_path: &str, target_width: u32) -> Result<
             .map_err(|e| format!("decode_packet_failed:{e}"))?;
 
         if let Some(frame) = receive_jpeg_frame(&mut decoder, target_width)? {
-            return encode_jpeg_frame(&frame, output_path);
+            return encode_jpeg_frame(&frame);
         }
     }
 
@@ -17246,7 +17620,7 @@ fn export_jpeg(input_url: &str, output_path: &str, target_width: u32) -> Result<
         .map_err(|e| format!("decode_eof_failed:{e}"))?;
 
     if let Some(frame) = receive_jpeg_frame(&mut decoder, target_width)? {
-        return encode_jpeg_frame(&frame, output_path);
+        return encode_jpeg_frame(&frame);
     }
 
     Err("no_decoded_frame".to_string())
@@ -17331,7 +17705,7 @@ fn convert_jpeg_frame(decoded: &frame::Video, target_width: u32) -> Result<frame
     Ok(converted)
 }
 
-fn encode_jpeg_frame(frame: &frame::Video, output_path: &str) -> Result<(), String> {
+fn encode_jpeg_frame(frame: &frame::Video) -> Result<Vec<u8>, String> {
     let codec =
         encoder::find(codec::Id::MJPEG).ok_or_else(|| "mjpeg_encoder_not_found".to_string())?;
 
@@ -17365,8 +17739,7 @@ fn encode_jpeg_frame(frame: &frame::Video, output_path: &str) -> Result<(), Stri
                 .data()
                 .ok_or_else(|| "jpeg_packet_empty".to_string())?;
 
-            fs::write(output_path, data).map_err(|e| format!("jpeg_write_failed:{e}"))?;
-            Ok(())
+            Ok(data.to_vec())
         }
 
         Err(ffmpeg::Error::Other {
@@ -17384,8 +17757,7 @@ fn encode_jpeg_frame(frame: &frame::Video, output_path: &str) -> Result<(), Stri
                         .data()
                         .ok_or_else(|| "jpeg_packet_empty".to_string())?;
 
-                    fs::write(output_path, data).map_err(|e| format!("jpeg_write_failed:{e}"))?;
-                    Ok(())
+                    Ok(data.to_vec())
                 }
 
                 Err(e) => Err(format!("jpeg_packet_receive_failed:{e}")),
