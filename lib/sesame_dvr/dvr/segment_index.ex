@@ -409,7 +409,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
     :exit, _reason -> camera.enabled
   end
 
-  defp recent_reconciliation_enabled?(%Config{}, %Camera{}), do: true
+  defp recent_reconciliation_enabled?(%Config{}, %Camera{}),
+    do: SesameDvr.segment_index_recent_reconciliation_enabled?()
 
   @impl true
   def init(%Camera{} = camera) do
@@ -5015,11 +5016,13 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp schedule_reconcile_check(
          %{runtime_active: true, recent_reconciliation_enabled: true} = state
        ) do
-    schedule_segment_index_message(
-      state.camera.name,
-      :reconcile_check,
-      state.reconcile_check_interval_ms
-    )
+    if SesameDvr.segment_index_recent_reconciliation_enabled?() do
+      schedule_segment_index_message(
+        state.camera.name,
+        :reconcile_check,
+        state.reconcile_check_interval_ms
+      )
+    end
   end
 
   defp schedule_reconcile_check(_state) do

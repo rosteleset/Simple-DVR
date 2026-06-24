@@ -31,6 +31,9 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     reconcile_check_ms =
       Application.get_env(:sesame_dvr, :segment_index_reconcile_check_ms)
 
+    recent_reconciliation_enabled =
+      Application.get_env(:sesame_dvr, :segment_index_recent_reconciliation_enabled)
+
     recent_mtime_grace_ms =
       Application.get_env(:sesame_dvr, :segment_index_recent_mtime_grace_ms)
 
@@ -82,6 +85,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
       restore_app_env(:segment_index_event_driven, event_driven)
       restore_app_env(:segment_index_reconcile_pause_ms, reconcile_pause_ms)
       restore_app_env(:segment_index_reconcile_check_ms, reconcile_check_ms)
+      restore_app_env(:segment_index_recent_reconciliation_enabled, recent_reconciliation_enabled)
       restore_app_env(:segment_index_recent_mtime_grace_ms, recent_mtime_grace_ms)
       restore_app_env(:segment_index_heap_shrink_after_ms, heap_shrink_after_ms)
       restore_app_env(:segment_index_heap_shrink_threshold_bytes, heap_shrink_threshold_bytes)
@@ -1084,6 +1088,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
          camera: camera
        } do
     Application.put_env(:sesame_dvr, :segment_index_full_refresh_ms, 60_000)
+    Application.put_env(:sesame_dvr, :segment_index_recent_reconciliation_enabled, true)
     Application.put_env(:sesame_dvr, :segment_index_reconcile_check_ms, 25)
     Application.put_env(:sesame_dvr, :segment_index_recent_mtime_grace_ms, 5_000)
 

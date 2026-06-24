@@ -275,6 +275,17 @@ config `:onvif_event_pull_interval_ms`, затем app env
 Источник значения: `SESAME_DVR_SEGMENT_INDEX_RECONCILE_CHECK_MS`, затем app env
 `:segment_index_reconcile_check_ms`, затем дефолт `60000`.
 
+### `segment_index_recent_reconciliation_enabled?()`
+
+Возвращает, включён ли legacy filesystem reconciliation fallback для recent
+hours старого in-memory `SegmentIndex`.
+
+Параметры: нет.
+
+Источник значения: `SESAME_DVR_SEGMENT_INDEX_RECENT_RECONCILIATION_ENABLED`,
+затем app env `:segment_index_recent_reconciliation_enabled`, затем дефолт
+`false`.
+
 ### `segment_index_recent_mtime_grace_ms()`
 
 Возвращает grace window для недавно изменённых файлов segment index.

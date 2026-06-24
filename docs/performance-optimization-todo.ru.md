@@ -1235,9 +1235,12 @@ Live-only buffer optimizations for `archiveEnabled=false`:
 
 - `P0`, уже применено: держать `ERL_AFLAGS=+sbwt none +sbwtdcpu none +sbwtdio none`
   во всех production units. Это снижает idle CPU от BEAM scheduler busy-wait.
-- `P0`, уже применено на `video-server.freedom1.ru`: поднять
-  `SESAME_DVR_SEGMENT_INDEX_RECONCILE_CHECK_MS` с `10000` до `60000`.
-  Это снижает фоновую BEAM-нагрузку `SegmentIndex` без изменения ingest path.
+- `P0`, уже применено: recent filesystem reconciliation fallback старого
+  `SegmentIndex` выключен по умолчанию
+  (`SESAME_DVR_SEGMENT_INDEX_RECENT_RECONCILIATION_ENABLED=0`). Это убирает
+  периодический `stat` current/previous hour dirs по всем активным камерам.
+  При ручной диагностике fallback можно включить и ограничить частоту через
+  `SESAME_DVR_SEGMENT_INDEX_RECONCILE_CHECK_MS`.
 - `P1`, реализовано и проверено на production: снять recursive
   `SegmentWatcher` с runtime path. Новые сегменты приходят через
   `ArchiveTargetBroker -> ArchiveIndexQueue -> SegmentIndex`, а fallback

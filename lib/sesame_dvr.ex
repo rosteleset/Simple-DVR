@@ -9,6 +9,7 @@ defmodule SesameDvr do
   @default_segment_index_event_driven true
   @default_segment_index_apply_delay_ms 250
   @default_segment_index_reconcile_pause_ms 100
+  @default_segment_index_recent_reconciliation_enabled false
   @default_segment_index_reconcile_check_ms 60_000
   @default_segment_index_recent_mtime_grace_ms 2_000
   @default_segment_index_heap_shrink_after_ms 15_000
@@ -286,6 +287,20 @@ defmodule SesameDvr do
         :segment_index_reconcile_pause_ms,
         @default_segment_index_reconcile_pause_ms
       )
+  end
+
+  def segment_index_recent_reconciliation_enabled? do
+    case env_bool("SESAME_DVR_SEGMENT_INDEX_RECENT_RECONCILIATION_ENABLED") do
+      nil ->
+        Application.get_env(
+          :sesame_dvr,
+          :segment_index_recent_reconciliation_enabled,
+          @default_segment_index_recent_reconciliation_enabled
+        )
+
+      value ->
+        value
+    end
   end
 
   def segment_index_reconcile_check_ms do

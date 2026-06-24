@@ -454,12 +454,18 @@ Filesystem work обернут в
 
 ## Recent reconciliation check
 
-`reconcile_check` это легкая страховка от пропущенных filesystem events.
+`reconcile_check` это legacy-страховка от пропущенных filesystem events.
+В normal HIDX/CIDX runtime она по умолчанию выключена, потому что сегменты
+приходят через явные ingest/index events, а периодический filesystem `stat`
+по всем активным камерам создаёт лишний Dirty IO фон.
+
+Включить этот fallback для ручной диагностики можно через
+`SESAME_DVR_SEGMENT_INDEX_RECENT_RECONCILIATION_ENABLED=1`.
 
 Он не выполняется, если:
 
 - runtime inactive;
-- recent reconciliation disabled;
+- recent reconciliation не включён;
 - идет refresh или reconciliation.
 
 В остальных случаях индекс сравнивает metadata current/previous recent hours с
@@ -474,7 +480,8 @@ Filesystem work обернут в
 Полная `reconciliation_queue/1` с обходом всех hour-директорий камеры для
 такого случая не строится.
 
-Для штатной гонки между записью сегмента и событием индекса есть grace:
+Если fallback включён, для штатной гонки между записью сегмента и событием
+индекса есть grace:
 `SesameDvr.segment_index_recent_mtime_grace_ms()`. Если recent hour
 имеет очень свежий `mtime`, индекс ждет следующей проверки вместо немедленного
 warning и reconciliation. Это снижает ложные срабатывания сразу после записи
