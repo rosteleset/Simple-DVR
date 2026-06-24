@@ -39,6 +39,12 @@
   const ONVIF_EVENT_FUTURE_SKEW_MS = 120000;
   const ONVIF_FILTER_DEBOUNCE_MS = 250;
   const TIMELINE_MIN_WINDOW_SECONDS = 60;
+  const ONVIF_TIMELINE_RANGE_LOAD_DEBOUNCE_MS = 180;
+  const ONVIF_TIMELINE_RANGE_AGGREGATION_TARGET_PX = 2;
+  const ONVIF_TIMELINE_RANGE_AGGREGATION_MIN_SECONDS = 2;
+  const ONVIF_TIMELINE_RANGE_AGGREGATION_MAX_SECONDS = 3600;
+  const ONVIF_TIMELINE_LIVE_RENDER_MS = 1000;
+  const ONVIF_TIMELINE_LIVE_EDGE_GRACE_SECONDS = 45;
   const ONVIF_SCAN_BUTTON_KEY = "scanRtsp";
   const LOG_ISO_TIMESTAMP_RE = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})\b/g;
   const STREAM_NAME_PATTERN = "^[A-Za-z0-9][A-Za-z0-9._-]*$";
@@ -203,6 +209,11 @@
     onvifTimelineEvents: [],
     onvifTimelineRanges: [],
     onvifTimelineRangeStream: null,
+    onvifTimelineArchiveStart: null,
+    onvifTimelineArchiveEnd: null,
+    onvifTimelineRangesLoadedAtMs: 0,
+    onvifTimelineRangeReloadTimer: null,
+    onvifTimelineRenderTimer: null,
     onvifTimelineRangesLoading: false,
     onvifTimelineViewStart: null,
     onvifTimelineViewEnd: null,
@@ -12245,6 +12256,7 @@
       renderOnvifEventTimeline(null);
       updateOnvifEventButtons(false);
       renderOnvifEventsPagination();
+      syncOnvifTimelineLiveRendering();
       return;
     }
 
@@ -12252,6 +12264,7 @@
     if (!isEventsDetail) {
       updateOnvifEventButtons(supported);
       renderOnvifEventsPagination();
+      syncOnvifTimelineLiveRendering();
       return;
     }
 
@@ -12290,6 +12303,41 @@
 
     updateOnvifEventButtons(supported);
     renderOnvifEventsPagination();
+    syncOnvifTimelineLiveRendering();
+  }
+
+  function syncOnvifTimelineLiveRendering() {
+    const enabled = Boolean(
+      state.activePage === "onvif" &&
+      state.onvifView === "detail" &&
+      state.onvifDetailTab === "events" &&
+      state.onvifEditingId
+    );
+
+    if (!enabled) {
+      stopOnvifTimelineLiveRendering();
+      return;
+    }
+    if (state.onvifTimelineRenderTimer) return;
+
+    state.onvifTimelineRenderTimer = window.setInterval(() => {
+      if (
+        state.activePage !== "onvif" ||
+        state.onvifView !== "detail" ||
+        state.onvifDetailTab !== "events" ||
+        !state.onvifEditingId
+      ) {
+        stopOnvifTimelineLiveRendering();
+        return;
+      }
+      renderOnvifEventTimeline(selectedOnvifDevice());
+    }, ONVIF_TIMELINE_LIVE_RENDER_MS);
+  }
+
+  function stopOnvifTimelineLiveRendering() {
+    if (!state.onvifTimelineRenderTimer) return;
+    window.clearInterval(state.onvifTimelineRenderTimer);
+    state.onvifTimelineRenderTimer = null;
   }
 
   function renderOnvifEventsList(filter) {
@@ -12402,6 +12450,7 @@
       onViewChange: (view) => {
         state.onvifTimelineViewStart = view && Number.isFinite(view.start) ? view.start : null;
         state.onvifTimelineViewEnd = view && Number.isFinite(view.end) ? view.end : null;
+        scheduleOnvifTimelineRangesReload();
       },
       onSelectionChange: (selection) => {
         setOnvifTimelineSelection(selection);
@@ -12427,6 +12476,55 @@
         }
       ]
     });
+  }
+
+  function scheduleOnvifTimelineRangesReload() {
+    if (state.onvifTimelineRangeReloadTimer) {
+      window.clearTimeout(state.onvifTimelineRangeReloadTimer);
+    }
+    state.onvifTimelineRangeReloadTimer = window.setTimeout(() => {
+      state.onvifTimelineRangeReloadTimer = null;
+      if (
+        state.activePage !== "onvif" ||
+        state.onvifView !== "detail" ||
+        state.onvifDetailTab !== "events" ||
+        !state.onvifEditingId
+      ) return;
+      guarded(() => loadOnvifEventTimelineRanges(selectedOnvifDevice(), state.onvifEditingId, {
+        force: true,
+        silent: true
+      }));
+    }, ONVIF_TIMELINE_RANGE_LOAD_DEBOUNCE_MS);
+  }
+
+  function onvifTimelineRangesPath(streamName) {
+    const params = new URLSearchParams();
+    const viewStart = Number(state.onvifTimelineViewStart);
+    const viewEnd = Number(state.onvifTimelineViewEnd);
+    if (Number.isFinite(viewStart) && Number.isFinite(viewEnd) && viewEnd > viewStart) {
+      params.set("from", String(Math.floor(viewStart)));
+      params.set("to", String(Math.ceil(viewEnd)));
+    }
+
+    const bucket = onvifTimelineRangeAggregationSeconds();
+    if (bucket > 0) params.set("bucket", String(bucket));
+
+    const query = params.toString();
+    return `/${encodeURIComponent(streamName)}/timeline_ranges.json${query ? `?${query}` : ""}`;
+  }
+
+  function onvifTimelineRangeAggregationSeconds() {
+    const viewStart = Number(state.onvifTimelineViewStart);
+    const viewEnd = Number(state.onvifTimelineViewEnd);
+    if (!Number.isFinite(viewStart) || !Number.isFinite(viewEnd) || viewEnd <= viewStart) return 0;
+
+    const timelineEl = els.onvifEventsTimeline;
+    const canvas = timelineEl ? timelineEl.querySelector(".interval-timeline-canvas") : null;
+    const width = Math.max(1, Math.floor((canvas && canvas.clientWidth) || (timelineEl && timelineEl.clientWidth) || 0));
+    const secondsPerPixel = (viewEnd - viewStart) / width;
+    const bucket = Math.round(secondsPerPixel * ONVIF_TIMELINE_RANGE_AGGREGATION_TARGET_PX);
+    if (bucket < ONVIF_TIMELINE_RANGE_AGGREGATION_MIN_SECONDS) return 0;
+    return Math.min(ONVIF_TIMELINE_RANGE_AGGREGATION_MAX_SECONDS, bucket);
   }
 
   function ensureOnvifTimelineView(bounds) {
@@ -12497,22 +12595,47 @@
   }
 
   function onvifArchiveTimelineIntervals() {
-    return (Array.isArray(state.onvifTimelineRanges) ? state.onvifTimelineRanges : [])
-      .map((range) => {
+    const ranges = Array.isArray(state.onvifTimelineRanges) ? state.onvifTimelineRanges : [];
+    return ranges
+      .map((range, index) => {
         const start = Number(range.from);
         const duration = Number(range.duration);
-        const end = start + duration;
+        const sourceEnd = start + duration;
+        const end = onvifLiveArchiveRangeEnd(sourceEnd, index, ranges);
         if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
         return {
           start,
           end,
           title: [
             tr("archiveIntervalTitle", "Архив: {start} - {end}", { start: formatDateTime(start), end: formatDateTime(end) }),
-            tr("durationTitle", "Длительность: {duration}", { duration: formatDurationSeconds(duration) })
+            tr("durationTitle", "Длительность: {duration}", { duration: formatDurationSeconds(end - start) })
           ].join("\n")
         };
       })
       .filter(Boolean);
+  }
+
+  function onvifLiveArchiveRangeEnd(sourceEnd, index, ranges) {
+    if (!Number.isFinite(sourceEnd) || index !== ranges.length - 1) return sourceEnd;
+
+    const archiveEnd = Number(state.onvifTimelineArchiveEnd);
+    const loadedAt = Number(state.onvifTimelineRangesLoadedAtMs);
+    const now = nowUnix();
+    if (
+      !Number.isFinite(archiveEnd) ||
+      !Number.isFinite(loadedAt) ||
+      loadedAt <= 0 ||
+      Math.abs(sourceEnd - archiveEnd) > 2 ||
+      now - archiveEnd > ONVIF_TIMELINE_LIVE_EDGE_GRACE_SECONDS
+    ) {
+      return sourceEnd;
+    }
+
+    // The embed player shows the writable edge growing every second, while the
+    // server rechecks actual ranges less often. Do the same here, but only for
+    // a range that was already at the archive edge when it was loaded.
+    const elapsed = Math.max(0, Math.floor((Date.now() - loadedAt) / 1000));
+    return Math.min(now, sourceEnd + elapsed);
   }
 
   function onvifEventMarkers(events) {
@@ -12630,9 +12753,17 @@
   }
 
   function resetOnvifEventTimelineState() {
+    if (state.onvifTimelineRangeReloadTimer) {
+      window.clearTimeout(state.onvifTimelineRangeReloadTimer);
+      state.onvifTimelineRangeReloadTimer = null;
+    }
+    stopOnvifTimelineLiveRendering();
     state.onvifTimelineEvents = [];
     state.onvifTimelineRanges = [];
     state.onvifTimelineRangeStream = null;
+    state.onvifTimelineArchiveStart = null;
+    state.onvifTimelineArchiveEnd = null;
+    state.onvifTimelineRangesLoadedAtMs = 0;
     state.onvifTimelineRangesLoading = false;
     state.onvifTimelineViewStart = null;
     state.onvifTimelineViewEnd = null;
@@ -13482,28 +13613,74 @@
     if (!streamName) {
       state.onvifTimelineRanges = [];
       state.onvifTimelineRangeStream = null;
+      state.onvifTimelineArchiveStart = null;
+      state.onvifTimelineArchiveEnd = null;
+      state.onvifTimelineRangesLoadedAtMs = 0;
       return;
     }
 
     if (!options.force && state.onvifTimelineRangeStream === streamName && !state.onvifTimelineRangesLoading) return;
 
     state.onvifTimelineRangesLoading = true;
-    renderOnvifEventsPanel(device);
+    if (!options.silent) renderOnvifEventsPanel(device);
     try {
-      const data = await api(`/${encodeURIComponent(streamName)}/recording_status.json`);
+      // Use the same timeline endpoint as the embed player: it returns only the
+      // visible window when from/to are passed and may aggregate tiny adjacent
+      // ranges for low zoom levels.
+      const data = await api(onvifTimelineRangesPath(streamName));
       if (state.onvifEditingId !== expectedDeviceId) return;
-      state.onvifTimelineRanges =
-        Array.isArray(data) && data[0] && Array.isArray(data[0].ranges) ? data[0].ranges : [];
+      state.onvifTimelineRanges = onvifTimelineRangesFromResponse(data);
       state.onvifTimelineRangeStream = streamName;
+      state.onvifTimelineArchiveStart =
+        onvifTimelineTimestampSeconds(data && data.archiveStart) ?? onvifTimelineRangesStart(state.onvifTimelineRanges);
+      state.onvifTimelineArchiveEnd =
+        onvifTimelineTimestampSeconds(data && data.archiveEnd) ?? onvifTimelineRangesEnd(state.onvifTimelineRanges);
+      state.onvifTimelineRangesLoadedAtMs = Date.now();
     } catch (_error) {
       if (state.onvifEditingId !== expectedDeviceId) return;
       state.onvifTimelineRanges = [];
       state.onvifTimelineRangeStream = streamName;
+      state.onvifTimelineArchiveStart = null;
+      state.onvifTimelineArchiveEnd = null;
+      state.onvifTimelineRangesLoadedAtMs = 0;
     } finally {
       if (state.onvifEditingId === expectedDeviceId) {
         state.onvifTimelineRangesLoading = false;
+        renderOnvifEventTimeline(selectedOnvifDevice());
       }
     }
+  }
+
+  function onvifTimelineRangesFromResponse(data) {
+    if (data && Array.isArray(data.ranges)) return data.ranges;
+    if (Array.isArray(data) && data[0] && Array.isArray(data[0].ranges)) return data[0].ranges;
+    return [];
+  }
+
+  function onvifTimelineTimestampSeconds(value) {
+    if (value == null || value === "") return null;
+    const direct = Number(value);
+    if (Number.isFinite(direct)) return direct > 100000000000 ? Math.floor(direct / 1000) : direct;
+    const ms = timestampMs(value);
+    return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+  }
+
+  function onvifTimelineRangesStart(ranges) {
+    const starts = (Array.isArray(ranges) ? ranges : [])
+      .map((range) => Number(range && range.from))
+      .filter(Number.isFinite);
+    return starts.length > 0 ? Math.min(...starts) : null;
+  }
+
+  function onvifTimelineRangesEnd(ranges) {
+    const ends = (Array.isArray(ranges) ? ranges : [])
+      .map((range) => {
+        const start = Number(range && range.from);
+        const duration = Number(range && range.duration);
+        return Number.isFinite(start) && Number.isFinite(duration) ? start + duration : null;
+      })
+      .filter(Number.isFinite);
+    return ends.length > 0 ? Math.max(...ends) : null;
   }
 
   async function subscribeOnvifEvents() {

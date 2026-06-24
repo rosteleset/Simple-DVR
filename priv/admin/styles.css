@@ -2884,7 +2884,8 @@ video {
 }
 
 .interval-timeline-bar.is-archive {
-  background: var(--accent);
+  background: #22b573;
+  box-shadow: 0 0 10px rgba(34, 181, 115, 0.22);
 }
 
 .interval-timeline-bar.is-motion {
