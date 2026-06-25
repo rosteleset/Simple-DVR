@@ -1425,6 +1425,12 @@ enum RawFileIoJob {
         pid: LocalPid,
         batch: Vec<(String, Vec<(u64, Vec<u8>)>)>,
     },
+    RmBatch {
+        request_id: u64,
+        pid: LocalPid,
+        paths: Vec<String>,
+        recursive: bool,
+    },
 }
 
 struct RawFileIoWorkerPool {
@@ -1499,6 +1505,15 @@ fn raw_file_io_run_job(job: RawFileIoJob) {
             let result = raw_file_pwrite_batch_owned(batch);
             raw_file_io_send_result(pid, request_id, result);
         }
+        RawFileIoJob::RmBatch {
+            request_id,
+            pid,
+            paths,
+            recursive,
+        } => {
+            let result = raw_file_rm_batch_owned(paths, recursive);
+            raw_file_io_send_rm_batch_result(pid, request_id, result);
+        }
     }
 }
 
@@ -1509,6 +1524,24 @@ fn raw_file_io_send_result(pid: LocalPid, request_id: u64, result: std::io::Resu
             atoms::sesame_dvr_raw_file_io_result(),
             request_id,
             raw_file_io_result_term(env, result),
+        )
+            .encode(env)
+    });
+}
+
+fn raw_file_io_send_rm_batch_result(
+    pid: LocalPid,
+    request_id: u64,
+    result: Result<(), (String, std::io::Error)>,
+) {
+    let mut env = OwnedEnv::new();
+    let _ = env.send_and_clear(&pid, |env| {
+        let result_term = raw_file_rm_batch_result_term(env, result);
+
+        (
+            atoms::sesame_dvr_raw_file_io_result(),
+            request_id,
+            result_term,
         )
             .encode(env)
     });
@@ -1533,6 +1566,33 @@ fn raw_file_pwrite_batch_owned(batch: Vec<(String, Vec<(u64, Vec<u8>)>)>) -> std
     }
 
     Ok(())
+}
+
+fn raw_file_rm_batch_owned(
+    paths: Vec<String>,
+    recursive: bool,
+) -> Result<(), (String, std::io::Error)> {
+    for path in paths {
+        let result = raw_file_rm_path(&path, recursive);
+
+        if let Err(error) = result {
+            return Err((path, error));
+        }
+    }
+
+    Ok(())
+}
+
+fn raw_file_rm_path(path: &str, recursive: bool) -> std::io::Result<()> {
+    if recursive {
+        raw_file_remove_tree(path).map(|_status| ())
+    } else {
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 const CIDX_VERSION: u16 = 1;
@@ -7078,6 +7138,27 @@ fn nif_raw_file_pwrite_batch_async<'a>(
     }
 }
 
+#[rustler::nif]
+fn nif_raw_file_rm_batch_async<'a>(
+    env: Env<'a>,
+    paths: Vec<String>,
+    recursive: bool,
+) -> NifResult<Term<'a>> {
+    let request_id = RAW_FILE_IO_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+    let pid = env.pid();
+    let job = RawFileIoJob::RmBatch {
+        request_id,
+        pid,
+        paths,
+        recursive,
+    };
+
+    match RAW_FILE_IO_WORKER_POOL.enqueue(job) {
+        Ok(()) => Ok((atoms::ok(), request_id).encode(env)),
+        Err(_) => Ok((atoms::error(), atoms::eio()).encode(env)),
+    }
+}
+
 #[rustler::nif(schedule = "DirtyIo")]
 fn nif_cidx_patch_batch<'a>(env: Env<'a>, requests: Vec<Term<'a>>) -> NifResult<Term<'a>> {
     let requests = requests
@@ -7369,29 +7450,26 @@ fn nif_raw_file_rm_batch<'a>(
     paths: Vec<String>,
     recursive: bool,
 ) -> NifResult<Term<'a>> {
-    for path in paths {
-        let result = if recursive {
-            raw_file_remove_tree(&path).map(|_status| ())
-        } else {
-            match fs::remove_file(&path) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(error),
-            }
-        };
-
-        if let Err(error) = result {
-            return Ok((atoms::error(), (path, raw_file_error_atom(&error))).encode(env));
-        }
-    }
-
-    Ok(atoms::ok().encode(env))
+    Ok(raw_file_rm_batch_result_term(
+        env,
+        raw_file_rm_batch_owned(paths, recursive),
+    ))
 }
 
 fn raw_file_io_result_term<'a>(env: Env<'a>, result: std::io::Result<()>) -> Term<'a> {
     match result {
         Ok(()) => atoms::ok().encode(env),
         Err(error) => (atoms::error(), raw_file_error_atom(&error)).encode(env),
+    }
+}
+
+fn raw_file_rm_batch_result_term<'a>(
+    env: Env<'a>,
+    result: Result<(), (String, std::io::Error)>,
+) -> Term<'a> {
+    match result {
+        Ok(()) => atoms::ok().encode(env),
+        Err((path, error)) => (atoms::error(), (path, raw_file_error_atom(&error))).encode(env),
     }
 }
 

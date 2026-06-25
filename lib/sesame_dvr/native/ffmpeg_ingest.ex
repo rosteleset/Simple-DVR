@@ -432,7 +432,12 @@ defmodule SesameDvr.Native.FFmpegIngest do
   end
 
   def raw_file_rm_batch(paths, recursive?) when is_list(paths) and is_boolean(recursive?) do
-    normalize_raw_file_result(nif_raw_file_rm_batch(Enum.map(paths, &to_string/1), recursive?))
+    paths = Enum.map(paths, &to_string/1)
+
+    case raw_file_rm_batch_async(paths, recursive?) do
+      :unavailable -> normalize_raw_file_result(nif_raw_file_rm_batch(paths, recursive?))
+      result -> result
+    end
   rescue
     _error -> :unavailable
   catch
@@ -509,6 +514,29 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   defp raw_file_pwrite_async(path, writes) do
     case nif_raw_file_pwrite_async(path, writes) do
+      {:ok, request_id} when is_integer(request_id) ->
+        receive do
+          {:sesame_dvr_raw_file_io_result, ^request_id, result} ->
+            normalize_raw_file_result(result)
+        after
+          @raw_file_io_async_timeout_ms ->
+            {:error, :timeout}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+
+      other ->
+        {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  defp raw_file_rm_batch_async(paths, recursive?) do
+    case nif_raw_file_rm_batch_async(paths, recursive?) do
       {:ok, request_id} when is_integer(request_id) ->
         receive do
           {:sesame_dvr_raw_file_io_result, ^request_id, result} ->
@@ -1591,6 +1619,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_raw_file_pwrite_batch_async(_batch),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_raw_file_rm_batch_async(_paths, _recursive?),
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_cidx_patch_batch(_requests),
