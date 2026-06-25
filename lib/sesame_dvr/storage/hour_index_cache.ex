@@ -246,6 +246,49 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
   def camera_delta(_volume_id, _camera, _opts), do: empty_delta(nil, nil)
 
+  def hour_state(volume_id, camera, hour_key, opts \\ [])
+
+  def hour_state(volume_id, camera, hour_key, opts)
+      when is_binary(volume_id) and is_binary(camera) and is_binary(hour_key) do
+    if delta_cache_enabled?(opts) do
+      table = ensure_delta_table()
+      key = camera_delta_key(volume_id, camera)
+      now_ms = System.monotonic_time(:millisecond)
+      ttl_ms = ttl_ms(opts)
+
+      case :ets.lookup(table, key) do
+        [{^key, delta, inserted_at_ms}] ->
+          if delta_expired?(now_ms, inserted_at_ms, ttl_ms) do
+            :ets.delete(table, key)
+            increment_counter(:delta_expired)
+            :missing
+          else
+            case Map.get(delta_entries(delta), hour_key) do
+              %{state: :present} = entry ->
+                increment_counter(:delta_hit)
+                {:present, entry}
+
+              %{state: :deleted} = entry ->
+                increment_counter(:delta_hit)
+                {:deleted, entry}
+
+              _missing ->
+                increment_counter(:delta_miss)
+                :missing
+            end
+          end
+
+        _miss ->
+          increment_counter(:delta_miss)
+          :missing
+      end
+    else
+      :missing
+    end
+  end
+
+  def hour_state(_volume_id, _camera, _hour_key, _opts), do: :missing
+
   def camera_deltas(keys, opts \\ [])
 
   def camera_deltas(keys, opts) when is_list(keys) do

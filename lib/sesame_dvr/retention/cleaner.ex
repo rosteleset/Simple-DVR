@@ -3817,20 +3817,39 @@ defmodule SesameDvr.Retention.Cleaner do
        ) do
     started_at = System.monotonic_time(:millisecond)
 
-    {status, loaded_from_camera_index} =
-      case CameraIndex.load_hours(volume, camera_name, hour_keys,
-             load_writer_only: true,
-             validate_loaded_placements: false
-           ) do
-        {:ok, hours} when is_map(hours) ->
-          {:ok, Map.drop(hours, MapSet.to_list(deleted_hour_keys))}
+    {loaded_from_actual_state, actual_state_hour_keys} =
+      load_retention_catalog_camera_workset_actual_hour_states(
+        volume,
+        camera_name,
+        deleted_hour_keys,
+        hour_keys
+      )
 
-        _other ->
-          {:error, %{}}
+    camera_index_hour_keys =
+      Enum.reject(hour_keys, fn hour_key ->
+        Map.has_key?(loaded_from_actual_state, hour_key) or
+          MapSet.member?(actual_state_hour_keys, hour_key) or
+          MapSet.member?(deleted_hour_keys, hour_key)
+      end)
+
+    {status, loaded_from_camera_index} =
+      if camera_index_hour_keys == [] do
+        {:ok, %{}}
+      else
+        case CameraIndex.load_hours(volume, camera_name, camera_index_hour_keys,
+               load_writer_only: true,
+               validate_loaded_placements: false
+             ) do
+          {:ok, hours} when is_map(hours) ->
+            {:ok, Map.drop(hours, MapSet.to_list(deleted_hour_keys))}
+
+          _other ->
+            {:error, %{}}
+        end
       end
 
     missing_hour_keys =
-      Enum.reject(hour_keys, fn hour_key ->
+      Enum.reject(camera_index_hour_keys, fn hour_key ->
         Map.has_key?(loaded_from_camera_index, hour_key) or
           MapSet.member?(deleted_hour_keys, hour_key)
       end)
@@ -3843,14 +3862,17 @@ defmodule SesameDvr.Retention.Cleaner do
         missing_hour_keys
       )
 
-    loaded_hours = Map.merge(loaded_from_camera_index, loaded_from_hidx)
+    loaded_hours =
+      loaded_from_camera_index
+      |> Map.merge(loaded_from_hidx)
+      |> Map.merge(loaded_from_actual_state)
 
     cond do
       map_size(loaded_hours) > 0 ->
         note_retention_catalog_cache_load(:ok, started_at)
         loaded_hours
 
-      status == :ok ->
+      status == :ok or MapSet.size(actual_state_hour_keys) > 0 ->
         note_retention_catalog_cache_load(:ok, started_at)
         %{}
 
@@ -3859,6 +3881,78 @@ defmodule SesameDvr.Retention.Cleaner do
         %{}
     end
   end
+
+  defp load_retention_catalog_camera_workset_actual_hour_states(
+         volume,
+         camera_name,
+         deleted_hour_keys,
+         hour_keys
+       ) do
+    Enum.reduce(hour_keys, {%{}, deleted_hour_keys}, fn hour_key, {loaded, handled} ->
+      cond do
+        MapSet.member?(deleted_hour_keys, hour_key) ->
+          {loaded, MapSet.put(handled, hour_key)}
+
+        true ->
+          case HourIndexCache.hour_state(volume.id, camera_name, hour_key) do
+            {:present, entry} ->
+              case retention_catalog_cache_placement_from_hour_state(
+                     volume,
+                     camera_name,
+                     hour_key,
+                     entry
+                   ) do
+                {:ok, placement} ->
+                  {Map.put(loaded, hour_key, [placement]), MapSet.put(handled, hour_key)}
+
+                _missing ->
+                  {loaded, handled}
+              end
+
+            {:deleted, _entry} ->
+              {loaded, MapSet.put(handled, hour_key)}
+
+            _missing ->
+              {loaded, handled}
+          end
+      end
+    end)
+  end
+
+  defp retention_catalog_cache_placement_from_hour_state(
+         volume,
+         camera_name,
+         hour_key,
+         entry
+       )
+       when is_map(entry) do
+    hour_path =
+      case Map.get(entry, :hour_path) do
+        path when is_binary(path) -> path
+        _missing -> ArchiveStorage.hour_path(volume, camera_name, hour_key)
+      end
+
+    case Map.get(entry, :hour_index) do
+      hour_index when is_map(hour_index) ->
+        retention_catalog_cache_placement(volume, %{
+          camera: camera_name,
+          hour_key: hour_key,
+          hour_path: hour_path,
+          hour_index: retention_catalog_hour_index(hour_index)
+        })
+
+      _missing ->
+        :missing_generation
+    end
+  end
+
+  defp retention_catalog_cache_placement_from_hour_state(
+         _volume,
+         _camera_name,
+         _hour_key,
+         _entry
+       ),
+       do: :missing_generation
 
   defp load_retention_catalog_camera_workset_hidx_hour_keys(
          _volume,
