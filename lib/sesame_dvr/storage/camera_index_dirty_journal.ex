@@ -986,10 +986,15 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
   defp io_opts(path, opts) do
     opts
-    |> Keyword.take([:io_lane, :io_volume])
+    |> Keyword.take([:io_lane, :io_volume, :source])
     |> case do
-      [] -> []
-      io_opts -> Keyword.put_new(io_opts, :io_volume, {:path, path})
+      [] ->
+        [source: :camera_index_dirty_journal]
+
+      io_opts ->
+        io_opts
+        |> Keyword.put_new(:io_volume, {:path, path})
+        |> Keyword.put_new(:source, :camera_index_dirty_journal)
     end
   end
 

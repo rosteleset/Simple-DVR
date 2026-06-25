@@ -292,7 +292,7 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
         with {slot_ms, ""} <- Integer.parse(slot_string),
              {source_ms, ""} <- Integer.parse(source_string),
              full_path <- Path.join(hour_path, filename),
-             true <- RawFileIO.regular?(full_path),
+             true <- RawFileIO.regular?(full_path, source: :timelapse_hour_index_raw_regular),
              {:ok, stat} <- RawFileIO.stat_optional(full_path) do
           [
             %{
@@ -376,7 +376,7 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
              {frame_count, ""} <- Integer.parse(count_string),
              true <- frame_count > 0,
              full_path <- Path.join(hour_path, filename),
-             true <- RawFileIO.regular?(full_path),
+             true <- RawFileIO.regular?(full_path, source: :timelapse_hour_index_chunk_regular),
              {:ok, stat} <- RawFileIO.stat_optional(full_path) do
           relative =
             Path.relative_to(full_path, ArchiveStorage.timelapse_camera_path(volume, camera_name))
@@ -593,7 +593,7 @@ defmodule SesameDvr.Storage.TimelapseHourIndex do
 
   defp valid_index_file?(full_path, opts) do
     if Keyword.get(opts, :validate_index_files, true),
-      do: RawFileIO.regular?(full_path),
+      do: RawFileIO.regular?(full_path, source: :timelapse_hour_index_read_file_regular),
       else: true
   end
 

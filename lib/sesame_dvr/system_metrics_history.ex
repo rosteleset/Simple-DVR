@@ -2268,7 +2268,7 @@ defmodule SesameDvr.SystemMetricsHistory do
 
   defp raw_write_file(path, content, modes) do
     if :append in List.wrap(modes) do
-      RawFileIO.append(path, content)
+      RawFileIO.append(path, content, source: :system_metrics_history_append)
     else
       RawFileIO.write(path, content)
     end
@@ -3493,7 +3493,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp nginx_cpu_time_jiffies do
-    if RawFileIO.dir?(@proc_root) do
+    if RawFileIO.dir?(@proc_root, source: :system_metrics_history_proc_root_dir) do
       cached_nginx_pids()
       |> Enum.reduce(0, fn pid_text, acc ->
         case nginx_cached_process_cpu_time(pid_text) do
@@ -3534,7 +3534,12 @@ defmodule SesameDvr.SystemMetricsHistory do
   defp live_pid_list?([]), do: false
 
   defp live_pid_list?(pids) do
-    Enum.any?(pids, &RawFileIO.exists?(Path.join([@proc_root, &1, "stat"])))
+    Enum.any?(
+      pids,
+      &RawFileIO.exists?(Path.join([@proc_root, &1, "stat"]),
+        source: :system_metrics_history_live_pid_stat
+      )
+    )
   end
 
   defp scan_nginx_pids do
@@ -3560,7 +3565,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp scan_nginx_pids_from_proc_stat do
-    case RawFileIO.ls(@proc_root) do
+    case RawFileIO.ls(@proc_root, source: :system_metrics_history_scan_nginx_proc) do
       {:ok, entries} -> Enum.filter(entries, &nginx_pid?/1)
       {:error, _reason} -> []
     end
@@ -3590,7 +3595,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp proc_stat_sample(path) do
-    with {:ok, content} <- RawFileIO.read(path),
+    with {:ok, content} <- RawFileIO.read(path, source: :system_metrics_history_proc_stat),
          [_pid, comm, rest] <-
            Regex.run(~r/^(\d+) \((.*)\) [A-Z] (.*)$/, content, capture: :all_but_first) do
       fields = String.split(rest, ~r/\s+/, trim: true)

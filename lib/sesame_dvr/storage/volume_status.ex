@@ -259,7 +259,7 @@ defmodule SesameDvr.Storage.VolumeStatus do
   defp exists?(path, opts) do
     case Keyword.get(opts, :exists?) do
       fun when is_function(fun, 1) -> fun.(path)
-      _other -> RawFileIO.exists?(path)
+      _other -> RawFileIO.exists?(path, source: :volume_status_root_exists)
     end
   end
 
@@ -568,7 +568,7 @@ defmodule SesameDvr.Storage.VolumeStatus do
   defp percent_value(_value, _total, _used), do: nil
 
   defp read_mountinfo do
-    case RawFileIO.read("/proc/self/mountinfo") do
+    case RawFileIO.read("/proc/self/mountinfo", source: :volume_status_mountinfo) do
       {:ok, content} -> content
       {:error, _reason} -> ""
     end

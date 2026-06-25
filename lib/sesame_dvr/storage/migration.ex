@@ -93,7 +93,10 @@ defmodule SesameDvr.Storage.Migration do
     latest = CatalogReader.latest_entry(config, camera.name, opts)
     gaps = CatalogReader.gap_reasons(config, camera.name, opts)
     latest_path = latest && Map.get(latest, :full_path)
-    latest_path_exists = is_binary(latest_path) and RawFileIO.regular?(latest_path)
+
+    latest_path_exists =
+      is_binary(latest_path) and
+        RawFileIO.regular?(latest_path, source: :storage_migration_smoke_latest_regular)
 
     %{
       name: camera.name,
@@ -414,10 +417,11 @@ defmodule SesameDvr.Storage.Migration do
       source.path == target_path ->
         [{:kept, copy_result(source, target_path)}]
 
-      RawFileIO.exists?(target_path) and same_file?(source.path, target_path) ->
+      RawFileIO.exists?(target_path, source: :storage_migration_reverse_target_exists) and
+          same_file?(source.path, target_path) ->
         [{:kept, copy_result(source, target_path)}]
 
-      RawFileIO.exists?(target_path) ->
+      RawFileIO.exists?(target_path, source: :storage_migration_reverse_target_exists) ->
         [{:error, copy_result(source, target_path, "target_conflict")}]
 
       true ->

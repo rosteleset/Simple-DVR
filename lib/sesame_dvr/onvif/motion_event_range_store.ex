@@ -306,7 +306,7 @@ defmodule SesameDvr.Onvif.MotionEventRangeStore do
   end
 
   defp ensure_file(path, dir, day_start_ms) do
-    if RawFileIO.exists?(path) do
+    if RawFileIO.exists?(path, source: :motion_event_range_store_exists) do
       {:ok, false}
     else
       with :ok <- RawFileIO.mkdir_p(Path.dirname(path), io_opts(dir)) do
@@ -737,7 +737,11 @@ defmodule SesameDvr.Onvif.MotionEventRangeStore do
   defp ms(_value), do: 0.0
 
   defp io_opts(path) do
-    [io_lane: :onvif_event_log, io_volume: {:path, Path.expand(path)}]
+    [
+      io_lane: :onvif_event_log,
+      io_volume: {:path, Path.expand(path)},
+      source: :motion_event_range_store
+    ]
   end
 
   defp index_io_opts(opts) do

@@ -633,7 +633,9 @@ defmodule SesameDvr.HotPatch do
     target = Map.fetch!(static_plan, :targetPath)
     existed = File.exists?(target)
 
-    with true <- RawFileIO.regular?(source) || {:error, {:static_overlay_missing, release_path}} do
+    with true <-
+           RawFileIO.regular?(source, source: :hot_patch_static_overlay_regular) ||
+             {:error, {:static_overlay_missing, release_path}} do
       {:ok,
        static_plan
        |> Map.take([:path, :targetPath, :staticPath, :sha256, :bytes])
@@ -2174,7 +2176,8 @@ defmodule SesameDvr.HotPatch do
           if is_binary(patch_path) do
             path = Path.expand(patch_path, artifact_dir)
 
-            if under_dir?(path, artifact_dir) and RawFileIO.regular?(path) do
+            if under_dir?(path, artifact_dir) and
+                 RawFileIO.regular?(path, source: :hot_patch_artifact_regular) do
               path
             end
           end

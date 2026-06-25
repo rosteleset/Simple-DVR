@@ -9,7 +9,7 @@
   const NATIVE_IO_PHASE_CAPTURE_URL =
     "/api/system/native-io-gateway/phase-capture?noOsProcesses=true&cacheTtlMs=0&writeQueueDetails=false&networkTuning=false&debugDiagnostics=true";
   const RETENTION_DEBUG_STATUS_SNAPSHOT_URL =
-    "/api/system/status?noOsProcesses=true&cacheTtlMs=0&writeQueueDetails=false&networkTuning=false&debugDiagnostics=true&retentionWalDebug=true&retentionDetails=true";
+    "/api/system/status?noOsProcesses=true&cacheTtlMs=5000&writeQueueDetails=false&networkTuning=false&debugDiagnostics=true&retentionWalDebug=true&retentionDetails=true";
   const RETENTION_DIAGNOSTICS_REFRESH_MS = 2000;
   const HISTORY_STATUS_REFRESH_MS = 10_000;
   const STORAGE_VOLUMES_REFRESH_MS = 300_000;

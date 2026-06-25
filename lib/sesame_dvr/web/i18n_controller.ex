@@ -38,7 +38,7 @@ defmodule SesameDvr.Web.I18nController do
   defp serve_file(conn, filename, content_type) do
     path = HotPatch.static_asset_path("i18n", filename)
 
-    if RawFileIO.regular?(path) do
+    if RawFileIO.regular?(path, source: :i18n_controller_asset_regular) do
       conn
       |> put_resp_content_type(content_type)
       |> put_resp_header("cache-control", "no-cache")

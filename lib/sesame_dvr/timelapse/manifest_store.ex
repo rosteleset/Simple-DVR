@@ -178,7 +178,9 @@ defmodule SesameDvr.Timelapse.ManifestStore do
         is_binary(full_path) and MapSet.member?(stale_paths, full_path)
 
       file_ok? =
-        not validate_files? or (is_binary(full_path) and RawFileIO.regular?(full_path))
+        not validate_files? or
+          (is_binary(full_path) and
+             RawFileIO.regular?(full_path, source: :timelapse_manifest_entry_regular))
 
       not stale? and file_ok?
     end)

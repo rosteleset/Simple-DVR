@@ -281,7 +281,7 @@ defmodule SesameDvr.StreamBitrateHistory do
 
   defp raw_write_file(path, content, modes) do
     if :append in List.wrap(modes) do
-      RawFileIO.append(path, content)
+      RawFileIO.append(path, content, source: :stream_bitrate_history_append)
     else
       RawFileIO.write(path, content)
     end

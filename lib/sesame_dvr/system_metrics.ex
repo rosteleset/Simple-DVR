@@ -50,9 +50,11 @@ defmodule SesameDvr.SystemMetrics do
   @kernel_io_rate_cache_key {__MODULE__, :kernel_io_rate_cache}
   @motion_event_range_store_rate_cache_key {__MODULE__, :motion_event_range_store_rate_cache}
   @beam_scheduler_wall_time_cache_key {__MODULE__, :beam_scheduler_wall_time_cache}
+  @process_samples_cache_key {__MODULE__, :process_samples_cache}
   @usage_cache_key {__MODULE__, :usage_cache}
   @cache_table __MODULE__.Cache
   @snapshot_cache_ttl_ms 5_000
+  @process_samples_cache_ttl_ms 5_000
   @disk_snapshot_cache_ttl_ms 10_000
   @diskstat_sector_bytes 512
   @linux_page_size_bytes 4096
@@ -2564,10 +2566,36 @@ defmodule SesameDvr.SystemMetrics do
     _error -> %{}
   end
 
-  defp process_samples(%{include_os_processes: false}), do: current_beam_process_samples()
+  defp process_samples(%{include_os_processes: false}) do
+    cached_process_samples(:beam, fn ->
+      RawFileIO.with_source(:system_metrics_beam_process_samples, &current_beam_process_samples/0)
+    end)
+  end
 
   defp process_samples(_opts) do
-    if RawFileIO.dir?(@proc_root), do: linux_process_samples(), else: fallback_process_samples()
+    cached_process_samples(:os, fn ->
+      RawFileIO.with_source(:system_metrics_os_process_samples, fn ->
+        if RawFileIO.dir?(@proc_root),
+          do: linux_process_samples(),
+          else: fallback_process_samples()
+      end)
+    end)
+  end
+
+  defp cached_process_samples(kind, fun) when is_function(fun, 0) do
+    now_ms = System.monotonic_time(:millisecond)
+    cache_key = {@process_samples_cache_key, kind}
+
+    case cache_get(cache_key) do
+      %{cached_at_ms: cached_at_ms, samples: samples}
+      when is_integer(cached_at_ms) and now_ms - cached_at_ms <= @process_samples_cache_ttl_ms ->
+        samples
+
+      _other ->
+        samples = fun.()
+        cache_put(cache_key, %{cached_at_ms: now_ms, samples: samples})
+        samples
+    end
   end
 
   defp current_beam_process_samples do

@@ -56,7 +56,7 @@ defmodule SesameDvr.Web.PlayerController do
     Enum.reduce_while(["index.html" | Map.keys(@assets)], :ok, fn filename, :ok ->
       path = HotPatch.static_asset_path("player", filename)
 
-      if RawFileIO.regular?(path) do
+      if RawFileIO.regular?(path, source: :player_controller_hot_patch_asset_regular) do
         {:cont, :ok}
       else
         {:halt, {:error, {:missing_player_asset, filename}}}
@@ -98,7 +98,7 @@ defmodule SesameDvr.Web.PlayerController do
   defp serve_file(conn, filename, content_type) do
     path = HotPatch.static_asset_path("player", filename)
 
-    if RawFileIO.regular?(path) do
+    if RawFileIO.regular?(path, source: :player_controller_asset_regular) do
       conn
       |> put_resp_content_type(content_type)
       |> put_resp_header("cache-control", "no-cache")

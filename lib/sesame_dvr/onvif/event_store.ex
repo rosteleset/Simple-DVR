@@ -516,7 +516,7 @@ defmodule SesameDvr.Onvif.EventStore do
   defp ensure_motion_rebuild_current(%{remainingTargets: []} = job), do: job
 
   defp ensure_motion_rebuild_current(%{remainingTargets: [target | rest]} = job) do
-    if RawFileIO.regular?(target.path) do
+    if RawFileIO.regular?(target.path, source: :onvif_event_store_motion_rebuild_target) do
       current = Map.merge(target, %{offset: 0, startedMs: nil})
 
       job
@@ -761,7 +761,7 @@ defmodule SesameDvr.Onvif.EventStore do
        do: summary
 
   defp rebuild_motion_ranges_for_device(path, _device_id, cameras, motion_dir, summary, opts) do
-    if RawFileIO.regular?(path) do
+    if RawFileIO.regular?(path, source: :onvif_event_store_motion_rebuild_device) do
       try do
         {summary, _started_ms} =
           path

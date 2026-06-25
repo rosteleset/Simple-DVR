@@ -369,11 +369,15 @@ defmodule SesameDvr.Web.PreviewController do
   end
 
   defp segment_path_from_entry(%{full_path: path}) when is_binary(path) do
-    if RawFileIO.exists?(path), do: {:ok, path}, else: {:error, :preview_not_found}
+    if RawFileIO.exists?(path, source: :preview_controller_segment_full_path_exists),
+      do: {:ok, path},
+      else: {:error, :preview_not_found}
   end
 
   defp segment_path_from_entry(%{path: path}) when is_binary(path) do
-    if RawFileIO.exists?(path), do: {:ok, path}, else: {:error, :preview_not_found}
+    if RawFileIO.exists?(path, source: :preview_controller_segment_path_exists),
+      do: {:ok, path},
+      else: {:error, :preview_not_found}
   end
 
   defp segment_path_from_entry(_entry), do: {:error, :preview_not_found}
@@ -396,7 +400,9 @@ defmodule SesameDvr.Web.PreviewController do
   defp exact_preview_path(preview_dir, minute_key, format) do
     preview_path = Path.join(preview_dir, "#{minute_key}_preview.#{format}")
 
-    if RawFileIO.exists?(preview_path), do: {:ok, preview_path}, else: :error
+    if RawFileIO.exists?(preview_path, source: :preview_controller_exact_preview_exists),
+      do: {:ok, preview_path},
+      else: :error
   end
 
   defp fetch_camera_config(camera_name) do
@@ -887,7 +893,7 @@ defmodule SesameDvr.Web.PreviewController do
            source_shard_entry_from_segment(volume, camera_name, index, filename, unix_ms, segment),
          path when is_binary(path) <-
            ArchiveStorage.preview_path_for_entry(volume, camera_name, entry, format),
-         true <- RawFileIO.exists?(path) do
+         true <- RawFileIO.exists?(path, source: :preview_controller_indexed_preview_exists) do
       [{unix_ms, path}]
     else
       _other -> []
@@ -924,7 +930,10 @@ defmodule SesameDvr.Web.PreviewController do
          unix_ms when is_integer(unix_ms) <- segment_unix_ms(segment),
          entry =
            source_shard_entry_from_segment(volume, camera_name, index, filename, unix_ms, segment),
-         true <- RawFileIO.exists?(entry.full_path) do
+         true <-
+           RawFileIO.exists?(entry.full_path,
+             source: :preview_controller_source_segment_exists
+           ) do
       [{unix_ms, entry}]
     else
       _other -> []

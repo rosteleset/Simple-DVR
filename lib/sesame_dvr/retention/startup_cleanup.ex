@@ -24,7 +24,7 @@ defmodule SesameDvr.Retention.StartupCleanup do
 
     config = Store.get()
     marker_path = marker_path(config, opts)
-    unclean? = RawFileIO.exists?(marker_path)
+    unclean? = RawFileIO.exists?(marker_path, source: :retention_startup_cleanup_marker_exists)
     write_marker(marker_path)
 
     state = %{

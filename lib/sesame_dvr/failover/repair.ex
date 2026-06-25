@@ -668,7 +668,7 @@ defmodule SesameDvr.Failover.Repair do
        ) do
     tmp_path = "#{full_path}.repair.#{System.unique_integer([:positive])}.tmp"
 
-    with false <- RawFileIO.exists?(full_path),
+    with false <- RawFileIO.exists?(full_path, source: :failover_repair_import_target_exists),
          :ok <- RawFileIO.mkdir_p(Path.dirname(full_path)),
          {:ok, _bytes} <- download_segment_to_file(peer, segment, tmp_path, opts),
          :ok <- RawFileIO.rename(tmp_path, full_path),
@@ -1032,7 +1032,7 @@ defmodule SesameDvr.Failover.Repair do
 
   defp write_download_body(tmp_path, body, write_mode) do
     if :append in write_mode do
-      RawFileIO.append(tmp_path, body)
+      RawFileIO.append(tmp_path, body, source: :failover_repair_download_append)
     else
       RawFileIO.write(tmp_path, body)
     end

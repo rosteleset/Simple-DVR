@@ -588,7 +588,7 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
 
   defp valid_read_file?(full_path, opts) do
     if Keyword.get(opts, :validate_index_files, true),
-      do: RawFileIO.regular?(full_path),
+      do: RawFileIO.regular?(full_path, source: :timelapse_camera_index_read_file_regular),
       else: true
   end
 

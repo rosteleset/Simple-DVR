@@ -12,12 +12,13 @@ defmodule SesameDvr.Storage.LegacyGlobalCatalogMigration do
 
   def legacy_path(%Volume{} = volume), do: GlobalCatalog.path(volume)
 
-  def legacy_present?(%Volume{} = volume), do: RawFileIO.regular?(legacy_path(volume))
+  def legacy_present?(%Volume{} = volume),
+    do: RawFileIO.regular?(legacy_path(volume), source: :legacy_global_catalog_present)
 
   def migrate_volume(%Volume{} = volume, opts \\ []) do
     legacy_path = legacy_path(volume)
 
-    if RawFileIO.regular?(legacy_path) do
+    if RawFileIO.regular?(legacy_path, source: :legacy_global_catalog_migrate_present) do
       with {:ok, %{cameras: cameras} = catalog} <- GlobalCatalog.load(volume),
            {:ok, camera_indexes} <- write_camera_indexes(volume, cameras, opts),
            {:ok, _volume_index} <-
@@ -134,12 +135,17 @@ defmodule SesameDvr.Storage.LegacyGlobalCatalogMigration do
   end
 
   defp do_next_archive_path(path, 0) do
-    if RawFileIO.exists?(path), do: do_next_archive_path(path, 1), else: path
+    if RawFileIO.exists?(path, source: :legacy_global_catalog_archive_exists),
+      do: do_next_archive_path(path, 1),
+      else: path
   end
 
   defp do_next_archive_path(path, attempt) do
     candidate = "#{path}.#{attempt}"
-    if RawFileIO.exists?(candidate), do: do_next_archive_path(path, attempt + 1), else: candidate
+
+    if RawFileIO.exists?(candidate, source: :legacy_global_catalog_archive_exists),
+      do: do_next_archive_path(path, attempt + 1),
+      else: candidate
   end
 
   defp volume_index_report(%Volume{} = volume, _catalog, camera_indexes) do

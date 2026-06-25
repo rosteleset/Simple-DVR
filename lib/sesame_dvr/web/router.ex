@@ -1232,13 +1232,15 @@ defmodule SesameDvr.Web.Router do
 
   defp resolve_hls_mp4_segment_alias(full_path) when is_binary(full_path) do
     cond do
-      RawFileIO.exists?(full_path) ->
+      RawFileIO.exists?(full_path, source: :web_router_hls_segment_exists) ->
         full_path
 
       String.ends_with?(full_path, ".mp4") ->
         fmp4_path = String.trim_trailing(full_path, ".mp4") <> ".fmp4"
 
-        if RawFileIO.exists?(fmp4_path), do: fmp4_path, else: full_path
+        if RawFileIO.exists?(fmp4_path, source: :web_router_hls_fmp4_alias_exists),
+          do: fmp4_path,
+          else: full_path
 
       true ->
         full_path
