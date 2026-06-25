@@ -611,14 +611,22 @@ defmodule SesameDvr.Camera.FFmpegRunner do
           {state, nil}
       end
     else
-      state = note_source_input_absent(state)
       health = source_health(state)
-      absent_ms = monotonic_elapsed_ms(Map.get(health, :input_absent_since_ms))
 
-      if absent_ms >= thresholds.input_absent_ms do
-        {state, "no running input producer for #{div(absent_ms, 1_000)}s"}
-      else
-        {state, nil}
+      case Map.get(health, :input_absent_since_ms) do
+        nil ->
+          {state, nil}
+
+        _since_ms ->
+          state = note_source_input_absent(state)
+          health = source_health(state)
+          absent_ms = monotonic_elapsed_ms(Map.get(health, :input_absent_since_ms))
+
+          if absent_ms >= thresholds.input_absent_ms do
+            {state, "no running input producer for #{div(absent_ms, 1_000)}s"}
+          else
+            {state, nil}
+          end
       end
     end
   end
@@ -1147,7 +1155,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
 
     %{
       index: index,
-      input_absent_since_ms: now_ms,
+      input_absent_since_ms: nil,
       input_progressed: false,
       last_input_packets: 0,
       last_audio_packets: 0,

@@ -226,6 +226,45 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     Process.cancel_timer(next_state.restart_timer)
   end
 
+  test "health check does not switch to fallback before first source start" do
+    camera =
+      camera_with_fallback("cam_source_delayed_start_#{System.unique_integer([:positive])}")
+
+    old_config = Store.get()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+    end)
+
+    :sys.replace_state(Store, fn _state -> %{old_config | cameras: [camera]} end)
+
+    state = %{
+      camera: camera,
+      recording_enabled: true,
+      producer_module: TestProducer,
+      producer_handle: nil,
+      port: nil,
+      os_pid: nil,
+      ffmpeg_started_at_unix: nil,
+      restart_timer: nil,
+      restart_delay_ms: 1_000,
+      camera_stop_timeout_ms: 3_000,
+      source_failover_index: 0,
+      source_health: %{index: 0, input_absent_since_ms: nil},
+      log_partial: "",
+      metadata_persisted: false,
+      metadata_persist_attempt_ms: nil
+    }
+
+    assert {:noreply, next_state} = FFmpegRunner.handle_info(:health_check, state)
+    assert next_state.source_failover_index == 0
+    refute Map.get(next_state, :last_source_failover_reason)
+
+    if is_reference(next_state.restart_timer) do
+      Process.cancel_timer(next_state.restart_timer)
+    end
+  end
+
   test "health check switches source after input has been absent for ten seconds" do
     camera =
       camera_with_fallback("cam_source_no_input_#{System.unique_integer([:positive])}")
