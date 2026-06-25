@@ -1547,9 +1547,66 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert File.exists?(fresh_tail)
 
     assert %{deleted_dirs: 2, deleted_hours: 2} = report
-    assert report.camera_workset_load_count == 0
+    assert report.camera_workset_load_count >= 1
     assert report.workset_loaded_full == 0
-    assert report.workset_loaded_requested_hours == 0
+    assert report.workset_loaded_requested_hours >= 1
+  end
+
+  test "normal volume summary cleanup falls back to hidx for stale CameraIndex edge hours", %{
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{
+      id: "archive-summary-edge-hidx",
+      root: Path.join(dvr_root, "volume-summary-edge-hidx")
+    }
+
+    camera = %Camera{
+      name: "cam-summary-edge-hidx",
+      source: "rtsp://example.invalid/stream",
+      retention_days: "64h"
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-06-12 08:42:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-06-09 16:15:00Z])
+
+    retained =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-06-09 16:50:00Z])
+
+    fresh_tail =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-06-12 08:15:00Z])
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+
+    assert {:ok, %{hours: built_hours} = built_index} =
+             CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
+
+    stale_hours = Map.take(built_hours, ["2026/06/12/08"])
+    assert map_size(stale_hours) == 1
+
+    assert {:ok, _stale_index} =
+             CameraIndex.save(
+               volume,
+               camera.name,
+               Map.put(built_index, :hours, stale_hours),
+               clear_reader_cache: true
+             )
+
+    assert :ok = Cleaner.clear_retention_catalog_cache(volume)
+
+    report = cleanup_with_report(config, now_ms, retention_filesystem_fallback_enabled: false)
+
+    refute File.exists?(expired)
+    assert File.exists?(retained)
+    assert File.exists?(fresh_tail)
+
+    assert %{deleted_files: 1, changed_hours: 1} = report
+    assert report.filesystem_fallback_count == 0
+    assert report.camera_workset_load_count >= 1
+    assert report.workset_loaded_requested_hours >= 1
   end
 
   test "event volume summary cleanup can load summary edge hours without full camera index", %{

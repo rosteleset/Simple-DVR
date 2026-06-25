@@ -3081,6 +3081,25 @@ defmodule SesameDvr.Retention.Cleaner do
           {:ok, hour_dirs} ->
             {hour_dirs, result}
 
+          {:ok_with_hour_keys, hour_dirs, hour_keys}
+          when is_list(hour_dirs) and is_list(hour_keys) ->
+            {exact_hour_dirs, result} =
+              retention_catalog_camera_hour_dirs(
+                result,
+                catalog,
+                volume,
+                camera_name,
+                base_dir,
+                cutoff_ms,
+                filesystem_fallback?,
+                nil,
+                hour_keys
+              )
+
+            {hour_dirs
+             |> Kernel.++(List.wrap(exact_hour_dirs))
+             |> uniq_retention_hour_dirs(), result}
+
           {:hour_keys, hour_keys} when is_list(hour_keys) ->
             retention_catalog_camera_hour_dirs(
               result,
@@ -4344,13 +4363,30 @@ defmodule SesameDvr.Retention.Cleaner do
               end
 
             true ->
-              retention_catalog_summary_existing_hour_dirs(
-                volume,
-                camera_name,
-                base_dir,
-                cutoff_ms,
-                deleted_hour_keys
-              )
+              edge_hour_keys =
+                retention_catalog_summary_cleanup_hour_keys(
+                  summary,
+                  cutoff_ms,
+                  event_archive_policy
+                )
+
+              case retention_catalog_summary_existing_hour_dirs(
+                     volume,
+                     camera_name,
+                     base_dir,
+                     cutoff_ms,
+                     deleted_hour_keys,
+                     edge_hour_keys
+                   ) do
+                {:ok, existing_dirs} when is_list(existing_dirs) ->
+                  case edge_hour_keys do
+                    [] -> {:ok, existing_dirs}
+                    hour_keys -> {:ok_with_hour_keys, existing_dirs, hour_keys}
+                  end
+
+                :error ->
+                  {:ok, []}
+              end
           end
         else
           changed_dirs =
@@ -4393,8 +4429,11 @@ defmodule SesameDvr.Retention.Cleaner do
          camera_name,
          base_dir,
          cutoff_ms,
-         deleted_hour_keys
+         deleted_hour_keys,
+         overlay_hour_keys
        ) do
+    overlay_hours = Map.new(overlay_hour_keys, &{&1, true})
+
     case CameraIndex.retention_candidate_hours(volume, camera_name, cutoff_ms,
            load_writer_only: true,
            validate_loaded_placements: false
@@ -4402,12 +4441,18 @@ defmodule SesameDvr.Retention.Cleaner do
       {:ok, hours} when is_map(hours) ->
         {:ok,
          hours
-         |> retention_catalog_candidate_hour_dirs(volume, base_dir, cutoff_ms, deleted_hour_keys)
+         |> retention_catalog_candidate_hour_dirs(
+           volume,
+           base_dir,
+           cutoff_ms,
+           deleted_hour_keys,
+           overlay_hours
+         )
          |> uniq_retention_hour_dirs()}
 
       :error ->
         enqueue_catalog_repair(volume, camera_name, :missing_retention_catalog_camera)
-        {:ok, []}
+        :error
     end
   end
 
