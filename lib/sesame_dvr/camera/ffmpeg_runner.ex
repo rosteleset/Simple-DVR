@@ -535,10 +535,29 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     |> Map.put(:stopping_for_restart, false)
   end
 
-  defp schedule_restart_after_source_failure(state, _reason) do
+  defp schedule_restart_after_source_failure(state, reason) do
+    if looped_video_file_eof?(state, reason) do
+      schedule_looped_video_file_restart(state)
+    else
+      state
+      |> note_source_input_absent()
+      |> schedule_restart()
+    end
+  end
+
+  defp schedule_looped_video_file_restart(state) do
+    state = release_start_gate(state)
+
+    if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
+
+    timer = Process.send_after(self(), :start_ffmpeg, 0)
+
     state
-    |> note_source_input_absent()
-    |> schedule_restart()
+    |> Map.put(:restart_timer, timer)
+    |> Map.put(:restart_failures, 0)
+    |> Map.put(:stopping_for_restart, false)
+    |> Map.put(:last_producer_failure_reason, nil)
+    |> Map.put(:last_producer_failure_at_unix, nil)
   end
 
   defp advance_source_after_failure(state, reason) do
@@ -908,20 +927,29 @@ defmodule SesameDvr.Camera.FFmpegRunner do
               "ingest producer health check found no process and no scheduled restart"
           end
 
-        log_event(state.camera.name, :warning, message)
         cleanup_managed_producer_handle(state)
 
-        state
-        |> put_producer_failure(message)
-        |> Map.put(:port, nil)
-        |> Map.put(:os_pid, nil)
-        |> Map.put(:producer_handle, nil)
-        |> Map.put(:ffmpeg_started_at_unix, nil)
-        |> Map.put(:stopping_for_restart, false)
-        |> Map.put(:log_partial, "")
-        |> Map.put(:metadata_persisted, false)
-        |> Map.put(:metadata_persist_attempt_ms, nil)
-        |> schedule_restart_after_source_failure(message)
+        state =
+          state
+          |> Map.put(:port, nil)
+          |> Map.put(:os_pid, nil)
+          |> Map.put(:producer_handle, nil)
+          |> Map.put(:ffmpeg_started_at_unix, nil)
+          |> Map.put(:stopping_for_restart, false)
+          |> Map.put(:log_partial, "")
+          |> Map.put(:metadata_persisted, false)
+          |> Map.put(:metadata_persist_attempt_ms, nil)
+
+        if looped_video_file_eof?(state, reason) do
+          log_event(state.camera.name, :info, "looped video file reached EOF, restarting")
+          schedule_looped_video_file_restart(state)
+        else
+          log_event(state.camera.name, :warning, message)
+
+          state
+          |> put_producer_failure(message)
+          |> schedule_restart_after_source_failure(message)
+        end
     end
   end
 
@@ -1019,6 +1047,12 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   end
 
   defp put_producer_failure(state, _reason), do: state
+
+  defp looped_video_file_eof?(state, reason) when is_binary(reason) do
+    Camera.video_file?(active_source_camera(state)) and String.contains?(reason, "video_file_eof")
+  end
+
+  defp looped_video_file_eof?(_state, _reason), do: false
 
   defp redacted_reason(reason) when is_binary(reason), do: LogRedactor.redact_text(reason)
   defp redacted_reason(reason), do: reason |> inspect() |> LogRedactor.redact_text()

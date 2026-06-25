@@ -22,6 +22,8 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     def request_stop(_handle), do: :ok
     def alive?(%{alive: true}), do: true
     def alive?(_handle), do: false
+    def failure_reason(%{failure_reason: reason}), do: reason
+    def failure_reason(_handle), do: nil
 
     def runtime_info(%{runtime_info: runtime_info}, _opts) when is_map(runtime_info) do
       Map.merge(default_runtime_info(), runtime_info)
@@ -532,6 +534,53 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     Process.cancel_timer(next_state.restart_timer)
   end
 
+  test "looped video file EOF restarts immediately without increasing backoff" do
+    camera = %Camera{
+      name: "cam_loop_#{System.unique_integer([:positive])}",
+      source: "/var/dvr/static/cam.loop.mp4",
+      source_type: "video_file",
+      enabled: true
+    }
+
+    old_config = Store.get()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+    end)
+
+    :sys.replace_state(Store, fn _state -> %{old_config | cameras: [camera]} end)
+
+    state = %{
+      camera: camera,
+      recording_enabled: true,
+      producer_module: TestProducer,
+      producer_handle: %{failure_reason: "video_file_eof"},
+      port: nil,
+      os_pid: nil,
+      ffmpeg_started_at_unix: System.system_time(:second) - 7,
+      restart_timer: nil,
+      restart_failures: 16,
+      restart_delay_ms: 20_000,
+      camera_stop_timeout_ms: 3_000,
+      source_failover_index: 0,
+      source_health: %{index: 0, input_absent_since_ms: nil},
+      log_partial: "",
+      metadata_persisted: false,
+      metadata_persist_attempt_ms: nil
+    }
+
+    assert {:noreply, next_state} = FFmpegRunner.handle_info(:health_check, state)
+    assert is_reference(next_state.restart_timer)
+    assert next_state.restart_failures == 0
+    assert next_state.last_producer_failure_reason == nil
+    assert next_state.source_health.input_absent_since_ms == nil
+
+    delay_ms = Process.read_timer(next_state.restart_timer)
+    assert delay_ms == false or delay_ms <= 10
+    if is_integer(delay_ms), do: Process.cancel_timer(next_state.restart_timer)
+    flush_start_ffmpeg_message()
+  end
+
   defp camera_with_fallback(name, opts \\ []) do
     %Camera{
       name: name,
@@ -547,5 +596,13 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
         }
       ]
     }
+  end
+
+  defp flush_start_ffmpeg_message do
+    receive do
+      :start_ffmpeg -> :ok
+    after
+      0 -> :ok
+    end
   end
 end
