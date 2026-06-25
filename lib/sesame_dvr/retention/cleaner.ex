@@ -79,6 +79,7 @@ defmodule SesameDvr.Retention.Cleaner do
   @retention_catalog_cache_memory_sample_limit 256
   @retention_catalog_slow_workset_load_limit 50
   @retention_catalog_slow_workset_load_threshold_ms 50
+  @retention_catalog_negative_workset_ttl_ms 5_000
   @retention_catalog_materialization_grace_ms 5 * 60 * 1_000
   @retention_delete_queue_pending_key :delete_queue_pending
   @default_retention_volume_cleanup_concurrency 4
@@ -3687,7 +3688,14 @@ defmodule SesameDvr.Retention.Cleaner do
           |> Map.merge(negative_hours)
           |> Map.merge(loaded_hours)
 
-        put_retention_catalog_camera_workset(table, camera_key, hours, now_ms, cache_ttl_ms)
+        put_retention_catalog_camera_workset(
+          table,
+          camera_key,
+          hours,
+          now_ms,
+          retention_catalog_requested_workset_ttl_ms(cache_ttl_ms, negative_hours)
+        )
+
         Map.take(hours, requested_hour_keys)
 
       map_size(cached_hours) > 0 ->
@@ -3697,6 +3705,18 @@ defmodule SesameDvr.Retention.Cleaner do
         nil
     end
   end
+
+  defp retention_catalog_requested_workset_ttl_ms(cache_ttl_ms, negative_hours)
+       when is_integer(cache_ttl_ms) and is_map(negative_hours) do
+    if map_size(negative_hours) > 0 do
+      min(cache_ttl_ms, @retention_catalog_negative_workset_ttl_ms)
+    else
+      cache_ttl_ms
+    end
+  end
+
+  defp retention_catalog_requested_workset_ttl_ms(cache_ttl_ms, _negative_hours),
+    do: cache_ttl_ms
 
   defp load_retention_catalog_camera_workset_hour_keys(
          volume,
