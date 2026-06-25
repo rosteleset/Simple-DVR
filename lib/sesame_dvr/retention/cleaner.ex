@@ -80,7 +80,7 @@ defmodule SesameDvr.Retention.Cleaner do
   @retention_catalog_slow_workset_load_limit 50
   @retention_catalog_slow_workset_load_threshold_ms 50
   @retention_catalog_materialization_grace_ms 5 * 60 * 1_000
-  @retention_catalog_negative_workset_min_ttl_ms 5_000
+  @retention_catalog_negative_workset_ttl_ms 5_000
   @retention_delete_queue_pending_key :delete_queue_pending
   @default_retention_volume_cleanup_concurrency 4
   @default_volume_pressure_headroom_percent 12.0
@@ -2146,12 +2146,6 @@ defmodule SesameDvr.Retention.Cleaner do
               edge_workset_ttl_ms
             )
 
-            clear_retention_catalog_negative_hours(
-              table,
-              retention_catalog_camera_key(key, camera_name),
-              [hour_key]
-            )
-
             put_retention_catalog_changed_hour(
               table,
               retention_catalog_changed_hours_key(key, camera_name),
@@ -2287,14 +2281,6 @@ defmodule SesameDvr.Retention.Cleaner do
       cutoff_hour_end_ms(now_ms) - now_ms + @retention_catalog_materialization_grace_ms
 
     max(ttl_ms, @retention_catalog_materialization_grace_ms)
-  end
-
-  defp retention_catalog_negative_workset_ttl_ms do
-    # Missing edge-hour entries are only safe to recheck when the retention
-    # cutoff can move to the next hour; a short fixed TTL makes the planner
-    # reload the same absent hours every few seconds.
-    retention_catalog_edge_cache_ttl_ms()
-    |> max(@retention_catalog_negative_workset_min_ttl_ms)
   end
 
   defp retention_catalog_cache_max_bytes do
@@ -2436,7 +2422,7 @@ defmodule SesameDvr.Retention.Cleaner do
   defp put_retention_catalog_negative_hours(table, camera_key, hour_keys, now_ms)
        when is_list(hour_keys) do
     key = retention_catalog_negative_hours_key(camera_key)
-    expires_at_ms = now_ms + retention_catalog_negative_workset_ttl_ms()
+    expires_at_ms = now_ms + @retention_catalog_negative_workset_ttl_ms
 
     negative_hours =
       table
@@ -6401,36 +6387,6 @@ defmodule SesameDvr.Retention.Cleaner do
       counters = :counters.new(@retention_catalog_cache_counter_count, [:write_concurrency])
       :persistent_term.put(@retention_catalog_cache_stats_key, counters)
       :ok
-    end
-
-    def retention_catalog_cache_upsert_for_test(
-          %Volume{} = volume,
-          camera_name,
-          hour_key,
-          hour_index
-        )
-        when is_binary(camera_name) and is_binary(hour_key) and is_map(hour_index) do
-      table = ensure_retention_catalog_cache_table()
-      key = retention_catalog_change_key(volume)
-      now_ms = System.monotonic_time(:millisecond)
-
-      update =
-        %{
-          camera: camera_name,
-          hour_key: hour_key,
-          hour_path: ArchiveStorage.hour_path(volume, camera_name, hour_key),
-          hour_index: hour_index
-        }
-
-      apply_retention_catalog_cache_upserts(
-        table,
-        key,
-        volume,
-        [update],
-        now_ms,
-        300_000,
-        300_000
-      )
     end
 
     def volume_high_usage_threshold_for_test(volume), do: volume_high_usage_threshold(volume)
