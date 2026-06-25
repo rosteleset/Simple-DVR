@@ -7,6 +7,7 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Camera.SourceFallback
   alias SesameDvr.Config.Store
+  alias SesameDvr.EventLogStore
 
   defmodule TestProducer do
     def name, do: "ffmpeg_nif"
@@ -543,9 +544,13 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     }
 
     old_config = Store.get()
+    FFmpegLogStore.clear(camera.name)
+    EventLogStore.clear()
 
     on_exit(fn ->
       :sys.replace_state(Store, fn _state -> old_config end)
+      FFmpegLogStore.clear(camera.name)
+      EventLogStore.clear()
     end)
 
     :sys.replace_state(Store, fn _state -> %{old_config | cameras: [camera]} end)
@@ -574,9 +579,82 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     assert next_state.restart_failures == 0
     assert next_state.last_producer_failure_reason == nil
     assert next_state.source_health.input_absent_since_ms == nil
+    assert next_state.silent_looped_video_file_restart == true
+    assert FFmpegLogStore.list(camera.name, 20) == []
+    refute Enum.any?(EventLogStore.list(20), &String.contains?(&1.message, camera.name))
 
     delay_ms = Process.read_timer(next_state.restart_timer)
     assert delay_ms == false or delay_ms <= 10
+    if is_integer(delay_ms), do: Process.cancel_timer(next_state.restart_timer)
+    flush_start_ffmpeg_message()
+  end
+
+  test "looped video fallback keeps probing higher-priority source recovery while restarting" do
+    camera = %Camera{
+      name: "cam_loop_recovery_#{System.unique_integer([:positive])}",
+      source: "rtsp://primary.example.invalid/stream",
+      enabled: true,
+      fallback_sources: [
+        %SourceFallback{
+          label: "video fallback",
+          source: "/var/dvr/static/fallback.mp4",
+          source_type: "video_file"
+        }
+      ]
+    }
+
+    old_config = Store.get()
+    previous_probe_fun = Application.fetch_env(:sesame_dvr, :source_recovery_probe_fun)
+    test_pid = self()
+
+    Application.put_env(:sesame_dvr, :source_recovery_probe_fun, fn candidate, opts ->
+      send(test_pid, {:source_recovery_probe_called, candidate.source, opts})
+      %{status: "error", error: "still down"}
+    end)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      restore_app_env(:source_recovery_probe_fun, previous_probe_fun)
+    end)
+
+    :sys.replace_state(Store, fn _state -> %{old_config | cameras: [camera]} end)
+
+    state = %{
+      camera: camera,
+      recording_enabled: true,
+      producer_module: TestProducer,
+      producer_handle: %{failure_reason: "video_file_eof"},
+      port: nil,
+      os_pid: nil,
+      ffmpeg_started_at_unix: System.system_time(:second) - 7,
+      restart_timer: nil,
+      restart_failures: 3,
+      restart_delay_ms: 20_000,
+      camera_stop_timeout_ms: 3_000,
+      source_failover_index: 1,
+      last_source_recovery_probe_at_ms: nil,
+      source_recovery_probe_ref: nil,
+      source_health: %{index: 1, input_absent_since_ms: nil},
+      log_partial: "",
+      metadata_persisted: false,
+      metadata_persist_attempt_ms: nil
+    }
+
+    assert {:noreply, next_state} = FFmpegRunner.handle_info(:health_check, state)
+    assert next_state.source_failover_index == 1
+    assert is_reference(next_state.restart_timer)
+    assert is_reference(next_state.source_recovery_probe_ref)
+    assert next_state.silent_looped_video_file_restart == true
+
+    assert_receive {:source_recovery_probe_called, "rtsp://primary.example.invalid/stream", opts},
+                   500
+
+    assert opts[:timeout_ms] == 10_000
+    assert_receive {ref, {:source_recovery_probe, nil}}, 500
+    assert ref == next_state.source_recovery_probe_ref
+    Process.demonitor(ref, [:flush])
+
+    delay_ms = Process.read_timer(next_state.restart_timer)
     if is_integer(delay_ms), do: Process.cancel_timer(next_state.restart_timer)
     flush_start_ffmpeg_message()
   end
@@ -605,4 +683,7 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
       0 -> :ok
     end
   end
+
+  defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)
+  defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)
 end
