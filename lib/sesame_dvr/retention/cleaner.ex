@@ -80,7 +80,7 @@ defmodule SesameDvr.Retention.Cleaner do
   @retention_catalog_slow_workset_load_limit 50
   @retention_catalog_slow_workset_load_threshold_ms 50
   @retention_catalog_materialization_grace_ms 5 * 60 * 1_000
-  @retention_catalog_negative_workset_ttl_ms 5_000
+  @retention_catalog_negative_workset_min_ttl_ms 5_000
   @retention_delete_queue_pending_key :delete_queue_pending
   @default_retention_volume_cleanup_concurrency 4
   @default_volume_pressure_headroom_percent 12.0
@@ -2283,6 +2283,14 @@ defmodule SesameDvr.Retention.Cleaner do
     max(ttl_ms, @retention_catalog_materialization_grace_ms)
   end
 
+  defp retention_catalog_negative_workset_ttl_ms do
+    # Missing edge-hour entries are only safe to recheck when the retention
+    # cutoff can move to the next hour; a short fixed TTL makes the planner
+    # reload the same absent hours every few seconds.
+    retention_catalog_edge_cache_ttl_ms()
+    |> max(@retention_catalog_negative_workset_min_ttl_ms)
+  end
+
   defp retention_catalog_cache_max_bytes do
     configured_non_negative_int(
       :retention_catalog_cache_max_bytes,
@@ -2422,7 +2430,7 @@ defmodule SesameDvr.Retention.Cleaner do
   defp put_retention_catalog_negative_hours(table, camera_key, hour_keys, now_ms)
        when is_list(hour_keys) do
     key = retention_catalog_negative_hours_key(camera_key)
-    expires_at_ms = now_ms + @retention_catalog_negative_workset_ttl_ms
+    expires_at_ms = now_ms + retention_catalog_negative_workset_ttl_ms()
 
     negative_hours =
       table
@@ -3844,10 +3852,27 @@ defmodule SesameDvr.Retention.Cleaner do
         hour_keys
       )
 
-    camera_index_hour_keys =
+    # Requested edge hours need fresh state. CameraIndex can lag behind the
+    # HourIndex materialization path, so only use it after actual-state and
+    # direct HourIndex/.hidx lookup both miss.
+    hidx_hour_keys =
       Enum.reject(hour_keys, fn hour_key ->
         Map.has_key?(loaded_from_actual_state, hour_key) or
           MapSet.member?(actual_state_hour_keys, hour_key) or
+          MapSet.member?(deleted_hour_keys, hour_key)
+      end)
+
+    loaded_from_hidx =
+      load_retention_catalog_camera_workset_hidx_hour_keys(
+        volume,
+        camera_name,
+        deleted_hour_keys,
+        hidx_hour_keys
+      )
+
+    camera_index_hour_keys =
+      Enum.reject(hidx_hour_keys, fn hour_key ->
+        Map.has_key?(loaded_from_hidx, hour_key) or
           MapSet.member?(deleted_hour_keys, hour_key)
       end)
 
@@ -3866,20 +3891,6 @@ defmodule SesameDvr.Retention.Cleaner do
             {:error, %{}}
         end
       end
-
-    missing_hour_keys =
-      Enum.reject(camera_index_hour_keys, fn hour_key ->
-        Map.has_key?(loaded_from_camera_index, hour_key) or
-          MapSet.member?(deleted_hour_keys, hour_key)
-      end)
-
-    loaded_from_hidx =
-      load_retention_catalog_camera_workset_hidx_hour_keys(
-        volume,
-        camera_name,
-        deleted_hour_keys,
-        missing_hour_keys
-      )
 
     loaded_hours =
       loaded_from_camera_index

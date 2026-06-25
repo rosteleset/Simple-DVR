@@ -7,6 +7,8 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
   @path_table :sesame_dvr_storage_preview_index_path_cache
   @default_max_size 32_000
   @default_ttl_ms 60 * 60 * 1_000
+  @default_error_max_size 8_000
+  @default_error_ttl_ms 5 * 60 * 1_000
 
   def start_link(opts) do
     case GenServer.start_link(__MODULE__, opts, name: __MODULE__) do
@@ -51,10 +53,10 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
     if cache_enabled?(opts) do
       table = ensure_table(@table)
       now_ms = System.monotonic_time(:millisecond)
-      ttl_ms = ttl_ms(opts)
 
       ets_insert(table, {index_path, result, now_ms})
-      prune_expired(table, now_ms, ttl_ms)
+      prune_index_expired(table, now_ms, opts)
+      prune_error_entries_to_max_size(table, error_max_size(opts))
       prune_to_max_size(table, max_size(opts))
     end
 
@@ -141,11 +143,15 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
       ttlMinMs: ttl,
       ttlMaxMs: ttl,
       maxEntries: max_entries,
+      errorTtlMs: error_ttl_ms(opts),
+      errorMaxEntries: error_max_size(opts),
       runtime: %{
         storagePreviewIndexCacheTtlMs: ttl,
-        storagePreviewIndexCacheMaxSize: max_entries
+        storagePreviewIndexCacheMaxSize: max_entries,
+        storagePreviewIndexCacheErrorTtlMs: error_ttl_ms(opts),
+        storagePreviewIndexCacheErrorMaxSize: error_max_size(opts)
       },
-      index: Map.merge(index, cache_limits(ttl, max_entries)),
+      index: Map.merge(index, cache_limits(ttl, max_entries, opts)),
       paths: Map.merge(paths, cache_limits(ttl, max_entries))
     }
   end
@@ -153,35 +159,49 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
   defp get_or_load_cached(index_path, loader, opts) do
     table = ensure_table(@table)
     now_ms = System.monotonic_time(:millisecond)
-    ttl_ms = ttl_ms(opts)
 
     case ets_lookup(table, index_path) do
-      [{^index_path, result, inserted_at_ms}] when now_ms - inserted_at_ms <= ttl_ms ->
-        result
+      [{^index_path, result, inserted_at_ms}] ->
+        if now_ms - inserted_at_ms <= entry_ttl_ms(result, opts) do
+          result
+        else
+          ets_delete(table, index_path)
+          load_preview_index_entry(table, index_path, loader, opts, now_ms)
+        end
 
       _miss_or_expired ->
         ets_delete(table, index_path)
-
-        case loader.() do
-          {:ok, _index} = result ->
-            ets_insert(table, {index_path, result, now_ms})
-            prune_expired(table, now_ms, ttl_ms)
-            prune_to_max_size(table, max_size(opts))
-            result
-
-          :error = result ->
-            if Keyword.get(opts, :preview_index_cache_errors, false) do
-              ets_insert(table, {index_path, result, now_ms})
-              prune_expired(table, now_ms, ttl_ms)
-              prune_to_max_size(table, max_size(opts))
-            end
-
-            result
-
-          other ->
-            other
-        end
+        load_preview_index_entry(table, index_path, loader, opts, now_ms)
     end
+  end
+
+  defp load_preview_index_entry(table, index_path, loader, opts, now_ms) do
+    case loader.() do
+      {:ok, _index} = result ->
+        put_index_cache_entry(table, index_path, result, opts, now_ms)
+        result
+
+      :error = result ->
+        if Keyword.get(opts, :preview_index_cache_errors, false) do
+          put_index_cache_entry(table, index_path, result, opts, now_ms)
+        end
+
+        result
+
+      other ->
+        other
+    end
+  end
+
+  defp put_index_cache_entry(table, index_path, result, opts, now_ms) do
+    ets_insert(table, {index_path, result, now_ms})
+    prune_index_expired(table, now_ms, opts)
+
+    if preview_index_result_status(result) == :error do
+      prune_error_entries_to_max_size(table, error_max_size(opts))
+    end
+
+    prune_to_max_size(table, max_size(opts))
   end
 
   defp get_or_list_paths_cached(cache_key, dir_path, loader, opts) do
@@ -226,6 +246,33 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
     end)
     |> normalize_ttl_ms()
   end
+
+  defp error_ttl_ms(opts) do
+    opts
+    |> Keyword.get_lazy(:preview_index_cache_error_ttl_ms, fn ->
+      Application.get_env(
+        :sesame_dvr,
+        :storage_preview_index_cache_error_ttl_ms,
+        @default_error_ttl_ms
+      )
+    end)
+    |> normalize_ttl_ms()
+  end
+
+  defp error_max_size(opts) do
+    opts
+    |> Keyword.get_lazy(:preview_index_cache_error_max_size, fn ->
+      Application.get_env(
+        :sesame_dvr,
+        :storage_preview_index_cache_error_max_size,
+        @default_error_max_size
+      )
+    end)
+    |> normalize_max_size()
+  end
+
+  defp entry_ttl_ms(:error, opts), do: error_ttl_ms(opts)
+  defp entry_ttl_ms(_result, opts), do: ttl_ms(opts)
 
   defp normalize_ttl_ms(value) when is_integer(value), do: max(value, 0)
   defp normalize_ttl_ms(_value), do: @default_ttl_ms
@@ -343,6 +390,15 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
     }
   end
 
+  defp cache_limits(ttl, max_entries, opts) do
+    ttl
+    |> cache_limits(max_entries)
+    |> Map.merge(%{
+      errorTtlMs: error_ttl_ms(opts),
+      errorMaxEntries: error_max_size(opts)
+    })
+  end
+
   defp ensure_table(table_name) do
     if :ets.whereis(table_name) == :undefined do
       ensure_owner_tables()
@@ -406,6 +462,40 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
     end)
   end
 
+  defp prune_index_expired(table, now_ms, opts) do
+    table
+    |> cached_index_entries()
+    |> Enum.each(fn {key, result, inserted_at_ms} ->
+      if now_ms - inserted_at_ms > entry_ttl_ms(result, opts) do
+        ets_delete(table, key)
+      end
+    end)
+  end
+
+  defp prune_error_entries_to_max_size(_table, max_size)
+       when not is_integer(max_size) or max_size <= 0,
+       do: :ok
+
+  defp prune_error_entries_to_max_size(table, max_size) do
+    error_entries =
+      table
+      |> cached_index_entries()
+      |> Enum.filter(fn {_key, result, _inserted_at_ms} ->
+        preview_index_result_status(result) == :error
+      end)
+
+    oversize = length(error_entries) - max_size
+
+    if oversize > 0 do
+      error_entries
+      |> Enum.sort_by(fn {_key, _result, inserted_at_ms} -> inserted_at_ms end)
+      |> Enum.take(oversize)
+      |> Enum.each(fn {key, _result, _inserted_at_ms} -> ets_delete(table, key) end)
+    end
+
+    :ok
+  end
+
   defp prune_to_max_size(table, max_size) when is_integer(max_size) and max_size > 0 do
     current_size = ets_info(table, :size)
 
@@ -425,6 +515,12 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
   defp cached_keys_with_inserted_at(table) do
     ets_select(table, [
       {{:"$1", :_, :"$2"}, [], [{{:"$1", :"$2"}}]}
+    ])
+  end
+
+  defp cached_index_entries(table) do
+    ets_select(table, [
+      {{:"$1", :"$2", :"$3"}, [], [{{:"$1", :"$2", :"$3"}}]}
     ])
   end
 

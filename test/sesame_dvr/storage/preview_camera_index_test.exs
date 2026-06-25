@@ -397,6 +397,32 @@ defmodule SesameDvr.Storage.PreviewCameraIndexTest do
     assert stats.paths.entries == 1
   end
 
+  test "preview index cache caps cached error entries separately from positive entries" do
+    PreviewIndexCache.clear()
+
+    dir = Path.join(tmp_dir(), "preview-cache-error-cap")
+    ok_path = Path.join(dir, ".preview_index.writer.pidx")
+    assert :ok = PreviewIndexCache.put_loaded(ok_path, {:ok, %{format: :pidx}})
+
+    for index <- 1..3 do
+      missing_path = Path.join(dir, ".preview_index.missing-#{index}.pidx")
+
+      assert :error =
+               PreviewIndexCache.get_or_load(
+                 missing_path,
+                 fn -> :error end,
+                 preview_index_cache_errors: true,
+                 preview_index_cache_error_max_size: 1
+               )
+    end
+
+    stats = PreviewIndexCache.stats(preview_index_cache_error_max_size: 1)
+
+    assert stats.okEntries == 1
+    assert stats.errorEntries == 1
+    assert stats.index.errorMaxEntries == 1
+  end
+
   test "preview index cache clear is safe during concurrent reads" do
     PreviewIndexCache.clear()
 

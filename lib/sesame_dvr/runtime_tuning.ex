@@ -1203,6 +1203,22 @@ defmodule SesameDvr.RuntimeTuning do
       min: 0,
       default: 32_000,
       apply: :app_env
+    },
+    %{
+      key: "storage_preview_index_cache_error_ttl_ms",
+      label: "Preview index error cache TTL, ms",
+      type: :integer,
+      min: 0,
+      default: 300_000,
+      apply: :app_env
+    },
+    %{
+      key: "storage_preview_index_cache_error_max_size",
+      label: "Preview index error cache max entries",
+      type: :integer,
+      min: 0,
+      default: 8_000,
+      apply: :app_env
     }
   ]
 
@@ -1504,6 +1520,10 @@ defmodule SesameDvr.RuntimeTuning do
       "TTL PreviewHourIndex cache entries. Больше TTL снижает повторные чтения .preview_index при retention cleanup и playback preview lookups.",
     "previewIndexCache.storage_preview_index_cache_max_size" =>
       "Максимальное число PreviewHourIndex/path cache entries. Значение 0 отключает PreviewIndexCache.",
+    "previewIndexCache.storage_preview_index_cache_error_ttl_ms" =>
+      "TTL negative/error entries в PreviewIndexCache. Должен быть существенно меньше positive TTL, чтобы missing preview indexes не вытесняли полезный кеш.",
+    "previewIndexCache.storage_preview_index_cache_error_max_size" =>
+      "Отдельный лимит negative/error entries в PreviewIndexCache внутри общего max size.",
     "recordingStatusCache.recording_status_cache_ttl_ms" =>
       "TTL готовых merged ranges для recording_status/timeline reads. Значение 0 отключает cache path.",
     "recordingStatusCache.recording_status_cache_max_entries" =>

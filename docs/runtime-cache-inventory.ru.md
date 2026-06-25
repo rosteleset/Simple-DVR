@@ -38,17 +38,21 @@
 Основные подозрительные места:
 
 - `PreviewIndexCache` почти заполнен и в основном хранит negative/error entries:
-  `22k` error entries из `32k`.
+  `22k` error entries из `32k`. Исправлено: error entries получили отдельные
+  короткий TTL и лимит, чтобы не вытеснять positive preview indexes.
 - `Retention catalog cache` полезный по hit-rate, но `slowWorksetLoads` часто
   идут через `requested_hours_expired`, то есть повторно проверяются часы, по
-  которым уже известно отсутствие полезной работы.
+  которым уже известно отсутствие полезной работы. Исправлено: negative
+  requested-hour entries теперь живут до смены релевантной часовой границы +
+  grace, а не фиксированные 5 секунд.
 - `RecordingStatusCache` почти не занимает память, но miss стоит дорого:
   на live-срезе `syncBuildMsAvg ~= 3843 ms`, `max ~= 8576 ms`.
 - `MotionTimelineCache` сейчас имеет низкий hit-rate (`2` hits на `153`
   misses) при runtime TTL `300s`; память маленькая, но эффективность
   сомнительная.
 - `SegmentIndex.latestLagMsMax` на live-срезе был `~708s`: это не обязательно
-  проблема кеша, но полезно иметь top stale cameras в диагностике.
+  проблема кеша. Исправлено: status теперь отдаёт `latestLagTop`, чтобы было
+  видно конкретные stale cameras.
 
 ## Основная таблица
 
@@ -65,7 +69,7 @@
 | `Retention catalog cache: changedHours` | Изменённые edge hours из `HourIndex` для retention planner. | `HourIndexCache`/retention update path. | Retention candidate builder. | Runtime `TTL=3600s`. | `11387` entries, `~38 MB`, hits `111018`, misses `19692`. | Нужен для ускорения хвоста/головы. Следить, чтобы entries были только edge/head/tail, а не вся середина архива. |
 | `Retention catalog cache: deletedHours` | Маркеры полностью удалённых часов. | Retention/delete feedback. | Retention planner, candidate builder. | Runtime `TTL=3600s`. | `9997` entries, `~2.7 MB`. | Дешёвый и полезный для consistency. |
 | `Retention catalog cache: knownCameraSummaries` | Camera-level summaries для быстрого понимания, где есть retention work. | `CameraIndex`/catalog summary load. | Retention planner summary phase. | Runtime `cameraTtl=3600s`. | `15524` entries, `~5.2 MB`, hit-rate `~99.7%`. | Очень эффективен; не трогать первым. |
-| `SesameDvr.Storage.PreviewIndexCache` | Preview index/path results, включая ok и error/negative entries для `.pidx` и legacy preview. | Preview generator/native queue, preview controller/read paths. | Admin UI, preview endpoints, embed thumbnails. | Runtime `TTL=3600s`, `max=32000`. | `32113` entries, `~31 MB`; `22042` error entries; legacy error `11016`. | Кандидат N1 на чистку: разделить positive/negative TTL и лимиты, либо сильнее сжать legacy negative entries. |
+| `SesameDvr.Storage.PreviewIndexCache` | Preview index/path results, включая ok и error/negative entries для `.pidx` и legacy preview. | Preview generator/native queue, preview controller/read paths. | Admin UI, preview endpoints, embed thumbnails. | Positive TTL/runtime `3600s`, max `32000`; error TTL default `300s`, error max `8000`. | `32113` entries, `~31 MB`; `22042` error entries; legacy error `11016` до исправления. | Исправлено: negative/error entries больше не живут как positive cache и не могут занять весь общий лимит. |
 | `SesameDvr.Storage.RecordingStatusCache` | Уже merged ranges для `recording_status.json` по `{camera, online_volumes}`. | Первый miss запроса `recording_status.json`. | Повторные status/timeline запросы; затем накладывается actual/live overlay. | Runtime `TTL=300s`, `max=4096`. | `1` entry, `18 KB`; hits `174`, misses `8`; build avg `~3843 ms`, max `8576 ms`. | Размер не проблема. Важнее ускорять miss/build path и избегать случайных массовых misses. |
 | `SesameDvr.Storage.TimelapseSegmentsCache` | Response cache для `timelapse_segments.json`. | Первый miss timelapse segments request. | Timelapse UI/player. | Runtime `TTL=60s` на node1, max `4096`; code default TTL `10s`. | `0` entries, `6.6 KB`, `144` invalidations. | Сейчас неактивен. |
 | `SesameDvr.Onvif.MotionTimelineCache` | Bucketed ONVIF motion timeline response by camera/time/bucket/devices fingerprint. | Motion timeline requests. | Embed/admin timeline events. | Runtime `TTL=300s` на node1, max `4096`; code default TTL `30s`. | `23` entries, `18 KB`; hits `2`, misses `153`, expired `130`. | Маленький, но hit-rate слабый. Если рост появится, TTL стоит уменьшить или нормализовать окна запросов. |
@@ -74,7 +78,7 @@
 | `SesameDvr.Dvr.MP4SegmentInfo` | Parsed MP4 metadata/duration by path/size/mtime. | Playback/export/playlist parsing. | HLS/playback/export. | Code default max `4096`, TTL нет; key включает file size/mtime. | Не показан в status. | Дешёвый локальный parse-cache; потенциально prune через full sort при переполнении, но hotness надо мерить. |
 | `SesameDvr.Web.SegmentPartCache` | HTTP body cache для segment byte-ranges/parts. | Segment part controller on first read. | Повторные live/archive segment part requests. | Default max `512 MB`, max entry `16 MB`, archive TTL `10m`, live TTL `30s`. | Не показан в status. | Может быть крупным при playback нагрузке; нужен отдельный stats exposure, если растёт RSS. |
 | `SesameDvr.Web.PlaybackAuthCache` | Authorization result by playback key. | Playback auth path. | Playback controllers. | Max `20000`; TTL задаётся caller-ом. | Не показан в status. | Control-plane cache, не главный memory/cpu кандидат. |
-| `SesameDvr.Previews.MemoryCache` | In-memory latest preview payload для live-buffer/no-archive previews. | Preview generation for memory/live-buffer mode. | Preview HTTP endpoints for no-archive streams. | Явного TTL/max нет; один `mp4` и один `jpg` per camera, чистится `clear_camera`. | `previewMemory` не попал в live status snapshot. | Нужно добавить stats в Dashboard/status и убедиться, что camera removal/disable чистит payload. |
+| `SesameDvr.Previews.MemoryCache` | In-memory latest preview payload для live-buffer/no-archive previews. | Preview generation for memory/live-buffer mode. | Preview HTTP endpoints for no-archive streams. | Явного TTL/max нет; один `mp4` и один `jpg` per camera, чистится `clear_camera`. | До исправления `previewMemory` не попадал в live status snapshot. | Исправлено: `Preview.MemoryCache.stats()` добавлен в cache snapshot. Отдельно ещё стоит проверить cleanup при removal/disable. |
 | `SesameDvr.Timelapse.Cache` | ETS tables для slot/chunk claims, slot presence, prepared dirs. | Timelapse generator/repair. | Timelapse generation workflow. | TTL нет, таблицы чистятся вручную/startup ownership. | Не показан в status. | Это state/claim tables, не response cache. Трогать отдельно от timelapse workflow не стоит. |
 | `EventLogStore` / throttled logs | Последние UI log entries и throttle keys. | Runtime events/logging wrappers. | Admin logs/UI. | Max entries `1000`, throttle keys `1000`. | Не в cache section. | Важнее CPU/log noise, чем память. |
 | `TraceRegistry` | Debug trace events/drop stats. | Debug trace instrumentation. | Debug traces API/UI. | Trace TTL default `6h`, bounded capture/drop logic. | Не в cache section. | Debug-only. Убедиться, что disabled path не строит payloads в hot path. |
@@ -166,23 +170,25 @@ merge, второй даёт актуальность последних сег�
 Приоритеты ниже отсортированы по ожидаемой отдаче и риску.
 
 1. **Разделить positive/negative entries в `PreviewIndexCache`.**
-   Ожидаемая польза: меньше ETS memory и меньше churn вокруг legacy negative
-   preview lookups. Риск низкий, если positive cache не трогать.
+   Сделано: error entries получили `storage_preview_index_cache_error_ttl_ms`
+   и `storage_preview_index_cache_error_max_size` в Runtime tuning/app env.
+   Positive cache не изменён.
 
 2. **Усилить negative/empty edge caching в retention workset.**
-   Цель: убрать повторные `requested_hours_expired` slow workset loads. Риск
-   средний: надо аккуратно инвалидировать при `HourIndex` update/delete.
+   Сделано: negative requested-hour entries живут до конца релевантного cutoff
+   hour + materialization grace. Инвалидация через существующие
+   `clear_retention_catalog_negative_hours/3` при loaded/update hours сохранена.
 
 3. **Добавить `Preview.MemoryCache.stats` в system status.**
-   Это не оптимизация сама по себе, но закрывает слепую зону после перехода
-   preview для live-buffer/no-archive в память.
+   Сделано. Это не оптимизация сама по себе, но закрывает слепую зону после
+   перехода preview для live-buffer/no-archive в память.
 
 4. **Разложить `RecordingStatusCache` miss build на фазы.**
    Сейчас размер кеша не проблема, но один miss может занимать секунды. Нужны
    counters: load camera ranges, merge, actual overlay, result encode.
 
 5. **Добавить top stale cameras для `SegmentIndex.latestLagMsMax`.**
-   Это поможет отличать нормальные остановленные камеры от утечки/stale state.
+   Сделано: `SegmentIndexStateStore.stats()` отдаёт `latestLagTop`.
 
 6. **Пересмотреть TTL `MotionTimelineCache` или нормализацию query window.**
    Если запросы не повторяются с тем же key, TTL не помогает. Сначала надо
@@ -204,4 +210,3 @@ merge, второй даёт актуальность последних сег�
 Важно: backlog/lag `.cidx` сам по себе не доказывает проблему свежести архива.
 Когда нужна свежесть, проверять надо actual HourIndex/HIDX и live/actual overlay,
 а не только состояние `CameraIndexMaterializer`.
-

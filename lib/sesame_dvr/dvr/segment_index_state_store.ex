@@ -44,10 +44,9 @@ defmodule SesameDvr.DVR.SegmentIndexStateStore do
   end
 
   def stats do
-    entries =
-      @stats_table
-      |> :ets.tab2list()
-      |> Enum.map(fn {_camera_name, stats} -> stats end)
+    rows = :ets.tab2list(@stats_table)
+
+    entries = Enum.map(rows, fn {_camera_name, stats} -> stats end)
 
     entries_counts = Enum.map(entries, &Map.get(&1, :entries, 0))
     pending_counts = Enum.map(entries, &Map.get(&1, :pending_segment_paths, 0))
@@ -76,6 +75,7 @@ defmodule SesameDvr.DVR.SegmentIndexStateStore do
       latestLagMsAvg: avg(latest_lags),
       latestLagMsP95: percentile(latest_lags, 0.95),
       latestLagMsMax: max_value(latest_lags),
+      latestLagTop: latest_lag_top(rows),
       memoryBytes: table_memory_bytes(@table) + table_memory_bytes(@stats_table),
       stateTableMemoryBytes: table_memory_bytes(@table),
       statsTableMemoryBytes: table_memory_bytes(@stats_table),
@@ -148,6 +148,29 @@ defmodule SesameDvr.DVR.SegmentIndexStateStore do
   end
 
   defp latest_lag_ms(_stats), do: nil
+
+  defp latest_lag_top(rows) do
+    rows
+    |> Enum.flat_map(fn {camera_name, stats} ->
+      case latest_lag_ms(stats) do
+        lag_ms when is_integer(lag_ms) ->
+          [
+            %{
+              camera: camera_name,
+              lagMs: lag_ms,
+              latestUnixMs: Map.get(stats, :latest_unix_ms),
+              entries: Map.get(stats, :entries, 0),
+              pendingSegmentPaths: Map.get(stats, :pending_segment_paths, 0)
+            }
+          ]
+
+        _other ->
+          []
+      end
+    end)
+    |> Enum.sort_by(& &1.lagMs, :desc)
+    |> Enum.take(10)
+  end
 
   defp table_memory_bytes(table) do
     case :ets.info(table, :memory) do
