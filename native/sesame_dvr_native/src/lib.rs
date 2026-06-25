@@ -9685,6 +9685,21 @@ fn hidx_intent_flush_group_owned(group: HidxIntentGroup) -> HidxIntentFlushResul
         ptr::null(),
     );
 
+    if let Some(result) = hidx_try_apply_coalesced_intents_owned(&group.path, &group.intents) {
+        return match result {
+            Ok(flushed_intents) => HidxIntentFlushResult {
+                failed_group: None,
+                flushed_group: true,
+                flushed_intents,
+            },
+            Err(_reason) => HidxIntentFlushResult {
+                failed_group: Some(group),
+                flushed_group: false,
+                flushed_intents: 0,
+            },
+        };
+    }
+
     let mut flushed_intents = 0_u64;
     for (index, intent) in group.intents.iter().enumerate() {
         if hidx_apply_intent_owned(&group.path, intent).is_err() {
@@ -9704,6 +9719,204 @@ fn hidx_intent_flush_group_owned(group: HidxIntentGroup) -> HidxIntentFlushResul
         flushed_group: true,
         flushed_intents,
     }
+}
+
+fn hidx_try_apply_coalesced_intents_owned(
+    path: &str,
+    intents: &[HidxAppendIntent],
+) -> Option<Result<u64, String>> {
+    if intents.len() <= 1 {
+        return None;
+    }
+
+    if intents
+        .first()
+        .and_then(|intent| intent.create_payload.as_ref())
+        .is_some()
+    {
+        return hidx_try_apply_coalesced_create_intents_owned(path, intents);
+    }
+
+    hidx_try_apply_coalesced_append_intents_owned(path, intents)
+}
+
+fn hidx_try_apply_coalesced_create_intents_owned(
+    path: &str,
+    intents: &[HidxAppendIntent],
+) -> Option<Result<u64, String>> {
+    let first_payload = intents.first()?.create_payload.as_ref()?;
+    if !intents[0].writes.is_empty() {
+        return None;
+    }
+
+    let mut payload = first_payload.clone();
+    let mut final_header_write: Option<&HidxWriteOp> = None;
+
+    for intent in intents.iter().skip(1) {
+        let (append_write, header_write) = hidx_append_intent_record_and_header(intent)?;
+        if append_write.offset != payload.len() as u64 {
+            return None;
+        }
+        payload.extend_from_slice(&append_write.payload);
+        final_header_write = Some(header_write);
+    }
+
+    if let Some(header_write) = final_header_write {
+        let offset = usize::try_from(header_write.offset).ok()?;
+        let end = offset.checked_add(header_write.payload.len())?;
+        if end > payload.len() {
+            return None;
+        }
+        payload[offset..end].copy_from_slice(&header_write.payload);
+    }
+
+    Some(hidx_apply_coalesced_create_owned(
+        path,
+        payload,
+        intents.len() as u64,
+    ))
+}
+
+fn hidx_try_apply_coalesced_append_intents_owned(
+    path: &str,
+    intents: &[HidxAppendIntent],
+) -> Option<Result<u64, String>> {
+    let mut append_offset: Option<u64> = None;
+    let mut append_payload = Vec::new();
+    let mut final_header_write: Option<&HidxWriteOp> = None;
+
+    for intent in intents {
+        let (append_write, header_write) = hidx_append_intent_record_and_header(intent)?;
+
+        match append_offset {
+            Some(offset) => {
+                let expected = offset.saturating_add(append_payload.len() as u64);
+                if append_write.offset != expected {
+                    return None;
+                }
+            }
+            None => append_offset = Some(append_write.offset),
+        }
+
+        append_payload.extend_from_slice(&append_write.payload);
+        final_header_write = Some(header_write);
+    }
+
+    let append_offset = append_offset?;
+    let final_header_write = final_header_write?;
+
+    Some(hidx_apply_coalesced_append_owned(
+        path,
+        append_offset,
+        append_payload,
+        final_header_write.offset,
+        final_header_write.payload.clone(),
+        intents.len() as u64,
+    ))
+}
+
+fn hidx_append_intent_record_and_header(
+    intent: &HidxAppendIntent,
+) -> Option<(&HidxWriteOp, &HidxWriteOp)> {
+    if intent.create_payload.is_some() || intent.writes.len() != 2 {
+        return None;
+    }
+
+    let append_write = &intent.writes[0];
+    let header_write = &intent.writes[1];
+
+    match (append_write.kind, header_write.kind) {
+        (HidxWriteOpKind::AppendRecord, HidxWriteOpKind::HeaderPatch) => {
+            Some((append_write, header_write))
+        }
+        _other => None,
+    }
+}
+
+fn hidx_apply_coalesced_create_owned(
+    path: &str,
+    payload: Vec<u8>,
+    flushed_intents: u64,
+) -> Result<u64, String> {
+    let started = Instant::now();
+    let payload_len = payload.len();
+
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(&payload))
+        .map_err(|e| format!("hidx_create_failed:{e}"))?;
+
+    let elapsed_ns = duration_to_ns(started.elapsed());
+    native_hidx_record_op(
+        &NATIVE_HIDX_CREATE_COUNT,
+        &NATIVE_HIDX_CREATE_BYTES,
+        &NATIVE_HIDX_CREATE_NS,
+        &NATIVE_HIDX_CREATE_MAX_NS,
+        payload_len,
+        elapsed_ns,
+    );
+    native_hidx_record_op(
+        &NATIVE_HIDX_COMMIT_COUNT,
+        &NATIVE_HIDX_COMMIT_BYTES,
+        &NATIVE_HIDX_COMMIT_NS,
+        &NATIVE_HIDX_COMMIT_MAX_NS,
+        payload_len,
+        elapsed_ns,
+    );
+
+    Ok(flushed_intents)
+}
+
+fn hidx_apply_coalesced_append_owned(
+    path: &str,
+    append_offset: u64,
+    append_payload: Vec<u8>,
+    header_offset: u64,
+    header_payload: Vec<u8>,
+    flushed_intents: u64,
+) -> Result<u64, String> {
+    let started = Instant::now();
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|e| format!("hidx_open_failed:{e}"))?;
+
+    let append_started = Instant::now();
+    raw_file_write_all_at(&mut file, append_offset, &append_payload)
+        .map_err(|e| format!("hidx_write_failed:{e}"))?;
+    native_hidx_record_op(
+        &NATIVE_HIDX_APPEND_RECORD_COUNT,
+        &NATIVE_HIDX_APPEND_RECORD_BYTES,
+        &NATIVE_HIDX_APPEND_RECORD_NS,
+        &NATIVE_HIDX_APPEND_RECORD_MAX_NS,
+        append_payload.len(),
+        duration_to_ns(append_started.elapsed()),
+    );
+
+    let header_started = Instant::now();
+    raw_file_write_all_at(&mut file, header_offset, &header_payload)
+        .map_err(|e| format!("hidx_write_failed:{e}"))?;
+    native_hidx_record_op(
+        &NATIVE_HIDX_HEADER_PATCH_COUNT,
+        &NATIVE_HIDX_HEADER_PATCH_BYTES,
+        &NATIVE_HIDX_HEADER_PATCH_NS,
+        &NATIVE_HIDX_HEADER_PATCH_MAX_NS,
+        header_payload.len(),
+        duration_to_ns(header_started.elapsed()),
+    );
+
+    native_hidx_record_op(
+        &NATIVE_HIDX_COMMIT_COUNT,
+        &NATIVE_HIDX_COMMIT_BYTES,
+        &NATIVE_HIDX_COMMIT_NS,
+        &NATIVE_HIDX_COMMIT_MAX_NS,
+        append_payload.len().saturating_add(header_payload.len()),
+        duration_to_ns(started.elapsed()),
+    );
+
+    Ok(flushed_intents)
 }
 
 fn hidx_apply_intent_owned(path: &str, intent: &HidxAppendIntent) -> Result<(), String> {

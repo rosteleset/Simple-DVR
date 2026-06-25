@@ -1601,6 +1601,52 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert Enum.all?(negative_hours, &(&1 not in workset_hours))
   end
 
+  test "requested retention edge hours fall back to hidx when CameraIndex is stale", %{
+    dvr_root: dvr_root
+  } do
+    with_license_features(["event_archive_retention"])
+
+    volume = %Volume{
+      id: "event-summary-edge-hidx",
+      root: Path.join(dvr_root, "event-summary-edge-hidx")
+    }
+
+    camera = %Camera{
+      name: "cam-event-summary-edge-hidx",
+      source: "rtsp://example.invalid/stream",
+      retention_days: "64h",
+      event_archive_retention_enabled: true,
+      event_archive_max_age: "1d",
+      event_archive_max_duration: "1m"
+    }
+
+    config = storage_config(volume, [camera])
+    now_ms = DateTime.to_unix(~U[2026-06-12 08:42:00Z], :millisecond)
+    segments_root = Path.join(volume.root, "segments")
+
+    expired =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-06-09 05:15:00Z])
+
+    retained =
+      write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-06-12 08:15:00Z])
+
+    assert {:ok, _index} = VolumeIndex.rebuild(volume)
+    assert :ok = CameraIndex.delete_camera(volume, camera.name)
+    assert :ok = Cleaner.clear_retention_catalog_cache(volume)
+
+    report = cleanup_with_report(config, now_ms, retention_filesystem_fallback_enabled: false)
+
+    refute File.exists?(Path.dirname(expired))
+    assert File.exists?(retained)
+
+    assert %{deleted_dirs: 1, deleted_hours: 1} = report
+    assert report.camera_workset_load_count >= 1
+    assert report.workset_loaded_requested_hours >= 1
+
+    assert retention_catalog_camera_workset_hours(volume, camera.name) == ["2026/06/12/08"]
+    assert "2026/06/09/05" not in retention_catalog_negative_workset_hours(volume, camera.name)
+  end
+
   test "warms retention catalog camera worksets from indexes before cleanup", %{
     dvr_root: dvr_root
   } do

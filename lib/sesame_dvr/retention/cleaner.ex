@@ -3817,19 +3817,117 @@ defmodule SesameDvr.Retention.Cleaner do
        ) do
     started_at = System.monotonic_time(:millisecond)
 
-    case CameraIndex.load_hours(volume, camera_name, hour_keys,
-           load_writer_only: true,
-           validate_loaded_placements: false
-         ) do
-      {:ok, hours} when is_map(hours) ->
-        note_retention_catalog_cache_load(:ok, started_at)
-        Map.drop(hours, MapSet.to_list(deleted_hour_keys))
+    {status, loaded_from_camera_index} =
+      case CameraIndex.load_hours(volume, camera_name, hour_keys,
+             load_writer_only: true,
+             validate_loaded_placements: false
+           ) do
+        {:ok, hours} when is_map(hours) ->
+          {:ok, Map.drop(hours, MapSet.to_list(deleted_hour_keys))}
 
-      _other ->
+        _other ->
+          {:error, %{}}
+      end
+
+    missing_hour_keys =
+      Enum.reject(hour_keys, fn hour_key ->
+        Map.has_key?(loaded_from_camera_index, hour_key) or
+          MapSet.member?(deleted_hour_keys, hour_key)
+      end)
+
+    loaded_from_hidx =
+      load_retention_catalog_camera_workset_hidx_hour_keys(
+        volume,
+        camera_name,
+        deleted_hour_keys,
+        missing_hour_keys
+      )
+
+    loaded_hours = Map.merge(loaded_from_camera_index, loaded_from_hidx)
+
+    cond do
+      map_size(loaded_hours) > 0 ->
+        note_retention_catalog_cache_load(:ok, started_at)
+        loaded_hours
+
+      status == :ok ->
+        note_retention_catalog_cache_load(:ok, started_at)
+        %{}
+
+      true ->
         note_retention_catalog_cache_load(:error, started_at)
-        nil
+        %{}
     end
   end
+
+  defp load_retention_catalog_camera_workset_hidx_hour_keys(
+         _volume,
+         _camera_name,
+         _deleted_hour_keys,
+         []
+       ),
+       do: %{}
+
+  defp load_retention_catalog_camera_workset_hidx_hour_keys(
+         volume,
+         camera_name,
+         deleted_hour_keys,
+         hour_keys
+       ) do
+    hour_keys
+    |> Enum.reject(&MapSet.member?(deleted_hour_keys, &1))
+    |> Enum.reduce(%{}, fn hour_key, acc ->
+      case load_retention_catalog_camera_workset_hidx_hour(
+             volume,
+             camera_name,
+             hour_key
+           ) do
+        {:ok, placement} -> Map.put(acc, hour_key, [placement])
+        :error -> acc
+      end
+    end)
+  end
+
+  defp load_retention_catalog_camera_workset_hidx_hour(volume, camera_name, hour_key)
+       when is_binary(camera_name) and is_binary(hour_key) do
+    hour_path = ArchiveStorage.hour_path(volume, camera_name, hour_key)
+
+    loader = fn ->
+      HourIndex.load(hour_path,
+        hour_index_paths: retention_hour_index_paths(volume, camera_name, hour_path, %{}),
+        hour_index_hidx_load_source: :retention_catalog_requested_hidx_hour_load,
+        load_writer_only: true,
+        validate_loaded_segments: false,
+        fingerprint_dir_stat: false,
+        fingerprint_samples: false
+      )
+    end
+
+    case HourIndexCache.get_or_load(
+           HourIndex.writer_id_for_volume(volume),
+           hour_path,
+           nil,
+           loader,
+           cache_latest_without_generation?: true
+         ) do
+      {:ok, hour_index} when is_map(hour_index) ->
+        case retention_catalog_cache_placement(volume, %{
+               camera: camera_name,
+               hour_key: hour_key,
+               hour_path: hour_path,
+               hour_index: retention_catalog_hour_index(hour_index)
+             }) do
+          {:ok, placement} -> {:ok, placement}
+          _missing -> :error
+        end
+
+      _other ->
+        :error
+    end
+  end
+
+  defp load_retention_catalog_camera_workset_hidx_hour(_volume, _camera_name, _hour_key),
+    do: :error
 
   defp retention_catalog_requested_hour_keys(opts, deleted_hour_keys) do
     opts
