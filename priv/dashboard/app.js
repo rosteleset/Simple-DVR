@@ -4696,6 +4696,7 @@
 
   function indexWriterCacheText(cache, previousCache, snapshot, previousSnapshot) {
     if (!cache) return "-";
+    if (cache.enabled === false || cache.status === "disabled") return "disabled";
 
     const seconds = elapsedSeconds(snapshot, previousSnapshot);
     const memoryBytes = numberOrNull(cache.memoryBytes);

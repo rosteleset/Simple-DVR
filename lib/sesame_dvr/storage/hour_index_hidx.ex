@@ -38,6 +38,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   @nil_i64 -1
   @metrics_table __MODULE__.Metrics
   @header_cache_table __MODULE__.HeaderCache
+  @header_cache_enabled_env :storage_hidx_header_cache_enabled
 
   def extension, do: @extension
 
@@ -80,7 +81,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   end
 
   def clear_header_cache do
-    true = :ets.delete_all_objects(ensure_header_cache_table())
+    clear_header_cache_if_present()
     :ok
   end
 
@@ -193,9 +194,30 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   end
 
   defp header_cache_stats(metrics_table) do
+    if not header_cache_enabled?() do
+      clear_header_cache_if_present()
+
+      %{
+        enabled: false,
+        status: "disabled",
+        entries: 0,
+        memoryBytes: 0,
+        hits: 0,
+        misses: 0,
+        puts: 0,
+        invalidations: 0
+      }
+    else
+      header_cache_stats_enabled(metrics_table)
+    end
+  end
+
+  defp header_cache_stats_enabled(metrics_table) do
     cache_table = ensure_header_cache_table()
 
     %{
+      enabled: true,
+      status: "enabled",
       entries: :ets.info(cache_table, :size) || 0,
       memoryBytes: table_memory_bytes(cache_table),
       hits: metric_value(metrics_table, :header_cache_hit),
@@ -268,6 +290,21 @@ defmodule SesameDvr.Storage.HourIndexHidx do
       _tid ->
         @header_cache_table
     end
+  end
+
+  defp clear_header_cache_if_present do
+    case :ets.whereis(@header_cache_table) do
+      :undefined ->
+        :ok
+
+      table ->
+        true = :ets.delete_all_objects(table)
+        :ok
+    end
+  end
+
+  defp header_cache_enabled? do
+    Application.get_env(:sesame_dvr, @header_cache_enabled_env, false) == true
   end
 
   def path_for_term_path(path) when is_binary(path) do
@@ -693,14 +730,18 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   defp normalize_prefix_trim_header_error(error), do: error
 
   defp patch_header(path) do
-    case get_header_cache(path) do
-      {:ok, header} ->
-        metric_incr(:header_cache_hit)
-        {:ok, header, true}
+    if header_cache_enabled?() do
+      case get_header_cache(path) do
+        {:ok, header} ->
+          metric_incr(:header_cache_hit)
+          {:ok, header, true}
 
-      :miss ->
-        metric_incr(:header_cache_miss)
-        read_patch_header(path)
+        :miss ->
+          metric_incr(:header_cache_miss)
+          read_patch_header(path)
+      end
+    else
+      read_patch_header(path)
     end
   end
 
@@ -724,21 +765,31 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   end
 
   defp get_header_cache(path) when is_binary(path) do
-    case :ets.lookup(ensure_header_cache_table(), path) do
-      [{^path, header}] -> {:ok, header}
-      _other -> :miss
+    if header_cache_enabled?() do
+      case :ets.lookup(ensure_header_cache_table(), path) do
+        [{^path, header}] -> {:ok, header}
+        _other -> :miss
+      end
+    else
+      :miss
     end
   end
 
   defp put_header_cache(path, header) when is_binary(path) and is_map(header) do
-    :ets.insert(ensure_header_cache_table(), {path, header})
-    metric_incr(:header_cache_put)
+    if header_cache_enabled?() do
+      :ets.insert(ensure_header_cache_table(), {path, header})
+      metric_incr(:header_cache_put)
+    end
+
     :ok
   end
 
   defp invalidate_header_cache(path) when is_binary(path) do
-    :ets.delete(ensure_header_cache_table(), path)
-    metric_incr(:header_cache_invalidate)
+    if header_cache_enabled?() do
+      :ets.delete(ensure_header_cache_table(), path)
+      metric_incr(:header_cache_invalidate)
+    end
+
     :ok
   end
 
