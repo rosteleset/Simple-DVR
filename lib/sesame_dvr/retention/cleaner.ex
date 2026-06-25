@@ -2146,6 +2146,12 @@ defmodule SesameDvr.Retention.Cleaner do
               edge_workset_ttl_ms
             )
 
+            clear_retention_catalog_negative_hours(
+              table,
+              retention_catalog_camera_key(key, camera_name),
+              [hour_key]
+            )
+
             put_retention_catalog_changed_hour(
               table,
               retention_catalog_changed_hours_key(key, camera_name),
@@ -6392,6 +6398,36 @@ defmodule SesameDvr.Retention.Cleaner do
       counters = :counters.new(@retention_catalog_cache_counter_count, [:write_concurrency])
       :persistent_term.put(@retention_catalog_cache_stats_key, counters)
       :ok
+    end
+
+    def retention_catalog_cache_upsert_for_test(
+          %Volume{} = volume,
+          camera_name,
+          hour_key,
+          hour_index
+        )
+        when is_binary(camera_name) and is_binary(hour_key) and is_map(hour_index) do
+      table = ensure_retention_catalog_cache_table()
+      key = retention_catalog_change_key(volume)
+      now_ms = System.monotonic_time(:millisecond)
+
+      update =
+        %{
+          camera: camera_name,
+          hour_key: hour_key,
+          hour_path: ArchiveStorage.hour_path(volume, camera_name, hour_key),
+          hour_index: hour_index
+        }
+
+      apply_retention_catalog_cache_upserts(
+        table,
+        key,
+        volume,
+        [update],
+        now_ms,
+        300_000,
+        300_000
+      )
     end
 
     def volume_high_usage_threshold_for_test(volume), do: volume_high_usage_threshold(volume)

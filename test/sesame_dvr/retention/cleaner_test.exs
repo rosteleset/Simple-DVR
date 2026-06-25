@@ -1704,6 +1704,33 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert "2026/06/09/05" not in retention_catalog_negative_workset_hours(volume, camera.name)
   end
 
+  test "retention catalog hour upsert clears stale negative requested hour", %{dvr_root: dvr_root} do
+    volume = %Volume{
+      id: "archive-summary-negative-upsert",
+      root: Path.join(dvr_root, "volume-summary-negative-upsert")
+    }
+
+    camera_name = "cam-summary-negative-upsert"
+    hour_key = "2026/06/09/16"
+    hour_index = hour_summary(2, 12_345, DateTime.to_unix(~U[2026-06-09 16:50:00Z], :millisecond))
+
+    seed_retention_catalog_camera_workset(volume, camera_name, %{})
+    seed_retention_catalog_negative_workset_hour(volume, camera_name, hour_key)
+
+    assert hour_key in retention_catalog_negative_workset_hours(volume, camera_name)
+
+    assert :ok =
+             Cleaner.retention_catalog_cache_upsert_for_test(
+               volume,
+               camera_name,
+               hour_key,
+               hour_index
+             )
+
+    assert hour_key in retention_catalog_camera_workset_hours(volume, camera_name)
+    assert hour_key not in retention_catalog_negative_workset_hours(volume, camera_name)
+  end
+
   test "requested retention edge hours prefer HourIndexCache actual state before stale indexes",
        %{
          dvr_root: dvr_root
@@ -2962,6 +2989,42 @@ defmodule SesameDvr.Retention.CleanerTest do
           _missing ->
             []
         end
+    end
+  end
+
+  defp seed_retention_catalog_camera_workset(%Volume{} = volume, camera_name, hours)
+       when is_map(hours) do
+    table = retention_catalog_cache_table!()
+    key = {volume.id, volume.root}
+    now_ms = System.monotonic_time(:millisecond)
+
+    :ets.insert(table, {{:meta, key}, now_ms})
+
+    :ets.insert(
+      table,
+      {{:camera, key, camera_name}, {:hours, now_ms, now_ms + 300_000, hours}}
+    )
+  end
+
+  defp seed_retention_catalog_negative_workset_hour(%Volume{} = volume, camera_name, hour_key)
+       when is_binary(hour_key) do
+    table = retention_catalog_cache_table!()
+    key = {volume.id, volume.root}
+    now_ms = System.monotonic_time(:millisecond)
+
+    :ets.insert(
+      table,
+      {{:negative_hours, key, camera_name},
+       {:negative_hours, now_ms, %{hour_key => now_ms + 300_000}}}
+    )
+  end
+
+  defp retention_catalog_cache_table! do
+    :ok = Cleaner.ensure_retention_catalog_cache!()
+
+    case :ets.whereis(:sesame_dvr_retention_catalog_cache) do
+      :undefined -> flunk("retention catalog cache table was not created")
+      table -> table
     end
   end
 
