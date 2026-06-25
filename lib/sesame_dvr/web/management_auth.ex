@@ -154,7 +154,8 @@ defmodule SesameDvr.Web.ManagementAuth do
   defp flussonic_api_authorized?(conn) do
     remote_allowed_request?(conn) and
       (admin_session_allowed?(conn) or token_allowed?(conn) or
-         basic_management_token_allowed?(conn))
+         basic_management_token_allowed?(conn) or
+         bearer_base64_management_token_allowed?(conn))
   end
 
   defp token_allowed?(conn) do
@@ -224,6 +225,13 @@ defmodule SesameDvr.Web.ManagementAuth do
     conn
     |> basic_passwords()
     |> Enum.any?(&secure_equal?(&1, expected_token))
+  end
+
+  defp bearer_base64_management_token_allowed?(conn) do
+    conn
+    |> explicit_bearer_tokens()
+    |> Enum.flat_map(&bearer_base64_token_candidates/1)
+    |> Enum.any?(&token_matches_management_token?/1)
   end
 
   defp log_flussonic_auth_failure(conn) do
@@ -325,6 +333,7 @@ defmodule SesameDvr.Web.ManagementAuth do
       outer_whitespace: trimmed != token,
       token_matches_management_token: token_matches_management_token?(trimmed)
     }
+    |> Map.merge(bearer_base64_diagnostic(trimmed))
   end
 
   defp token_header_diagnostics(conn, header) do
@@ -368,6 +377,62 @@ defmodule SesameDvr.Web.ManagementAuth do
   end
 
   defp bearer_token(_header), do: []
+
+  defp explicit_bearer_tokens(conn) do
+    conn
+    |> get_req_header("authorization")
+    |> Enum.flat_map(fn
+      "Bearer " <> token -> [String.trim(token)]
+      "bearer " <> token -> [String.trim(token)]
+      _header -> []
+    end)
+    |> Enum.reject(&(&1 == ""))
+  end
+
+  defp bearer_base64_token_candidates(token) when is_binary(token) do
+    case Base.decode64(String.trim(token)) do
+      {:ok, decoded} ->
+        case String.split(decoded, ":", parts: 2) do
+          [_username, password] -> [password]
+          [_token] -> [decoded]
+        end
+
+      :error ->
+        []
+    end
+  end
+
+  defp bearer_base64_token_candidates(_token), do: []
+
+  defp bearer_base64_diagnostic(token) when is_binary(token) do
+    case Base.decode64(token) do
+      {:ok, decoded} ->
+        case String.split(decoded, ":", parts: 2) do
+          [username, password] ->
+            %{
+              base64_decoded: true,
+              decoded_basic: true,
+              decoded_username_len: byte_size(username),
+              decoded_username_equals_admin: username == "admin",
+              decoded_password_len: byte_size(password),
+              decoded_password_matches_management_token: token_matches_management_token?(password)
+            }
+
+          [_token] ->
+            %{
+              base64_decoded: true,
+              decoded_basic: false,
+              decoded_token_len: byte_size(decoded),
+              decoded_token_matches_management_token: token_matches_management_token?(decoded)
+            }
+        end
+
+      :error ->
+        %{base64_decoded: false}
+    end
+  end
+
+  defp bearer_base64_diagnostic(_token), do: %{base64_decoded: false}
 
   defp token_matches_management_token?(token) when is_binary(token) and token != "" do
     case configured_management_token_hash() do
