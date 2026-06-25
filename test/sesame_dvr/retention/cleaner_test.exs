@@ -1593,6 +1593,12 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert report.camera_workset_load_count >= 1
     assert report.workset_loaded_full == 0
     assert report.workset_loaded_requested_hours >= 1
+
+    negative_hours = retention_catalog_negative_workset_hours(volume, camera.name)
+    workset_hours = retention_catalog_camera_workset_all_hours(volume, camera.name)
+
+    assert negative_hours != []
+    assert Enum.all?(negative_hours, &(&1 not in workset_hours))
   end
 
   test "warms retention catalog camera worksets from indexes before cleanup", %{
@@ -2738,6 +2744,47 @@ defmodule SesameDvr.Retention.CleanerTest do
           [{{:camera, ^key, ^camera_name}, {:hours, _loaded_at_ms, _expires_at_ms, hours}}]
           when is_map(hours) ->
             hours |> non_empty_workset_hour_keys()
+
+          _missing ->
+            []
+        end
+    end
+  end
+
+  defp retention_catalog_camera_workset_all_hours(%Volume{} = volume, camera_name) do
+    key = {volume.id, volume.root}
+
+    case :ets.whereis(:sesame_dvr_retention_catalog_cache) do
+      :undefined ->
+        []
+
+      table ->
+        case :ets.lookup(table, {:camera, key, camera_name}) do
+          [{{:camera, ^key, ^camera_name}, {:hours, _loaded_at_ms, hours}}] when is_map(hours) ->
+            hours |> Map.keys() |> Enum.sort()
+
+          [{{:camera, ^key, ^camera_name}, {:hours, _loaded_at_ms, _expires_at_ms, hours}}]
+          when is_map(hours) ->
+            hours |> Map.keys() |> Enum.sort()
+
+          _missing ->
+            []
+        end
+    end
+  end
+
+  defp retention_catalog_negative_workset_hours(%Volume{} = volume, camera_name) do
+    key = {volume.id, volume.root}
+
+    case :ets.whereis(:sesame_dvr_retention_catalog_cache) do
+      :undefined ->
+        []
+
+      table ->
+        case :ets.lookup(table, {:negative_hours, key, camera_name}) do
+          [{{:negative_hours, ^key, ^camera_name}, {:negative_hours, _loaded_at_ms, hours}}]
+          when is_map(hours) ->
+            hours |> Map.keys() |> Enum.sort()
 
           _missing ->
             []
