@@ -3858,27 +3858,16 @@ defmodule SesameDvr.Retention.Cleaner do
         hour_keys
       )
 
-    # Requested edge hours need fresh state. CameraIndex can lag behind the
-    # HourIndex materialization path, so only use it after actual-state and
-    # direct HourIndex/.hidx lookup both miss.
-    hidx_hour_keys =
+    # Keep this order strict. A regression once moved direct HourIndex/.hidx
+    # lookup before CameraIndex.load_hours/3; on cold or expired workset cache
+    # that made each planner slice read hundreds of hidx files before using the
+    # compact CameraIndex path. Planner archive phase jumped from a few seconds
+    # to tens of seconds for 20 cameras. HIDX is only a fallback for hours that
+    # actual state and CameraIndex both cannot answer.
+    camera_index_hour_keys =
       Enum.reject(hour_keys, fn hour_key ->
         Map.has_key?(loaded_from_actual_state, hour_key) or
           MapSet.member?(actual_state_hour_keys, hour_key) or
-          MapSet.member?(deleted_hour_keys, hour_key)
-      end)
-
-    loaded_from_hidx =
-      load_retention_catalog_camera_workset_hidx_hour_keys(
-        volume,
-        camera_name,
-        deleted_hour_keys,
-        hidx_hour_keys
-      )
-
-    camera_index_hour_keys =
-      Enum.reject(hidx_hour_keys, fn hour_key ->
-        Map.has_key?(loaded_from_hidx, hour_key) or
           MapSet.member?(deleted_hour_keys, hour_key)
       end)
 
@@ -3897,6 +3886,20 @@ defmodule SesameDvr.Retention.Cleaner do
             {:error, %{}}
         end
       end
+
+    missing_hour_keys =
+      Enum.reject(camera_index_hour_keys, fn hour_key ->
+        Map.has_key?(loaded_from_camera_index, hour_key) or
+          MapSet.member?(deleted_hour_keys, hour_key)
+      end)
+
+    loaded_from_hidx =
+      load_retention_catalog_camera_workset_hidx_hour_keys(
+        volume,
+        camera_name,
+        deleted_hour_keys,
+        missing_hour_keys
+      )
 
     loaded_hours =
       loaded_from_camera_index
