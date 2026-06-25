@@ -117,6 +117,39 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
     table_size(@table) + table_size(@path_table)
   end
 
+  def stats(opts \\ []) do
+    ttl = ttl_ms(opts)
+    max_entries = max_size(opts)
+    index = index_table_stats()
+    paths = path_table_stats()
+
+    %{
+      running: :ets.whereis(@table) != :undefined or :ets.whereis(@path_table) != :undefined,
+      entries: index.entries + paths.entries,
+      memoryBytes: index.memoryBytes + paths.memoryBytes,
+      indexEntries: index.entries,
+      pathEntries: paths.entries,
+      okEntries: index.okEntries,
+      errorEntries: index.errorEntries,
+      pidxEntries: index.pidxEntries,
+      pidxOkEntries: index.pidxOkEntries,
+      pidxErrorEntries: index.pidxErrorEntries,
+      legacyEntries: index.legacyEntries,
+      legacyOkEntries: index.legacyOkEntries,
+      legacyErrorEntries: index.legacyErrorEntries,
+      otherEntries: index.otherEntries,
+      ttlMinMs: ttl,
+      ttlMaxMs: ttl,
+      maxEntries: max_entries,
+      runtime: %{
+        storagePreviewIndexCacheTtlMs: ttl,
+        storagePreviewIndexCacheMaxSize: max_entries
+      },
+      index: Map.merge(index, cache_limits(ttl, max_entries)),
+      paths: Map.merge(paths, cache_limits(ttl, max_entries))
+    }
+  end
+
   defp get_or_load_cached(index_path, loader, opts) do
     table = ensure_table(@table)
     now_ms = System.monotonic_time(:millisecond)
@@ -208,6 +241,106 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
       :undefined -> 0
       _table -> ets_info(table_name, :size)
     end
+  end
+
+  defp table_memory_bytes(table_name) do
+    case :ets.whereis(table_name) do
+      :undefined -> 0
+      _table -> ets_memory_bytes(table_name)
+    end
+  end
+
+  defp index_table_stats do
+    table = ensure_table(@table)
+
+    table
+    |> ets_select([{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
+    |> Enum.reduce(
+      %{
+        entries: table_size(@table),
+        memoryBytes: table_memory_bytes(@table),
+        okEntries: 0,
+        errorEntries: 0,
+        pidxEntries: 0,
+        pidxOkEntries: 0,
+        pidxErrorEntries: 0,
+        legacyEntries: 0,
+        legacyOkEntries: 0,
+        legacyErrorEntries: 0,
+        otherEntries: 0
+      },
+      fn {path, result}, acc -> count_index_entry(acc, path, result) end
+    )
+  end
+
+  defp path_table_stats do
+    %{
+      entries: table_size(@path_table),
+      memoryBytes: table_memory_bytes(@path_table)
+    }
+  end
+
+  defp count_index_entry(acc, path, result) do
+    kind = preview_index_path_kind(path)
+    status = preview_index_result_status(result)
+
+    acc
+    |> Map.update!(:okEntries, &(&1 + if(status == :ok, do: 1, else: 0)))
+    |> Map.update!(:errorEntries, &(&1 + if(status == :error, do: 1, else: 0)))
+    |> count_index_entry_kind(kind, status)
+  end
+
+  defp count_index_entry_kind(acc, :pidx, :ok),
+    do:
+      acc
+      |> Map.update!(:pidxEntries, &(&1 + 1))
+      |> Map.update!(:pidxOkEntries, &(&1 + 1))
+
+  defp count_index_entry_kind(acc, :pidx, :error),
+    do:
+      acc
+      |> Map.update!(:pidxEntries, &(&1 + 1))
+      |> Map.update!(:pidxErrorEntries, &(&1 + 1))
+
+  defp count_index_entry_kind(acc, :legacy, :ok),
+    do:
+      acc
+      |> Map.update!(:legacyEntries, &(&1 + 1))
+      |> Map.update!(:legacyOkEntries, &(&1 + 1))
+
+  defp count_index_entry_kind(acc, :legacy, :error),
+    do:
+      acc
+      |> Map.update!(:legacyEntries, &(&1 + 1))
+      |> Map.update!(:legacyErrorEntries, &(&1 + 1))
+
+  defp count_index_entry_kind(acc, _kind, _status),
+    do: Map.update!(acc, :otherEntries, &(&1 + 1))
+
+  defp preview_index_path_kind(path) when is_binary(path) do
+    cond do
+      String.ends_with?(path, ".pidx") -> :pidx
+      String.ends_with?(path, ".term") -> :legacy
+      true -> :other
+    end
+  end
+
+  defp preview_index_path_kind(_path), do: :other
+
+  defp preview_index_result_status({:ok, _index}), do: :ok
+  defp preview_index_result_status(:error), do: :error
+  defp preview_index_result_status(_other), do: :other
+
+  defp cache_limits(ttl, max_entries) do
+    %{
+      ttlMinMs: ttl,
+      ttlMaxMs: ttl,
+      maxEntries: max_entries,
+      runtime: %{
+        storagePreviewIndexCacheTtlMs: ttl,
+        storagePreviewIndexCacheMaxSize: max_entries
+      }
+    }
   end
 
   defp ensure_table(table_name) do
@@ -309,6 +442,10 @@ defmodule SesameDvr.Storage.PreviewIndexCache do
   defp ets_info(table, key), do: retry_missing_table(table, &:ets.info(&1, key))
 
   defp ets_select(table, spec), do: retry_missing_table(table, &:ets.select(&1, spec))
+
+  defp ets_memory_bytes(table) do
+    (ets_info(table, :memory) || 0) * :erlang.system_info(:wordsize)
+  end
 
   defp retry_missing_table(table, fun) do
     fun.(table)

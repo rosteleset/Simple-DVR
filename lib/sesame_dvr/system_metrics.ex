@@ -32,6 +32,7 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.HourIndexHidx
+  alias SesameDvr.Storage.PreviewIndexCache
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.RecordingStatusCache
   alias SesameDvr.Storage.TimelapseSegmentsCache
@@ -436,6 +437,7 @@ defmodule SesameDvr.SystemMetrics do
         Map.get(retention, :catalogCache) || Map.get(retention, "catalogCache") || %{},
       hourIndex: HourIndexCache.stats(),
       cameraIndex: CameraIndexCache.stats(),
+      previewIndex: PreviewIndexCache.stats(),
       segmentIndex: segment_index_live_head_stats(),
       recordingStatus:
         Map.get(retention, :recordingStatusCache) ||

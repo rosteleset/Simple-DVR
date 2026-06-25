@@ -35,6 +35,7 @@ defmodule SesameDvr.HotPatch do
     SesameDvr.Storage.CameraIndexCache,
     SesameDvr.Storage.VolumeIndexCache,
     SesameDvr.Storage.HourIndexCache,
+    SesameDvr.Storage.PreviewIndexCache,
     SesameDvr.Storage.RecordingStatusCache,
     SesameDvr.Storage.TimelapseSegmentsCache,
     SesameDvr.Web.PlayerController

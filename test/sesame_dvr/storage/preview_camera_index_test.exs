@@ -297,6 +297,42 @@ defmodule SesameDvr.Storage.PreviewCameraIndexTest do
              end)
   end
 
+  test "preview index cache stats split pidx legacy and negative entries" do
+    PreviewIndexCache.clear()
+
+    dir = Path.join(tmp_dir(), "preview-cache-stats")
+    pidx_path = Path.join(dir, ".preview_index.writer.pidx")
+    legacy_path = Path.join(dir, ".preview_index.writer.term")
+    missing_pidx_path = Path.join(dir, ".preview_index.missing.pidx")
+
+    assert :ok = PreviewIndexCache.put_loaded(pidx_path, {:ok, %{format: :pidx}})
+    assert :ok = PreviewIndexCache.put_loaded(legacy_path, {:ok, %{format: :legacy}})
+
+    assert :error =
+             PreviewIndexCache.get_or_load(
+               missing_pidx_path,
+               fn -> :error end,
+               preview_index_cache_errors: true
+             )
+
+    assert :ok = PreviewIndexCache.remember_listed_path(:preview_hour_index_paths, dir, pidx_path)
+
+    stats = PreviewIndexCache.stats()
+
+    assert stats.entries == 4
+    assert stats.indexEntries == 3
+    assert stats.pathEntries == 1
+    assert stats.pidxEntries == 2
+    assert stats.pidxOkEntries == 1
+    assert stats.pidxErrorEntries == 1
+    assert stats.legacyEntries == 1
+    assert stats.legacyOkEntries == 1
+    assert stats.errorEntries == 1
+    assert stats.okEntries == 2
+    assert stats.index.pidxErrorEntries == 1
+    assert stats.paths.entries == 1
+  end
+
   test "preview index cache clear is safe during concurrent reads" do
     PreviewIndexCache.clear()
 
