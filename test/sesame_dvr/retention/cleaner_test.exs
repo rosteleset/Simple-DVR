@@ -1550,6 +1550,20 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert report.camera_workset_load_count >= 1
     assert report.workset_loaded_full == 0
     assert report.workset_loaded_requested_hours >= 1
+
+    first_stats = Cleaner.retention_catalog_cache_stats()
+
+    expire_retention_catalog_camera_workset(volume, camera.name)
+
+    second_report =
+      cleanup_with_report(config, now_ms, retention_filesystem_fallback_enabled: false)
+
+    assert %{deleted_dirs: 0, deleted_hours: 0} = second_report
+    assert second_report.workset_cache_expired >= 1
+
+    second_stats = Cleaner.retention_catalog_cache_stats()
+    assert second_stats.worksetExpired > first_stats.worksetExpired
+    assert second_stats.worksetLoadedRequestedHours == first_stats.worksetLoadedRequestedHours
   end
 
   test "normal volume summary cleanup falls back to hidx for stale CameraIndex edge hours", %{
@@ -2992,6 +3006,31 @@ defmodule SesameDvr.Retention.CleanerTest do
 
           [{^camera_key, {:hours, _loaded_at_ms, hours}}] when is_map(hours) ->
             :ets.insert(table, {camera_key, {:hours, now_ms - age_ms, hours}})
+
+          _missing ->
+            flunk("retention catalog camera workset is missing")
+        end
+    end
+  end
+
+  defp expire_retention_catalog_camera_workset(%Volume{} = volume, camera_name) do
+    key = {volume.id, volume.root}
+    camera_key = {:camera, key, camera_name}
+    now_ms = System.monotonic_time(:millisecond)
+
+    case :ets.whereis(:sesame_dvr_retention_catalog_cache) do
+      :undefined ->
+        flunk("retention catalog cache table is missing")
+
+      table ->
+        case :ets.lookup(table, camera_key) do
+          [{^camera_key, {:hours, loaded_at_ms, _expires_at_ms, hours}}]
+          when is_integer(loaded_at_ms) and is_map(hours) ->
+            :ets.insert(table, {camera_key, {:hours, loaded_at_ms, now_ms - 1, hours}})
+
+          [{^camera_key, {:hours, loaded_at_ms, hours}}]
+          when is_integer(loaded_at_ms) and is_map(hours) ->
+            :ets.insert(table, {camera_key, {:hours, loaded_at_ms, now_ms - 1, hours}})
 
           _missing ->
             flunk("retention catalog camera workset is missing")

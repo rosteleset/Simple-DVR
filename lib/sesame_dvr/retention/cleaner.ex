@@ -2790,6 +2790,36 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
+  defp stale_retention_catalog_camera_workset(table, camera_key, deleted_hour_keys) do
+    case :ets.lookup(table, camera_key) do
+      [{^camera_key, {:hours, _loaded_at_ms, _expires_at_ms, hours}}] when is_map(hours) ->
+        stale_retention_catalog_camera_workset_hours(table, camera_key, hours, deleted_hour_keys)
+
+      [{^camera_key, {:hours, _loaded_at_ms, hours}}] when is_map(hours) ->
+        stale_retention_catalog_camera_workset_hours(table, camera_key, hours, deleted_hour_keys)
+
+      _missing ->
+        :missing
+    end
+  end
+
+  defp stale_retention_catalog_camera_workset_hours(
+         table,
+         camera_key,
+         hours,
+         deleted_hour_keys
+       ) do
+    hours = Map.drop(hours, MapSet.to_list(deleted_hour_keys))
+
+    if retention_catalog_valid_hours_generation?(hours) do
+      {:ok, hours}
+    else
+      :ets.delete(table, camera_key)
+      increment_retention_catalog_cache_counter(:workset_missing_generation_rejected)
+      :missing
+    end
+  end
+
   defp count_retention_catalog_workset_hit(hours, true) do
     increment_retention_catalog_cache_counter(:workset_lookup_hit)
     increment_retention_catalog_cache_counter(:hours_lookup_hit)
@@ -3736,8 +3766,19 @@ defmodule SesameDvr.Retention.Cleaner do
           {hours, :hit}
 
         :expired ->
-          :ets.delete(table, camera_key)
-          {%{}, :expired}
+          # Requested-hour lookup is allowed to reuse stale cached hours.
+          # Edge workset TTLs intentionally expire near the same cutoff boundary;
+          # deleting the whole workset here caused planner stampedes where each
+          # 20-camera slice reloaded hundreds of .hidx hours before finding work.
+          # Full workset lookup still treats expiration strictly.
+          case stale_retention_catalog_camera_workset(table, camera_key, deleted_hour_keys) do
+            {:ok, hours} when is_map(hours) ->
+              {hours, :expired_stale}
+
+            :missing ->
+              :ets.delete(table, camera_key)
+              {%{}, :expired}
+          end
 
         :missing ->
           {%{}, :missing}
