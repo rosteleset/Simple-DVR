@@ -147,6 +147,70 @@ defmodule SesameDvr.Storage.PreviewCameraIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "legacy preview term indexes migrate to pidx on first read" do
+    root = tmp_dir()
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}
+    camera = "cam1"
+    writer_id = "writer-a"
+    hour_key = "2026/05/09/12"
+    unix_ms = 1_778_342_400_000
+
+    preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
+    _segment_path = write_segment(volume.root, camera, hour_key, unix_ms)
+    preview_dir = Path.dirname(preview_path)
+
+    hour_index =
+      PreviewHourIndex.build(volume, camera, hour_key, preview_dir, writer_id: writer_id)
+
+    hour_term_path =
+      String.replace_suffix(
+        PreviewHourIndex.path(preview_dir, writer_id: writer_id),
+        ".pidx",
+        ".term"
+      )
+
+    hour_pidx_path = PreviewHourIndex.path(preview_dir, writer_id: writer_id)
+    File.write!(hour_term_path, :erlang.term_to_binary(hour_index))
+
+    assert {:ok, loaded_hour} = PreviewHourIndex.load(preview_dir, writer_id: writer_id)
+    assert loaded_hour.counts.jpg == 1
+    assert File.regular?(hour_pidx_path)
+
+    PreviewIndexCache.clear()
+    File.rm(hour_term_path)
+
+    assert {:ok, loaded_hour_from_pidx} = PreviewHourIndex.load(preview_dir, writer_id: writer_id)
+    assert loaded_hour_from_pidx.counts.jpg == 1
+
+    camera_index = PreviewCameraIndex.build(volume, camera, writer_id: writer_id)
+
+    camera_term_path =
+      String.replace_suffix(
+        PreviewCameraIndex.path(volume, camera, writer_id: writer_id),
+        ".pidx",
+        ".term"
+      )
+
+    camera_pidx_path = PreviewCameraIndex.path(volume, camera, writer_id: writer_id)
+    File.write!(camera_term_path, :erlang.term_to_binary(camera_index))
+
+    PreviewIndexCache.clear()
+
+    assert {:ok, loaded_camera} = PreviewCameraIndex.load(volume, camera, writer_id: writer_id)
+    assert Map.has_key?(loaded_camera.hours, hour_key)
+    assert File.regular?(camera_pidx_path)
+
+    PreviewIndexCache.clear()
+    File.rm(camera_term_path)
+
+    assert {:ok, loaded_camera_from_pidx} =
+             PreviewCameraIndex.load(volume, camera, writer_id: writer_id)
+
+    assert Map.has_key?(loaded_camera_from_pidx.hours, hour_key)
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "preview lookup does not rebuild whole-camera index on read-path miss" do
     root = tmp_dir()
     volume = %Volume{id: "dvr-a", root: Path.join(root, "a")}

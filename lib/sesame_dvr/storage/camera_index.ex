@@ -3042,17 +3042,47 @@ defmodule SesameDvr.Storage.CameraIndex do
         {:ok, index}
 
       :error ->
-        load_term_index_path(index_path)
+        load_term_index_path(index_path, volume_id, camera_name, opts)
     end
   end
 
-  defp load_term_index_path(index_path) do
+  defp load_term_index_path(index_path, volume_id, camera_name, opts) do
     with {:ok, body} <- RawFileIO.read(index_path, source: :camera_index_term_load),
-         {:ok, index} <- decode(body) do
-      {:ok, index}
+         {:ok, index} <- decode(body),
+         :ok <- validate(index, volume_id, camera_name) do
+      {:ok, maybe_migrate_legacy_term_to_cidx(index_path, index, camera_name, opts)}
     else
       _other -> :error
     end
+  end
+
+  defp maybe_migrate_legacy_term_to_cidx(index_path, index, camera_name, opts) do
+    if legacy_migration_allowed?(opts) do
+      cidx_path = CameraIndexCidx.path_for_term_path(index_path)
+      cidx_opts = opts_with_camera_cidx_retention(camera_name, opts)
+
+      case CameraIndexCidx.rewrite(cidx_path, index, cidx_opts) do
+        {:ok, %{index: migrated_index}} ->
+          CameraIndexCache.put(index_path, {:ok, migrated_index}, opts)
+          CameraIndexCache.invalidate_dir(Path.dirname(index_path))
+          maybe_enqueue_legacy_term_delete(index_path, true)
+          migrated_index
+
+        _other ->
+          index
+      end
+    else
+      index
+    end
+  rescue
+    _error -> index
+  catch
+    :exit, _reason -> index
+  end
+
+  defp legacy_migration_allowed?(opts) do
+    Keyword.get(opts, :write, true) != false and
+      not Keyword.get(opts, :read_only_indexes, false)
   end
 
   defp writer_id(%Volume{} = volume, opts) do

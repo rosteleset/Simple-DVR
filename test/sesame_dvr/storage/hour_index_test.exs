@@ -97,7 +97,7 @@ defmodule SesameDvr.Storage.HourIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
-  test "legacy term hour index is converted to hidx on first write" do
+  test "legacy term hour index is converted to hidx on first read" do
     root = tmp_dir()
     hour_key = "2026/05/09/13"
     hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
@@ -124,7 +124,7 @@ defmodule SesameDvr.Storage.HourIndexTest do
     assert {:ok, loaded} = HourIndex.load(hour_path, segment_duration: 4)
     assert Enum.map(loaded.segments, & &1.filename) == [first_filename, second_filename]
     assert loaded.summary == legacy_index.summary
-    refute File.exists?(HourIndex.hidx_path(hour_path))
+    assert File.regular?(HourIndex.hidx_path(hour_path))
 
     third_ms = second_ms + 4_000
     third_filename = "#{third_ms}.fmp4"
@@ -299,6 +299,7 @@ defmodule SesameDvr.Storage.HourIndexTest do
     assert {:ok, loaded} = HourIndex.load(hour_path)
     assert loaded.summary.count == 1
     assert loaded.summary.from_unix_ms == unix_ms
+    assert File.regular?(HourIndex.hidx_path(hour_path))
 
     assert {:ok, loaded_summary} = HourIndex.load_summary(hour_path)
     refute Map.has_key?(loaded_summary, :segments)

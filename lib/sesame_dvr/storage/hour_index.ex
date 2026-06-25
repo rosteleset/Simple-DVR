@@ -368,6 +368,7 @@ defmodule SesameDvr.Storage.HourIndex do
            {:ok, index} <- decode(body),
            :ok <- validate(index) do
         index = hydrate_loaded_summary(index, opts)
+        maybe_migrate_legacy_term_to_hidx(index_path, index, opts)
         maybe_cache_writer_index(index_path, index, opts)
         {:ok, index}
       else
@@ -392,10 +393,37 @@ defmodule SesameDvr.Storage.HourIndex do
     with {:ok, body} <- RawFileIO.read(index_path, source: :hour_index_term_summary_load),
          {:ok, index} <- decode_legacy_term(body),
          :ok <- validate(index) do
-      {:ok, index |> hydrate_loaded_summary(opts) |> summary_index()}
+      index = hydrate_loaded_summary(index, opts)
+      maybe_migrate_legacy_term_to_hidx(index_path, index, opts)
+      {:ok, summary_index(index)}
     else
       _other -> :error
     end
+  end
+
+  defp maybe_migrate_legacy_term_to_hidx(index_path, index, opts) do
+    if legacy_migration_allowed?(opts) do
+      hidx_path = HourIndexHidx.path_for_term_path(index_path)
+      reason = Keyword.get(opts, :hour_index_hidx_rewrite_reason, :legacyTermReadMigration)
+
+      with :ok <- IndexWriteBudget.charge(opts, :hour_index, hidx_estimated_bytes(index)),
+           :ok <- HourIndexHidx.rewrite(hidx_path, index, opts, reason) do
+        maybe_cache_writer_index(hidx_path, index, opts)
+        maybe_cache_loaded_index(Path.dirname(index_path), index, opts)
+        maybe_enqueue_legacy_term_delete(index_path, true)
+      end
+    end
+
+    :ok
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp legacy_migration_allowed?(opts) do
+    Keyword.get(opts, :write, true) != false and
+      not Keyword.get(opts, :read_only_indexes, false)
   end
 
   defp load_framed_summary(index_path) do

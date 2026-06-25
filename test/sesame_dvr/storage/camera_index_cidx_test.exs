@@ -232,6 +232,20 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
              )
 
     assert Map.keys(loaded.hours) == ["2026/05/09/12"]
+    assert File.regular?(cidx_path)
+
+    File.rm(term_path)
+    CameraIndexCache.clear()
+    CameraIndexCidx.clear_layout_cache()
+
+    assert {:ok, loaded_from_cidx} =
+             CameraIndex.load(volume, camera,
+               writer_id: writer_id,
+               load_writer_only: true,
+               validate_loaded_placements: false
+             )
+
+    assert Map.keys(loaded_from_cidx.hours) == ["2026/05/09/12"]
 
     on_exit(fn -> File.rm_rf(root) end)
   end

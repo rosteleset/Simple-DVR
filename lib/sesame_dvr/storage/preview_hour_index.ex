@@ -2,6 +2,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
   @moduledoc false
 
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.IndexNaming
   alias SesameDvr.Storage.PreviewIndexCache
@@ -425,7 +426,7 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
              opts
            ),
          :ok <- validate(index) do
-      {:ok, index}
+      {:ok, maybe_migrate_legacy_term_to_pidx(index_path, index, opts)}
     else
       _other -> :error
     end
@@ -534,6 +535,69 @@ defmodule SesameDvr.Storage.PreviewHourIndex do
 
   defp pidx_source_path?(path) when is_binary(path), do: PreviewPidx.pidx_path?(path)
   defp pidx_source_path?(_path), do: false
+
+  defp maybe_migrate_legacy_term_to_pidx(index_path, index, opts) do
+    if legacy_migration_allowed?(opts) do
+      pidx_path = pidx_path_for_legacy_path(index_path)
+      raw_opts = raw_source_opts(opts, :preview_hour_index_legacy_migration)
+
+      with {:ok, migrated_index} <-
+             PreviewPidx.write_snapshot(
+               pidx_path,
+               :preview_hour,
+               index,
+               :preview_hour_index,
+               raw_opts
+             ) do
+        preview_dir = Path.dirname(index_path)
+        PreviewIndexCache.invalidate(index_path)
+        PreviewIndexCache.invalidate_dir(preview_dir)
+        PreviewIndexCache.put_loaded(pidx_path, {:ok, migrated_index}, raw_opts)
+        PreviewIndexCache.remember_listed_path(@path_cache_key, preview_dir, pidx_path, raw_opts)
+        maybe_enqueue_legacy_term_delete(index_path, :preview_hour_index_legacy_term_migrated)
+        migrated_index
+      else
+        _other -> index
+      end
+    else
+      index
+    end
+  rescue
+    _error -> index
+  catch
+    :exit, _reason -> index
+  end
+
+  defp pidx_path_for_legacy_path(index_path) do
+    if String.ends_with?(index_path, @legacy_filename_suffix) do
+      String.replace_suffix(index_path, @legacy_filename_suffix, @filename_suffix)
+    else
+      path(Path.dirname(index_path))
+    end
+  end
+
+  defp legacy_migration_allowed?(opts) do
+    Keyword.get(opts, :write, true) != false and
+      not Keyword.get(opts, :read_only_indexes, false)
+  end
+
+  defp maybe_enqueue_legacy_term_delete(index_path, source) when is_binary(index_path) do
+    task = %{
+      type: :file,
+      path: index_path,
+      bytes: :unknown,
+      metric: :legacy_index,
+      source: source
+    }
+
+    case DeleteQueue.enqueue(task, bypass_queue_limits?: true) do
+      :ok -> :ok
+      {:error, _reason} -> :ok
+      _other -> :ok
+    end
+  catch
+    :exit, _reason -> :ok
+  end
 
   defp legacy_path(preview_dir, opts) do
     Path.join(preview_dir, legacy_filename_for_writer_id(Keyword.get(opts, :writer_id)))

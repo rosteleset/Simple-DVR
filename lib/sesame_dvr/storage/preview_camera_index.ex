@@ -4,6 +4,7 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
   alias SesameDvr.Config
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DVR.StorageLayout
+  alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.IndexNaming
@@ -58,7 +59,7 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
     |> ArchiveStorage.camera_path(camera_name)
     |> index_paths()
     |> Enum.flat_map(fn index_path ->
-      case load_index_path(index_path, volume.id, camera_name, opts) do
+      case load_index_path(index_path, volume, camera_name, opts) do
         {:ok, index} -> [{index_path, index}]
         :error -> []
       end
@@ -729,11 +730,11 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
     end
   end
 
-  defp load_index_path(index_path, volume_id, camera_name, opts) do
+  defp load_index_path(index_path, %Volume{} = volume, camera_name, opts) do
     if PreviewPidx.pidx_path?(index_path) do
-      load_pidx_index_path(index_path, volume_id, camera_name, opts)
+      load_pidx_index_path(index_path, volume.id, camera_name, opts)
     else
-      load_legacy_index_path(index_path, volume_id, camera_name, opts)
+      load_legacy_index_path(index_path, volume, camera_name, opts)
     end
   end
 
@@ -759,7 +760,7 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
     end
   end
 
-  defp load_legacy_index_path(index_path, volume_id, camera_name, opts) do
+  defp load_legacy_index_path(index_path, %Volume{} = volume, camera_name, opts) do
     with {:ok, index} <-
            PreviewIndexCache.get_or_load(
              index_path,
@@ -774,8 +775,8 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
              end,
              opts
            ),
-         :ok <- validate(index, volume_id, camera_name) do
-      {:ok, index}
+         :ok <- validate(index, volume.id, camera_name) do
+      {:ok, maybe_migrate_legacy_term_to_pidx(index_path, index, volume, opts)}
     else
       _other -> :error
     end
@@ -938,6 +939,82 @@ defmodule SesameDvr.Storage.PreviewCameraIndex do
 
   defp pidx_source_path?(path) when is_binary(path), do: PreviewPidx.pidx_path?(path)
   defp pidx_source_path?(_path), do: false
+
+  defp maybe_migrate_legacy_term_to_pidx(index_path, index, %Volume{} = volume, opts) do
+    if legacy_migration_allowed?(opts) do
+      pidx_path = pidx_path_for_legacy_path(index_path)
+
+      raw_opts =
+        raw_io_opts(
+          Keyword.put_new(opts, :source, :preview_camera_index_legacy_migration),
+          volume
+        )
+
+      case PreviewPidx.write_snapshot(
+             pidx_path,
+             :preview_camera,
+             index,
+             :preview_camera_index,
+             raw_opts
+           ) do
+        {:ok, migrated_index} ->
+          camera_path = Path.dirname(index_path)
+          PreviewIndexCache.invalidate(index_path)
+          PreviewIndexCache.invalidate_dir(camera_path)
+          PreviewIndexCache.put_loaded(pidx_path, {:ok, migrated_index}, raw_opts)
+
+          PreviewIndexCache.remember_listed_path(
+            @path_cache_key,
+            camera_path,
+            pidx_path,
+            raw_opts
+          )
+
+          maybe_enqueue_legacy_term_delete(index_path, :preview_camera_index_legacy_term_migrated)
+          migrated_index
+
+        _other ->
+          index
+      end
+    else
+      index
+    end
+  rescue
+    _error -> index
+  catch
+    :exit, _reason -> index
+  end
+
+  defp pidx_path_for_legacy_path(index_path) do
+    if String.ends_with?(index_path, @legacy_filename_suffix) do
+      String.replace_suffix(index_path, @legacy_filename_suffix, @filename_suffix)
+    else
+      Path.join(Path.dirname(index_path), @filename)
+    end
+  end
+
+  defp legacy_migration_allowed?(opts) do
+    Keyword.get(opts, :write, true) != false and
+      not Keyword.get(opts, :read_only_indexes, false)
+  end
+
+  defp maybe_enqueue_legacy_term_delete(index_path, source) when is_binary(index_path) do
+    task = %{
+      type: :file,
+      path: index_path,
+      bytes: :unknown,
+      metric: :legacy_index,
+      source: source
+    }
+
+    case DeleteQueue.enqueue(task, bypass_queue_limits?: true) do
+      :ok -> :ok
+      {:error, _reason} -> :ok
+      _other -> :ok
+    end
+  catch
+    :exit, _reason -> :ok
+  end
 
   defp writer_id(%Volume{} = volume, opts) do
     Keyword.get_lazy(opts, :writer_id, fn -> HourIndex.writer_id_for_volume(volume) end)
