@@ -2417,6 +2417,92 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
+  defp put_retention_catalog_negative_hours(_table, _camera_key, [], _now_ms), do: :ok
+
+  defp put_retention_catalog_negative_hours(table, camera_key, hour_keys, now_ms)
+       when is_list(hour_keys) do
+    key = retention_catalog_negative_hours_key(camera_key)
+    expires_at_ms = now_ms + @retention_catalog_negative_workset_ttl_ms
+
+    negative_hours =
+      table
+      |> cached_retention_catalog_negative_hours(camera_key, now_ms)
+      |> Map.merge(Map.new(hour_keys, &{&1, expires_at_ms}))
+
+    if map_size(negative_hours) == 0 do
+      :ets.delete(table, key)
+    else
+      :ets.insert(table, {key, {:negative_hours, now_ms, negative_hours}})
+    end
+  end
+
+  defp clear_retention_catalog_negative_hours(_table, _camera_key, []), do: :ok
+
+  defp clear_retention_catalog_negative_hours(table, camera_key, hour_keys)
+       when is_list(hour_keys) do
+    key = retention_catalog_negative_hours_key(camera_key)
+    hour_keys = MapSet.new(hour_keys)
+
+    case :ets.lookup(table, key) do
+      [{^key, {:negative_hours, loaded_at_ms, hours}}] when is_map(hours) ->
+        hours = Map.drop(hours, MapSet.to_list(hour_keys))
+
+        if map_size(hours) == 0 do
+          :ets.delete(table, key)
+        else
+          :ets.insert(table, {key, {:negative_hours, loaded_at_ms, hours}})
+        end
+
+      _missing ->
+        :ok
+    end
+  end
+
+  defp cached_retention_catalog_negative_hours(table, camera_key, now_ms) do
+    key = retention_catalog_negative_hours_key(camera_key)
+
+    case :ets.lookup(table, key) do
+      [{^key, {:negative_hours, loaded_at_ms, hours}}]
+      when is_integer(loaded_at_ms) and is_map(hours) ->
+        {valid, expired?} =
+          Enum.reduce(hours, {%{}, false}, fn
+            {hour_key, expires_at_ms}, {acc, expired?}
+            when is_binary(hour_key) and is_integer(expires_at_ms) ->
+              if now_ms <= expires_at_ms do
+                {Map.put(acc, hour_key, expires_at_ms), expired?}
+              else
+                {acc, true}
+              end
+
+            _invalid, {acc, _expired?} ->
+              {acc, true}
+          end)
+
+        cond do
+          map_size(valid) == 0 ->
+            :ets.delete(table, key)
+            %{}
+
+          expired? ->
+            :ets.insert(table, {key, {:negative_hours, loaded_at_ms, valid}})
+            valid
+
+          true ->
+            valid
+        end
+
+      [{^key, _legacy_or_invalid}] ->
+        :ets.delete(table, key)
+        %{}
+
+      _missing ->
+        %{}
+    end
+  end
+
+  defp retention_catalog_negative_hours_key({:camera, volume_id, camera_name}),
+    do: {:negative_hours, volume_id, camera_name}
+
   defp mark_retention_catalog_pending_delete_hours(
          volume,
          camera_name,
@@ -2655,9 +2741,6 @@ defmodule SesameDvr.Retention.Cleaner do
          deleted_hour_keys,
          count?
        ) do
-    # Empty worksets are valid negative-cache entries. HourIndex delta/delete
-    # feedback mutates them, so they should expire by the same TTL as non-empty
-    # worksets instead of forcing a periodic CameraIndex reload.
     case :ets.lookup(table, camera_key) do
       [{^camera_key, {:hours, loaded_at_ms, expires_at_ms, hours}}]
       when is_integer(loaded_at_ms) and is_integer(expires_at_ms) and is_map(hours) ->
@@ -2737,6 +2820,7 @@ defmodule SesameDvr.Retention.Cleaner do
     deleted =
       if ttl_ms <= 0 do
         :ets.select_delete(table, [{{{:camera, key, :_}, :_}, [], [true]}]) +
+          :ets.select_delete(table, [{{{:negative_hours, key, :_}, :_}, [], [true]}]) +
           :ets.select_delete(table, [{{{:changed_hours, key, :_}, :_}, [], [true]}]) +
           :ets.select_delete(table, [{{{:hour, key, :_, :_}, :_}, [], [true]}]) +
           :ets.select_delete(table, [{{{:deleted_hours, key, :_}, :_}, [], [true]}])
@@ -2749,6 +2833,10 @@ defmodule SesameDvr.Retention.Cleaner do
         ]) +
           :ets.select_delete(table, [
             {{{:camera, key, :_}, {:hours, :"$1", :_}},
+             [{:is_integer, :"$1"}, {:<, :"$1", cutoff_ms}], [true]}
+          ]) +
+          :ets.select_delete(table, [
+            {{{:negative_hours, key, :_}, {:negative_hours, :"$1", :_}},
              [{:is_integer, :"$1"}, {:<, :"$1", cutoff_ms}], [true]}
           ]) +
           :ets.select_delete(table, [
@@ -2870,6 +2958,10 @@ defmodule SesameDvr.Retention.Cleaner do
          [{:is_integer, :"$3"}, {:<, :"$3", cutoff_ms}], [{{:camera, :"$1", :"$2"}}]}
       ],
       [
+        {{{:negative_hours, :"$1", :"$2"}, {:negative_hours, :"$3", :_}},
+         [{:is_integer, :"$3"}, {:<, :"$3", cutoff_ms}], [{{:negative_hours, :"$1", :"$2"}}]}
+      ],
+      [
         {{{:changed_hours, :"$1", :"$2"}, {:changed_hours, :"$3", :_}},
          [{:is_integer, :"$3"}, {:<, :"$3", cutoff_ms}], [{{:changed_hours, :"$1", :"$2"}}]}
       ],
@@ -2888,6 +2980,9 @@ defmodule SesameDvr.Retention.Cleaner do
     [
       [
         {{{:camera, :"$1", :"$2"}, :_}, [], [{{:camera, :"$1", :"$2"}}]}
+      ],
+      [
+        {{{:negative_hours, :"$1", :"$2"}, :_}, [], [{{:negative_hours, :"$1", :"$2"}}]}
       ],
       [
         {{{:changed_hours, :"$1", :"$2"}, :_}, [], [{{:changed_hours, :"$1", :"$2"}}]}
@@ -3629,9 +3724,16 @@ defmodule SesameDvr.Retention.Cleaner do
           {%{}, :missing}
       end
 
+    negative_cached_hours =
+      table
+      |> cached_retention_catalog_negative_hours(camera_key, now_ms)
+      |> Map.take(requested_hour_keys)
+      |> Map.new(fn {hour_key, _expires_at_ms} -> {hour_key, []} end)
+
     missing_hour_keys =
       Enum.reject(requested_hour_keys, fn hour_key ->
-        Map.has_key?(cached_hours, hour_key) or MapSet.member?(deleted_hour_keys, hour_key)
+        Map.has_key?(cached_hours, hour_key) or Map.has_key?(negative_cached_hours, hour_key) or
+          MapSet.member?(deleted_hour_keys, hour_key)
       end)
 
     {loaded_hours, load_ms} =
@@ -3671,32 +3773,33 @@ defmodule SesameDvr.Retention.Cleaner do
             retention_catalog_workset_ttl_left_ms(table, camera_key, now_ms, legacy_ttl_ms)
         })
 
-        negative_hours =
+        negative_hour_keys =
           missing_hour_keys
           |> Enum.reject(&Map.has_key?(loaded_hours, &1))
-          |> Map.new(&{&1, []})
 
-        if map_size(negative_hours) > 0 do
+        if negative_hour_keys != [] do
           increment_retention_catalog_cache_counter(
             :workset_negative_cached,
-            map_size(negative_hours)
+            length(negative_hour_keys)
           )
+
+          put_retention_catalog_negative_hours(table, camera_key, negative_hour_keys, now_ms)
         end
+
+        clear_retention_catalog_negative_hours(table, camera_key, Map.keys(loaded_hours))
 
         hours =
           cached_hours
-          |> Map.merge(negative_hours)
           |> Map.merge(loaded_hours)
 
-        put_retention_catalog_camera_workset(
-          table,
-          camera_key,
-          hours,
-          now_ms,
-          retention_catalog_requested_workset_ttl_ms(cache_ttl_ms, negative_hours)
-        )
+        if map_size(hours) > 0 do
+          put_retention_catalog_camera_workset(table, camera_key, hours, now_ms, cache_ttl_ms)
+        end
 
-        Map.take(hours, requested_hour_keys)
+        hours
+        |> Map.merge(negative_cached_hours)
+        |> Map.merge(Map.new(negative_hour_keys, &{&1, []}))
+        |> Map.take(requested_hour_keys)
 
       map_size(cached_hours) > 0 ->
         Map.take(cached_hours, requested_hour_keys)
@@ -3705,18 +3808,6 @@ defmodule SesameDvr.Retention.Cleaner do
         nil
     end
   end
-
-  defp retention_catalog_requested_workset_ttl_ms(cache_ttl_ms, negative_hours)
-       when is_integer(cache_ttl_ms) and is_map(negative_hours) do
-    if map_size(negative_hours) > 0 do
-      min(cache_ttl_ms, @retention_catalog_negative_workset_ttl_ms)
-    else
-      cache_ttl_ms
-    end
-  end
-
-  defp retention_catalog_requested_workset_ttl_ms(cache_ttl_ms, _negative_hours),
-    do: cache_ttl_ms
 
   defp load_retention_catalog_camera_workset_hour_keys(
          volume,
@@ -5666,6 +5757,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
     if drop_worksets? do
       :ets.match_delete(table, {{:camera, key, :_}, :_})
+      :ets.match_delete(table, {{:negative_hours, key, :_}, :_})
       :ets.match_delete(table, {{:changed_hours, key, :_}, :_})
       :ets.match_delete(table, {{:hour, key, :_, :_}, :_})
       :ets.match_delete(table, {{:deleted_hours, key, :_}, :_})
