@@ -2315,6 +2315,14 @@ fn cidx_min_positive_ms(left: i64, right: i64) -> i64 {
     }
 }
 
+fn queued_age_ms(now_ms: i64, queued_ms: i64) -> i64 {
+    if queued_ms > 0 && now_ms >= queued_ms {
+        now_ms - queued_ms
+    } else {
+        0
+    }
+}
+
 fn preview_intent_key(intent: &PreviewNativeIntent) -> String {
     format!(
         "{}\0{}\0{}\0{}",
@@ -7013,10 +7021,11 @@ fn native_hidx_op_stats_term<'a>(
 
 fn native_hidx_intent_stats_term<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
     let stats = hidx_intent_stats_owned();
+    let oldest_queued_ms = queued_age_ms(unix_now_milliseconds(), stats.oldest_queued_ms);
     Term::map_new(env)
         .map_put("pendingGroups", stats.pending_groups as u64)?
         .map_put("pendingIntents", stats.pending_intents as u64)?
-        .map_put("oldestQueuedMs", stats.oldest_queued_ms)?
+        .map_put("oldestQueuedMs", oldest_queued_ms)?
         .map_put("enqueueCalls", stats.enqueue_calls)?
         .map_put("enqueuedGroups", stats.enqueued_groups)?
         .map_put("enqueuedIntents", stats.enqueued_intents)?
