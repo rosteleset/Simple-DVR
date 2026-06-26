@@ -7358,6 +7358,39 @@ fn nif_actual_index_note_legacy_direct_usage(kind: String) -> Atom {
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
+fn nif_actual_index_repair_volume<'a>(
+    env: Env<'a>,
+    mode: String,
+    volume_id: String,
+    volume_root: String,
+    writer_id: String,
+    camera_names: Vec<String>,
+    progress_pid: LocalPid,
+    progress_ref: String,
+    segment_duration_ms: i64,
+    hidx_actual_ttl_ms: i64,
+    hidx_disk_mirror_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+    cidx_disk_mirror_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    actual_index_state::repair_volume_term(
+        env,
+        mode,
+        volume_id,
+        volume_root,
+        writer_id,
+        camera_names,
+        progress_pid,
+        progress_ref,
+        segment_duration_ms,
+        hidx_actual_ttl_ms,
+        hidx_disk_mirror_ttl_ms,
+        cidx_actual_ttl_ms,
+        cidx_disk_mirror_ttl_ms,
+    )
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
 fn nif_hidx_prefix_trim_enqueue<'a>(
     env: Env<'a>,
     path: String,

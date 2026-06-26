@@ -277,6 +277,30 @@ defmodule SesameDvr.Storage.CatalogJobStore do
     end
   end
 
+  def handle_info({:actual_index_repair_progress, job_id, progress}, state)
+      when is_binary(job_id) and is_map(progress) do
+    case Map.fetch(state.jobs, job_id) do
+      {:ok, %{status: "running"} = job} ->
+        now = now_iso()
+        now_ms = now_ms()
+
+        job =
+          job
+          |> Map.put(:updatedAt, now)
+          |> Map.put(:lastProgressAt, now)
+          |> Map.put(:lastProgressMonotonicMs, now_ms)
+          |> Map.update(:progress, normalize_progress(progress, now), fn existing ->
+            Map.merge(existing || %{}, normalize_progress(progress, now))
+          end)
+
+        job = maybe_log_progress(job)
+        {:noreply, put_job(state, job)}
+
+      _other ->
+        {:noreply, state}
+    end
+  end
+
   defp start_job(state, job_fun) do
     case Process.whereis(SesameDvr.ArchiveTaskSupervisor) do
       nil ->
@@ -310,6 +334,8 @@ defmodule SesameDvr.Storage.CatalogJobStore do
     opts =
       opts
       |> Keyword.put(:progress, progress)
+      |> Keyword.put(:actual_index_repair_progress_pid, Process.whereis(__MODULE__) || self())
+      |> Keyword.put(:actual_index_repair_progress_ref, job_id)
       |> Keyword.put(:catalog_camera_concurrency_provider, fn ->
         current_concurrency(job_id)
       end)
@@ -333,6 +359,8 @@ defmodule SesameDvr.Storage.CatalogJobStore do
     opts =
       opts
       |> Keyword.put(:progress, progress)
+      |> Keyword.put(:actual_index_repair_progress_pid, Process.whereis(__MODULE__) || self())
+      |> Keyword.put(:actual_index_repair_progress_ref, job_id)
       |> Keyword.put(:catalog_camera_concurrency_provider, fn ->
         current_concurrency(job_id)
       end)
@@ -883,10 +911,40 @@ defmodule SesameDvr.Storage.CatalogJobStore do
 
   defp normalize_progress(progress, now) do
     progress
-    |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+    |> Enum.flat_map(fn {key, value} ->
+      if is_nil(value), do: [], else: [{normalize_progress_key(key), value}]
+    end)
     |> Map.new()
     |> Map.put(:updatedAt, now)
   end
+
+  defp normalize_progress_key("action"), do: :action
+  defp normalize_progress_key("bytes"), do: :bytes
+  defp normalize_progress_key("cameraHoursDone"), do: :cameraHoursDone
+  defp normalize_progress_key("cameraHoursTotal"), do: :cameraHoursTotal
+  defp normalize_progress_key("cameraName"), do: :cameraName
+  defp normalize_progress_key("camerasDone"), do: :camerasDone
+  defp normalize_progress_key("camerasTotal"), do: :camerasTotal
+  defp normalize_progress_key("catalogConcurrency"), do: :catalogConcurrency
+  defp normalize_progress_key("catalogConcurrencyActive"), do: :catalogConcurrencyActive
+  defp normalize_progress_key("catalogConcurrencyMax"), do: :catalogConcurrencyMax
+  defp normalize_progress_key("catalogConcurrencyMin"), do: :catalogConcurrencyMin
+  defp normalize_progress_key("catalogConcurrencyTarget"), do: :catalogConcurrencyTarget
+  defp normalize_progress_key("catalogRebuildMode"), do: :catalogRebuildMode
+  defp normalize_progress_key("catalogSchedulerProgress"), do: :catalogSchedulerProgress
+  defp normalize_progress_key("cidxFiles"), do: :cidxFiles
+  defp normalize_progress_key("currentCamera"), do: :currentCamera
+  defp normalize_progress_key("currentHour"), do: :currentHour
+  defp normalize_progress_key("errors"), do: :errors
+  defp normalize_progress_key("fileSegments"), do: :fileSegments
+  defp normalize_progress_key("hidxFiles"), do: :hidxFiles
+  defp normalize_progress_key("hours"), do: :hours
+  defp normalize_progress_key("percent"), do: :percent
+  defp normalize_progress_key("phase"), do: :phase
+  defp normalize_progress_key("retentionPending"), do: :retentionPending
+  defp normalize_progress_key("segments"), do: :segments
+  defp normalize_progress_key("volumeId"), do: :volumeId
+  defp normalize_progress_key(key), do: key
 
   defp clear_task(job) do
     if monitor = Map.get(job, :taskMonitor) do

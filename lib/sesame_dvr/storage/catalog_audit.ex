@@ -7,6 +7,7 @@ defmodule SesameDvr.Storage.CatalogAudit do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.EventLogStore
   alias SesameDvr.Storage.LegacyGlobalCatalogMigration
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Storage.VolumeStatus
 
@@ -110,8 +111,8 @@ defmodule SesameDvr.Storage.CatalogAudit do
           LegacyGlobalCatalogMigration.migrate_volume(volume, opts)
 
         Keyword.get(opts, :write, true) ->
-          emit_progress(opts, %{phase: "rebuild_started", volumeId: volume.id})
-          VolumeIndex.rebuild(volume, audit_rebuild_opts(opts))
+          emit_progress(opts, %{phase: "native_repair_started", volumeId: volume.id})
+          native_actual_index_repair(volume, audit_rebuild_opts(opts))
 
         true ->
           emit_progress(opts, %{phase: "audit_started", volumeId: volume.id})
@@ -173,9 +174,23 @@ defmodule SesameDvr.Storage.CatalogAudit do
 
   defp audit_rebuild_opts(opts) do
     opts
+    |> Keyword.put_new(:catalog_rebuild_mode, "files")
     |> Keyword.put_new(:force_camera_index_rebuild, true)
     |> maybe_put_hour_index_rebuild_mode_opts()
     |> Keyword.put_new(:prefer_existing_hour_indexes, false)
+  end
+
+  defp native_actual_index_repair(%Volume{} = volume, opts) do
+    case ActualIndexState.repair_volume(volume, opts) do
+      {:ok, report} ->
+        {:ok, report}
+
+      :unavailable ->
+        {:error, :native_actual_index_repair_unavailable}
+
+      {:error, _reason} = error ->
+        error
+    end
   end
 
   defp maybe_put_hour_index_rebuild_mode_opts(opts) do

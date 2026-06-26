@@ -27,6 +27,55 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   def stats, do: FFmpegIngest.actual_index_state_stats(ttl_config())
 
+  def repair_volume(%Volume{} = volume, opts \\ []) do
+    mode = Keyword.get(opts, :catalog_rebuild_mode, "files")
+    cameras = catalog_camera_names(opts)
+    progress_pid = Keyword.get(opts, :actual_index_repair_progress_pid, self())
+
+    progress_ref =
+      Keyword.get_lazy(opts, :actual_index_repair_progress_ref, fn ->
+        "repair-#{System.unique_integer([:positive])}"
+      end)
+
+    ttl_config = %{
+      hidx_actual_ttl_ms: Keyword.get(opts, :hidx_actual_ttl_ms, 0),
+      hidx_disk_mirror_ttl_ms: Keyword.get(opts, :hidx_disk_mirror_ttl_ms, 0),
+      cidx_actual_ttl_ms: Keyword.get(opts, :cidx_actual_ttl_ms, 0),
+      cidx_disk_mirror_ttl_ms: Keyword.get(opts, :cidx_disk_mirror_ttl_ms, 0)
+    }
+
+    case FFmpegIngest.actual_index_repair_volume(
+           mode,
+           volume_id(volume),
+           volume.root,
+           HourIndex.writer_id_for_volume(volume),
+           cameras,
+           progress_pid,
+           progress_ref,
+           repair_segment_duration_ms(opts),
+           ttl_config
+         ) do
+      %{} = report ->
+        report = normalize_repair_report(report)
+
+        Enum.each(
+          Map.get(report, :camera_names, []),
+          &persist_cidx_actual_journal(volume.id, &1, opts)
+        )
+
+        {:ok, report}
+
+      :unavailable ->
+        :unavailable
+
+      {:error, _reason} = error ->
+        error
+
+      other ->
+        {:error, {:unexpected_result, other}}
+    end
+  end
+
   def segment_committed(
         volume,
         camera,
@@ -308,6 +357,66 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   def note_legacy_camera_write,
     do: FFmpegIngest.actual_index_note_legacy_direct_usage(:camera_write)
+
+  defp normalize_repair_report(%{} = report) do
+    %{
+      status: string_value(report, "status", "ok"),
+      source: string_value(report, "source", "native_actual_index_repair"),
+      catalog_rebuild_mode: string_value(report, "catalogRebuildMode"),
+      volume_id: string_value(report, "volumeId"),
+      root: string_value(report, "root"),
+      cameras: int_value(report, "cameras"),
+      cameras_total: int_value(report, "camerasTotal"),
+      cameras_done: int_value(report, "camerasDone"),
+      skipped_cameras: int_value(report, "skippedCameras"),
+      hours: int_value(report, "hours"),
+      segments: int_value(report, "segments"),
+      bytes: int_value(report, "bytes"),
+      retention_pending: 0,
+      hidx_files: int_value(report, "hidxFiles"),
+      cidx_files: int_value(report, "cidxFiles"),
+      file_segments: int_value(report, "fileSegments"),
+      errors: list_value(report, "errors"),
+      camera_names: list_value(report, "cameraNames") |> Enum.filter(&is_binary/1)
+    }
+  end
+
+  defp catalog_camera_names(opts) do
+    opts
+    |> Keyword.take([:camera, :camera_name, :cameras, :camera_names])
+    |> Keyword.values()
+    |> List.flatten()
+    |> Enum.filter(&is_binary/1)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.uniq()
+  end
+
+  defp repair_segment_duration_ms(opts) do
+    case Keyword.get(opts, :segment_duration_ms) do
+      value when not is_nil(value) ->
+        max(int_value(value, 4_000), 1)
+
+      _missing ->
+        opts
+        |> Keyword.get(:segment_duration, 4)
+        |> segment_duration_seconds_to_ms()
+    end
+  end
+
+  defp segment_duration_seconds_to_ms(value) when is_integer(value), do: max(value * 1_000, 1)
+
+  defp segment_duration_seconds_to_ms(value) when is_float(value),
+    do: max(round(value * 1_000), 1)
+
+  defp segment_duration_seconds_to_ms(value) when is_binary(value) do
+    case Float.parse(value) do
+      {parsed, ""} -> segment_duration_seconds_to_ms(parsed)
+      _other -> 4_000
+    end
+  end
+
+  defp segment_duration_seconds_to_ms(_value), do: 4_000
 
   defp ttl_config do
     %{

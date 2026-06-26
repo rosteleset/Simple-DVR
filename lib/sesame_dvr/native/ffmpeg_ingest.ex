@@ -165,9 +165,17 @@ defmodule SesameDvr.Native.FFmpegIngest do
       other -> {:error, {:unexpected_result, other}}
     end
   rescue
-    _error -> :unavailable
+    error in ErlangError ->
+      case error.original do
+        :nif_not_loaded -> :unavailable
+        reason -> {:error, {:native_actual_index_repair_failed, reason}}
+      end
+
+    error ->
+      {:error, {:native_actual_index_repair_failed, Exception.message(error)}}
   catch
-    :exit, _reason -> :unavailable
+    :exit, {:nif_not_loaded, _} -> :unavailable
+    :exit, reason -> {:error, {:native_actual_index_repair_exit, reason}}
   end
 
   def actual_index_retention_candidates(volume_id, camera, cutoff_ms, limit) do
@@ -454,6 +462,42 @@ defmodule SesameDvr.Native.FFmpegIngest do
     _error -> :ok
   catch
     :exit, _reason -> :ok
+  end
+
+  def actual_index_repair_volume(
+        mode,
+        volume_id,
+        volume_root,
+        writer_id,
+        camera_names,
+        progress_pid,
+        progress_ref,
+        segment_duration_ms,
+        ttl_config \\ %{}
+      )
+      when is_list(camera_names) and is_pid(progress_pid) do
+    case nif_actual_index_repair_volume(
+           to_string(mode || "hour-indexes"),
+           to_string(volume_id || ""),
+           to_string(volume_root || ""),
+           to_string(writer_id || ""),
+           Enum.filter(camera_names, &is_binary/1),
+           progress_pid,
+           to_string(progress_ref || ""),
+           normalize_int(segment_duration_ms, 4_000),
+           normalize_int(Map.get(ttl_config, :hidx_actual_ttl_ms), 0),
+           normalize_int(Map.get(ttl_config, :hidx_disk_mirror_ttl_ms), 0),
+           normalize_int(Map.get(ttl_config, :cidx_actual_ttl_ms), 0),
+           normalize_int(Map.get(ttl_config, :cidx_disk_mirror_ttl_ms), 0)
+         ) do
+      %{} = report -> report
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
   end
 
   def configure_native_io_gateway(config) when is_map(config) do
@@ -2171,6 +2215,22 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   defp nif_actual_index_note_legacy_direct_usage(_kind),
     do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_repair_volume(
+         _mode,
+         _volume_id,
+         _volume_root,
+         _writer_id,
+         _camera_names,
+         _progress_pid,
+         _progress_ref,
+         _segment_duration_ms,
+         _hidx_actual_ttl_ms,
+         _hidx_disk_mirror_ttl_ms,
+         _cidx_actual_ttl_ms,
+         _cidx_disk_mirror_ttl_ms
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_native_io_gateway_configure(
          _global_max_active,

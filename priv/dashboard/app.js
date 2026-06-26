@@ -4904,10 +4904,14 @@
   function actualIndexHidxActualText(actual) {
     if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
     const hidx = actual.hidxActual || {};
+    const mirror = actual.hidxDiskMirror || {};
     return [
-      actualIndexMemoryText(hidx.memoryBytes),
-      actualIndexLimitText(hidx),
-      hidx.overLimit ? "over limit" : null,
+      actualIndexLocalMemoryText(hidx, "actual"),
+      actualIndexSharedCacheText(hidx, mirror, {
+        entries: hidx.hours ?? actual.actualHourEntries,
+        peerEntries: mirror.loadedHours
+      }),
+      actualIndexSharedOverLimitText(hidx, mirror),
       `${formatCount(hidx.hours ?? actual.actualHourEntries)} hours`,
       `${formatCount(hidx.deletedHourTombstones || 0)} tombstones`,
       `${formatCount(hidx.segments ?? actual.segmentEntries)} segments`,
@@ -4932,11 +4936,15 @@
 
   function actualIndexHidxDiskMirrorText(actual) {
     if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
+    const hidx = actual.hidxActual || {};
     const mirror = actual.hidxDiskMirror || {};
     return [
-      actualIndexMemoryText(mirror.memoryBytes),
-      actualIndexLimitText(mirror),
-      mirror.overLimit ? "over limit" : null,
+      actualIndexLocalMemoryText(mirror, "mirror"),
+      actualIndexSharedCacheText(mirror, hidx, {
+        entries: mirror.loadedHours,
+        peerEntries: hidx.hours ?? actual.actualHourEntries
+      }),
+      actualIndexSharedOverLimitText(mirror, hidx),
       `${formatCount(mirror.loadedHours || 0)} loaded hours`,
       `${formatCount(mirror.loadedSegments || 0)} loaded segments`,
       formatBytes(mirror.bytes || 0),
@@ -4972,10 +4980,14 @@
   function actualIndexCidxActualText(actual) {
     if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
     const cidx = actual.cidxActual || {};
+    const mirror = actual.cidxDiskMirror || {};
     return [
-      actualIndexMemoryText(cidx.memoryBytes),
-      actualIndexLimitText(cidx),
-      cidx.overLimit ? "over limit" : null,
+      actualIndexLocalMemoryText(cidx, "actual"),
+      actualIndexSharedCacheText(cidx, mirror, {
+        entries: cidx.hourSummaries ?? actual.actualCameraHourEntries,
+        peerEntries: mirror.loadedHours
+      }),
+      actualIndexSharedOverLimitText(cidx, mirror),
       `${formatCount(cidx.cameras ?? actual.actualCameraEntries)} cameras`,
       `${formatCount(cidx.hourSummaries ?? actual.actualCameraHourEntries)} hour summaries`,
       `${formatCount(cidx.deletedHours || 0)} deleted hours`,
@@ -4994,11 +5006,15 @@
 
   function actualIndexCidxDiskMirrorText(actual) {
     if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
+    const cidx = actual.cidxActual || {};
     const mirror = actual.cidxDiskMirror || {};
     return [
-      actualIndexMemoryText(mirror.memoryBytes),
-      actualIndexLimitText(mirror),
-      mirror.overLimit ? "over limit" : null,
+      actualIndexLocalMemoryText(mirror, "mirror"),
+      actualIndexSharedCacheText(mirror, cidx, {
+        entries: mirror.loadedHours,
+        peerEntries: cidx.hourSummaries ?? actual.actualCameraHourEntries
+      }),
+      actualIndexSharedOverLimitText(mirror, cidx),
       `${formatCount(mirror.loadedCameras || 0)} loaded cameras`,
       `${formatCount(mirror.loadedHours || 0)} loaded hours`,
       formatBytes(mirror.bytes || 0),
@@ -5009,19 +5025,81 @@
     ].filter(Boolean).join(" · ") || "-";
   }
 
-  function actualIndexMemoryText(value) {
-    const bytes = numberOrNull(value);
-    return bytes == null ? null : `mem ${formatBytes(bytes)}`;
+  function actualIndexLocalMemoryText(cache, label) {
+    const bytes = numberOrNull(cache && cache.memoryBytes);
+    return bytes == null ? null : `${label} mem ${formatBytes(bytes)}`;
   }
 
-  function actualIndexLimitText(cache) {
-    if (!cache || typeof cache !== "object") return null;
+  function actualIndexSharedCacheText(cache, peer, fallback = {}) {
+    const sharedMemoryBytes = actualIndexSharedNumber(
+      cache,
+      peer,
+      "sharedMemoryBytes",
+      sumNumbers([cache && cache.memoryBytes, peer && peer.memoryBytes])
+    );
+    const sharedMaxBytes = actualIndexSharedLimit(cache, peer, "sharedMaxBytes", "maxBytes");
+    const sharedEntries = actualIndexSharedNumber(
+      cache,
+      peer,
+      "sharedEntries",
+      sumNumbers([fallback.entries, fallback.peerEntries])
+    );
+    const sharedMaxEntries = actualIndexSharedLimit(cache, peer, "sharedMaxEntries", "maxEntries");
     const parts = [];
-    const maxEntries = numberOrNull(cache.maxEntries);
-    const maxBytes = numberOrNull(cache.maxBytes);
-    if (maxEntries != null && maxEntries > 0) parts.push(`max ${formatCount(maxEntries)}`);
-    if (maxBytes != null && maxBytes > 0) parts.push(`max ${formatBytes(maxBytes)}`);
-    return parts.length ? parts.join(" / ") : null;
+
+    if (sharedMemoryBytes != null || (sharedMaxBytes != null && sharedMaxBytes > 0)) {
+      parts.push(
+        `shared mem ${sharedMemoryBytes == null ? "-" : formatBytes(sharedMemoryBytes)}${sharedMaxBytes != null && sharedMaxBytes > 0 ? ` / max ${formatBytes(sharedMaxBytes)}` : ""}`
+      );
+    }
+
+    if (sharedEntries != null || (sharedMaxEntries != null && sharedMaxEntries > 0)) {
+      parts.push(
+        `shared entries ${sharedEntries == null ? "-" : formatCount(sharedEntries)}${sharedMaxEntries != null && sharedMaxEntries > 0 ? ` / max ${formatCount(sharedMaxEntries)}` : ""}`
+      );
+    }
+
+    return parts.length ? parts.join(" · ") : null;
+  }
+
+  function actualIndexSharedNumber(cache, peer, key, fallback) {
+    return numberOrNull((cache && cache[key]) ?? (peer && peer[key])) ?? numberOrNull(fallback);
+  }
+
+  function actualIndexSharedLimit(cache, peer, sharedKey, localKey) {
+    const explicit = actualIndexSharedNumber(cache, peer, sharedKey, null);
+    if (explicit != null) return explicit;
+    return actualIndexCombinedLimit(cache && cache[localKey], peer && peer[localKey]);
+  }
+
+  function actualIndexCombinedLimit(left, right) {
+    const leftValue = numberOrNull(left);
+    const rightValue = numberOrNull(right);
+    if (leftValue == null && rightValue == null) return null;
+    const leftLimit = leftValue || 0;
+    const rightLimit = rightValue || 0;
+    if (leftLimit === 0 && rightLimit === 0) return 0;
+    if (leftLimit === 0) return rightLimit;
+    if (rightLimit === 0) return leftLimit;
+    return leftLimit + rightLimit;
+  }
+
+  function actualIndexSharedOverLimitText(cache, peer) {
+    const ownShared = actualIndexBool(cache && cache.sharedOverLimit);
+    const peerShared = actualIndexBool(peer && peer.sharedOverLimit);
+    if (ownShared === true || peerShared === true) return "shared over limit";
+    if (ownShared != null || peerShared != null) return null;
+
+    const ownLegacy = actualIndexBool(cache && cache.overLimit);
+    const peerLegacy = actualIndexBool(peer && peer.overLimit);
+    return ownLegacy === true || peerLegacy === true ? "shared over limit" : null;
+  }
+
+  function actualIndexBool(value) {
+    if (value == null) return null;
+    if (value === true || value === 1 || value === "1" || value === "true") return true;
+    if (value === false || value === 0 || value === "0" || value === "false") return false;
+    return null;
   }
 
   function actualIndexTtlText(value, label = "ttl") {
