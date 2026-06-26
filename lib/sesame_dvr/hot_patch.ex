@@ -2148,7 +2148,8 @@ defmodule SesameDvr.HotPatch do
   end
 
   defp applied_static_overlay_path(match?) when is_function(match?, 1) do
-    with {:ok, %{} = journal} <- read_journal() do
+    with {:ok, %{} = journal} <- read_journal(),
+         false <- installed_build_mismatch?(journal, []) do
       journal
       |> journal_entries()
       |> Enum.reverse()

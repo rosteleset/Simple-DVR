@@ -447,6 +447,7 @@ defmodule SesameDvr.HotPatchTest do
     dir = tmp_dir()
     patch_dir = Path.join(dir, "patch")
     release_root = Path.join(dir, "release")
+    version_info_path = Path.join(dir, "server-version.json")
 
     release_path =
       Path.join([
@@ -465,7 +466,9 @@ defmodule SesameDvr.HotPatchTest do
     File.mkdir_p!(Path.dirname(source_path))
     File.write!(target_path, "console.log('old');\n")
     File.write!(source_path, "console.log('new');\n")
+    write_version_info(version_info_path, "build-a", "aaaaaaaaaaaaaaaa")
     Application.put_env(:sesame_dvr, :release_root, release_root)
+    Application.put_env(:sesame_dvr, :version_info_path, version_info_path)
 
     manifest =
       static_manifest("build-a", [
@@ -496,6 +499,62 @@ defmodule SesameDvr.HotPatchTest do
 
     refute File.read!(HotPatch.static_asset_path("dashboard", "app.js")) ==
              "console.log('new');\n"
+  end
+
+  test "ignores static overlays from a mismatched physical build" do
+    dir = tmp_dir()
+    patch_dir = Path.join(dir, "patch")
+    release_root = Path.join(dir, "release")
+    version_info_path = Path.join(dir, "server-version.json")
+
+    release_path =
+      Path.join([
+        "lib",
+        Path.basename(Application.app_dir(:sesame_dvr)),
+        "priv",
+        "dashboard",
+        "app.js"
+      ])
+
+    patch_path = "static/#{release_path}"
+    target_path = Path.join(release_root, release_path)
+    source_path = Path.join(patch_dir, patch_path)
+
+    File.mkdir_p!(Path.dirname(target_path))
+    File.mkdir_p!(Path.dirname(source_path))
+    File.write!(target_path, "console.log('release');\n")
+    File.write!(source_path, "console.log('overlay');\n")
+    write_version_info(version_info_path, "build-a", "aaaaaaaaaaaaaaaa")
+    Application.put_env(:sesame_dvr, :release_root, release_root)
+    Application.put_env(:sesame_dvr, :version_info_path, version_info_path)
+
+    manifest =
+      static_manifest("build-a", [
+        static_entry(patch_dir, release_path, patch_path)
+      ])
+
+    assert {:ok, %{status: "applied"}} =
+             HotPatch.run(
+               %{"manifest" => manifest, "artifactDir" => patch_dir},
+               release_root: release_root,
+               version_info: %{buildId: "build-a", commitSha: "aaaaaaaaaaaaaaaa"}
+             )
+
+    assert File.read!(HotPatch.static_asset_path("dashboard", "app.js")) ==
+             "console.log('overlay');\n"
+
+    write_version_info(version_info_path, "build-c", "cccccccccccccccc")
+
+    assert {:ok, %{stage: "journal_skipped", journalSkippedReason: "installed_build_mismatch"}} =
+             HotPatch.replay_journal(
+               release_root: release_root,
+               version_info: %{buildId: "build-c", commitSha: "cccccccccccccccc"}
+             )
+
+    refute HotPatch.static_asset_path("dashboard", "app.js") == source_path
+
+    refute File.read!(HotPatch.static_asset_path("dashboard", "app.js")) ==
+             "console.log('overlay');\n"
   end
 
   test "persists applied patch chain and replays it after restart" do
