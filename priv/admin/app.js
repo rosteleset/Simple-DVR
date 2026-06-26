@@ -258,6 +258,8 @@
     storageVolumeEditId: null,
     storageVolumeFormDirty: false,
     storageCatalogRebuildModeByVolume: new Map(),
+    storageCatalogRebuildModeEditingVolumeId: null,
+    storageCatalogRebuildModeEditingUntil: 0,
     storageCatalogConcurrencyDraftByJob: new Map(),
     storageCatalogConcurrencyEditingJobId: null,
     storageCatalogConcurrencyEditingUntil: 0,
@@ -4484,6 +4486,46 @@
     );
   }
 
+  function storageCatalogRebuildModeInput(event) {
+    if (!(event.target instanceof Element)) return null;
+    return event.target.closest("[data-storage-rebuild-mode]");
+  }
+
+  function rememberStorageCatalogRebuildMode(select, holdMs = 1_500) {
+    if (!select) return;
+    const volumeId = select.dataset.storageRebuildMode;
+    if (!volumeId) return;
+    state.storageCatalogRebuildModeEditingVolumeId = volumeId;
+    state.storageCatalogRebuildModeEditingUntil = Date.now() + holdMs;
+    state.storageCatalogRebuildModeByVolume.set(volumeId, select.value);
+  }
+
+  function handleStorageCatalogRebuildModeInput(event) {
+    const select = storageCatalogRebuildModeInput(event);
+    if (!select) return;
+    rememberStorageCatalogRebuildMode(select);
+  }
+
+  function beginStorageCatalogRebuildModeEdit(event) {
+    const select = storageCatalogRebuildModeInput(event);
+    if (!select) return;
+    const volumeId = select.dataset.storageRebuildMode;
+    if (!volumeId) return;
+    state.storageCatalogRebuildModeEditingVolumeId = volumeId;
+    state.storageCatalogRebuildModeEditingUntil = Date.now() + 30_000;
+  }
+
+  function storageCatalogRebuildModeEditActive() {
+    return Boolean(
+      state.storageCatalogRebuildModeEditingVolumeId &&
+        Date.now() < (state.storageCatalogRebuildModeEditingUntil || 0)
+    );
+  }
+
+  function storageCatalogControlEditActive() {
+    return storageCatalogConcurrencyEditActive() || storageCatalogRebuildModeEditActive();
+  }
+
   function storageCatalogJobPercent(job) {
     const progress = job && job.progress ? job.progress : {};
     const percent = Number(progress.percent);
@@ -4754,6 +4796,10 @@
     }
 
     const payload = storageVolumeActionPayload(volumeId, action);
+    if (action === "rebuild-catalog" && state.storageCatalogRebuildModeEditingVolumeId === volumeId) {
+      state.storageCatalogRebuildModeEditingVolumeId = null;
+      state.storageCatalogRebuildModeEditingUntil = 0;
+    }
     state.storageVolumeBusy = `${volumeId}:${action}`;
     renderStorageVolumes();
     try {
@@ -4833,9 +4879,9 @@
     if (hasCompleted) {
       await loadStorageVolumes();
     } else {
-      if (!storageCatalogConcurrencyEditActive()) renderStorageVolumes();
+      if (!storageCatalogControlEditActive()) renderStorageVolumes();
     }
-    if (!storageCatalogConcurrencyEditActive()) renderSelected();
+    if (!storageCatalogControlEditActive()) renderSelected();
 
     if (hasRunning) scheduleStorageCatalogJobPoll();
   }
@@ -14851,8 +14897,11 @@
     }
     if (els.storageVolumeList) {
       els.storageVolumeList.addEventListener("pointerdown", beginStorageCatalogConcurrencyEdit);
+      els.storageVolumeList.addEventListener("pointerdown", beginStorageCatalogRebuildModeEdit);
       els.storageVolumeList.addEventListener("focusin", beginStorageCatalogConcurrencyEdit);
+      els.storageVolumeList.addEventListener("focusin", beginStorageCatalogRebuildModeEdit);
       els.storageVolumeList.addEventListener("input", handleStorageCatalogConcurrencyInput);
+      els.storageVolumeList.addEventListener("input", handleStorageCatalogRebuildModeInput);
       els.storageVolumeList.addEventListener("click", (event) => {
         if (!(event.target instanceof Element)) return;
         const cancelButton = event.target.closest("[data-storage-catalog-job-cancel]");
@@ -14873,10 +14922,7 @@
         }
         const rebuildMode = event.target.closest("[data-storage-rebuild-mode]");
         if (!rebuildMode) return;
-        state.storageCatalogRebuildModeByVolume.set(
-          rebuildMode.dataset.storageRebuildMode,
-          rebuildMode.value
-        );
+        rememberStorageCatalogRebuildMode(rebuildMode);
       });
     }
     if (els.streamCatalogOperation) {
