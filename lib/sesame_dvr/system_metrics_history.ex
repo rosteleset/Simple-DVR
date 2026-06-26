@@ -455,6 +455,30 @@ defmodule SesameDvr.SystemMetricsHistory do
   @sample_key_atoms @sample_keys
                     |> Enum.map(fn key -> {key, String.to_atom(key)} end)
                     |> Map.new()
+  @deprecated_sample_keys ~w[
+    cameraIndexCidxNativeActiveFlushes
+    cameraIndexCidxNativeAvgFlushMs
+    cameraIndexCidxNativeErrors
+    cameraIndexCidxNativeErrorsPerSecond
+    cameraIndexCidxNativeFlushes
+    cameraIndexCidxNativeFlushesPerSecond
+    cameraIndexCidxNativeLastBatchSize
+    cameraIndexCidxNativeLastFlushMs
+    cameraIndexCidxNativeMaxActiveFlushes
+    cameraIndexCidxNativeMaxBatchSize
+    cameraIndexCidxNativeMaxFlushMs
+    cameraIndexCidxNativeOldestAgeMs
+    cameraIndexCidxNativePendingGroups
+    cameraIndexCidxNativePendingHours
+    cameraIndexCidxNativeReceivedIntents
+    cameraIndexCidxNativeReceivedIntentsPerSecond
+    cameraIndexCidxNativeReplacedIntents
+    cameraIndexCidxNativeReplacedIntentsPerSecond
+    cameraIndexCidxNativeRequests
+    cameraIndexCidxNativeRequestsPerSecond
+    cameraIndexCidxNativeWrittenPatches
+    cameraIndexCidxNativeWrittenPatchesPerSecond
+  ]a
   @base_history_keys MapSet.new(["collectedAt", "unixMs"])
 
   def start_link(opts) do
@@ -2488,7 +2512,9 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp select_history_sample(nil, _selection), do: nil
-  defp select_history_sample(sample, nil), do: sample
+
+  defp select_history_sample(sample, nil) when is_map(sample),
+    do: drop_deprecated_sample_keys(sample)
 
   defp select_history_sample(sample, selection) when is_map(sample) do
     Enum.reduce(selection, %{}, fn key, acc ->
@@ -2617,8 +2643,13 @@ defmodule SesameDvr.SystemMetricsHistory do
   defp normalize_sample(map) do
     map
     |> Map.new(fn {key, value} -> {normalize_key(key), value} end)
+    |> drop_deprecated_sample_keys()
     |> ensure_unix_ms()
     |> ensure_sample_defaults()
+  end
+
+  defp drop_deprecated_sample_keys(sample) when is_map(sample) do
+    Map.drop(sample, @deprecated_sample_keys)
   end
 
   defp ensure_unix_ms(%{unixMs: unix_ms} = sample) when is_number(unix_ms), do: sample
