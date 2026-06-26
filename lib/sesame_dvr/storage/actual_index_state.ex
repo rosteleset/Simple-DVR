@@ -144,8 +144,14 @@ defmodule SesameDvr.Storage.ActualIndexState do
     |> Enum.reject(&(&1.entries == []))
   end
 
-  def cidx_ack_delta(volume_id, camera, generation, _opts \\ []),
-    do: FFmpegIngest.actual_index_cidx_ack_delta(volume_id, camera, generation)
+  def cidx_ack_delta(volume_id, camera, generation, _opts \\ []) do
+    case FFmpegIngest.actual_index_cidx_ack_delta(volume_id, camera, generation) do
+      true -> :ok
+      false -> {:error, :not_found}
+      {:error, _reason} = error -> error
+      other -> {:error, {:unexpected_result, other}}
+    end
+  end
 
   def hidx_ack_materialized(volume_id, camera, hour_key, generation),
     do: FFmpegIngest.actual_index_hidx_ack_materialized(volume_id, camera, hour_key, generation)
