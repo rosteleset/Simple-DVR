@@ -143,6 +143,23 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   def mark_delete_queued(_volume_id, _camera, _hour_key, _segment_ids, _delete_task_id), do: 0
 
+  def mark_hour_delete_queued(volume_id, camera, hour_key, delete_task_id)
+      when is_binary(volume_id) and is_binary(camera) and is_binary(hour_key) do
+    result =
+      FFmpegIngest.actual_index_mark_hour_delete_queued(
+        volume_id,
+        camera,
+        hour_key,
+        delete_task_id,
+        cidx_actual_ttl_ms()
+      )
+
+    persist_cidx_actual_journal(volume_id, camera, [])
+    result
+  end
+
+  def mark_hour_delete_queued(_volume_id, _camera, _hour_key, _delete_task_id), do: 0
+
   def mark_delete_active(delete_task_id),
     do: FFmpegIngest.actual_index_mark_delete_active(delete_task_id)
 

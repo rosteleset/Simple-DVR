@@ -1402,6 +1402,17 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
         :ok
 
+      {:ok_hour, volume_id, camera, hour_key, delete_task_id} ->
+        _marked =
+          ActualIndexState.mark_hour_delete_queued(
+            volume_id,
+            camera,
+            hour_key,
+            delete_task_id
+          )
+
+        :ok
+
       :ignore ->
         :ok
     end
@@ -1475,6 +1486,18 @@ defmodule SesameDvr.Retention.DeleteQueue do
          segment_id when is_binary(segment_id) <- actual_index_segment_id(task),
          delete_task_id when is_binary(delete_task_id) <- actual_index_delete_task_id(task) do
       {:ok, volume_id, camera, hour_key, segment_id, delete_task_id}
+    else
+      _missing -> :ignore
+    end
+  end
+
+  defp actual_index_delete_task(%{type: type, path: path} = task)
+       when type in [:dir, :indexed_dir] and is_binary(path) do
+    with volume_id when is_binary(volume_id) <- task_volume_id(task),
+         camera when is_binary(camera) <- task_camera_name(task),
+         hour_key when is_binary(hour_key) <- task_hour_key(task),
+         delete_task_id when is_binary(delete_task_id) <- actual_index_delete_task_id(task) do
+      {:ok_hour, volume_id, camera, hour_key, delete_task_id}
     else
       _missing -> :ignore
     end

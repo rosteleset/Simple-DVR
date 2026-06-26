@@ -223,6 +223,26 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> 0
   end
 
+  def actual_index_mark_hour_delete_queued(
+        volume_id,
+        camera,
+        hour_key,
+        delete_task_id,
+        cidx_actual_ttl_ms \\ 0
+      ) do
+    nif_actual_index_mark_hour_delete_queued(
+      to_string(volume_id || ""),
+      to_string(camera || ""),
+      to_string(hour_key || ""),
+      to_string(delete_task_id || ""),
+      normalize_int(cidx_actual_ttl_ms, 0)
+    )
+  rescue
+    _error -> 0
+  catch
+    :exit, _reason -> 0
+  end
+
   def actual_index_mark_delete_active(delete_task_id) do
     nif_actual_index_mark_delete_active(to_string(delete_task_id || ""))
   rescue
@@ -2009,6 +2029,15 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _hour_key,
          _segment_ids,
          _delete_task_id
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_mark_hour_delete_queued(
+         _volume_id,
+         _camera,
+         _hour_key,
+         _delete_task_id,
+         _cidx_actual_ttl_ms
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 

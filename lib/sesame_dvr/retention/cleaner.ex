@@ -36,7 +36,6 @@ defmodule SesameDvr.Retention.Cleaner do
   @default_max_expired_dirs_per_camera 5
   @default_max_expired_files_per_camera 200
   @retention_catalog_cache_table :sesame_dvr_retention_catalog_cache
-  @retention_catalog_cache_stats_key {__MODULE__, :retention_catalog_cache_stats}
   @retention_catalog_cache_counters [
     summary_hit: 1,
     summary_miss: 2,
@@ -71,14 +70,10 @@ defmodule SesameDvr.Retention.Cleaner do
     workset_loaded_requested_hours: 31,
     workset_negative_cached: 32
   ]
-  @retention_catalog_cache_counter_count length(@retention_catalog_cache_counters)
   @default_retention_catalog_cache_ttl_ms 300_000
   @default_retention_catalog_camera_cache_ttl_ms 60 * 60 * 1_000
   @default_retention_catalog_cache_max_bytes 2 * 1024 * 1024 * 1024
   @default_retention_catalog_cache_prune_batch 512
-  @retention_catalog_cache_memory_sample_limit 256
-  @retention_catalog_slow_workset_load_limit 50
-  @retention_catalog_slow_workset_load_threshold_ms 50
   @retention_catalog_materialization_grace_ms 5 * 60 * 1_000
   @retention_catalog_negative_workset_ttl_ms 5_000
   @retention_delete_queue_pending_key :delete_queue_pending
@@ -89,25 +84,77 @@ defmodule SesameDvr.Retention.Cleaner do
   @default_retention_filesystem_fallback_enabled false
   @default_retention_directory_delete_queue_limit 2_048
 
-  def warm_retention_catalog_cache(%Config{} = config, opts \\ []) when is_list(opts) do
+  def warm_retention_catalog_cache(%Config{} = _config, opts \\ []) when is_list(opts) do
     started_at_ms = System.monotonic_time(:millisecond)
 
-    if retention_catalog_lookup_enabled?(opts) do
-      do_warm_retention_catalog_cache(config, opts, started_at_ms)
+    _ = opts
+
+    %{
+      enabled: false,
+      reason: :actual_index_only,
+      volumes: 0,
+      volumeErrors: 0,
+      cameras: 0,
+      loadedCameras: 0,
+      skippedCameras: 0,
+      failedCameras: 0,
+      hours: 0,
+      elapsedMs: elapsed_millisecond_clock_ms(started_at_ms)
+    }
+  end
+
+  def __legacy_retention_catalog_disabled_refs__ do
+    if :persistent_term.get({__MODULE__, :legacy_retention_catalog_compile_refs}, false) == true do
+      legacy_retention_catalog_compile_refs()
     else
-      %{
-        enabled: false,
-        reason: :retention_catalog_lookup_disabled,
-        volumes: 0,
-        volumeErrors: 0,
-        cameras: 0,
-        loadedCameras: 0,
-        skippedCameras: 0,
-        failedCameras: 0,
-        hours: 0,
-        elapsedMs: elapsed_millisecond_clock_ms(started_at_ms)
-      }
+      :disabled
     end
+  end
+
+  defp legacy_retention_catalog_compile_refs do
+    volume = %Volume{id: "__legacy_disabled__", root: "/dev/null"}
+
+    catalog = %{
+      cache_key: {"__legacy_disabled__", "/dev/null"},
+      volume: volume,
+      camera_cache_ttl_ms: 0
+    }
+
+    result = new_cleanup_result([])
+
+    _ = do_warm_retention_catalog_cache(%Config{}, [], 0)
+    _ = cached_retention_catalog(volume, 0, 0, 0)
+    _ = retention_catalog_lookup_enabled?([])
+    _ = retention_catalog_cache_active?(:undefined, {"__legacy_disabled__", "/dev/null"})
+    _ = retention_catalog_hours_need_cleanup?(%{}, 0)
+    _ = retention_catalog_changed_hours_cleanup_decision(catalog, "", 0)
+    _ = retention_catalog_cleanup_needed?({:ok, catalog}, volume, "", 0, false, false)
+    _ = retention_catalog_cache_ttl_ms()
+    _ = retention_storage_hour_dirs(result, volume, "", "", 0, 0, :disabled, false, false, false)
+
+    _ =
+      retention_storage_hour_dirs(
+        result,
+        volume,
+        "",
+        "",
+        1,
+        0,
+        {:ok, catalog},
+        false,
+        :exact,
+        false
+      )
+
+    _ =
+      mark_retention_catalog_pending_delete_hours(volume, "", %{
+        delete_mode: :async,
+        delete_queue_flushed?: true,
+        pending_hour_keys: MapSet.new()
+      })
+
+    _ = retention_catalog_changes_for_result(volume, "", %{deleted?: false})
+    :disabled
   end
 
   def cleanup(dvr_root, cameras) when is_binary(dvr_root) and is_list(cameras) do
@@ -141,518 +188,537 @@ defmodule SesameDvr.Retention.Cleaner do
     :ok
   end
 
-  def ensure_retention_catalog_cache! do
-    _table = ensure_retention_catalog_cache_table()
-    _counters = retention_catalog_cache_counters()
-    :ok
-  end
+  def ensure_retention_catalog_cache!, do: :ok
 
   def retention_catalog_cache_stats do
-    values = retention_catalog_cache_counter_values()
-
-    camera =
-      retention_catalog_cache_lookup_stats(
-        values.summaryHit,
-        values.summaryMiss,
-        values.summaryExpired
-      )
-
-    hours =
-      retention_catalog_cache_lookup_stats(
-        values.hoursLookupHit,
-        values.hoursMiss,
-        values.hoursExpired,
-        values.hoursEmpty
-      )
-
-    hits = camera.hits + hours.hits
-    misses = camera.misses + hours.misses
-    expired = camera.expired + hours.expired
-    lookups = camera.lookups + hours.lookups
-
-    load_avg_ms =
-      if values.loadOk > 0 do
-        values.loadMsTotal / values.loadOk
-      else
-        nil
-      end
-
-    hours =
-      Map.merge(hours, %{
-        entriesHit: values.hoursHit,
-        estimatedSavedMsTotal: estimated_saved_ms_total(values.hoursHit, load_avg_ms)
-      })
-
-    table_stats = retention_catalog_cache_table_stats()
-
-    runtime = %{
-      ttlMs: retention_catalog_cache_ttl_ms(),
-      cameraTtlMs: retention_catalog_camera_cache_ttl_ms(),
-      edgeWorksetTtlMs:
-        retention_catalog_edge_workset_ttl_ms(retention_catalog_camera_cache_ttl_ms()),
-      maxBytes: retention_catalog_cache_max_bytes(),
-      pruneBatch: retention_catalog_cache_prune_batch()
-    }
-
-    values
-    |> Map.merge(table_stats)
+    retention_catalog_cache_counter_values()
     |> Map.merge(%{
-      camera: camera,
-      hours: hours,
-      buckets: retention_catalog_cache_buckets(table_stats, values, camera, runtime),
-      hits: hits,
-      misses: misses,
-      expired: expired,
-      lookups: lookups,
-      hitRatePercent: percent_or_nil(hits, lookups),
-      loadAttempts: values.loadOk + values.loadError,
-      loadAvgMs: load_avg_ms,
-      slowWorksetLoads: retention_catalog_cache_slow_workset_loads(),
-      estimatedSavedMsTotal: hours.estimatedSavedMsTotal,
-      ttlMinMs: min(runtime.ttlMs, runtime.cameraTtlMs),
-      ttlMaxMs: max(runtime.ttlMs, runtime.cameraTtlMs),
-      maxBytes: runtime.maxBytes,
-      runtime: runtime
+      enabled: false,
+      reason: :actual_index_only,
+      running: false,
+      memoryBytes: 0,
+      entries: 0,
+      cameraEntries: 0,
+      hourEntries: 0,
+      knownCameraEntries: 0,
+      deletedHoursEntries: 0,
+      hits: 0,
+      misses: 0,
+      expired: 0,
+      lookups: 0,
+      hitRatePercent: nil,
+      loadAttempts: 0,
+      loadAvgMs: nil,
+      slowWorksetLoads: [],
+      estimatedSavedMsTotal: 0,
+      ttlMinMs: 0,
+      ttlMaxMs: 0,
+      maxBytes: 0,
+      runtime: %{actualIndexOnly: true},
+      buckets: %{}
     })
   end
 
-  defp retention_catalog_cache_buckets(table_stats, values, camera, runtime) do
-    %{
-      changedHours: %{
-        entries: Map.get(table_stats, :changedHourEntries, 0),
-        memoryBytes: Map.get(table_stats, :changedHourMemoryBytes, 0),
-        hits: values.changedHourHit,
-        misses: values.changedHourMiss,
-        expired: values.changedHourExpired,
-        lookups: values.changedHourHit + values.changedHourMiss,
-        writes: values.changedHourWrites,
-        updates: values.changedHourWrites,
-        ttlMinMs: runtime.ttlMs,
-        ttlMaxMs: runtime.ttlMs,
-        runtime: %{retentionCatalogCacheTtlMs: runtime.ttlMs}
-      },
-      cameraWorksets: %{
-        entries: Map.get(table_stats, :cameraEntries, 0),
-        memoryBytes: Map.get(table_stats, :cameraMemoryBytes, 0),
-        hits: values.worksetHit,
-        misses: values.worksetMiss,
-        expired: values.worksetExpired,
-        lookupHits: values.worksetLookupHit,
-        lookups: values.worksetLookupHit + values.worksetMiss,
-        hitRatePercent:
-          percent_or_nil(values.worksetLookupHit, values.worksetLookupHit + values.worksetMiss),
-        writes: values.cameraWorksetWrites,
-        updates: values.cameraWorksetWrites,
-        ttlMinMs: runtime.edgeWorksetTtlMs,
-        ttlMaxMs: runtime.cameraTtlMs,
-        runtime: %{
-          retentionCatalogCameraCacheTtlMs: runtime.cameraTtlMs,
-          retentionCatalogEdgeWorksetTtlMs: runtime.edgeWorksetTtlMs
-        }
-      },
-      knownCameraSummaries: %{
-        entries: Map.get(table_stats, :knownCameraEntries, 0),
-        memoryBytes: Map.get(table_stats, :knownCameraMemoryBytes, 0),
-        hits: Map.get(camera, :hits, 0),
-        misses: Map.get(camera, :misses, 0),
-        expired: Map.get(camera, :expired, 0),
-        lookups: Map.get(camera, :lookups, 0),
-        writes: values.knownSummaryWrites,
-        updates: values.knownSummaryWrites,
-        ttlMinMs: runtime.cameraTtlMs,
-        ttlMaxMs: runtime.cameraTtlMs,
-        runtime: %{retentionCatalogCameraCacheTtlMs: runtime.cameraTtlMs}
-      },
-      deletedHours: %{
-        entries: Map.get(table_stats, :deletedHoursEntries, 0),
-        memoryBytes: Map.get(table_stats, :deletedHoursMemoryBytes, 0),
-        hits: 0,
-        misses: 0,
-        expired: 0,
-        writes: values.deletedHoursWrites,
-        updates: values.deletedHoursWrites,
-        ttlMinMs: runtime.ttlMs,
-        ttlMaxMs: runtime.ttlMs,
-        runtime: %{retentionCatalogCacheTtlMs: runtime.ttlMs}
-      }
-    }
-  end
-
-  defp retention_catalog_cache_lookup_stats(hits, misses, expired, empty \\ 0) do
-    lookups = hits + misses + empty
-
-    %{
-      hits: hits,
-      misses: misses,
-      empty: empty,
-      expired: expired,
-      lookups: lookups,
-      hitRatePercent: percent_or_nil(hits, lookups)
-    }
-  end
-
   defp retention_catalog_cache_counter_values do
-    %{
-      summaryHit: retention_catalog_cache_counter_value(:summary_hit),
-      summaryMiss: retention_catalog_cache_counter_value(:summary_miss),
-      summaryExpired: retention_catalog_cache_counter_value(:summary_expired),
-      hoursHit: retention_catalog_cache_counter_value(:hours_hit),
-      hoursMiss: retention_catalog_cache_counter_value(:hours_miss),
-      hoursExpired: retention_catalog_cache_counter_value(:hours_expired),
-      hoursLookupHit: retention_catalog_cache_counter_value(:hours_lookup_hit),
-      hoursEmpty: retention_catalog_cache_counter_value(:hours_empty),
-      loadOk: retention_catalog_cache_counter_value(:load_ok),
-      loadError: retention_catalog_cache_counter_value(:load_error),
-      loadMsTotal: retention_catalog_cache_counter_value(:load_ms_total),
-      loadLastMs: retention_catalog_cache_counter_value(:load_ms_last),
-      loadMaxMs: retention_catalog_cache_counter_value(:load_ms_max),
-      placementMissingGenerationRejected:
-        retention_catalog_cache_counter_value(:placement_missing_generation_rejected),
-      changedHourMissingGenerationRejected:
-        retention_catalog_cache_counter_value(:changed_hour_missing_generation_rejected),
-      worksetMissingGenerationRejected:
-        retention_catalog_cache_counter_value(:workset_missing_generation_rejected),
-      prunedExpired: retention_catalog_cache_counter_value(:pruned_expired),
-      prunedOverLimit: retention_catalog_cache_counter_value(:pruned_over_limit),
-      knownSummaryWrites: retention_catalog_cache_counter_value(:known_summary_write),
-      changedHourWrites: retention_catalog_cache_counter_value(:changed_hour_write),
-      cameraWorksetWrites: retention_catalog_cache_counter_value(:camera_workset_write),
-      deletedHoursWrites: retention_catalog_cache_counter_value(:deleted_hours_write),
-      changedHourHit: retention_catalog_cache_counter_value(:changed_hour_hit),
-      changedHourMiss: retention_catalog_cache_counter_value(:changed_hour_miss),
-      changedHourExpired: retention_catalog_cache_counter_value(:changed_hour_expired),
-      worksetHit: retention_catalog_cache_counter_value(:workset_hit),
-      worksetMiss: retention_catalog_cache_counter_value(:workset_miss),
-      worksetExpired: retention_catalog_cache_counter_value(:workset_expired),
-      worksetLookupHit: retention_catalog_cache_counter_value(:workset_lookup_hit),
-      worksetLoadedFull: retention_catalog_cache_counter_value(:workset_loaded_full),
-      worksetLoadedRequestedHours:
-        retention_catalog_cache_counter_value(:workset_loaded_requested_hours),
-      worksetNegativeCached: retention_catalog_cache_counter_value(:workset_negative_cached)
-    }
+    Map.new(@retention_catalog_cache_counters, fn {key, _index} ->
+      {retention_catalog_cache_counter_stat_key(key), 0}
+    end)
   end
 
-  defp retention_catalog_cache_table_stats do
-    case :ets.whereis(@retention_catalog_cache_table) do
-      :undefined ->
-        retention_catalog_cache_empty_table_stats(false)
+  defp retention_catalog_cache_counter_stat_key(:summary_hit), do: :summaryHit
+  defp retention_catalog_cache_counter_stat_key(:summary_miss), do: :summaryMiss
+  defp retention_catalog_cache_counter_stat_key(:summary_expired), do: :summaryExpired
+  defp retention_catalog_cache_counter_stat_key(:hours_hit), do: :hoursHit
+  defp retention_catalog_cache_counter_stat_key(:hours_miss), do: :hoursMiss
+  defp retention_catalog_cache_counter_stat_key(:hours_expired), do: :hoursExpired
+  defp retention_catalog_cache_counter_stat_key(:load_ok), do: :loadOk
+  defp retention_catalog_cache_counter_stat_key(:load_error), do: :loadError
+  defp retention_catalog_cache_counter_stat_key(:load_ms_total), do: :loadMsTotal
+  defp retention_catalog_cache_counter_stat_key(:load_ms_last), do: :loadMsLast
+  defp retention_catalog_cache_counter_stat_key(:load_ms_max), do: :loadMsMax
+  defp retention_catalog_cache_counter_stat_key(:pruned_expired), do: :prunedExpired
+  defp retention_catalog_cache_counter_stat_key(:pruned_over_limit), do: :prunedOverLimit
+  defp retention_catalog_cache_counter_stat_key(:hours_lookup_hit), do: :hoursLookupHit
+  defp retention_catalog_cache_counter_stat_key(:hours_empty), do: :hoursEmpty
 
-      table ->
-        memory_bytes = retention_catalog_cache_memory_bytes(table)
-        entries = retention_catalog_cache_info(table, :size)
+  defp retention_catalog_cache_counter_stat_key(:placement_missing_generation_rejected),
+    do: :placementMissingGenerationRejected
 
-        camera_match_spec = [{{{:camera, :_, :_}, :_}, [], [true]}]
-        camera_memory_match_spec = [{{{:camera, :_, :_}, :_}, [], [:"$_"]}]
+  defp retention_catalog_cache_counter_stat_key(:changed_hour_missing_generation_rejected),
+    do: :changedHourMissingGenerationRejected
 
-        changed_hour_match_spec = [{{{:changed_hours, :_, :_}, :_}, [], [true]}]
+  defp retention_catalog_cache_counter_stat_key(:workset_missing_generation_rejected),
+    do: :worksetMissingGenerationRejected
 
-        changed_hour_memory_match_spec = [
-          {{{:changed_hours, :_, :_}, :_}, [], [:"$_"]}
-        ]
+  defp retention_catalog_cache_counter_stat_key(:known_summary_write), do: :knownSummaryWrites
+  defp retention_catalog_cache_counter_stat_key(:changed_hour_write), do: :changedHourWrites
+  defp retention_catalog_cache_counter_stat_key(:camera_workset_write), do: :cameraWorksetWrites
+  defp retention_catalog_cache_counter_stat_key(:deleted_hours_write), do: :deletedHoursWrites
+  defp retention_catalog_cache_counter_stat_key(:changed_hour_hit), do: :changedHourHit
+  defp retention_catalog_cache_counter_stat_key(:changed_hour_miss), do: :changedHourMiss
+  defp retention_catalog_cache_counter_stat_key(:changed_hour_expired), do: :changedHourExpired
+  defp retention_catalog_cache_counter_stat_key(:workset_hit), do: :worksetHit
+  defp retention_catalog_cache_counter_stat_key(:workset_miss), do: :worksetMiss
+  defp retention_catalog_cache_counter_stat_key(:workset_expired), do: :worksetExpired
+  defp retention_catalog_cache_counter_stat_key(:workset_lookup_hit), do: :worksetLookupHit
+  defp retention_catalog_cache_counter_stat_key(:workset_loaded_full), do: :worksetLoadedFull
 
-        legacy_hour_match_spec = [{{{:hour, :_, :_, :_}, :_}, [], [true]}]
-        legacy_hour_memory_match_spec = [{{{:hour, :_, :_, :_}, :_}, [], [:"$_"]}]
+  defp retention_catalog_cache_counter_stat_key(:workset_loaded_requested_hours),
+    do: :worksetLoadedRequestedHours
 
-        known_camera_match_spec = [{{{:known_camera, :_, :_}, :_}, [], [true]}]
+  defp retention_catalog_cache_counter_stat_key(:workset_negative_cached),
+    do: :worksetNegativeCached
 
-        known_camera_memory_match_spec = [
-          {{{:known_camera, :_, :_}, :_}, [], [:"$_"]}
-        ]
+  defp increment_retention_catalog_cache_counter(_key, _amount \\ 1), do: :ok
+  defp note_retention_catalog_cache_load(_result, _started_at_ms), do: :ok
+  defp note_retention_catalog_workset_load(_load), do: :ok
+  defp retention_catalog_workset_ttl_left_ms(_table, _camera_key, _now_ms, _ttl_ms), do: nil
+  defp retention_catalog_has_camera_worksets?(_table, _key), do: false
 
-        deleted_hours_match_spec = [{{{:deleted_hours, :_, :_}, :_}, [], [true]}]
-
-        deleted_hours_memory_match_spec = [
-          {{{:deleted_hours, :_, :_}, :_}, [], [:"$_"]}
-        ]
-
-        camera_entries = retention_catalog_cache_select_count(table, camera_match_spec)
-
-        changed_hour_entries =
-          retention_catalog_cache_select_count(table, changed_hour_match_spec)
-
-        legacy_hour_entries =
-          retention_catalog_cache_select_count(table, legacy_hour_match_spec)
-
-        known_camera_entries =
-          retention_catalog_cache_select_count(table, known_camera_match_spec)
-
-        deleted_hours_entries =
-          retention_catalog_cache_select_count(table, deleted_hours_match_spec)
-
-        %{
-          running: true,
-          memoryBytes: memory_bytes,
-          entries: entries,
-          cameraEntries: camera_entries,
-          cameraMemoryBytes:
-            retention_catalog_cache_sampled_memory_bytes(
-              table,
-              camera_memory_match_spec,
-              camera_entries
-            ),
-          hourEntries: changed_hour_entries + legacy_hour_entries,
-          changedHourEntries: changed_hour_entries,
-          changedHourMemoryBytes:
-            retention_catalog_cache_sampled_memory_bytes(
-              table,
-              changed_hour_memory_match_spec,
-              changed_hour_entries
-            ),
-          legacyHourEntries: legacy_hour_entries,
-          legacyHourMemoryBytes:
-            retention_catalog_cache_sampled_memory_bytes(
-              table,
-              legacy_hour_memory_match_spec,
-              legacy_hour_entries
-            ),
-          knownCameraEntries: known_camera_entries,
-          knownCameraMemoryBytes:
-            retention_catalog_cache_sampled_memory_bytes(
-              table,
-              known_camera_memory_match_spec,
-              known_camera_entries
-            ),
-          deletedHoursEntries: deleted_hours_entries,
-          deletedHoursMemoryBytes:
-            retention_catalog_cache_sampled_memory_bytes(
-              table,
-              deleted_hours_memory_match_spec,
-              deleted_hours_entries
-            ),
-          bucketMemoryEstimated: true,
-          bucketMemorySampleLimit: @retention_catalog_cache_memory_sample_limit,
-          metaEntries:
-            retention_catalog_cache_select_count(table, [
-              {{{:meta, :_}, :_}, [], [true]}
-            ])
+  if false do
+    defp retention_catalog_cache_buckets(table_stats, values, camera, runtime) do
+      %{
+        changedHours: %{
+          entries: Map.get(table_stats, :changedHourEntries, 0),
+          memoryBytes: Map.get(table_stats, :changedHourMemoryBytes, 0),
+          hits: values.changedHourHit,
+          misses: values.changedHourMiss,
+          expired: values.changedHourExpired,
+          lookups: values.changedHourHit + values.changedHourMiss,
+          writes: values.changedHourWrites,
+          updates: values.changedHourWrites,
+          ttlMinMs: runtime.ttlMs,
+          ttlMaxMs: runtime.ttlMs,
+          runtime: %{retentionCatalogCacheTtlMs: runtime.ttlMs}
+        },
+        cameraWorksets: %{
+          entries: Map.get(table_stats, :cameraEntries, 0),
+          memoryBytes: Map.get(table_stats, :cameraMemoryBytes, 0),
+          hits: values.worksetHit,
+          misses: values.worksetMiss,
+          expired: values.worksetExpired,
+          lookupHits: values.worksetLookupHit,
+          lookups: values.worksetLookupHit + values.worksetMiss,
+          hitRatePercent:
+            percent_or_nil(values.worksetLookupHit, values.worksetLookupHit + values.worksetMiss),
+          writes: values.cameraWorksetWrites,
+          updates: values.cameraWorksetWrites,
+          ttlMinMs: runtime.edgeWorksetTtlMs,
+          ttlMaxMs: runtime.cameraTtlMs,
+          runtime: %{
+            retentionCatalogCameraCacheTtlMs: runtime.cameraTtlMs,
+            retentionCatalogEdgeWorksetTtlMs: runtime.edgeWorksetTtlMs
+          }
+        },
+        knownCameraSummaries: %{
+          entries: Map.get(table_stats, :knownCameraEntries, 0),
+          memoryBytes: Map.get(table_stats, :knownCameraMemoryBytes, 0),
+          hits: Map.get(camera, :hits, 0),
+          misses: Map.get(camera, :misses, 0),
+          expired: Map.get(camera, :expired, 0),
+          lookups: Map.get(camera, :lookups, 0),
+          writes: values.knownSummaryWrites,
+          updates: values.knownSummaryWrites,
+          ttlMinMs: runtime.cameraTtlMs,
+          ttlMaxMs: runtime.cameraTtlMs,
+          runtime: %{retentionCatalogCameraCacheTtlMs: runtime.cameraTtlMs}
+        },
+        deletedHours: %{
+          entries: Map.get(table_stats, :deletedHoursEntries, 0),
+          memoryBytes: Map.get(table_stats, :deletedHoursMemoryBytes, 0),
+          hits: 0,
+          misses: 0,
+          expired: 0,
+          writes: values.deletedHoursWrites,
+          updates: values.deletedHoursWrites,
+          ttlMinMs: runtime.ttlMs,
+          ttlMaxMs: runtime.ttlMs,
+          runtime: %{retentionCatalogCacheTtlMs: runtime.ttlMs}
         }
+      }
     end
-  rescue
-    _error -> retention_catalog_cache_empty_table_stats(false)
-  catch
-    :exit, _reason -> retention_catalog_cache_empty_table_stats(false)
-  end
 
-  defp retention_catalog_cache_slow_workset_loads do
-    case :ets.whereis(@retention_catalog_cache_table) do
-      :undefined ->
-        []
+    defp retention_catalog_cache_lookup_stats(hits, misses, expired, empty \\ 0) do
+      lookups = hits + misses + empty
 
-      table ->
-        key = retention_catalog_slow_workset_loads_key()
+      %{
+        hits: hits,
+        misses: misses,
+        empty: empty,
+        expired: expired,
+        lookups: lookups,
+        hitRatePercent: percent_or_nil(hits, lookups)
+      }
+    end
 
+    defp retention_catalog_cache_counter_values do
+      %{
+        summaryHit: retention_catalog_cache_counter_value(:summary_hit),
+        summaryMiss: retention_catalog_cache_counter_value(:summary_miss),
+        summaryExpired: retention_catalog_cache_counter_value(:summary_expired),
+        hoursHit: retention_catalog_cache_counter_value(:hours_hit),
+        hoursMiss: retention_catalog_cache_counter_value(:hours_miss),
+        hoursExpired: retention_catalog_cache_counter_value(:hours_expired),
+        hoursLookupHit: retention_catalog_cache_counter_value(:hours_lookup_hit),
+        hoursEmpty: retention_catalog_cache_counter_value(:hours_empty),
+        loadOk: retention_catalog_cache_counter_value(:load_ok),
+        loadError: retention_catalog_cache_counter_value(:load_error),
+        loadMsTotal: retention_catalog_cache_counter_value(:load_ms_total),
+        loadLastMs: retention_catalog_cache_counter_value(:load_ms_last),
+        loadMaxMs: retention_catalog_cache_counter_value(:load_ms_max),
+        placementMissingGenerationRejected:
+          retention_catalog_cache_counter_value(:placement_missing_generation_rejected),
+        changedHourMissingGenerationRejected:
+          retention_catalog_cache_counter_value(:changed_hour_missing_generation_rejected),
+        worksetMissingGenerationRejected:
+          retention_catalog_cache_counter_value(:workset_missing_generation_rejected),
+        prunedExpired: retention_catalog_cache_counter_value(:pruned_expired),
+        prunedOverLimit: retention_catalog_cache_counter_value(:pruned_over_limit),
+        knownSummaryWrites: retention_catalog_cache_counter_value(:known_summary_write),
+        changedHourWrites: retention_catalog_cache_counter_value(:changed_hour_write),
+        cameraWorksetWrites: retention_catalog_cache_counter_value(:camera_workset_write),
+        deletedHoursWrites: retention_catalog_cache_counter_value(:deleted_hours_write),
+        changedHourHit: retention_catalog_cache_counter_value(:changed_hour_hit),
+        changedHourMiss: retention_catalog_cache_counter_value(:changed_hour_miss),
+        changedHourExpired: retention_catalog_cache_counter_value(:changed_hour_expired),
+        worksetHit: retention_catalog_cache_counter_value(:workset_hit),
+        worksetMiss: retention_catalog_cache_counter_value(:workset_miss),
+        worksetExpired: retention_catalog_cache_counter_value(:workset_expired),
+        worksetLookupHit: retention_catalog_cache_counter_value(:workset_lookup_hit),
+        worksetLoadedFull: retention_catalog_cache_counter_value(:workset_loaded_full),
+        worksetLoadedRequestedHours:
+          retention_catalog_cache_counter_value(:workset_loaded_requested_hours),
+        worksetNegativeCached: retention_catalog_cache_counter_value(:workset_negative_cached)
+      }
+    end
+
+    defp retention_catalog_cache_table_stats do
+      case :ets.whereis(@retention_catalog_cache_table) do
+        :undefined ->
+          retention_catalog_cache_empty_table_stats(false)
+
+        table ->
+          memory_bytes = retention_catalog_cache_memory_bytes(table)
+          entries = retention_catalog_cache_info(table, :size)
+
+          camera_match_spec = [{{{:camera, :_, :_}, :_}, [], [true]}]
+          camera_memory_match_spec = [{{{:camera, :_, :_}, :_}, [], [:"$_"]}]
+
+          changed_hour_match_spec = [{{{:changed_hours, :_, :_}, :_}, [], [true]}]
+
+          changed_hour_memory_match_spec = [
+            {{{:changed_hours, :_, :_}, :_}, [], [:"$_"]}
+          ]
+
+          legacy_hour_match_spec = [{{{:hour, :_, :_, :_}, :_}, [], [true]}]
+          legacy_hour_memory_match_spec = [{{{:hour, :_, :_, :_}, :_}, [], [:"$_"]}]
+
+          known_camera_match_spec = [{{{:known_camera, :_, :_}, :_}, [], [true]}]
+
+          known_camera_memory_match_spec = [
+            {{{:known_camera, :_, :_}, :_}, [], [:"$_"]}
+          ]
+
+          deleted_hours_match_spec = [{{{:deleted_hours, :_, :_}, :_}, [], [true]}]
+
+          deleted_hours_memory_match_spec = [
+            {{{:deleted_hours, :_, :_}, :_}, [], [:"$_"]}
+          ]
+
+          camera_entries = retention_catalog_cache_select_count(table, camera_match_spec)
+
+          changed_hour_entries =
+            retention_catalog_cache_select_count(table, changed_hour_match_spec)
+
+          legacy_hour_entries =
+            retention_catalog_cache_select_count(table, legacy_hour_match_spec)
+
+          known_camera_entries =
+            retention_catalog_cache_select_count(table, known_camera_match_spec)
+
+          deleted_hours_entries =
+            retention_catalog_cache_select_count(table, deleted_hours_match_spec)
+
+          %{
+            running: true,
+            memoryBytes: memory_bytes,
+            entries: entries,
+            cameraEntries: camera_entries,
+            cameraMemoryBytes:
+              retention_catalog_cache_sampled_memory_bytes(
+                table,
+                camera_memory_match_spec,
+                camera_entries
+              ),
+            hourEntries: changed_hour_entries + legacy_hour_entries,
+            changedHourEntries: changed_hour_entries,
+            changedHourMemoryBytes:
+              retention_catalog_cache_sampled_memory_bytes(
+                table,
+                changed_hour_memory_match_spec,
+                changed_hour_entries
+              ),
+            legacyHourEntries: legacy_hour_entries,
+            legacyHourMemoryBytes:
+              retention_catalog_cache_sampled_memory_bytes(
+                table,
+                legacy_hour_memory_match_spec,
+                legacy_hour_entries
+              ),
+            knownCameraEntries: known_camera_entries,
+            knownCameraMemoryBytes:
+              retention_catalog_cache_sampled_memory_bytes(
+                table,
+                known_camera_memory_match_spec,
+                known_camera_entries
+              ),
+            deletedHoursEntries: deleted_hours_entries,
+            deletedHoursMemoryBytes:
+              retention_catalog_cache_sampled_memory_bytes(
+                table,
+                deleted_hours_memory_match_spec,
+                deleted_hours_entries
+              ),
+            bucketMemoryEstimated: true,
+            bucketMemorySampleLimit: @retention_catalog_cache_memory_sample_limit,
+            metaEntries:
+              retention_catalog_cache_select_count(table, [
+                {{{:meta, :_}, :_}, [], [true]}
+              ])
+          }
+      end
+    rescue
+      _error -> retention_catalog_cache_empty_table_stats(false)
+    catch
+      :exit, _reason -> retention_catalog_cache_empty_table_stats(false)
+    end
+
+    defp retention_catalog_cache_slow_workset_loads do
+      case :ets.whereis(@retention_catalog_cache_table) do
+        :undefined ->
+          []
+
+        table ->
+          key = retention_catalog_slow_workset_loads_key()
+
+          case :ets.lookup(table, key) do
+            [{^key, {:slow_workset_loads, loads}}] when is_list(loads) -> loads
+            _missing -> []
+          end
+      end
+    rescue
+      _error -> []
+    catch
+      :exit, _reason -> []
+    end
+
+    defp note_retention_catalog_workset_load(%{loadMs: load_ms} = load)
+         when is_integer(load_ms) and load_ms >= @retention_catalog_slow_workset_load_threshold_ms do
+      table = ensure_retention_catalog_cache_table()
+      key = retention_catalog_slow_workset_loads_key()
+      load = Map.put(load, :atUnixMs, System.system_time(:millisecond))
+
+      loads =
         case :ets.lookup(table, key) do
           [{^key, {:slow_workset_loads, loads}}] when is_list(loads) -> loads
           _missing -> []
         end
+
+      loads =
+        [load | loads]
+        |> Enum.sort_by(&Map.get(&1, :atUnixMs, 0), :desc)
+        |> Enum.take(@retention_catalog_slow_workset_load_limit)
+
+      :ets.insert(table, {key, {:slow_workset_loads, loads}})
+      :ok
+    rescue
+      _error -> :ok
+    catch
+      :exit, _reason -> :ok
     end
-  rescue
-    _error -> []
-  catch
-    :exit, _reason -> []
-  end
 
-  defp note_retention_catalog_workset_load(%{loadMs: load_ms} = load)
-       when is_integer(load_ms) and load_ms >= @retention_catalog_slow_workset_load_threshold_ms do
-    table = ensure_retention_catalog_cache_table()
-    key = retention_catalog_slow_workset_loads_key()
-    load = Map.put(load, :atUnixMs, System.system_time(:millisecond))
+    defp note_retention_catalog_workset_load(_load), do: :ok
 
-    loads =
-      case :ets.lookup(table, key) do
-        [{^key, {:slow_workset_loads, loads}}] when is_list(loads) -> loads
-        _missing -> []
+    defp retention_catalog_slow_workset_loads_key, do: {:meta, :slow_workset_loads}
+
+    defp retention_catalog_workset_ttl_left_ms(table, camera_key, now_ms, ttl_ms) do
+      case :ets.lookup(table, camera_key) do
+        [{^camera_key, {:hours, _loaded_at_ms, expires_at_ms, _hours}}]
+        when is_integer(expires_at_ms) ->
+          max(expires_at_ms - now_ms, 0)
+
+        [{^camera_key, {:hours, loaded_at_ms, _hours}}]
+        when is_integer(loaded_at_ms) and is_integer(ttl_ms) and ttl_ms > 0 ->
+          max(loaded_at_ms + ttl_ms - now_ms, 0)
+
+        _missing ->
+          nil
+      end
+    end
+
+    defp retention_catalog_cache_empty_table_stats(running?) do
+      %{
+        running: running?,
+        memoryBytes: 0,
+        entries: 0,
+        cameraEntries: 0,
+        cameraMemoryBytes: 0,
+        hourEntries: 0,
+        changedHourEntries: 0,
+        changedHourMemoryBytes: 0,
+        legacyHourEntries: 0,
+        legacyHourMemoryBytes: 0,
+        knownCameraEntries: 0,
+        knownCameraMemoryBytes: 0,
+        deletedHoursEntries: 0,
+        deletedHoursMemoryBytes: 0,
+        bucketMemoryEstimated: true,
+        bucketMemorySampleLimit: @retention_catalog_cache_memory_sample_limit,
+        metaEntries: 0
+      }
+    end
+
+    defp retention_catalog_cache_sampled_memory_bytes(_table, _match_spec, entries)
+         when not is_integer(entries) or entries <= 0,
+         do: 0
+
+    defp retention_catalog_cache_sampled_memory_bytes(table, match_spec, entries) do
+      case :ets.select(table, match_spec, @retention_catalog_cache_memory_sample_limit) do
+        {sample, _continuation} when is_list(sample) ->
+          estimate_retention_catalog_cache_memory_from_sample(sample, entries)
+
+        :"$end_of_table" ->
+          0
+
+        sample when is_list(sample) ->
+          estimate_retention_catalog_cache_memory_from_sample(sample, entries)
+
+        _other ->
+          0
+      end
+    rescue
+      _error -> 0
+    catch
+      :exit, _reason -> 0
+    end
+
+    defp estimate_retention_catalog_cache_memory_from_sample([], _entries), do: 0
+
+    defp estimate_retention_catalog_cache_memory_from_sample(sample, entries)
+         when is_list(sample) and is_integer(entries) and entries > 0 do
+      word_size = :erlang.system_info(:wordsize)
+      sample_words = Enum.reduce(sample, 0, &(&2 + :erts_debug.size(&1)))
+      round(sample_words * word_size * entries / length(sample))
+    end
+
+    defp estimate_retention_catalog_cache_memory_from_sample(_sample, _entries),
+      do: 0
+
+    defp retention_catalog_cache_info(table, key) do
+      case :ets.info(table, key) do
+        value when is_integer(value) -> value
+        _other -> 0
+      end
+    end
+
+    defp retention_catalog_cache_select_count(table, match_spec) do
+      :ets.select_count(table, match_spec)
+    rescue
+      _error -> 0
+    catch
+      :exit, _reason -> 0
+    end
+
+    defp retention_catalog_has_camera_worksets?(table, key) do
+      case :ets.select(table, [{{{:camera, key, :_}, :_}, [], [true]}], 1) do
+        {[true], _continuation} -> true
+        [true] -> true
+        _other -> false
+      end
+    rescue
+      _error -> false
+    catch
+      :exit, _reason -> false
+    end
+
+    defp retention_catalog_cache_counters do
+      case :persistent_term.get(@retention_catalog_cache_stats_key, nil) do
+        nil ->
+          counters = :counters.new(@retention_catalog_cache_counter_count, [:write_concurrency])
+          :persistent_term.put(@retention_catalog_cache_stats_key, counters)
+          counters
+
+        counters ->
+          counters
+      end
+    end
+
+    defp retention_catalog_cache_counter_value(key) do
+      :counters.get(
+        retention_catalog_cache_counters(),
+        retention_catalog_cache_counter_index(key)
+      )
+    end
+
+    defp increment_retention_catalog_cache_counter(key, amount \\ 1)
+
+    defp increment_retention_catalog_cache_counter(_key, amount)
+         when not is_integer(amount) or amount <= 0,
+         do: :ok
+
+    defp increment_retention_catalog_cache_counter(key, amount) do
+      :counters.add(
+        retention_catalog_cache_counters(),
+        retention_catalog_cache_counter_index(key),
+        amount
+      )
+
+      :ok
+    end
+
+    defp note_retention_catalog_cache_load(result, started_at_ms) do
+      elapsed_ms = max(System.monotonic_time(:millisecond) - started_at_ms, 0)
+
+      increment_retention_catalog_cache_counter(
+        if(result == :ok, do: :load_ok, else: :load_error)
+      )
+
+      increment_retention_catalog_cache_counter(:load_ms_total, elapsed_ms)
+      put_retention_catalog_cache_counter(:load_ms_last, elapsed_ms)
+      update_retention_catalog_cache_max_counter(:load_ms_max, elapsed_ms)
+    end
+
+    defp put_retention_catalog_cache_counter(key, value) when is_integer(value) and value >= 0 do
+      :counters.put(
+        retention_catalog_cache_counters(),
+        retention_catalog_cache_counter_index(key),
+        value
+      )
+
+      :ok
+    end
+
+    defp update_retention_catalog_cache_max_counter(key, value)
+         when is_integer(value) and value >= 0 do
+      index = retention_catalog_cache_counter_index(key)
+      counters = retention_catalog_cache_counters()
+
+      if value > :counters.get(counters, index) do
+        :counters.put(counters, index, value)
       end
 
-    loads =
-      [load | loads]
-      |> Enum.sort_by(&Map.get(&1, :atUnixMs, 0), :desc)
-      |> Enum.take(@retention_catalog_slow_workset_load_limit)
-
-    :ets.insert(table, {key, {:slow_workset_loads, loads}})
-    :ok
-  rescue
-    _error -> :ok
-  catch
-    :exit, _reason -> :ok
-  end
-
-  defp note_retention_catalog_workset_load(_load), do: :ok
-
-  defp retention_catalog_slow_workset_loads_key, do: {:meta, :slow_workset_loads}
-
-  defp retention_catalog_workset_ttl_left_ms(table, camera_key, now_ms, ttl_ms) do
-    case :ets.lookup(table, camera_key) do
-      [{^camera_key, {:hours, _loaded_at_ms, expires_at_ms, _hours}}]
-      when is_integer(expires_at_ms) ->
-        max(expires_at_ms - now_ms, 0)
-
-      [{^camera_key, {:hours, loaded_at_ms, _hours}}]
-      when is_integer(loaded_at_ms) and is_integer(ttl_ms) and ttl_ms > 0 ->
-        max(loaded_at_ms + ttl_ms - now_ms, 0)
-
-      _missing ->
-        nil
-    end
-  end
-
-  defp retention_catalog_cache_empty_table_stats(running?) do
-    %{
-      running: running?,
-      memoryBytes: 0,
-      entries: 0,
-      cameraEntries: 0,
-      cameraMemoryBytes: 0,
-      hourEntries: 0,
-      changedHourEntries: 0,
-      changedHourMemoryBytes: 0,
-      legacyHourEntries: 0,
-      legacyHourMemoryBytes: 0,
-      knownCameraEntries: 0,
-      knownCameraMemoryBytes: 0,
-      deletedHoursEntries: 0,
-      deletedHoursMemoryBytes: 0,
-      bucketMemoryEstimated: true,
-      bucketMemorySampleLimit: @retention_catalog_cache_memory_sample_limit,
-      metaEntries: 0
-    }
-  end
-
-  defp retention_catalog_cache_sampled_memory_bytes(_table, _match_spec, entries)
-       when not is_integer(entries) or entries <= 0,
-       do: 0
-
-  defp retention_catalog_cache_sampled_memory_bytes(table, match_spec, entries) do
-    case :ets.select(table, match_spec, @retention_catalog_cache_memory_sample_limit) do
-      {sample, _continuation} when is_list(sample) ->
-        estimate_retention_catalog_cache_memory_from_sample(sample, entries)
-
-      :"$end_of_table" ->
-        0
-
-      sample when is_list(sample) ->
-        estimate_retention_catalog_cache_memory_from_sample(sample, entries)
-
-      _other ->
-        0
-    end
-  rescue
-    _error -> 0
-  catch
-    :exit, _reason -> 0
-  end
-
-  defp estimate_retention_catalog_cache_memory_from_sample([], _entries), do: 0
-
-  defp estimate_retention_catalog_cache_memory_from_sample(sample, entries)
-       when is_list(sample) and is_integer(entries) and entries > 0 do
-    word_size = :erlang.system_info(:wordsize)
-    sample_words = Enum.reduce(sample, 0, &(&2 + :erts_debug.size(&1)))
-    round(sample_words * word_size * entries / length(sample))
-  end
-
-  defp estimate_retention_catalog_cache_memory_from_sample(_sample, _entries),
-    do: 0
-
-  defp retention_catalog_cache_info(table, key) do
-    case :ets.info(table, key) do
-      value when is_integer(value) -> value
-      _other -> 0
-    end
-  end
-
-  defp retention_catalog_cache_select_count(table, match_spec) do
-    :ets.select_count(table, match_spec)
-  rescue
-    _error -> 0
-  catch
-    :exit, _reason -> 0
-  end
-
-  defp retention_catalog_has_camera_worksets?(table, key) do
-    case :ets.select(table, [{{{:camera, key, :_}, :_}, [], [true]}], 1) do
-      {[true], _continuation} -> true
-      [true] -> true
-      _other -> false
-    end
-  rescue
-    _error -> false
-  catch
-    :exit, _reason -> false
-  end
-
-  defp retention_catalog_cache_counters do
-    case :persistent_term.get(@retention_catalog_cache_stats_key, nil) do
-      nil ->
-        counters = :counters.new(@retention_catalog_cache_counter_count, [:write_concurrency])
-        :persistent_term.put(@retention_catalog_cache_stats_key, counters)
-        counters
-
-      counters ->
-        counters
-    end
-  end
-
-  defp retention_catalog_cache_counter_value(key) do
-    :counters.get(retention_catalog_cache_counters(), retention_catalog_cache_counter_index(key))
-  end
-
-  defp increment_retention_catalog_cache_counter(key, amount \\ 1)
-
-  defp increment_retention_catalog_cache_counter(_key, amount)
-       when not is_integer(amount) or amount <= 0,
-       do: :ok
-
-  defp increment_retention_catalog_cache_counter(key, amount) do
-    :counters.add(
-      retention_catalog_cache_counters(),
-      retention_catalog_cache_counter_index(key),
-      amount
-    )
-
-    :ok
-  end
-
-  defp note_retention_catalog_cache_load(result, started_at_ms) do
-    elapsed_ms = max(System.monotonic_time(:millisecond) - started_at_ms, 0)
-
-    increment_retention_catalog_cache_counter(if(result == :ok, do: :load_ok, else: :load_error))
-
-    increment_retention_catalog_cache_counter(:load_ms_total, elapsed_ms)
-    put_retention_catalog_cache_counter(:load_ms_last, elapsed_ms)
-    update_retention_catalog_cache_max_counter(:load_ms_max, elapsed_ms)
-  end
-
-  defp put_retention_catalog_cache_counter(key, value) when is_integer(value) and value >= 0 do
-    :counters.put(
-      retention_catalog_cache_counters(),
-      retention_catalog_cache_counter_index(key),
-      value
-    )
-
-    :ok
-  end
-
-  defp update_retention_catalog_cache_max_counter(key, value)
-       when is_integer(value) and value >= 0 do
-    index = retention_catalog_cache_counter_index(key)
-    counters = retention_catalog_cache_counters()
-
-    if value > :counters.get(counters, index) do
-      :counters.put(counters, index, value)
+      :ok
     end
 
-    :ok
-  end
+    defp percent_or_nil(_part, total) when not is_number(total) or total <= 0, do: nil
+    defp percent_or_nil(part, total), do: part / total * 100.0
 
-  defp percent_or_nil(_part, total) when not is_number(total) or total <= 0, do: nil
-  defp percent_or_nil(part, total), do: part / total * 100.0
+    defp estimated_saved_ms_total(_hits, nil), do: 0
+    defp estimated_saved_ms_total(hits, load_avg_ms), do: round(hits * load_avg_ms)
 
-  defp estimated_saved_ms_total(_hits, nil), do: 0
-  defp estimated_saved_ms_total(hits, load_avg_ms), do: round(hits * load_avg_ms)
-
-  for {key, index} <- @retention_catalog_cache_counters do
-    defp retention_catalog_cache_counter_index(unquote(key)), do: unquote(index)
+    for {key, index} <- @retention_catalog_cache_counters do
+      defp retention_catalog_cache_counter_index(unquote(key)), do: unquote(index)
+    end
   end
 
   def cleanup_with_report(%Config{} = config, now_ms) when is_integer(now_ms) do
@@ -1004,7 +1070,7 @@ defmodule SesameDvr.Retention.Cleaner do
           report
           |> increment_report(:online_placements, 1)
           |> merge_cleanup_result(result),
-          retention_catalog_changes_for_result(volume, camera.name, result)
+          new_retention_catalog_changes()
         }
 
       _status ->
@@ -1194,8 +1260,8 @@ defmodule SesameDvr.Retention.Cleaner do
          _retention_days,
          retention_ms,
          active_paths,
-         retention_catalog,
-         filesystem_fallback?,
+         _retention_catalog,
+         _filesystem_fallback?,
          opts
        ) do
     base_dir = ArchiveStorage.camera_path(volume, camera_name)
@@ -1204,51 +1270,17 @@ defmodule SesameDvr.Retention.Cleaner do
 
     initial_result = new_cleanup_result(opts) |> put_cleanup_io_volume(volume)
 
-    {cleanup_decision, initial_result} =
-      timed_cleanup_result(
+    {hour_dirs, initial_result} =
+      retention_planner_hour_dirs(
         initial_result,
-        :catalog_summary_check_ms,
-        :catalog_summary_check_count,
-        fn ->
-          retention_catalog_cleanup_needed?(
-            retention_catalog,
-            volume,
-            camera_name,
-            cutoff_ms,
-            filesystem_fallback?,
-            event_archive_policy
-          )
-        end
+        volume,
+        camera_name,
+        base_dir,
+        cutoff_ms
       )
 
     result =
-      if cleanup_decision do
-        # The retention catalog already tells us whether this camera can have
-        # expired archive data. Avoid a preflight File.dir?/stat for every
-        # camera/volume pair; at 1000 streams x 12 volumes that metadata check
-        # competes directly with ingest and delete I/O. Missing directories are
-        # handled by the lower index/load/list paths as empty work.
-        {hour_dirs, initial_result} =
-          timed_cleanup_result_with_result(
-            initial_result,
-            :hour_dir_lookup_ms,
-            :hour_dir_lookup_count,
-            fn result ->
-              retention_storage_hour_dirs(
-                result,
-                volume,
-                camera_name,
-                base_dir,
-                now_ms,
-                retention_ms,
-                retention_catalog,
-                filesystem_fallback?,
-                cleanup_decision,
-                event_archive_policy
-              )
-            end
-          )
-
+      if hour_dirs != [] do
         event_archive_policy =
           event_archive_policy_with_ranges(event_archive_policy, hour_dirs, volume, camera_name)
 
@@ -1278,7 +1310,6 @@ defmodule SesameDvr.Retention.Cleaner do
 
     result = refresh_storage_preview_indexes(volume, camera_name, result)
     result = flush_delete_queue_tasks(result)
-    mark_retention_catalog_pending_delete_hours(volume, camera_name, result)
 
     if result.deleted? do
       notify_archive_retention_deleted(camera_name, result)
@@ -1537,20 +1568,7 @@ defmodule SesameDvr.Retention.Cleaner do
     from_ms < right_ms and to_ms > left_ms
   end
 
-  defp retention_catalogs_by_volume(volumes, opts) when is_list(volumes) do
-    if retention_catalog_lookup_enabled?(opts) do
-      now_ms = System.monotonic_time(:millisecond)
-      ttl_ms = retention_catalog_cache_ttl_ms()
-      camera_ttl_ms = retention_catalog_camera_cache_ttl_ms()
-
-      Map.new(volumes, fn volume ->
-        {retention_catalog_change_key(volume),
-         cached_retention_catalog(volume, now_ms, ttl_ms, camera_ttl_ms)}
-      end)
-    else
-      %{}
-    end
-  end
+  defp retention_catalogs_by_volume(_volumes, _opts), do: %{}
 
   defp do_warm_retention_catalog_cache(%Config{} = config, opts, started_at_ms) do
     camera_ttl_ms = retention_catalog_camera_cache_ttl_ms()
@@ -1932,7 +1950,7 @@ defmodule SesameDvr.Retention.Cleaner do
     case Keyword.get(opts, :retention_delete_mode) do
       :async -> :async
       :sync -> :sync
-      _other -> :sync
+      _other -> :async
     end
   end
 
@@ -1972,41 +1990,9 @@ defmodule SesameDvr.Retention.Cleaner do
     %{cache_key: key, volume: volume, camera_cache_ttl_ms: camera_ttl_ms}
   end
 
-  def record_retention_catalog_deleted_hours(%Volume{} = volume, camera_name, hour_keys)
-      when is_binary(camera_name) do
-    hour_key_list =
-      hour_keys
-      |> normalize_retention_catalog_hour_keys()
-      |> Enum.filter(&is_binary/1)
-
-    if hour_key_list == [] do
-      :ok
-    else
-      case :ets.whereis(@retention_catalog_cache_table) do
-        :undefined ->
-          :ok
-
-        table ->
-          key = retention_catalog_change_key(volume)
-          now_ms = System.monotonic_time(:millisecond)
-          camera_ttl_ms = retention_catalog_camera_cache_ttl_ms()
-
-          if retention_catalog_cache_active?(table, key) do
-            apply_retention_catalog_cache_deletes(
-              table,
-              key,
-              %{camera_name => MapSet.new(hour_key_list)},
-              now_ms,
-              camera_ttl_ms
-            )
-
-            :ets.insert(table, {retention_catalog_meta_key(key), now_ms})
-          end
-
-          :ok
-      end
-    end
-  end
+  def record_retention_catalog_deleted_hours(%Volume{}, camera_name, _hour_keys)
+      when is_binary(camera_name),
+      do: :ok
 
   def record_retention_catalog_deleted_hours(_volume, _camera_name, _hour_keys), do: :ok
 
@@ -3028,6 +3014,240 @@ defmodule SesameDvr.Retention.Cleaner do
       words when is_integer(words) -> words * :erlang.system_info(:wordsize)
       _other -> 0
     end
+  end
+
+  defp retention_planner_hour_dirs(
+         result,
+         volume,
+         camera_name,
+         base_dir,
+         cutoff_ms
+       ) do
+    timed_cleanup_result_with_result(
+      result,
+      :actual_candidate_lookup_ms,
+      :actual_candidate_lookup_count,
+      fn result ->
+        {
+          retention_actual_hour_dirs(
+            volume,
+            camera_name,
+            base_dir,
+            cutoff_ms,
+            result.expired_files_left
+          ),
+          result
+        }
+      end
+    )
+  end
+
+  defp retention_actual_hour_dirs(
+         %Volume{} = volume,
+         camera_name,
+         base_dir,
+         cutoff_ms,
+         candidate_limit
+       )
+       when is_binary(camera_name) and is_binary(base_dir) do
+    cidx_hour_dirs =
+      retention_cidx_actual_hour_dirs(volume, camera_name, base_dir, cutoff_ms)
+
+    hidx_hour_dirs =
+      retention_hidx_actual_candidate_hour_dirs(
+        volume,
+        camera_name,
+        base_dir,
+        cutoff_ms,
+        candidate_limit
+      )
+
+    (cidx_hour_dirs ++ hidx_hour_dirs)
+    |> uniq_retention_hour_dirs()
+  end
+
+  defp retention_actual_hour_dirs(_volume, _camera_name, _base_dir, _cutoff_ms, _limit), do: []
+
+  defp retention_cidx_actual_hour_dirs(volume, camera_name, base_dir, cutoff_ms) do
+    case ActualIndexState.cidx_camera_snapshot(volume, camera_name) do
+      {:ok, %{hours: snapshot_hours}} when is_map(snapshot_hours) ->
+        snapshot_hours
+        |> Enum.flat_map(fn {hour_key, entry} ->
+          retention_cidx_actual_hour_dir(
+            volume,
+            camera_name,
+            base_dir,
+            cutoff_ms,
+            hour_key,
+            entry
+          )
+        end)
+
+      _missing ->
+        []
+    end
+  end
+
+  defp retention_cidx_actual_hour_dir(
+         volume,
+         camera_name,
+         _base_dir,
+         cutoff_ms,
+         hour_key,
+         entry
+       )
+       when is_binary(hour_key) and is_map(entry) do
+    if actual_cidx_hour_needs_retention?(hour_key, entry, cutoff_ms) do
+      hour_path =
+        actual_hour_path(
+          volume,
+          camera_name,
+          hour_key,
+          Map.get(entry, :hour_path)
+        )
+
+      retention_indexed_hour_dir(
+        hour_key,
+        hour_path,
+        actual_cidx_hour_metadata(entry),
+        :cidx_actual
+      )
+    else
+      []
+    end
+  end
+
+  defp retention_cidx_actual_hour_dir(
+         _volume,
+         _camera_name,
+         _base_dir,
+         _cutoff_ms,
+         _hour_key,
+         _entry
+       ),
+       do: []
+
+  defp retention_hidx_actual_candidate_hour_dirs(
+         volume,
+         camera_name,
+         _base_dir,
+         cutoff_ms,
+         candidate_limit
+       ) do
+    limit = actual_candidate_limit(candidate_limit)
+
+    volume
+    |> volume_id()
+    |> ActualIndexState.retention_candidates(camera_name, cutoff_ms, limit)
+    |> Enum.group_by(&actual_index_candidate_value(&1, :hour_key))
+    |> Enum.flat_map(fn
+      {hour_key, candidates} when is_binary(hour_key) and hour_key != "" ->
+        hour_path =
+          candidates
+          |> Enum.find_value(&actual_index_candidate_value(&1, :hour_path))
+          |> then(&actual_hour_path(volume, camera_name, hour_key, &1))
+
+        retention_indexed_hour_dir(
+          hour_key,
+          hour_path,
+          actual_hidx_candidate_hour_metadata(candidates),
+          :hidx_actual_candidates
+        )
+
+      _invalid ->
+        []
+    end)
+  end
+
+  defp actual_candidate_limit(limit) when is_integer(limit) and limit > 0, do: limit
+  defp actual_candidate_limit(_limit), do: 512
+
+  defp actual_cidx_hour_needs_retention?(hour_key, entry, cutoff_ms) do
+    summary = actual_cidx_hour_summary(entry)
+
+    cond do
+      not positive_count?(Map.get(summary, :count)) ->
+        false
+
+      hour_key == cutoff_hour_key(cutoff_ms) ->
+        true
+
+      actual_hour_fully_before_cutoff?(hour_key, cutoff_ms) ->
+        true
+
+      is_integer(Map.get(summary, :from_unix_ms)) ->
+        Map.get(summary, :from_unix_ms) < cutoff_ms
+
+      is_list(Map.get(summary, :ranges)) ->
+        Enum.any?(Map.get(summary, :ranges), &actual_range_needs_retention?(&1, cutoff_ms))
+
+      true ->
+        false
+    end
+  end
+
+  defp actual_hour_fully_before_cutoff?(hour_key, cutoff_ms) do
+    case StorageLayout.hour_end_ms(hour_key) do
+      {:ok, hour_end_ms} -> hour_end_ms < cutoff_ms
+      _other -> false
+    end
+  end
+
+  defp actual_range_needs_retention?(%{from: from}, cutoff_ms) when is_number(from) do
+    round(from * 1_000) < cutoff_ms
+  end
+
+  defp actual_range_needs_retention?(%{from_unix_ms: from_ms}, cutoff_ms)
+       when is_integer(from_ms) do
+    from_ms < cutoff_ms
+  end
+
+  defp actual_range_needs_retention?(_range, _cutoff_ms), do: false
+
+  defp actual_cidx_hour_metadata(entry) when is_map(entry) do
+    summary = actual_cidx_hour_summary(entry)
+    hour_index = Map.get(entry, :hour_index, %{})
+
+    %{
+      generation: Map.get(hour_index, :generation) || Map.get(entry, :generation),
+      bytes: Map.get(summary, :bytes),
+      files: Map.get(summary, :count),
+      summary: summary
+    }
+    |> drop_nil_map_values()
+  end
+
+  defp actual_cidx_hour_summary(%{hour_index: %{summary: summary}}) when is_map(summary),
+    do: summary
+
+  defp actual_cidx_hour_summary(_entry), do: %{}
+
+  defp actual_hidx_candidate_hour_metadata(candidates) when is_list(candidates) do
+    bytes =
+      Enum.reduce(candidates, 0, fn candidate, acc ->
+        case actual_index_candidate_int(candidate, :bytes) do
+          value when is_integer(value) and value > 0 -> acc + value
+          _other -> acc
+        end
+      end)
+
+    %{
+      bytes: if(bytes > 0, do: bytes),
+      files: length(candidates)
+    }
+    |> drop_nil_map_values()
+  end
+
+  defp actual_hour_path(volume, camera_name, hour_key, hour_path)
+       when is_binary(hour_path) and hour_path != "" do
+    case Path.type(hour_path) do
+      :absolute -> hour_path
+      _relative -> ArchiveStorage.hour_path(volume, camera_name, hour_key)
+    end
+  end
+
+  defp actual_hour_path(volume, camera_name, hour_key, _hour_path) do
+    ArchiveStorage.hour_path(volume, camera_name, hour_key)
   end
 
   defp retention_storage_hour_dirs(
@@ -4108,61 +4328,7 @@ defmodule SesameDvr.Retention.Cleaner do
          _volume,
          _camera_name,
          _cutoff_ms,
-         true,
-         _event_archive_policy
-       ),
-       do: true
-
-  defp retention_catalog_cleanup_needed?(
-         {:ok, catalog},
-         volume,
-         camera_name,
-         cutoff_ms,
-         false,
-         _event_archive_policy
-       ) do
-    case retention_catalog_camera_summary(catalog, camera_name) do
-      {:hours, hours} ->
-        if retention_catalog_hours_need_cleanup?(hours, cutoff_ms) do
-          {:catalog_hours, hours}
-        else
-          false
-        end
-
-      {:summary, summary} ->
-        if retention_catalog_summary_needs_cleanup?(summary, cutoff_ms) do
-          :catalog_summary
-        else
-          retention_catalog_changed_hours_cleanup_decision(catalog, camera_name, cutoff_ms)
-        end
-
-      :missing ->
-        enqueue_catalog_repair(volume, camera_name, :missing_retention_catalog_camera)
-        false
-
-      :unknown ->
-        true
-    end
-  end
-
-  defp retention_catalog_cleanup_needed?(
-         :error,
-         volume,
-         camera_name,
-         _cutoff_ms,
-         false,
-         _event_archive_policy
-       ) do
-    enqueue_catalog_repair(volume, camera_name, :missing_retention_catalog_camera)
-    false
-  end
-
-  defp retention_catalog_cleanup_needed?(
-         _catalog,
-         _volume,
-         _camera_name,
-         _cutoff_ms,
-         _fallback?,
+         _filesystem_fallback?,
          _event_archive_policy
        ),
        do: false
@@ -6227,6 +6393,8 @@ defmodule SesameDvr.Retention.Cleaner do
       adjacent_preview_rm_errors: 0,
       dir_rm_ms: 0,
       dir_rm_count: 0,
+      actual_candidate_lookup_ms: 0,
+      actual_candidate_lookup_count: 0,
       catalog_summary_check_ms: 0,
       catalog_summary_check_count: 0,
       hour_dir_lookup_ms: 0,
@@ -6298,6 +6466,8 @@ defmodule SesameDvr.Retention.Cleaner do
       adjacent_preview_rm_errors: 0,
       dir_rm_ms: 0,
       dir_rm_count: 0,
+      actual_candidate_lookup_ms: 0,
+      actual_candidate_lookup_count: 0,
       catalog_summary_check_ms: 0,
       catalog_summary_check_count: 0,
       hour_dir_lookup_ms: 0,
@@ -6630,6 +6800,14 @@ defmodule SesameDvr.Retention.Cleaner do
     )
     |> increment_report(:dir_rm_ms, Map.get(result, :dir_rm_ms, 0))
     |> increment_report(:dir_rm_count, Map.get(result, :dir_rm_count, 0))
+    |> increment_report(
+      :actual_candidate_lookup_ms,
+      Map.get(result, :actual_candidate_lookup_ms, 0)
+    )
+    |> increment_report(
+      :actual_candidate_lookup_count,
+      Map.get(result, :actual_candidate_lookup_count, 0)
+    )
     |> increment_report(
       :catalog_summary_check_ms,
       Map.get(result, :catalog_summary_check_ms, 0)

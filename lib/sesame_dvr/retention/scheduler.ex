@@ -889,6 +889,8 @@ defmodule SesameDvr.Retention.Scheduler do
       adjacentPreviewRmErrors: Map.get(report, :adjacent_preview_rm_errors),
       dirRmMs: Map.get(report, :dir_rm_ms),
       dirRmCount: Map.get(report, :dir_rm_count),
+      actualCandidateLookupMs: Map.get(report, :actual_candidate_lookup_ms, 0),
+      actualCandidateLookupCount: Map.get(report, :actual_candidate_lookup_count, 0),
       catalogSummaryCheckMs: Map.get(report, :catalog_summary_check_ms, 0),
       catalogSummaryCheckCount: Map.get(report, :catalog_summary_check_count, 0),
       hourDirLookupMs: Map.get(report, :hour_dir_lookup_ms, 0),
@@ -976,6 +978,14 @@ defmodule SesameDvr.Retention.Scheduler do
       field(
         :"#{prefix}_catalog_summary_check_count",
         Map.get(report, :catalog_summary_check_count, 0)
+      ),
+      field(
+        :"#{prefix}_actual_candidate_lookup_ms",
+        Map.get(report, :actual_candidate_lookup_ms, 0)
+      ),
+      field(
+        :"#{prefix}_actual_candidate_lookup_count",
+        Map.get(report, :actual_candidate_lookup_count, 0)
       ),
       field(:"#{prefix}_hour_dir_lookup_ms", Map.get(report, :hour_dir_lookup_ms, 0)),
       field(:"#{prefix}_hour_dir_lookup_count", Map.get(report, :hour_dir_lookup_count, 0)),

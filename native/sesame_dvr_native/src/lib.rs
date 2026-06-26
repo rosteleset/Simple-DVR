@@ -7157,6 +7157,23 @@ fn nif_actual_index_mark_delete_queued(
 }
 
 #[rustler::nif]
+fn nif_actual_index_mark_hour_delete_queued(
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    delete_task_id: String,
+    cidx_actual_ttl_ms: i64,
+) -> u64 {
+    actual_index_state::mark_hour_delete_queued(
+        volume_id,
+        camera,
+        hour_key,
+        delete_task_id,
+        cidx_actual_ttl_ms,
+    )
+}
+
+#[rustler::nif]
 fn nif_actual_index_mark_delete_active(delete_task_id: String) -> u64 {
     actual_index_state::mark_delete_active(delete_task_id)
 }

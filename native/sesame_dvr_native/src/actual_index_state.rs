@@ -556,6 +556,71 @@ pub fn mark_delete_queued(
     )
 }
 
+pub fn mark_hour_delete_queued(
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    delete_task_id: String,
+    cidx_actual_ttl_ms: i64,
+) -> u64 {
+    if volume_id.is_empty() || camera.is_empty() || hour_key.is_empty() || delete_task_id.is_empty()
+    {
+        return 0;
+    }
+
+    let key = HourKey {
+        volume_id: volume_id.clone(),
+        camera: camera.clone(),
+        hour_key,
+    };
+
+    let now = now_ms();
+    let generation = next_generation();
+    let mut marked = 0_u64;
+    let mut duplicate = 0_u64;
+    let mut state = STATE.lock().unwrap();
+
+    let summary = if let Some(hour) = state.hours.get_mut(&key) {
+        for segment in hour.segments.values_mut() {
+            if segment.status == SegmentStatus::Present {
+                segment.status = SegmentStatus::DeleteQueued;
+                segment.delete_task_id = Some(delete_task_id.clone());
+                segment.updated_ms = now;
+                marked = marked.saturating_add(1);
+            } else {
+                duplicate = duplicate.saturating_add(1);
+            }
+        }
+
+        if marked > 0 {
+            hour.generation = generation;
+            hour.updated_ms = now;
+        }
+
+        Some((hour.volume_root.clone(), hour_summary(hour)))
+    } else {
+        None
+    };
+
+    if let Some((volume_root, summary)) = summary {
+        put_camera_summary(
+            &mut state,
+            volume_id,
+            camera,
+            volume_root,
+            summary,
+            now,
+            cidx_actual_ttl_ms,
+        );
+    } else {
+        state.missing_delete_marks = state.missing_delete_marks.saturating_add(1);
+    }
+
+    state.delete_queued_segments = state.delete_queued_segments.saturating_add(marked);
+    state.duplicate_delete_skips = state.duplicate_delete_skips.saturating_add(duplicate);
+    marked
+}
+
 pub fn mark_delete_active(delete_task_id: String) -> u64 {
     mark_segments_by_task(delete_task_id, SegmentStatus::DeleteActive)
 }
