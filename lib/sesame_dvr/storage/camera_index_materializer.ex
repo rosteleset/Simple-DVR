@@ -614,33 +614,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     started_ms = monotonic_ms()
     lag_ms = pending_lag_ms()
 
-    case apply_native_intents(state.max_cameras_per_slice, state) do
-      {:ok, stats, state, native_slice} ->
-        if native_slice.size > 0 do
-          finish_dirty_journal_cycle(cycle)
-
-          {:ok,
-           state
-           |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
-           |> record_slice_stats(native_slice.size, native_slice.remaining, nil, {nil, nil, 0}, %{
-             oldest_age_ms: native_slice.oldest_age_ms,
-             avg_age_ms: native_slice.avg_age_ms,
-             newest_age_ms: native_slice.newest_age_ms
-           })}
-        else
-          materialize_beam_slice(state, cycle, started_ms, lag_ms)
-        end
-
-      {{:error, _reason} = error, stats, state, native_slice} ->
-        {error,
-         state
-         |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
-         |> record_slice_stats(native_slice.size, native_slice.remaining, nil, {nil, nil, 0}, %{
-           oldest_age_ms: native_slice.oldest_age_ms,
-           avg_age_ms: native_slice.avg_age_ms,
-           newest_age_ms: native_slice.newest_age_ms
-         })}
-    end
+    materialize_beam_slice(state, cycle, started_ms, lag_ms)
   end
 
   defp materialize_beam_slice(state, cycle, started_ms, lag_ms) do

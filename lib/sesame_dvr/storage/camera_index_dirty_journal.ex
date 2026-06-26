@@ -871,7 +871,7 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
   defp native_cidx_materializer_enabled?(opts) do
     Keyword.get_lazy(opts, :native_cidx_materializer, fn ->
-      RuntimeEnv.app_env_bool(:native_cidx_materializer_enabled, true)
+      RuntimeEnv.app_env_bool(:native_cidx_materializer_enabled, false)
     end)
   end
 

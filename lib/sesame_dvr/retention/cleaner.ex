@@ -87,7 +87,7 @@ defmodule SesameDvr.Retention.Cleaner do
   @default_volume_pressure_headroom_percent 12.0
   @default_volume_pressure_min_percent 85.0
   @default_retention_catalog_lookup_enabled true
-  @default_retention_filesystem_fallback_enabled true
+  @default_retention_filesystem_fallback_enabled false
   @default_retention_directory_delete_queue_limit 2_048
 
   def warm_retention_catalog_cache(%Config{} = config, opts \\ []) when is_list(opts) do
@@ -4599,21 +4599,70 @@ defmodule SesameDvr.Retention.Cleaner do
           increment_retention_catalog_cache_counter(:workset_missing_generation_rejected)
         end
 
+        base_dirs =
+          hours
+          |> retention_catalog_candidate_hour_dirs(
+            volume,
+            base_dir,
+            cutoff_ms,
+            deleted_hour_keys,
+            overlay_hours
+          )
+
+        overlay_dirs =
+          retention_catalog_hidx_overlay_hour_dirs(
+            volume,
+            camera_name,
+            base_dir,
+            cutoff_ms,
+            deleted_hour_keys,
+            overlay_hour_keys
+          )
+
         {:ok,
-         hours
-         |> retention_catalog_candidate_hour_dirs(
-           volume,
-           base_dir,
-           cutoff_ms,
-           deleted_hour_keys,
-           overlay_hours
-         )
+         (base_dirs ++ overlay_dirs)
          |> uniq_retention_hour_dirs()}
 
       _missing ->
-        enqueue_catalog_repair(volume, camera_name, :missing_retention_catalog_camera)
-        :error
+        overlay_dirs =
+          retention_catalog_hidx_overlay_hour_dirs(
+            volume,
+            camera_name,
+            base_dir,
+            cutoff_ms,
+            deleted_hour_keys,
+            overlay_hour_keys
+          )
+
+        if overlay_dirs == [] do
+          enqueue_catalog_repair(volume, camera_name, :missing_retention_catalog_camera)
+        end
+
+        {:ok, overlay_dirs}
     end
+  end
+
+  defp retention_catalog_hidx_overlay_hour_dirs(
+         volume,
+         camera_name,
+         base_dir,
+         cutoff_ms,
+         deleted_hour_keys,
+         overlay_hour_keys
+       ) do
+    volume
+    |> load_retention_catalog_camera_workset_hour_keys(
+      camera_name,
+      deleted_hour_keys,
+      overlay_hour_keys
+    )
+    |> retention_catalog_candidate_hour_dirs(
+      volume,
+      base_dir,
+      cutoff_ms,
+      deleted_hour_keys
+    )
+    |> uniq_retention_hour_dirs()
   end
 
   defp retention_catalog_summary_recovery_hour_keys(summary, cutoff_ms) when is_map(summary) do

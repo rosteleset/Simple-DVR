@@ -440,7 +440,7 @@ defmodule SesameDvr.Storage.ActualIndexState do
   end
 
   defp hidx_path_for_volume(%{} = volume, hour_path) when is_binary(hour_path) do
-    HourIndex.path(hour_path, hour_index_writer_id: HourIndex.writer_id_for_volume(volume))
+    HourIndex.hidx_path(hour_path, hour_index_writer_id: HourIndex.writer_id_for_volume(volume))
   end
 
   defp hidx_path_for_volume(_volume, _hour_path), do: ""

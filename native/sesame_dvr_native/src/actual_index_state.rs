@@ -260,6 +260,20 @@ struct HidxMaterializeJob {
     coverage_bitmap: [u8; HIDX_COVERAGE_BITMAP_BYTES],
 }
 
+#[derive(Clone)]
+struct HidxDeletedHourMaterializeJob {
+    key: HourKey,
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    generation: u64,
+}
+
+enum HidxMaterializePlan {
+    PrefixTrim(HidxMaterializeJob),
+    DeletedHour(HidxDeletedHourMaterializeJob),
+}
+
 struct HidxMaterializeResult {
     attempted: u64,
     written: u64,
@@ -496,26 +510,52 @@ pub fn mark_hour_deleted(volume_id: String, camera: String, hour_key: String) ->
         .deleted_hour_tombstones
         .insert(key.clone(), now.saturating_add(HIDX_TOMBSTONE_TTL_MS));
 
-    let camera_key = CameraKey { volume_id, camera };
-    if let Some(camera_state) = state.cameras.get_mut(&camera_key) {
-        let hour_path = removed_hour
-            .as_ref()
-            .map(|hour| hour.hour_path.clone())
-            .or_else(|| {
-                camera_state
-                    .hours
-                    .get(&hour_key)
-                    .map(|summary| summary.hour_path.clone())
-            })
-            .unwrap_or_default();
-        camera_state.hours.insert(
-            hour_key.clone(),
-            deleted_hour_summary(hour_key.clone(), hour_path, generation, now),
+    let camera_key = CameraKey {
+        volume_id: volume_id.clone(),
+        camera: camera.clone(),
+    };
+    let existing_summary = state
+        .cameras
+        .get(&camera_key)
+        .and_then(|camera_state| camera_state.hours.get(&hour_key).cloned());
+    let volume_root = removed_hour
+        .as_ref()
+        .map(|hour| hour.volume_root.clone())
+        .or_else(|| {
+            state
+                .cameras
+                .get(&camera_key)
+                .map(|camera_state| camera_state.volume_root.clone())
+        })
+        .unwrap_or_default();
+    let hour_path = removed_hour
+        .as_ref()
+        .map(|hour| hour.hour_path.clone())
+        .or_else(|| {
+            existing_summary
+                .as_ref()
+                .map(|summary| summary.hour_path.clone())
+        })
+        .unwrap_or_default();
+    let hidx_materialized_generation = removed_hour
+        .as_ref()
+        .map(|hour| hour.disk_generation)
+        .or_else(|| {
+            existing_summary
+                .as_ref()
+                .map(|summary| summary.hidx_materialized_generation)
+        })
+        .unwrap_or(0);
+
+    if !volume_root.is_empty() || !hour_path.is_empty() {
+        let summary = deleted_hour_summary(
+            hour_key,
+            hour_path,
+            generation,
+            hidx_materialized_generation,
+            now,
         );
-        camera_state.deleted_hours.insert(hour_key);
-        camera_state.generation = generation;
-        camera_state.dirty_cidx = true;
-        camera_state.updated_ms = now;
+        put_camera_summary(&mut state, volume_id, camera, volume_root, summary, now);
     }
     true
 }
@@ -804,12 +844,38 @@ pub fn hidx_materialize_pending_term<'a>(env: Env<'a>, limit: u64) -> NifResult<
             .take(limit)
         {
             match hidx_materialize_job(key, hour) {
-                Ok(Some(job)) => jobs.push(job),
+                Ok(Some(job)) => jobs.push(HidxMaterializePlan::PrefixTrim(job)),
                 Ok(None) => skipped_non_prefix = skipped_non_prefix.saturating_add(1),
                 Err(reason) if reason == "hidx_materialize_missing_seq" => {
                     skipped_missing_seq = skipped_missing_seq.saturating_add(1)
                 }
                 Err(_reason) => failures = failures.saturating_add(1),
+            }
+        }
+
+        'deleted_hours: for camera_state in state.cameras.values() {
+            for summary in camera_state.hours.values() {
+                if jobs.len() >= limit {
+                    break 'deleted_hours;
+                }
+                if !deleted_hour_hidx_pending(camera_state, summary) {
+                    continue;
+                }
+
+                let key = HourKey {
+                    volume_id: camera_state.volume_id.clone(),
+                    camera: camera_state.camera.clone(),
+                    hour_key: summary.hour_key.clone(),
+                };
+                jobs.push(HidxMaterializePlan::DeletedHour(
+                    HidxDeletedHourMaterializeJob {
+                        key,
+                        volume_id: camera_state.volume_id.clone(),
+                        camera: camera_state.camera.clone(),
+                        hour_key: summary.hour_key.clone(),
+                        generation: summary.hidx_source_generation,
+                    },
+                ));
             }
         }
 
@@ -833,22 +899,28 @@ pub fn hidx_materialize_pending_term<'a>(env: Env<'a>, limit: u64) -> NifResult<
         errors: Vec::new(),
     };
 
-    for job in jobs {
-        match materialize_hidx_prefix_trim(&job) {
-            Ok(header) => {
-                result.written = result.written.saturating_add(1);
-                mark_hidx_materialized_job(job, header);
-            }
-            Err(reason) => {
-                result.failed = result.failed.saturating_add(1);
-                if result.errors.len() < 16 {
-                    result
-                        .errors
-                        .push(format!("{}:{}:{}", job.camera, job.hour_key, reason));
+    for plan in jobs {
+        match plan {
+            HidxMaterializePlan::PrefixTrim(job) => match materialize_hidx_prefix_trim(&job) {
+                Ok(header) => {
+                    result.written = result.written.saturating_add(1);
+                    mark_hidx_materialized_job(job, header);
                 }
-                let mut state = STATE.lock().unwrap();
-                state.hidx_materializer_failures =
-                    state.hidx_materializer_failures.saturating_add(1);
+                Err(reason) => {
+                    result.failed = result.failed.saturating_add(1);
+                    if result.errors.len() < 16 {
+                        result
+                            .errors
+                            .push(format!("{}:{}:{}", job.camera, job.hour_key, reason));
+                    }
+                    let mut state = STATE.lock().unwrap();
+                    state.hidx_materializer_failures =
+                        state.hidx_materializer_failures.saturating_add(1);
+                }
+            },
+            HidxMaterializePlan::DeletedHour(job) => {
+                mark_hidx_deleted_hour_materialized_job(job);
+                result.written = result.written.saturating_add(1);
             }
         }
     }
@@ -1053,6 +1125,36 @@ fn mark_hidx_materialized_job(job: HidxMaterializeJob, header: HidxHeader) {
     state.hidx_materializer_acks = state.hidx_materializer_acks.saturating_add(1);
 }
 
+fn mark_hidx_deleted_hour_materialized_job(job: HidxDeletedHourMaterializeJob) {
+    let now = now_ms();
+    let mut state = STATE.lock().unwrap();
+    state.hidx_disk_mirror.remove(&job.key);
+    state
+        .deleted_hour_tombstones
+        .insert(job.key, now.saturating_add(HIDX_TOMBSTONE_TTL_MS));
+
+    let camera_key = CameraKey {
+        volume_id: job.volume_id,
+        camera: job.camera,
+    };
+
+    if let Some(camera_state) = state.cameras.get_mut(&camera_key) {
+        if let Some(summary) = camera_state.hours.get_mut(&job.hour_key) {
+            summary.hidx_materialized_generation =
+                summary.hidx_materialized_generation.max(job.generation);
+            if summary.hidx_materialized_generation >= summary.hidx_source_generation {
+                summary.hidx_status = HidxMaterializationStatus::Materialized;
+            }
+            summary.updated_ms = now;
+            camera_state.dirty_cidx = true;
+            camera_state.updated_ms = now;
+        }
+    }
+
+    state.hidx_materializer_writes = state.hidx_materializer_writes.saturating_add(1);
+    state.hidx_materializer_acks = state.hidx_materializer_acks.saturating_add(1);
+}
+
 pub fn stats_term<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
     let mut state = STATE.lock().unwrap();
     prune_tombstones(&mut state, now_ms());
@@ -1194,7 +1296,7 @@ fn hidx_hour_snapshot(
                 source: "hidx_file_not_found".to_string(),
             }
         }
-        Err(_reason) => {
+        Err(reason) => {
             let mut state = STATE.lock().unwrap();
             state.hidx_file_load_failures = state.hidx_file_load_failures.saturating_add(1);
             state.hidx_actual_misses = state.hidx_actual_misses.saturating_add(1);
@@ -1202,7 +1304,7 @@ fn hidx_hour_snapshot(
                 volume_id,
                 camera,
                 hour_key,
-                source: "hidx_file_error".to_string(),
+                source: format!("hidx_file_error:{reason}"),
             }
         }
     }
@@ -1582,15 +1684,22 @@ fn deleted_hour_summary(
     hour_key: String,
     hour_path: String,
     generation: u64,
+    hidx_materialized_generation: u64,
     now_ms: i64,
 ) -> HourSummary {
+    let hidx_status = if hidx_materialized_generation >= generation {
+        HidxMaterializationStatus::Materialized
+    } else {
+        HidxMaterializationStatus::Pending
+    };
+
     HourSummary {
         hour_key,
         hour_path,
         generation,
         hidx_source_generation: generation,
-        hidx_materialized_generation: generation,
-        hidx_status: HidxMaterializationStatus::Materialized,
+        hidx_materialized_generation,
+        hidx_status,
         updated_ms: now_ms,
         count: 0,
         from_unix_ms: None,
@@ -2454,18 +2563,37 @@ fn hidx_materializer_stats<'a>(
     state: &ActualIndexState,
     now: i64,
 ) -> NifResult<Term<'a>> {
-    let pending = state.hours.values().filter(|hour| hour.dirty_hidx).count() as u64;
+    let pending_dirty = state.hours.values().filter(|hour| hour.dirty_hidx).count() as u64;
+    let pending_deleted = state.cameras.values().fold(0_u64, |acc, camera| {
+        acc.saturating_add(
+            camera
+                .hours
+                .values()
+                .filter(|summary| deleted_hour_hidx_pending(camera, summary))
+                .count() as u64,
+        )
+    });
     let lag = state
         .hours
         .values()
         .filter(|hour| hour.dirty_hidx)
         .map(|hour| now.saturating_sub(hour.updated_ms))
+        .chain(state.cameras.values().flat_map(|camera| {
+            camera
+                .hours
+                .values()
+                .filter(|summary| deleted_hour_hidx_pending(camera, summary))
+                .map(|summary| now.saturating_sub(summary.updated_ms))
+        }))
         .max()
         .unwrap_or(0);
 
     Term::map_new(env)
         .map_put("running", true)?
-        .map_put("pendingDirtyHours", pending)?
+        .map_put(
+            "pendingDirtyHours",
+            pending_dirty.saturating_add(pending_deleted),
+        )?
         .map_put("reads", state.hidx_materializer_reads)?
         .map_put("acks", state.hidx_materializer_acks)?
         .map_put("writes", state.hidx_materializer_writes)?
@@ -2796,6 +2924,12 @@ fn summary_is_materializable(summary: &HourSummary, disk_generation: u64) -> boo
         && summary.hidx_materialized_generation >= summary.hidx_source_generation
 }
 
+fn deleted_hour_hidx_pending(camera: &ActualCameraState, summary: &HourSummary) -> bool {
+    camera.deleted_hours.contains(&summary.hour_key)
+        && summary.hidx_status == HidxMaterializationStatus::Pending
+        && summary.hidx_materialized_generation < summary.hidx_source_generation
+}
+
 fn hidx_materialization_status_str(status: HidxMaterializationStatus) -> &'static str {
     match status {
         HidxMaterializationStatus::Pending => "hidx_pending",
@@ -2859,5 +2993,99 @@ fn segment_status_str(status: SegmentStatus) -> &'static str {
         SegmentStatus::DeleteActive => "delete_active",
         SegmentStatus::Deleted => "deleted",
         SegmentStatus::DeleteFailed => "delete_failed",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whole_hour_delete_waits_for_hidx_materializer_before_cidx_materialization() {
+        let suffix = next_generation();
+        let volume_id = format!("test-volume-{suffix}");
+        let camera = format!("test-camera-{suffix}");
+        let hour_key = "2026/06/26/12".to_string();
+        let volume_root = format!("/tmp/{volume_id}");
+        let hour_path = format!("{volume_root}/segments/{camera}/{hour_key}");
+        let hidx_path = format!("{hour_path}/.hour_index.test.hidx");
+        let segment_id = "1782475200000.fmp4".to_string();
+        let segment_path = format!("{hour_path}/{segment_id}");
+        let materialized_hidx_generation = next_generation();
+
+        segment_committed(
+            volume_id.clone(),
+            camera.clone(),
+            hour_key.clone(),
+            volume_root,
+            hour_path.clone(),
+            hidx_path,
+            segment_id,
+            segment_path,
+            1_782_475_200_000,
+            60_000,
+            1024,
+            "test".to_string(),
+            materialized_hidx_generation,
+            60_000,
+        );
+
+        assert!(mark_hour_deleted(
+            volume_id.clone(),
+            camera.clone(),
+            hour_key.clone()
+        ));
+
+        let camera_key = CameraKey {
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
+        };
+        let hour_struct_key = HourKey {
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
+            hour_key: hour_key.clone(),
+        };
+
+        let pending_hidx_generation = {
+            let state = STATE.lock().unwrap();
+            let camera_state = state.cameras.get(&camera_key).unwrap();
+            let summary = camera_state.hours.get(&hour_key).unwrap();
+
+            assert!(camera_state.deleted_hours.contains(&hour_key));
+            assert!(summary.hidx_status == HidxMaterializationStatus::Pending);
+            assert!(deleted_hour_hidx_pending(camera_state, summary));
+            assert!(!summary_is_materializable(
+                summary,
+                camera_state.disk_generation
+            ));
+            summary.hidx_source_generation
+        };
+
+        mark_hidx_deleted_hour_materialized_job(HidxDeletedHourMaterializeJob {
+            key: hour_struct_key.clone(),
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
+            hour_key: hour_key.clone(),
+            generation: pending_hidx_generation,
+        });
+
+        {
+            let state = STATE.lock().unwrap();
+            let camera_state = state.cameras.get(&camera_key).unwrap();
+            let summary = camera_state.hours.get(&hour_key).unwrap();
+
+            assert!(summary.hidx_status == HidxMaterializationStatus::Materialized);
+            assert!(!deleted_hour_hidx_pending(camera_state, summary));
+            assert!(summary_is_materializable(
+                summary,
+                camera_state.disk_generation
+            ));
+        }
+
+        let mut state = STATE.lock().unwrap();
+        state.cameras.remove(&camera_key);
+        state.hours.remove(&hour_struct_key);
+        state.hidx_disk_mirror.remove(&hour_struct_key);
+        state.deleted_hour_tombstones.remove(&hour_struct_key);
     }
 }

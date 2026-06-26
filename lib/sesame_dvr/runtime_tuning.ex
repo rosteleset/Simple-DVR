@@ -450,7 +450,7 @@ defmodule SesameDvr.RuntimeTuning do
       key: "retention_filesystem_fallback_enabled",
       label: "Filesystem fallback enabled",
       type: :boolean,
-      default: true,
+      default: false,
       apply: :app_env
     },
     %{
@@ -1409,7 +1409,7 @@ defmodule SesameDvr.RuntimeTuning do
     "retentionScheduler.retention_catalog_lookup_enabled" =>
       "Включает catalog-based retention lookup через индексы. Обычно это основной путь без широких filesystem scans.",
     "retentionScheduler.retention_filesystem_fallback_enabled" =>
-      "Разрешает fallback к filesystem scan, если catalog lookup не дал данных. На больших nodes может быть тяжелым.",
+      "Разрешает legacy fallback к filesystem scan, если catalog/native actual lookup не дал данных. В normal planner path должен быть выключен; включать только для repair/compatibility.",
     "retentionScheduler.retention_directory_delete_queue_limit" =>
       "Глобальный лимит directory delete tasks, которые retention может поставить в DeleteQueue за один tick. Лимит распределяется по volumes; 0 отключает лимит.",
     "retentionScheduler.retention_catalog_cache_ttl_ms" =>

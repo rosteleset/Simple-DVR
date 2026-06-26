@@ -977,7 +977,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
   defp maybe_enqueue_native_cidx_intent(_entry, _opts), do: :unavailable
 
   defp native_cidx_materializer_enabled? do
-    Application.get_env(:sesame_dvr, :native_cidx_materializer_enabled, true)
+    Application.get_env(:sesame_dvr, :native_cidx_materializer_enabled, false)
   end
 
   defp delta_for_entry(table, key, hour_key, entry, now_ms, ttl_ms) do

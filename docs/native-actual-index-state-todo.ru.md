@@ -80,6 +80,10 @@ Actual state должен учитывать не только факт суще
 Disk mirror state не должен быть источником свежести для retention planner.
 Он является только копией последнего известного состояния индекса на диске и
 input-ом для materializer diff.
+`HIDX disk mirror cache` и `CIDX disk mirror cache` являются внутренним
+состоянием native actual services/materializer workers. Обычные BEAM-модули,
+planner, playback/status и ingest/delete paths не должны работать с disk mirror
+напрямую; для них disk mirror не должен быть даже видимым API.
 
 ## Контракт чтения HourIndex
 
@@ -192,10 +196,13 @@ TTL/eviction policy может учитывать разные рабочие с
 freshness. Retention работает с `ActualHourState`. `ActualCameraState` нужен
 для быстрых camera-level read/status paths и для materialization `.cidx`.
 
-`ActualCameraState` должен видеть изменения `ActualHourState` сразу, но CIDX
-materializer не имеет права брать их в disk materialization, пока
-соответствующий HIDX hour не получил статус `hidx_materialized`. Это защищает
-от расхождения, где `.cidx` уже указывает на изменение, которого еще нет в
+`ActualCameraState` / `CIDX actual cache` должен видеть изменения
+`ActualHourState` / `HIDX actual cache` сразу, чтобы camera-level read/status
+paths отражали свежую картину без ожидания `.hidx`/`.cidx` записи на диск. Но
+такая запись получает статус `hidx_pending`, и CIDX materializer не имеет права
+брать ее в disk materialization, пока соответствующий HIDX hour generation не
+получил статус `hidx_materialized` от HIDX materializer. Это защищает от
+расхождения, где `.cidx` уже указывает на изменение, которого еще нет в
 `.hidx`.
 
 ## Целевой flow записи головы
@@ -223,27 +230,46 @@ materializer не имеет права брать их в disk materialization,
 ## Целевой flow удаления хвоста
 
 1. Retention planner смотрит `ActualHourState`, а не `.cidx`.
-2. Planner выбирает только segment-ы со статусом `present`.
-3. Planner формирует задачи на удаление и передает их в `DeleteQueue`.
-4. Только после acceptance в `DeleteQueue` native actual-state engine переводит
+2. Planner обращается в `HIDX actual cache` только для поиска работы: выбрать
+   `present` segment/hour candidates, проверить, что они не
+   `delete_queued/delete_active/deleted`, и сформировать delete intent.
+3. Planner не меняет `.hidx`, `.cidx`, `HIDX disk mirror` или `CIDX disk
+   mirror` и не вызывает legacy `HourIndex` / `CameraIndex` update path.
+4. Planner передает delete intent в `DeleteQueue` и дальше считает ownership
+   статусов удаления переданным в `DeleteQueue`/native actual-state engine.
+5. Только после acceptance в `DeleteQueue` native actual-state engine переводит
    выбранные segment-ы в `delete_queued`. Если задача не принята лимитами
    очереди, `HIDX actual cache` не должен получать ложный `delete_queued`.
-5. При старте worker-а segment может перейти в `delete_active`.
-6. После физического удаления:
+6. При старте worker-а segment может перейти в `delete_active`.
+7. После физического удаления `DeleteQueue` completion callback уведомляет
+   native actual-state engine, что segment/hour фактически удален.
+8. После этого:
    - segment становится `deleted`;
    - `dirty_hidx? = true`;
-   - соответствующий hour summary в `ActualCameraState` обновляется как
-     `hidx_pending`;
+   - соответствующий hour summary сразу отражается в `CIDX actual cache` /
+     `ActualCameraState`, но только со статусом `hidx_pending`;
    - `dirty_cidx? = true`, но CIDX disk materialization еще не разрешена.
-7. Если в hour не осталось `present/delete_queued/delete_active` segment-ов,
+9. Если в hour не осталось `present/delete_queued/delete_active` segment-ов,
    planner может поставить whole-hour dir delete.
-8. После удаления hour dir engine помечает hour как deleted/tombstone.
-9. Только после успешной HIDX materialization deleted/prefix/whole-hour
-   изменения переходят в `hidx_materialized`, и CIDX materializer получает право
-   записать соответствующий `.cidx` delta.
+10. После удаления hour dir engine помечает hour как deleted/tombstone.
+11. Только после успешной HIDX materialization deleted/prefix/whole-hour
+    изменения переходят в `hidx_materialized`, и CIDX materializer получает право
+    записать соответствующий `.cidx` delta.
 
 Критично: повторный planner pass не должен видеть работу, уже поставленную в
 DeleteQueue, даже если `.hidx` и `.cidx` еще не материализованы.
+
+Критично: единственный дешевый BEAM-visible результат работы planner-а - это
+статистика/diagnostics/status. Все freshness state transitions для удаления
+живут в native actual-state engine; disk mirror state виден только worker-ам
+materialization.
+
+Критично: whole-hour delete не является исключением из HIDX-before-CIDX правила.
+После physical delete hour summary в `CIDX actual cache` должен быть виден
+сразу как deleted, но со статусом `hidx_pending`. Только HIDX materializer может
+перевести этот deleted-hour summary в `hidx_materialized`, даже если HIDX
+materialization для whole-hour выражается tombstone/deleted-hour state, а не
+перезаписью segment blocks.
 
 ## Whole-hour delete
 
@@ -277,9 +303,16 @@ Native materializers должны учитывать физический фор
   native rewrite, deleted-filenames bitmap/list policy или явный repair режим;
 - whole-hour delete должен материализоваться как tombstone/deleted-hour state,
   чтобы cold lookup не восстановил час из старого `.hidx` / `.cidx`;
+- tombstone/deleted-hour materialization должна быть HIDX materializer ack-ом,
+  который разблокирует CIDX materializer; CIDX materializer не имеет права
+  самостоятельно считать physical delete достаточным подтверждением HIDX;
 - CIDX block patch должен менять только затронутые hour blocks/table slots,
   если capacity/layout позволяет; full rewrite допустим только при resize,
   collision/corruption recovery или отсутствии безопасного patch path.
+
+Full rewrite не является default operation. Worker обязан сначала проверить,
+можно ли выразить delete/append/summary update через header/link/table/range
+patch, и записать в diagnostics причину, если rewrite неизбежен.
 
 Каждая materialization операция должна записывать в diagnostics тип фактической
 disk операции: `header_patch`, `prefix_trim`, `block_patch`, `append`,

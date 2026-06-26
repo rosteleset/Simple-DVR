@@ -46,7 +46,8 @@ defmodule SesameDvr.Storage.CameraIndex do
     end
   end
 
-  defp load_legacy_camera_index(%Volume{} = volume, camera_name, opts) when is_binary(camera_name) do
+  defp load_legacy_camera_index(%Volume{} = volume, camera_name, opts)
+       when is_binary(camera_name) do
     note_actual_index_legacy_direct_read(opts)
 
     camera_path = ArchiveStorage.camera_path(volume, camera_name)
@@ -81,7 +82,8 @@ defmodule SesameDvr.Storage.CameraIndex do
     end
   end
 
-  defp load_actual_index_camera(%Volume{} = volume, camera_name, opts) when is_binary(camera_name) do
+  defp load_actual_index_camera(%Volume{} = volume, camera_name, opts)
+       when is_binary(camera_name) do
     if actual_index_camera_read_enabled?(opts) do
       case ActualIndexState.cidx_camera_snapshot(volume, camera_name, opts) do
         {:ok, %{status: :present} = snapshot} ->
@@ -109,7 +111,13 @@ defmodule SesameDvr.Storage.CameraIndex do
       snapshot
       |> Map.get(:hours, %{})
       |> Enum.reduce(%{}, fn {hour_key, hour}, acc ->
-        case actual_snapshot_hour_placement(volume, hour_key, hour, index_writer_id, hour_writer_id) do
+        case actual_snapshot_hour_placement(
+               volume,
+               hour_key,
+               hour,
+               index_writer_id,
+               hour_writer_id
+             ) do
           nil -> acc
           placement -> Map.put(acc, hour_key, [placement])
         end
@@ -134,8 +142,14 @@ defmodule SesameDvr.Storage.CameraIndex do
     hour_placement(volume, hour_key, hour_path, hour_index, nil, hour_writer_id)
   end
 
-  defp actual_snapshot_hour_placement(_volume, _hour_key, _hour, _index_writer_id, _hour_writer_id),
-    do: nil
+  defp actual_snapshot_hour_placement(
+         _volume,
+         _hour_key,
+         _hour,
+         _index_writer_id,
+         _hour_writer_id
+       ),
+       do: nil
 
   def load_logical(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
     load(volume, camera_name, opts)
@@ -2909,7 +2923,7 @@ defmodule SesameDvr.Storage.CameraIndex do
         # CameraIndex reads follow the same trust boundary as retention lookup:
         # when filesystem fallback is disabled, indexes are authoritative and
         # per-hour directory scans here are both expensive and surprising.
-        RuntimeEnv.app_env_bool(:retention_filesystem_fallback_enabled, true)
+        RuntimeEnv.app_env_bool(:retention_filesystem_fallback_enabled, false)
     end
   end
 
