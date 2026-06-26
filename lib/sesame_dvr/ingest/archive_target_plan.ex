@@ -220,6 +220,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
   defp put_disk_live_buffer_volumes(plan), do: plan
 
   defp native_cidx_materializer_enabled? do
-    Application.get_env(:sesame_dvr, :native_cidx_materializer_enabled, false) != false
+    Application.get_env(:sesame_dvr, :native_cidx_materializer_enabled, false) == true
   end
 end
