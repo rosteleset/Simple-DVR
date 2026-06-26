@@ -9,6 +9,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Storage.CameraIndexMaterializer
+  alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeIndexMaterializer
 
   setup do
@@ -2270,6 +2271,53 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     :ok = GenServer.stop(final_pid)
   end
 
+  test "enqueue_many batches pending journal append per volume" do
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_journal_batch_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    volume_root = Path.join(root, "volume-a")
+    source = "delete_queue_batch_journal_#{unique_id()}"
+
+    tasks =
+      for segment <- 1..2 do
+        file = Path.join(volume_root, "segments/cam-a/2026/06/08/04/segment-#{segment}.fmp4")
+        File.mkdir_p!(Path.dirname(file))
+        File.write!(file, "segment")
+
+        %{
+          type: :file,
+          path: file,
+          bytes: 7,
+          volume_id: "volume-a",
+          camera: "cam-a"
+        }
+      end
+
+    name = Module.concat(DeleteQueue, "JournalBatch#{unique_id()}")
+    {:ok, pid} = DeleteQueue.start_link(name: name, drain_interval_ms: 60_000)
+
+    assert :ok = GenServer.call(pid, {:enqueue_many, tasks, [source: source]}, 5_000)
+
+    assert %{
+             pending: 2,
+             actualDeleteState: %{deleteQueued: 2}
+           } = GenServer.call(pid, :stats, 5_000)
+
+    assert %{recoveredTasks: 2} =
+             DeletePendingJournal.replay_volume_roots([{"volume-a", volume_root}],
+               compact?: false
+             )
+
+    assert %{calls: 1} =
+             raw_file_io_source_row(:append, :other, source)
+
+    assert %{calls: 1} =
+             raw_file_io_source_row(:mkdir_p, :other, source)
+
+    :ok = GenServer.stop(pid)
+  end
+
   test "restores completed hour directory index tombstone from journal after restart" do
     parent = self()
     root = Path.join(System.tmp_dir!(), "sesame_delete_queue_journal_done_dir_#{unique_id()}")
@@ -2401,6 +2449,15 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
   defp unique_id do
     System.unique_integer([:positive, :monotonic])
+  end
+
+  defp raw_file_io_source_row(operation, path_class, source) do
+    RawFileIO.stats().sourceBreakdown
+    |> Enum.find(fn row ->
+      row.operation == Atom.to_string(operation) and
+        row.pathClass == Atom.to_string(path_class) and
+        row.source == to_string(source)
+    end)
   end
 
   defp wait_until(fun, attempts \\ 50)

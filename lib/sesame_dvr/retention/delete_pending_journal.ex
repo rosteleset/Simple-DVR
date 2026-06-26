@@ -7,6 +7,7 @@ defmodule SesameDvr.Retention.DeletePendingJournal do
   @dir ".sesame-dvr/retention-delete-pending"
   @journal_file "pending.log"
   @tmp_file "pending.compact.tmp"
+  @prepared_dirs_table :sesame_dvr_retention_delete_pending_journal_dirs
   @types [:file, :dir, :empty_dir, :indexed_dir]
   @pending_states [:pending, :active]
   @default_completed_ttl_ms 60 * 60 * 1_000
@@ -265,16 +266,84 @@ defmodule SesameDvr.Retention.DeletePendingJournal do
       |> Enum.map(&encode_frame/1)
       |> IO.iodata_to_binary()
 
-    with :ok <- RawFileIO.mkdir_p(Path.dirname(path), io_opts(path, opts)),
-         :ok <- RawFileIO.append(path, payload, io_opts(path, opts)) do
+    with :ok <- ensure_journal_dir(path, opts),
+         :ok <- append_payload(path, payload, opts) do
       :ok
     else
-      _error -> :ok
+      _error ->
+        reset_journal_dir(path)
+
+        with :ok <- RawFileIO.mkdir_p(Path.dirname(path), io_opts(path, opts)),
+             :ok <- append_payload(path, payload, opts) do
+          :ok
+        else
+          _error -> :ok
+        end
     end
   rescue
     _exception -> :ok
   catch
     _kind, _reason -> :ok
+  end
+
+  defp ensure_journal_dir(path, opts) do
+    dir = Path.dirname(path)
+
+    cond do
+      journal_dir_prepared?(dir) ->
+        :ok
+
+      true ->
+        case RawFileIO.mkdir_p(dir, io_opts(path, opts)) do
+          :ok ->
+            mark_journal_dir_prepared(dir)
+            :ok
+
+          error ->
+            error
+        end
+    end
+  end
+
+  defp append_payload(path, payload, opts) do
+    RawFileIO.append(path, payload, io_opts(path, opts))
+  end
+
+  defp journal_dir_prepared?(dir) do
+    ensure_prepared_dirs_table()
+    :ets.member(@prepared_dirs_table, dir)
+  end
+
+  defp mark_journal_dir_prepared(dir) do
+    ensure_prepared_dirs_table()
+    :ets.insert(@prepared_dirs_table, {dir, true})
+    :ok
+  end
+
+  defp reset_journal_dir(path) do
+    ensure_prepared_dirs_table()
+    :ets.delete(@prepared_dirs_table, Path.dirname(path))
+    :ok
+  end
+
+  defp ensure_prepared_dirs_table do
+    case :ets.whereis(@prepared_dirs_table) do
+      :undefined ->
+        try do
+          :ets.new(@prepared_dirs_table, [
+            :named_table,
+            :public,
+            :set,
+            read_concurrency: true,
+            write_concurrency: true
+          ])
+        rescue
+          ArgumentError -> @prepared_dirs_table
+        end
+
+      table ->
+        table
+    end
   end
 
   defp read_records(path, _opts) do

@@ -439,18 +439,72 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp enqueue_many_tasks(state, tasks, opts \\ []) when is_list(tasks) do
-    {state, report} =
+    enqueue_opts = pending_journal_enqueue_opts(opts)
+
+    {state, report, pending_journal_entries} =
       state
       |> prune_completed_cache()
       |> then(fn state ->
-        Enum.reduce(tasks, {state, empty_enqueue_report()}, fn task, {state, report} ->
+        Enum.reduce(tasks, {state, empty_enqueue_report(), []}, fn task,
+                                                                   {state, report,
+                                                                    pending_journal_entries} ->
           task = normalize_task(task)
-          {state, result} = enqueue_task_result(state, task, opts)
-          {state, put_enqueue_report_result(report, result, task)}
+          {state, result} = enqueue_task_result(state, task, enqueue_opts)
+
+          {
+            state,
+            put_enqueue_report_result(report, result, task),
+            collect_pending_journal_entry(result, pending_journal_entries)
+          }
         end)
       end)
 
+    :ok = flush_pending_journal_entries(pending_journal_entries, state, opts)
+
     {schedule_drain(state), report}
+  end
+
+  defp pending_journal_enqueue_opts(opts) when is_list(opts) do
+    if pending_journal_batch?(opts) do
+      opts
+      |> Keyword.put(:journal?, false)
+      |> Keyword.put(:collect_pending_journal?, true)
+    else
+      opts
+    end
+  end
+
+  defp pending_journal_enqueue_opts(opts), do: opts
+
+  defp pending_journal_batch?(opts) when is_list(opts),
+    do: Keyword.get(opts, :journal?, true)
+
+  defp pending_journal_batch?(_opts), do: true
+
+  defp collect_pending_journal_entry(
+         {:accepted, {:pending_journal, task, volume_key}},
+         pending_journal_entries
+       ),
+       do: [{task, volume_key} | pending_journal_entries]
+
+  defp collect_pending_journal_entry(_result, pending_journal_entries),
+    do: pending_journal_entries
+
+  defp flush_pending_journal_entries([], _state, _opts), do: :ok
+
+  defp flush_pending_journal_entries(pending_journal_entries, state, opts) do
+    if pending_journal_batch?(opts) do
+      pending_journal_entries
+      |> Enum.reverse()
+      |> Enum.group_by(fn {_task, volume_key} -> volume_key end, fn {task, _volume_key} ->
+        task
+      end)
+      |> Enum.each(fn {volume_key, tasks} ->
+        DeletePendingJournal.put_pending(tasks, volume_key, state.volume_roots, opts)
+      end)
+    end
+
+    :ok
   end
 
   defp empty_enqueue_report do
@@ -1160,13 +1214,25 @@ defmodule SesameDvr.Retention.DeleteQueue do
             end
 
           trace_delete_queue_enqueued(type, task, key)
+          result = pending_journal_result(task, state, key, opts)
 
           if type == :dir do
-            {drop_child_file_tasks(state, elem(key, 1), expanded?: true), :accepted}
+            {drop_child_file_tasks(state, elem(key, 1), expanded?: true), result}
           else
-            {state, :accepted}
+            {state, result}
           end
         end
+    end
+  end
+
+  defp pending_journal_result(task, state, key, opts) do
+    cond do
+      Keyword.get(opts, :collect_pending_journal?, false) and
+          Map.has_key?(state.task_volumes, key) ->
+        {:accepted, {:pending_journal, task, Map.fetch!(state.task_volumes, key)}}
+
+      true ->
+        :accepted
     end
   end
 
@@ -1363,7 +1429,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
     :ok = mark_actual_index_delete_queued(task)
 
     if Keyword.get(opts, :journal?, true) do
-      DeletePendingJournal.put_pending(task, volume_key, state.volume_roots)
+      DeletePendingJournal.put_pending(task, volume_key, state.volume_roots, opts)
     end
 
     :ok
