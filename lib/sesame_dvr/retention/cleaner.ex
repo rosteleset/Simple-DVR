@@ -3784,10 +3784,32 @@ defmodule SesameDvr.Retention.Cleaner do
           {%{}, :missing}
       end
 
+    {loaded_from_actual_state, actual_state_hour_keys} =
+      load_retention_catalog_camera_workset_actual_hour_states(
+        volume,
+        camera_name,
+        deleted_hour_keys,
+        requested_hour_keys
+      )
+
+    cached_hours =
+      cached_hours
+      |> Map.drop(MapSet.to_list(actual_state_hour_keys))
+      |> Map.merge(loaded_from_actual_state)
+
+    if MapSet.size(actual_state_hour_keys) > 0 do
+      clear_retention_catalog_negative_hours(
+        table,
+        camera_key,
+        MapSet.to_list(actual_state_hour_keys)
+      )
+    end
+
     negative_cached_entries =
       table
       |> cached_retention_catalog_negative_hours(camera_key, now_ms)
       |> Map.take(requested_hour_keys)
+      |> Map.drop(MapSet.to_list(actual_state_hour_keys))
 
     {loaded_from_negative_actual_state, _actual_state_negative_hour_keys} =
       load_retention_catalog_camera_workset_actual_hour_states(
@@ -3833,7 +3855,10 @@ defmodule SesameDvr.Retention.Cleaner do
         {loaded_hours, max(System.monotonic_time(:millisecond) - started_at, 0)}
       end
 
-    loaded_hours = Map.merge(loaded_missing_hours, loaded_from_negative_actual_state)
+    loaded_hours =
+      loaded_missing_hours
+      |> Map.merge(loaded_from_negative_actual_state)
+      |> Map.merge(loaded_from_actual_state)
 
     cond do
       is_map(loaded_hours) ->
@@ -3976,7 +4001,7 @@ defmodule SesameDvr.Retention.Cleaner do
          deleted_hour_keys,
          hour_keys
        ) do
-    Enum.reduce(hour_keys, {%{}, deleted_hour_keys}, fn hour_key, {loaded, handled} ->
+    Enum.reduce(hour_keys, {%{}, MapSet.new()}, fn hour_key, {loaded, handled} ->
       cond do
         MapSet.member?(deleted_hour_keys, hour_key) ->
           {loaded, MapSet.put(handled, hour_key)}
@@ -5335,12 +5360,7 @@ defmodule SesameDvr.Retention.Cleaner do
       )
     end
 
-    cache_opts =
-      if hour_source == :cutoff_synthetic do
-        [cache_latest_without_generation?: true]
-      else
-        []
-      end
+    cache_opts = retention_hour_index_cache_opts(hour_source)
 
     HourIndexCache.get_or_load(
       volume.id,
@@ -5350,6 +5370,16 @@ defmodule SesameDvr.Retention.Cleaner do
       cache_opts
     )
   end
+
+  defp retention_hour_index_cache_opts(:catalog_hours) do
+    [prefer_latest_on_generation_miss?: true]
+  end
+
+  defp retention_hour_index_cache_opts(:cutoff_synthetic) do
+    [cache_latest_without_generation?: true, prefer_latest_on_generation_miss?: true]
+  end
+
+  defp retention_hour_index_cache_opts(_hour_source), do: []
 
   defp retention_hour_index_segments_load_source(:catalog_hours, metadata) do
     if is_integer(Map.get(metadata, :generation)) do

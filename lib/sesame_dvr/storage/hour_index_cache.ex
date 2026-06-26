@@ -573,8 +573,57 @@ defmodule SesameDvr.Storage.HourIndexCache do
         end
 
       _miss ->
-        increment_counter(:full_miss)
-        load_and_cache(volume_id, hour_path, key, loader, now_ms, ttl_ms, opts)
+        case latest_cached_for_generation_miss(
+               table,
+               volume_id,
+               hour_path,
+               generation,
+               now_ms,
+               ttl_ms,
+               opts
+             ) do
+          {:ok, index} ->
+            increment_counter(:full_hit)
+            {:ok, index}
+
+          {:expired, expired_generations} ->
+            Enum.each(expired_generations, fn expired_generation ->
+              :ets.delete(table, {volume_id, hour_path, expired_generation})
+            end)
+
+            increment_counter(:full_expired, length(expired_generations))
+            increment_counter(:full_miss)
+            load_and_cache(volume_id, hour_path, key, loader, now_ms, ttl_ms, opts)
+
+          :missing ->
+            increment_counter(:full_miss)
+            load_and_cache(volume_id, hour_path, key, loader, now_ms, ttl_ms, opts)
+        end
+    end
+  end
+
+  defp latest_cached_for_generation_miss(
+         table,
+         volume_id,
+         hour_path,
+         generation,
+         now_ms,
+         ttl_ms,
+         opts
+       ) do
+    if Keyword.get(opts, :prefer_latest_on_generation_miss?, false) do
+      case latest_cached_hour_index(table, volume_id, hour_path, now_ms, ttl_ms) do
+        {:ok, cached_generation, index} when cached_generation > generation ->
+          {:ok, index}
+
+        {:ok, _older_generation, _index} ->
+          :missing
+
+        other ->
+          other
+      end
+    else
+      :missing
     end
   end
 

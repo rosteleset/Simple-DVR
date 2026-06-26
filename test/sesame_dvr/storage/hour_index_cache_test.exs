@@ -212,6 +212,54 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     refute_receive :loaded
   end
 
+  test "generation lookup can reuse newer latest cached index on miss" do
+    parent = self()
+    volume_id = "dvr-a"
+    hour_path = "segments/cam1/2026/05/09/12"
+
+    assert :ok =
+             HourIndexCache.put_loaded(volume_id, hour_path, 8, %{
+               generation: 8,
+               segments: ["fresh.mp4"]
+             })
+
+    loader = fn ->
+      send(parent, :loaded)
+      {:ok, %{generation: 9, segments: ["loaded.mp4"]}}
+    end
+
+    assert {:ok, %{generation: 8, segments: ["fresh.mp4"]}} =
+             HourIndexCache.get_or_load(volume_id, hour_path, 6, loader,
+               prefer_latest_on_generation_miss?: true
+             )
+
+    refute_receive :loaded
+  end
+
+  test "generation lookup does not reuse older latest cached index on miss" do
+    parent = self()
+    volume_id = "dvr-a"
+    hour_path = "segments/cam1/2026/05/09/12"
+
+    assert :ok =
+             HourIndexCache.put_loaded(volume_id, hour_path, 6, %{
+               generation: 6,
+               segments: ["old.mp4"]
+             })
+
+    loader = fn ->
+      send(parent, :loaded)
+      {:ok, %{generation: 9, segments: ["loaded.mp4"]}}
+    end
+
+    assert {:ok, %{generation: 9, segments: ["loaded.mp4"]}} =
+             HourIndexCache.get_or_load(volume_id, hour_path, 8, loader,
+               prefer_latest_on_generation_miss?: true
+             )
+
+    assert_receive :loaded
+  end
+
   test "does not cache loaded index without generation even when lookup generation is present" do
     parent = self()
 
