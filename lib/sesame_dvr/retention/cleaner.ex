@@ -4123,7 +4123,7 @@ defmodule SesameDvr.Retention.Cleaner do
          camera_name,
          cutoff_ms,
          false,
-         event_archive_policy
+         _event_archive_policy
        ) do
     case retention_catalog_camera_summary(catalog, camera_name) do
       {:hours, hours} ->
@@ -4135,22 +4135,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
       {:summary, summary} ->
         if retention_catalog_summary_needs_cleanup?(summary, cutoff_ms) do
-          if event_archive_policy_enabled?(event_archive_policy) do
-            case retention_catalog_summary_cleanup_hour_keys(
-                   summary,
-                   cutoff_ms,
-                   event_archive_policy
-                 ) do
-              [] ->
-                enqueue_catalog_repair(volume, camera_name, :missing_retention_catalog_edge_hours)
-                false
-
-              hour_keys ->
-                {:exact, hour_keys}
-            end
-          else
-            :catalog_summary
-          end
+          :catalog_summary
         else
           retention_catalog_changed_hours_cleanup_decision(catalog, camera_name, cutoff_ms)
         end
@@ -4380,13 +4365,32 @@ defmodule SesameDvr.Retention.Cleaner do
         if retention_catalog_summary_needs_cleanup?(summary, cutoff_ms) do
           cond do
             event_archive_policy_enabled?(event_archive_policy) ->
-              case retention_catalog_summary_cleanup_hour_keys(
-                     summary,
+              edge_hour_keys =
+                retention_catalog_summary_cleanup_hour_keys(
+                  summary,
+                  cutoff_ms,
+                  event_archive_policy
+                )
+
+              # Event retention still needs the full expired candidate workset:
+              # coarse summary edge hours are only the boundary overlay that must
+              # be reloaded from HIDX actual, not the whole delete plan.
+              case retention_catalog_summary_existing_hour_dirs(
+                     volume,
+                     camera_name,
+                     base_dir,
                      cutoff_ms,
-                     event_archive_policy
+                     deleted_hour_keys,
+                     edge_hour_keys
                    ) do
-                [] -> :unknown
-                hour_keys -> {:hour_keys, hour_keys}
+                {:ok, existing_dirs} when is_list(existing_dirs) ->
+                  case missing_retention_hour_keys(edge_hour_keys, existing_dirs, changed_hours) do
+                    [] -> {:ok, existing_dirs}
+                    hour_keys -> {:ok_with_hour_keys, existing_dirs, hour_keys}
+                  end
+
+                _other ->
+                  {:ok, []}
               end
 
             filesystem_fallback? ->
@@ -4440,7 +4444,7 @@ defmodule SesameDvr.Retention.Cleaner do
                     hour_keys -> {:ok_with_hour_keys, existing_dirs, hour_keys}
                   end
 
-                :error ->
+                _other ->
                   {:ok, []}
               end
           end
