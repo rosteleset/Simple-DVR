@@ -15,6 +15,7 @@ defmodule SesameDvr.Web.PlayerController do
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
   alias SesameDvr.Web.PlaybackWarningThrottle
+  alias SesameDvr.Web.StaticAsset
 
   @assets %{
     "app.js" => "application/javascript",
@@ -96,16 +97,7 @@ defmodule SesameDvr.Web.PlayerController do
   end
 
   defp serve_file(conn, filename, content_type) do
-    path = HotPatch.static_asset_path("player", filename)
-
-    if RawFileIO.regular?(path, source: :player_controller_asset_regular) do
-      conn
-      |> put_resp_content_type(content_type)
-      |> put_resp_header("cache-control", "no-cache")
-      |> send_file(200, path)
-    else
-      send_resp(conn, 404, "Not found")
-    end
+    StaticAsset.send_no_cache(conn, "player", filename, content_type, :player_controller_asset)
   end
 
   defp dvr_enabled?("false"), do: false

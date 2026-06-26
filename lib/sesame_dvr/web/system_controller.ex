@@ -28,6 +28,7 @@ defmodule SesameDvr.Web.SystemController do
   @native_io_gateway_phase_capture_default_ms 8_000
   @native_io_gateway_phase_capture_min_ms 1_000
   @native_io_gateway_phase_capture_max_ms 30_000
+  @safe_volume_catalog_rebuild_concurrency 8
 
   def show(conn) do
     conn = fetch_query_params(conn)
@@ -839,7 +840,7 @@ defmodule SesameDvr.Web.SystemController do
 
   defp maybe_put_safe_volume_catalog_rebuild_concurrency(opts, mode)
        when mode in ["files", "hour-indexes"] do
-    Keyword.put_new(opts, :catalog_camera_concurrency, 2)
+    Keyword.put_new(opts, :catalog_camera_concurrency, @safe_volume_catalog_rebuild_concurrency)
   end
 
   defp maybe_put_safe_volume_catalog_rebuild_concurrency(opts, _mode), do: opts

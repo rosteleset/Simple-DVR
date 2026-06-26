@@ -5,9 +5,8 @@ defmodule SesameDvr.Web.I18nController do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
-  alias SesameDvr.HotPatch
-  alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Web.ControllerHelpers
+  alias SesameDvr.Web.StaticAsset
 
   @json_assets MapSet.new(
                  ["index.json"] ++ Enum.map(Config.supported_interface_languages(), &"#{&1}.json")
@@ -36,15 +35,6 @@ defmodule SesameDvr.Web.I18nController do
   end
 
   defp serve_file(conn, filename, content_type) do
-    path = HotPatch.static_asset_path("i18n", filename)
-
-    if RawFileIO.regular?(path, source: :i18n_controller_asset_regular) do
-      conn
-      |> put_resp_content_type(content_type)
-      |> put_resp_header("cache-control", "no-cache")
-      |> send_file(200, path)
-    else
-      send_resp(conn, 404, "Not found")
-    end
+    StaticAsset.send_no_cache(conn, "i18n", filename, content_type, :i18n_controller_asset)
   end
 end

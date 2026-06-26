@@ -571,7 +571,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
                "action" => "rebuild_catalog",
                "progress" => %{
                  "catalogRebuildMode" => "files",
-                 "catalogConcurrencyTarget" => 2
+                 "catalogConcurrencyTarget" => 8
                }
              }
            } = Jason.decode!(rebuild_files_conn.resp_body)
@@ -602,7 +602,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
                "action" => "rebuild_catalog",
                "progress" => %{
                  "catalogRebuildMode" => "hour-indexes",
-                 "catalogConcurrencyTarget" => 2
+                 "catalogConcurrencyTarget" => 8
                }
              }
            } = Jason.decode!(rebuild_hour_indexes_conn.resp_body)

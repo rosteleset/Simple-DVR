@@ -2,8 +2,7 @@ defmodule SesameDvr.Web.AdminController do
   @moduledoc false
 
   import Plug.Conn
-  alias SesameDvr.HotPatch
-  alias SesameDvr.Storage.RawFileIO
+  alias SesameDvr.Web.StaticAsset
 
   @assets %{
     "app.js" => "application/javascript",
@@ -37,15 +36,6 @@ defmodule SesameDvr.Web.AdminController do
   def status_icon(conn, _variant, _filename), do: send_resp(conn, 404, "Not found")
 
   defp serve_file(conn, filename, content_type) do
-    path = HotPatch.static_asset_path("admin", filename)
-
-    if RawFileIO.regular?(path, source: :admin_controller_asset_regular) do
-      conn
-      |> put_resp_content_type(content_type)
-      |> put_resp_header("cache-control", "no-cache")
-      |> send_file(200, path)
-    else
-      send_resp(conn, 404, "Not found")
-    end
+    StaticAsset.send_no_cache(conn, "admin", filename, content_type, :admin_controller_asset)
   end
 end
