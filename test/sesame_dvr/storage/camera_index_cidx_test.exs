@@ -757,7 +757,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
-  test "defaults loaded placement validation to filesystem fallback setting" do
+  test "loaded placement validation is opt-in for repair callers" do
     old_fallback = Application.fetch_env(:sesame_dvr, :retention_filesystem_fallback_enabled)
     on_exit(fn -> restore_app_env(:retention_filesystem_fallback_enabled, old_fallback) end)
 
@@ -783,10 +783,10 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     Application.put_env(:sesame_dvr, :retention_filesystem_fallback_enabled, true)
     CameraIndexCache.clear()
 
-    assert {:ok, validated_index} =
+    assert {:ok, still_trusted_index} =
              CameraIndex.load(volume, camera, writer_id: writer_id, load_writer_only: true)
 
-    refute Map.has_key?(validated_index.hours, hour_key)
+    assert Map.has_key?(still_trusted_index.hours, hour_key)
 
     Application.put_env(:sesame_dvr, :retention_filesystem_fallback_enabled, false)
     CameraIndexCache.clear()

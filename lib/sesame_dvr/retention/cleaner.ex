@@ -1863,10 +1863,7 @@ defmodule SesameDvr.Retention.Cleaner do
         value
 
       _other ->
-        RuntimeEnv.app_env_bool(
-          :retention_filesystem_fallback_enabled,
-          @default_retention_filesystem_fallback_enabled
-        )
+        @default_retention_filesystem_fallback_enabled
     end
   end
 

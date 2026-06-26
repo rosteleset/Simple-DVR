@@ -474,7 +474,9 @@ Repair должен уметь заполнить actual state из диска, 
 `*.hidx` / `*.cidx`.
 
 Обычный read/planner path не должен использовать repair как скрытый filesystem
-fallback. Repair - отдельный явный режим.
+fallback. Repair - отдельный явный режим. Глобальные runtime/env flags не должны
+включать filesystem scan для обычного planner/read path; такой fallback допустим
+только через явный repair/compatibility вызов с локальным opt-in.
 
 ## Rollout plan
 

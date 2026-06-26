@@ -7,7 +7,6 @@ defmodule SesameDvr.Storage.CameraIndex do
   alias SesameDvr.EventLogStore
   alias SesameDvr.Retention.ActualDeleteState
   alias SesameDvr.Retention.DeleteQueue
-  alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CameraIndexCache
@@ -2921,9 +2920,9 @@ defmodule SesameDvr.Storage.CameraIndex do
 
       :error ->
         # CameraIndex reads follow the same trust boundary as retention lookup:
-        # when filesystem fallback is disabled, indexes are authoritative and
-        # per-hour directory scans here are both expensive and surprising.
-        RuntimeEnv.app_env_bool(:retention_filesystem_fallback_enabled, false)
+        # ordinary reads trust the index state and do not use per-hour directory
+        # scans unless a repair caller opts in explicitly.
+        false
     end
   end
 
