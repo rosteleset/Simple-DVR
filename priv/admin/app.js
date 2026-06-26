@@ -256,7 +256,12 @@
     storageConfigDirty: false,
     storageVolumeBusy: null,
     storageVolumeEditId: null,
+    storageVolumeFormDirty: false,
     storageCatalogRebuildModeByVolume: new Map(),
+    storageCatalogConcurrencyDraftByJob: new Map(),
+    storageCatalogConcurrencyEditingJobId: null,
+    storageCatalogConcurrencyEditingUntil: 0,
+    storageCatalogDetailsOpenByKey: new Map(),
     storageVolumeCatalogReports: new Map(),
     storageVolumeJobPollTimer: null,
     systemFeatures: null,
@@ -2721,6 +2726,8 @@
     storage.writePolicy = normalizeStorageWritePolicy(storage.writePolicy, storage.volumes);
     state.storageVolumeEditId = volume.id;
     await persistStorageConfig(storage, tr("storageVolumeSaved", "Том хранения сохранён"));
+    state.storageVolumeFormDirty = false;
+    renderStorageVolumes();
   }
 
   async function deleteStorageVolume() {
@@ -2735,6 +2742,7 @@
     storage.volumes = storage.volumes.filter((volume) => volume.id !== volumeId);
     storage.writePolicy = normalizeStorageWritePolicy(storage.writePolicy, storage.volumes);
     state.storageVolumeEditId = storage.volumes[0] ? storage.volumes[0].id : "";
+    state.storageVolumeFormDirty = false;
     await persistStorageConfig(storage, tr("storageVolumeDeleted", "Том хранения удалён из конфигурации"));
   }
 
@@ -3066,6 +3074,7 @@
   function renderStorageVolumeForm(volume) {
     const creatingNew = state.storageVolumeEditId === "";
     if (!els.storageVolumeForm) return;
+    if (state.storageVolumeFormDirty) return;
 
     if (!volume || creatingNew) {
       setFieldValue(els.storageVolumeIdInput, "");
@@ -3170,6 +3179,11 @@
   function markStorageConfigDirty() {
     if (state.storageConfigBusy) return;
     state.storageConfigDirty = true;
+  }
+
+  function markStorageVolumeFormDirty() {
+    if (state.storageConfigBusy || state.storageVolumeBusy) return;
+    state.storageVolumeFormDirty = true;
   }
 
   function defaultStorageVolumeConfig() {
@@ -3287,11 +3301,13 @@
 
   function selectStorageVolumeForEdit(volumeId) {
     state.storageVolumeEditId = volumeId || null;
+    state.storageVolumeFormDirty = false;
     renderStorageVolumes();
   }
 
   function startNewStorageVolume() {
     state.storageVolumeEditId = "";
+    state.storageVolumeFormDirty = false;
     renderStorageVolumes();
     if (els.storageVolumeIdInput) els.storageVolumeIdInput.focus();
   }
@@ -4067,6 +4083,13 @@
   function rememberStorageCatalogJob(job) {
     const key = storageCatalogOperationKey(job);
     if (!key) return;
+    if (job.id && job.status !== "running") {
+      state.storageCatalogConcurrencyDraftByJob.delete(job.id);
+      if (state.storageCatalogConcurrencyEditingJobId === job.id) {
+        state.storageCatalogConcurrencyEditingJobId = null;
+        state.storageCatalogConcurrencyEditingUntil = 0;
+      }
+    }
     const next = new Map(state.storageVolumeCatalogReports || []);
     next.set(key, {
       ...job,
@@ -4133,8 +4156,6 @@
       block.appendChild(storageCatalogJobProgress(job));
       const concurrencyControl = storageCatalogJobConcurrencyControl(job);
       if (concurrencyControl) block.appendChild(concurrencyControl);
-      const schedulerProgress = job.status === "running" ? storageCatalogSchedulerProgress(job) : null;
-      if (schedulerProgress) block.appendChild(schedulerProgress);
       const actions = storageCatalogJobActions(job);
       if (actions) block.appendChild(actions);
     }
@@ -4143,7 +4164,16 @@
 
     const details = document.createElement("details");
     details.className = "storage-volume-operation-details";
-    details.open = Boolean(job && job.status === "running");
+    const detailsKey = storageCatalogDetailsKey(operation);
+    const storedDetailsOpen = detailsKey ? state.storageCatalogDetailsOpenByKey.get(detailsKey) : undefined;
+    details.open =
+      storedDetailsOpen == null ? Boolean(job && job.status === "running") : storedDetailsOpen === true;
+    if (detailsKey) {
+      details.dataset.storageCatalogDetails = detailsKey;
+      details.addEventListener("toggle", () => {
+        state.storageCatalogDetailsOpenByKey.set(detailsKey, details.open);
+      });
+    }
     const summary = document.createElement("summary");
     summary.textContent = tr("storageCatalogDetails", "Детали проверки");
     details.appendChild(summary);
@@ -4189,9 +4219,20 @@
         grid.appendChild(row);
       });
     details.appendChild(grid);
+    if (activeSchedulerProgress.length) {
+      details.appendChild(storageCatalogSchedulerProgress(job));
+    }
     block.appendChild(details);
 
     return block;
+  }
+
+  function storageCatalogDetailsKey(operation) {
+    if (!operation) return "";
+    if (operation.kind === "job" && operation.id) return `job:${operation.id}`;
+    const key = storageCatalogOperationKey(operation);
+    const action = operation.requestedAction || operation.action || "";
+    return key ? `${key}:${action || "catalog"}` : "";
   }
 
   function storageCatalogJobProgress(job) {
@@ -4342,12 +4383,14 @@
     const min = boundedInteger(progress.catalogConcurrencyMin, 1, 1, Number.MAX_SAFE_INTEGER);
     const max = boundedInteger(progress.catalogConcurrencyMax, min, min, Number.MAX_SAFE_INTEGER);
     if (max <= min) return null;
-    const value = boundedInteger(
+    const target = boundedInteger(
       progress.catalogConcurrencyTarget || progress.catalogConcurrency,
       min,
       min,
       max
     );
+    const draft = state.storageCatalogConcurrencyDraftByJob.get(job.id);
+    const value = draft == null ? target : boundedInteger(draft, target, min, max);
     const active = Number(progress.catalogConcurrencyActive);
 
     const wrap = document.createElement("div");
@@ -4362,31 +4405,83 @@
     input.max = String(max);
     input.step = "1";
     input.value = String(value);
+    input.dataset.storageCatalogJobConcurrency = job.id;
+    input.dataset.storageCatalogConcurrencyMin = String(min);
+    input.dataset.storageCatalogConcurrencyMax = String(max);
+    input.dataset.storageCatalogConcurrencyTarget = String(target);
+    input.dataset.storageCatalogConcurrencyActive = Number.isFinite(active) ? String(active) : "";
     input.setAttribute("aria-label", title.textContent);
 
     const valueEl = document.createElement("strong");
-    const renderValue = () => {
-      const current = boundedInteger(input.value, value, min, max);
-      valueEl.textContent = tr("storageCatalogSchedulersValue", "{value} / {max}", {
-        value: current,
-        max
-      });
-      if (Number.isFinite(active) && active >= 0) {
-        valueEl.title = tr("storageCatalogSchedulersActiveValue", "{active} активно / {value} задано", {
-          active: formatNumber(active),
-          value: current
-        });
-      }
-    };
-    renderValue();
-
-    input.addEventListener("input", renderValue);
-    input.addEventListener("change", () => {
-      guarded(() => updateStorageCatalogJobConcurrency(job.id, input.value));
-    });
+    renderStorageCatalogConcurrencyValue(input, valueEl);
 
     wrap.append(title, input, valueEl);
     return wrap;
+  }
+
+  function renderStorageCatalogConcurrencyValue(input, valueEl) {
+    if (!input || !valueEl) return;
+    const min = boundedInteger(input.dataset.storageCatalogConcurrencyMin, 1, 1, Number.MAX_SAFE_INTEGER);
+    const max = boundedInteger(input.dataset.storageCatalogConcurrencyMax, min, min, Number.MAX_SAFE_INTEGER);
+    const fallback = boundedInteger(input.dataset.storageCatalogConcurrencyTarget, min, min, max);
+    const current = boundedInteger(input.value, fallback, min, max);
+    const active = Number(input.dataset.storageCatalogConcurrencyActive);
+    valueEl.textContent = tr("storageCatalogSchedulersValue", "{value} / {max}", {
+      value: current,
+      max
+    });
+    if (Number.isFinite(active) && active >= 0) {
+      valueEl.title = tr("storageCatalogSchedulersActiveValue", "{active} активно / {value} задано", {
+        active: formatNumber(active),
+        value: current
+      });
+    } else {
+      valueEl.title = "";
+    }
+  }
+
+  function storageCatalogConcurrencyInput(event) {
+    if (!(event.target instanceof Element)) return null;
+    return event.target.closest("[data-storage-catalog-job-concurrency]");
+  }
+
+  function handleStorageCatalogConcurrencyInput(event) {
+    const input = storageCatalogConcurrencyInput(event);
+    if (!input) return;
+    const jobId = input.dataset.storageCatalogJobConcurrency;
+    if (!jobId) return;
+    state.storageCatalogConcurrencyEditingJobId = jobId;
+    state.storageCatalogConcurrencyEditingUntil = Date.now() + 3_000;
+    state.storageCatalogConcurrencyDraftByJob.set(jobId, input.value);
+    renderStorageCatalogConcurrencyValue(input, input.parentElement && input.parentElement.querySelector("strong"));
+  }
+
+  function handleStorageCatalogConcurrencyChange(event) {
+    const input = storageCatalogConcurrencyInput(event);
+    if (!input) return;
+    const jobId = input.dataset.storageCatalogJobConcurrency;
+    if (!jobId) return;
+    state.storageCatalogConcurrencyEditingJobId = jobId;
+    state.storageCatalogConcurrencyEditingUntil = Date.now() + 30_000;
+    state.storageCatalogConcurrencyDraftByJob.set(jobId, input.value);
+    guarded(() => updateStorageCatalogJobConcurrency(jobId, input.value));
+  }
+
+  function beginStorageCatalogConcurrencyEdit(event) {
+    const input = storageCatalogConcurrencyInput(event);
+    if (!input) return;
+    const jobId = input.dataset.storageCatalogJobConcurrency;
+    if (jobId) {
+      state.storageCatalogConcurrencyEditingJobId = jobId;
+      state.storageCatalogConcurrencyEditingUntil = Date.now() + 1_500;
+    }
+  }
+
+  function storageCatalogConcurrencyEditActive() {
+    return Boolean(
+      state.storageCatalogConcurrencyEditingJobId &&
+        Date.now() < (state.storageCatalogConcurrencyEditingUntil || 0)
+    );
   }
 
   function storageCatalogJobPercent(job) {
@@ -4738,9 +4833,9 @@
     if (hasCompleted) {
       await loadStorageVolumes();
     } else {
-      renderStorageVolumes();
+      if (!storageCatalogConcurrencyEditActive()) renderStorageVolumes();
     }
-    renderSelected();
+    if (!storageCatalogConcurrencyEditActive()) renderSelected();
 
     if (hasRunning) scheduleStorageCatalogJobPoll();
   }
@@ -4748,19 +4843,27 @@
   async function updateStorageCatalogJobConcurrency(jobId, value) {
     if (!jobId) return;
     const concurrency = boundedInteger(value, 1, 1, Number.MAX_SAFE_INTEGER);
-    const result = await jsonApi(`/api/storage/catalog-jobs/${encodeURIComponent(jobId)}/concurrency`, "POST", {
-      concurrency
-    });
-    if (result && result.storageCatalogJob) {
-      rememberStorageCatalogJob(result.storageCatalogJob);
-      renderStorageVolumes();
-      if (result.storageCatalogJob.status === "running") scheduleStorageCatalogJobPoll();
-      const progress = result.storageCatalogJob.progress || {};
-      toast(
-        tr("storageCatalogSchedulersUpdated", "Шедуллеры пересборки: {value}", {
-          value: progress.catalogConcurrencyTarget || progress.catalogConcurrency || concurrency
-        })
-      );
+    try {
+      const result = await jsonApi(`/api/storage/catalog-jobs/${encodeURIComponent(jobId)}/concurrency`, "POST", {
+        concurrency
+      });
+      if (result && result.storageCatalogJob) {
+        state.storageCatalogConcurrencyDraftByJob.delete(jobId);
+        rememberStorageCatalogJob(result.storageCatalogJob);
+        renderStorageVolumes();
+        if (result.storageCatalogJob.status === "running") scheduleStorageCatalogJobPoll();
+        const progress = result.storageCatalogJob.progress || {};
+        toast(
+          tr("storageCatalogSchedulersUpdated", "Шедуллеры пересборки: {value}", {
+            value: progress.catalogConcurrencyTarget || progress.catalogConcurrency || concurrency
+          })
+        );
+      }
+    } finally {
+      if (state.storageCatalogConcurrencyEditingJobId === jobId) {
+        state.storageCatalogConcurrencyEditingJobId = null;
+        state.storageCatalogConcurrencyEditingUntil = 0;
+      }
     }
   }
 
@@ -14693,6 +14796,8 @@
       els.storageConfigForm.addEventListener("submit", (event) => guarded(() => saveStorageConfig(event)));
     }
     if (els.storageVolumeForm) {
+      els.storageVolumeForm.addEventListener("input", markStorageVolumeFormDirty);
+      els.storageVolumeForm.addEventListener("change", markStorageVolumeFormDirty);
       els.storageVolumeForm.addEventListener("submit", (event) => guarded(() => saveStorageVolume(event)));
     }
     if (els.storageVolumeNew) {
@@ -14745,6 +14850,9 @@
       els.deleteMultiBitrateStream.addEventListener("click", () => guarded(deleteSelectedMultiBitrateStream));
     }
     if (els.storageVolumeList) {
+      els.storageVolumeList.addEventListener("pointerdown", beginStorageCatalogConcurrencyEdit);
+      els.storageVolumeList.addEventListener("focusin", beginStorageCatalogConcurrencyEdit);
+      els.storageVolumeList.addEventListener("input", handleStorageCatalogConcurrencyInput);
       els.storageVolumeList.addEventListener("click", (event) => {
         if (!(event.target instanceof Element)) return;
         const cancelButton = event.target.closest("[data-storage-catalog-job-cancel]");
@@ -14759,6 +14867,10 @@
       });
       els.storageVolumeList.addEventListener("change", (event) => {
         if (!(event.target instanceof Element)) return;
+        if (storageCatalogConcurrencyInput(event)) {
+          handleStorageCatalogConcurrencyChange(event);
+          return;
+        }
         const rebuildMode = event.target.closest("[data-storage-rebuild-mode]");
         if (!rebuildMode) return;
         state.storageCatalogRebuildModeByVolume.set(
@@ -14768,6 +14880,10 @@
       });
     }
     if (els.streamCatalogOperation) {
+      els.streamCatalogOperation.addEventListener("pointerdown", beginStorageCatalogConcurrencyEdit);
+      els.streamCatalogOperation.addEventListener("focusin", beginStorageCatalogConcurrencyEdit);
+      els.streamCatalogOperation.addEventListener("input", handleStorageCatalogConcurrencyInput);
+      els.streamCatalogOperation.addEventListener("change", handleStorageCatalogConcurrencyChange);
       els.streamCatalogOperation.addEventListener("click", (event) => {
         if (!(event.target instanceof Element)) return;
         const cancelButton = event.target.closest("[data-storage-catalog-job-cancel]");
