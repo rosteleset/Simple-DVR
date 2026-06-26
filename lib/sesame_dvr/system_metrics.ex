@@ -28,6 +28,7 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Retention.DeleteQueue, as: RetentionDeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue, as: RetentionIndexMutationQueue
   alias SesameDvr.Retention.Scheduler, as: RetentionScheduler
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CameraIndexCache
   alias SesameDvr.Storage.CameraIndexCidx
   alias SesameDvr.Storage.CameraIndexMaterializer
@@ -438,6 +439,7 @@ defmodule SesameDvr.SystemMetrics do
     %{
       retentionCatalog:
         Map.get(retention, :catalogCache) || Map.get(retention, "catalogCache") || %{},
+      actualIndexState: ActualIndexState.stats(),
       hourIndex: HourIndexCache.stats(),
       cameraIndex: CameraIndexCache.stats(),
       previewIndex: PreviewIndexCache.stats(),

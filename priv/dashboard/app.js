@@ -4929,6 +4929,7 @@
     const caches = (snapshot && snapshot.caches) || {};
     return {
       retentionCatalog: caches.retentionCatalog || catalogFallback || {},
+      actualIndexState: caches.actualIndexState || {},
       hourIndex: caches.hourIndex || {},
       cameraIndex: caches.cameraIndex || {},
       previewIndex: caches.previewIndex || {},
@@ -4945,6 +4946,7 @@
     const previousCatalog = (previousCaches && previousCaches.retentionCatalog) || {};
     const buckets = catalog.buckets || {};
     const previousBuckets = previousCatalog.buckets || {};
+    const actualIndexState = caches.actualIndexState || {};
     const hourIndex = caches.hourIndex || {};
     const previousHourIndex = (previousCaches && previousCaches.hourIndex) || {};
     const cameraIndex = caches.cameraIndex || {};
@@ -5011,8 +5013,9 @@
         )
       ],
       ["ActualHourState head cache", actualHourStateHeadCacheText(catalogQueue)],
-      ["ActualHourState tail/delete cache", actualHourStateTailCacheText(deleteQueue)],
-      ["ActualCameraState cache", actualCameraStateCacheText(deleteQueue, cameraMaterializer)],
+      ["ActualHourState native state", actualIndexStateHourText(actualIndexState)],
+      ["ActualHourState tail/delete cache", actualIndexStateDeleteText(actualIndexState, deleteQueue)],
+      ["ActualCameraState native state", actualIndexStateCameraText(actualIndexState, cameraMaterializer)],
       ["CIDX dirty journal", cidxDirtyJournalCacheText(cameraMaterializer)],
       ["Delete pending journal", deletePendingJournalCacheText(deleteQueue.deletePendingJournal || {})],
       [
@@ -5176,6 +5179,47 @@
       liveCache.pendingHours != null ? `${formatCount(liveCache.pendingHours)} hours` : null,
       liveCache.oldestMs != null ? `oldest ${formatDurationMsShort(liveCache.oldestMs)}` : null
     ].filter(Boolean).join(" · ") || "not populated yet";
+  }
+
+  function actualIndexStateHourText(actual) {
+    if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
+    return [
+      `${formatCount(actual.actualHourEntries)} hours`,
+      `${formatCount(actual.segmentEntries)} segments`,
+      `${formatCount(actual.presentSegments)} present`,
+      `${formatCount(actual.dirtyHidxHours)} dirty hidx`,
+      `${formatCount(actual.committedSegments)} committed`,
+      actual.oldestActualChangeAgeMs != null
+        ? `oldest ${formatDurationMsShort(actual.oldestActualChangeAgeMs)}`
+        : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function actualIndexStateDeleteText(actual, queue) {
+    if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
+    return [
+      `${formatCount(actual.deleteQueuedSegments)} queued`,
+      `${formatCount(actual.deleteActiveSegments)} active`,
+      `${formatCount(actual.deletedSegments)} deleted`,
+      `${formatCount(actual.deleteFailedSegments)} failed`,
+      `${formatCount(actual.deleteQueuedTransitions)} queued transitions`,
+      `${formatCount(actual.deleteDoneTransitions)} done transitions`,
+      `${formatCount(actual.missingDeleteMarks)} missing marks`,
+      `${formatCount(actual.duplicatePlannerSkips)} duplicate skips`,
+      queue && queue.actualDeleteSkips != null ? `${formatCount(queue.actualDeleteSkips)} queue skips` : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function actualIndexStateCameraText(actual, cameraMaterializer) {
+    const materializer = cameraMaterializer || {};
+    if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
+    return [
+      `${formatCount(actual.actualCameraEntries)} cameras`,
+      `${formatCount(actual.dirtyCidxCameras)} dirty cidx cameras`,
+      `${formatCount(actual.dirtyCidxHours)} dirty cidx hours`,
+      materializer.pending != null ? `${formatCount(materializer.pending)} materializer pending` : null,
+      materializer.lagMs != null ? `lag ${formatDurationMsShort(materializer.lagMs)}` : null
+    ].filter(Boolean).join(" · ") || "-";
   }
 
   function actualHourStateTailCacheText(queue) {

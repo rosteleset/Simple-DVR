@@ -69,6 +69,138 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> %{status: "unavailable"}
   end
 
+  def actual_index_state_stats do
+    case nif_actual_index_state_stats() do
+      %{} = stats -> stats
+      other -> %{status: "unavailable", reason: inspect(other)}
+    end
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
+  def actual_index_segment_committed(
+        volume_id,
+        camera,
+        hour_key,
+        hour_path,
+        segment_id,
+        path,
+        unix_ms,
+        duration_ms,
+        bytes,
+        loaded_from \\ "ingest",
+        ttl_ms \\ 0
+      ) do
+    case nif_actual_index_segment_committed(
+           to_string(volume_id || ""),
+           to_string(camera || ""),
+           to_string(hour_key || ""),
+           to_string(hour_path || ""),
+           to_string(segment_id || ""),
+           to_string(path || ""),
+           normalize_int(unix_ms, 0),
+           normalize_int(duration_ms, 0),
+           normalize_int(bytes, 0),
+           to_string(loaded_from || "ingest"),
+           normalize_int(ttl_ms, 0)
+         ) do
+      :ok -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def actual_index_retention_candidates(volume_id, camera, cutoff_ms, limit) do
+    case nif_actual_index_retention_candidates(
+           to_string(volume_id || ""),
+           to_string(camera || ""),
+           normalize_int(cutoff_ms, 0),
+           normalize_int(limit, 0)
+         ) do
+      candidates when is_list(candidates) -> candidates
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def actual_index_retention_hour_candidates(volume_id, camera, hour_key, cutoff_ms, limit) do
+    case nif_actual_index_retention_hour_candidates(
+           to_string(volume_id || ""),
+           to_string(camera || ""),
+           to_string(hour_key || ""),
+           normalize_int(cutoff_ms, 0),
+           normalize_int(limit, 0)
+         ) do
+      candidates when is_list(candidates) -> candidates
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def actual_index_hour_known?(volume_id, camera, hour_key) do
+    nif_actual_index_hour_known(
+      to_string(volume_id || ""),
+      to_string(camera || ""),
+      to_string(hour_key || "")
+    )
+  rescue
+    _error -> false
+  catch
+    :exit, _reason -> false
+  end
+
+  def actual_index_mark_delete_queued(volume_id, camera, hour_key, segment_ids, delete_task_id) do
+    nif_actual_index_mark_delete_queued(
+      to_string(volume_id || ""),
+      to_string(camera || ""),
+      to_string(hour_key || ""),
+      segment_ids |> List.wrap() |> Enum.filter(&is_binary/1),
+      to_string(delete_task_id || "")
+    )
+  rescue
+    _error -> 0
+  catch
+    :exit, _reason -> 0
+  end
+
+  def actual_index_mark_delete_active(delete_task_id) do
+    nif_actual_index_mark_delete_active(to_string(delete_task_id || ""))
+  rescue
+    _error -> 0
+  catch
+    :exit, _reason -> 0
+  end
+
+  def actual_index_mark_delete_done(delete_task_id) do
+    nif_actual_index_mark_delete_done(to_string(delete_task_id || ""))
+  rescue
+    _error -> 0
+  catch
+    :exit, _reason -> 0
+  end
+
+  def actual_index_mark_delete_failed(delete_task_id) do
+    nif_actual_index_mark_delete_failed(to_string(delete_task_id || ""))
+  rescue
+    _error -> 0
+  catch
+    :exit, _reason -> 0
+  end
+
   def configure_native_io_gateway(config) when is_map(config) do
     case nif_native_io_gateway_configure(
            int_value(config, :native_io_gateway_global_max_active_writes, 256),
@@ -1516,6 +1648,24 @@ defmodule SesameDvr.Native.FFmpegIngest do
     Map.get(config, key, Map.get(config, to_string(key), default))
   end
 
+  defp normalize_int(value, _default) when is_integer(value), do: value
+
+  defp normalize_int(value, default) when is_float(value) do
+    if value == value and value < 9_000_000_000_000_000_000 and
+         value > -9_000_000_000_000_000_000,
+       do: round(value),
+       else: default
+  end
+
+  defp normalize_int(value, default) when is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {parsed, ""} -> parsed
+      _other -> default
+    end
+  end
+
+  defp normalize_int(_value, default), do: default
+
   defp int_value(config, key, default) do
     case config_value(config, key, default) do
       value when is_integer(value) ->
@@ -1575,6 +1725,56 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp nif_native_io_gateway_stats, do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_native_hour_index_stats, do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_state_stats, do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_segment_committed(
+         _volume_id,
+         _camera,
+         _hour_key,
+         _hour_path,
+         _segment_id,
+         _path,
+         _unix_ms,
+         _duration_ms,
+         _bytes,
+         _loaded_from,
+         _ttl_ms
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_retention_candidates(_volume_id, _camera, _cutoff_ms, _limit),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_retention_hour_candidates(
+         _volume_id,
+         _camera,
+         _hour_key,
+         _cutoff_ms,
+         _limit
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_hour_known(_volume_id, _camera, _hour_key),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_mark_delete_queued(
+         _volume_id,
+         _camera,
+         _hour_key,
+         _segment_ids,
+         _delete_task_id
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_mark_delete_active(_delete_task_id),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_mark_delete_done(_delete_task_id),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_mark_delete_failed(_delete_task_id),
+    do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_native_io_gateway_configure(
          _global_max_active,

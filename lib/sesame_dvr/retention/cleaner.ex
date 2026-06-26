@@ -19,6 +19,7 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CatalogRepairQueue
   alias SesameDvr.Storage.HourIndex
@@ -5230,6 +5231,187 @@ defmodule SesameDvr.Retention.Cleaner do
     before_hour_changed? = MapSet.member?(result.changed_hour_keys, hour_key)
     before_deleted_segment_paths = result.deleted_segment_paths
 
+    case cleanup_storage_actual_hour_segments(
+           volume,
+           camera_name,
+           base_dir,
+           hour_key,
+           hour_path,
+           retention_ms,
+           now_ms,
+           result,
+           active_paths,
+           event_archive_policy,
+           before_hour_changed?,
+           before_deleted_segment_paths
+         ) do
+      {:ok, result} ->
+        result
+
+      :missing ->
+        cleanup_storage_hour_segments_from_disk_index(
+          volume,
+          camera_name,
+          base_dir,
+          hour_key,
+          hour_path,
+          retention_ms,
+          now_ms,
+          result,
+          active_paths,
+          hour_metadata,
+          hour_source,
+          event_archive_policy,
+          before_hour_changed?,
+          before_deleted_segment_paths
+        )
+    end
+  end
+
+  defp cleanup_storage_actual_hour_segments(
+         volume,
+         camera_name,
+         base_dir,
+         hour_key,
+         hour_path,
+         retention_ms,
+         now_ms,
+         result,
+         active_paths,
+         event_archive_policy,
+         before_hour_changed?,
+         before_deleted_segment_paths
+       ) do
+    cond do
+      result.expired_files_left <= 0 ->
+        {:ok, result}
+
+      not ActualIndexState.hour_known?(volume.id, camera_name, hour_key) ->
+        :missing
+
+      true ->
+        cutoff_ms = max(now_ms - retention_ms, 0)
+
+        case ActualIndexState.retention_hour_candidates(
+               volume.id,
+               camera_name,
+               hour_key,
+               cutoff_ms,
+               result.expired_files_left
+             ) do
+          candidates when is_list(candidates) ->
+            result =
+              delete_actual_hour_candidates(
+                volume,
+                camera_name,
+                base_dir,
+                hour_key,
+                hour_path,
+                retention_ms,
+                now_ms,
+                result,
+                active_paths,
+                event_archive_policy,
+                before_hour_changed?,
+                before_deleted_segment_paths,
+                candidates
+              )
+
+            {:ok, result}
+
+          _unavailable ->
+            :missing
+        end
+    end
+  end
+
+  defp delete_actual_hour_candidates(
+         volume,
+         camera_name,
+         base_dir,
+         hour_key,
+         hour_path,
+         retention_ms,
+         now_ms,
+         result,
+         active_paths,
+         event_archive_policy,
+         before_hour_changed?,
+         before_deleted_segment_paths,
+         candidates
+       ) do
+    event_ranges = event_archive_ranges_for_hour(event_archive_policy, hour_path)
+
+    result =
+      result
+      |> put_preview_delete_context(volume, hour_path)
+      |> then(fn result ->
+        Enum.reduce_while(candidates, result, fn candidate, result ->
+          case cleanup_storage_actual_index_segment(
+                 volume.id,
+                 camera_name,
+                 hour_key,
+                 hour_path,
+                 candidate,
+                 retention_ms,
+                 now_ms,
+                 result,
+                 active_paths,
+                 event_archive_policy,
+                 event_ranges
+               ) do
+            {:cont, result} -> {:cont, result}
+            {:halt, result} -> {:halt, result}
+          end
+        end)
+      end)
+      |> clear_preview_delete_context()
+
+    if MapSet.member?(result.changed_hour_keys, hour_key) and not before_hour_changed? do
+      deleted_filenames =
+        result.deleted_segment_paths
+        |> MapSet.difference(before_deleted_segment_paths)
+        |> Enum.map(&Path.basename/1)
+
+      result =
+        put_changed_hour_index(
+          result,
+          volume,
+          camera_name,
+          hour_key,
+          hour_path,
+          :native_actual_state_dirty,
+          deleted_filenames
+        )
+
+      if result.delete_mode == :sync do
+        remove_empty_dir(Path.join(hour_path, ".previews"), result)
+        remove_empty_dir(hour_path, result)
+        prune_empty_parent_dirs(hour_path, base_dir, result)
+      end
+
+      result
+    else
+      result
+    end
+  end
+
+  defp cleanup_storage_hour_segments_from_disk_index(
+         volume,
+         camera_name,
+         base_dir,
+         hour_key,
+         hour_path,
+         retention_ms,
+         now_ms,
+         result,
+         active_paths,
+         hour_metadata,
+         hour_source,
+         event_archive_policy,
+         before_hour_changed?,
+         before_deleted_segment_paths
+       ) do
     {hour_segments_result, result} =
       timed_cleanup_result(result, :hour_index_load_ms, :hour_index_load_count, fn ->
         retention_hour_segments(
@@ -5566,6 +5748,109 @@ defmodule SesameDvr.Retention.Cleaner do
       hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
       hour_index_cache_volume_id: volume.id
     )
+  end
+
+  defp cleanup_storage_actual_index_segment(
+         volume_id,
+         camera_name,
+         hour_key,
+         hour_path,
+         candidate,
+         retention_ms,
+         now_ms,
+         result,
+         active_paths,
+         event_archive_policy,
+         event_ranges
+       )
+       when is_map(candidate) do
+    cleanup_storage_segment(
+      volume_id,
+      camera_name,
+      hour_key,
+      hour_path,
+      actual_index_candidate_file_name(candidate),
+      actual_index_candidate_int(candidate, :unix_ms),
+      actual_index_candidate_int(candidate, :bytes),
+      actual_index_candidate_int(candidate, :duration_ms),
+      retention_ms,
+      now_ms,
+      result,
+      active_paths,
+      event_archive_policy,
+      event_ranges
+    )
+  end
+
+  defp cleanup_storage_actual_index_segment(
+         _volume_id,
+         _camera_name,
+         _hour_key,
+         _hour_path,
+         _candidate,
+         _retention_ms,
+         _now_ms,
+         result,
+         _active_paths,
+         _event_archive_policy,
+         _event_ranges
+       ),
+       do: {:cont, result}
+
+  defp actual_index_candidate_file_name(candidate) do
+    cond do
+      is_binary(actual_index_candidate_value(candidate, :segment_id)) ->
+        actual_index_candidate_value(candidate, :segment_id)
+
+      is_binary(actual_index_candidate_value(candidate, :path)) ->
+        candidate
+        |> actual_index_candidate_value(:path)
+        |> Path.basename()
+
+      true ->
+        nil
+    end
+  end
+
+  defp actual_index_candidate_int(candidate, key) do
+    case actual_index_candidate_value(candidate, key) do
+      value when is_integer(value) ->
+        value
+
+      value when is_binary(value) ->
+        case Integer.parse(String.trim(value)) do
+          {parsed, ""} -> parsed
+          _other -> nil
+        end
+
+      _other ->
+        nil
+    end
+  end
+
+  defp actual_index_candidate_value(candidate, :segment_id) do
+    Map.get(candidate, :segment_id) ||
+      Map.get(candidate, :segmentId) ||
+      Map.get(candidate, "segment_id") ||
+      Map.get(candidate, "segmentId")
+  end
+
+  defp actual_index_candidate_value(candidate, :unix_ms) do
+    Map.get(candidate, :unix_ms) ||
+      Map.get(candidate, :unixMs) ||
+      Map.get(candidate, "unix_ms") ||
+      Map.get(candidate, "unixMs")
+  end
+
+  defp actual_index_candidate_value(candidate, :duration_ms) do
+    Map.get(candidate, :duration_ms) ||
+      Map.get(candidate, :durationMs) ||
+      Map.get(candidate, "duration_ms") ||
+      Map.get(candidate, "durationMs")
+  end
+
+  defp actual_index_candidate_value(candidate, key) do
+    Map.get(candidate, key) || Map.get(candidate, to_string(key))
   end
 
   defp cleanup_storage_index_segment(
@@ -7164,11 +7449,11 @@ defmodule SesameDvr.Retention.Cleaner do
     if result.delete_mode == :async do
       enqueue_delete_file(path, result, bytes_estimate, opts)
     else
-      delete_expired_file_sync(path, result, bytes_estimate)
+      delete_expired_file_sync(path, result, bytes_estimate, opts)
     end
   end
 
-  defp delete_expired_file_sync(path, result, bytes_estimate) do
+  defp delete_expired_file_sync(path, result, bytes_estimate, opts) do
     {bytes, result} = file_bytes_for_delete(path, result, bytes_estimate)
 
     {rm_result, result} =
@@ -7179,6 +7464,7 @@ defmodule SesameDvr.Retention.Cleaner do
     case rm_result do
       :ok ->
         DiskFlowMetrics.record_deleted_bytes(bytes)
+        mark_actual_index_sync_delete_done(path, opts)
 
         result
         |> Map.put(:deleted?, true)
@@ -7189,6 +7475,29 @@ defmodule SesameDvr.Retention.Cleaner do
 
       {:error, _reason} ->
         increment_result(result, :file_rm_errors, 1)
+    end
+  end
+
+  defp mark_actual_index_sync_delete_done(path, opts) do
+    with volume_id when is_binary(volume_id) <- Keyword.get(opts, :volume_id),
+         camera when is_binary(camera) <- Keyword.get(opts, :camera),
+         hour_key when is_binary(hour_key) <- Keyword.get(opts, :hour_key),
+         segment_id when is_binary(segment_id) <-
+           Keyword.get(opts, :segment_id, Path.basename(path)),
+         delete_task_id when is_binary(delete_task_id) <- path do
+      _queued =
+        ActualIndexState.mark_delete_queued(
+          volume_id,
+          camera,
+          hour_key,
+          [segment_id],
+          delete_task_id
+        )
+
+      _done = ActualIndexState.mark_delete_done(delete_task_id)
+      :ok
+    else
+      _missing -> :ok
     end
   end
 

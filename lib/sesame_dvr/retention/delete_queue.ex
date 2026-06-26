@@ -13,6 +13,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   alias SesameDvr.Retention.ActualDeleteState
   alias SesameDvr.Retention.DeletePendingJournal
   alias SesameDvr.Retention.IndexMutationQueue
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.RawFileIO
 
   # Retention first removes entries from indexes, then this queue removes the
@@ -1345,6 +1346,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp mark_delete_queued(task, volume_key, state, opts) do
     :ok = ActualDeleteState.mark_delete_queued(task)
+    :ok = mark_actual_index_delete_queued(task)
 
     if Keyword.get(opts, :journal?, true) do
       DeletePendingJournal.put_pending(task, volume_key, state.volume_roots)
@@ -1355,18 +1357,137 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp mark_delete_active(task_or_tasks, volume_key, state) do
     :ok = ActualDeleteState.mark_delete_active(task_or_tasks)
+    :ok = mark_actual_index_delete_active(task_or_tasks)
     DeletePendingJournal.put_active(task_or_tasks, volume_key, state.volume_roots)
   end
 
   defp mark_delete_done(task_or_tasks, state) do
     :ok = ActualDeleteState.mark_delete_done(task_or_tasks)
+    :ok = mark_actual_index_delete_done(task_or_tasks)
     DeletePendingJournal.put_done(task_or_tasks, state.volume_roots)
   end
 
   defp mark_delete_failed(task_or_tasks, reason, state) do
     :ok = ActualDeleteState.mark_delete_failed(task_or_tasks, reason)
+    :ok = mark_actual_index_delete_failed(task_or_tasks)
     DeletePendingJournal.put_failed(task_or_tasks, reason, state.volume_roots)
   end
+
+  defp mark_actual_index_delete_queued(task) do
+    case actual_index_delete_task(task) do
+      {:ok, volume_id, camera, hour_key, segment_id, delete_task_id} ->
+        _marked =
+          ActualIndexState.mark_delete_queued(
+            volume_id,
+            camera,
+            hour_key,
+            [segment_id],
+            delete_task_id
+          )
+
+        :ok
+
+      :ignore ->
+        :ok
+    end
+  end
+
+  defp mark_actual_index_delete_active(task_or_tasks) do
+    Enum.each(List.wrap(task_or_tasks), fn task ->
+      task
+      |> actual_index_delete_task_id()
+      |> maybe_mark_actual_index_delete_active()
+    end)
+  end
+
+  defp mark_actual_index_delete_done(task_or_tasks) do
+    Enum.each(List.wrap(task_or_tasks), fn task ->
+      task
+      |> actual_index_delete_task_id()
+      |> maybe_mark_actual_index_delete_done()
+    end)
+  end
+
+  defp mark_actual_index_delete_failed(task_or_tasks) do
+    Enum.each(List.wrap(task_or_tasks), fn task ->
+      task
+      |> actual_index_delete_task_id()
+      |> maybe_mark_actual_index_delete_failed()
+    end)
+  end
+
+  defp maybe_mark_actual_index_delete_active(delete_task_id) when is_binary(delete_task_id) do
+    _marked = ActualIndexState.mark_delete_active(delete_task_id)
+    :ok
+  end
+
+  defp maybe_mark_actual_index_delete_active(_delete_task_id), do: :ok
+
+  defp maybe_mark_actual_index_delete_done(delete_task_id) when is_binary(delete_task_id) do
+    _marked = ActualIndexState.mark_delete_done(delete_task_id)
+    :ok
+  end
+
+  defp maybe_mark_actual_index_delete_done(_delete_task_id), do: :ok
+
+  defp maybe_mark_actual_index_delete_failed(delete_task_id) when is_binary(delete_task_id) do
+    _marked = ActualIndexState.mark_delete_failed(delete_task_id)
+    :ok
+  end
+
+  defp maybe_mark_actual_index_delete_failed(_delete_task_id), do: :ok
+
+  defp actual_index_delete_task(%{type: :file, path: path} = task) when is_binary(path) do
+    with volume_id when is_binary(volume_id) <- task_volume_id(task),
+         camera when is_binary(camera) <- task_camera_name(task),
+         hour_key when is_binary(hour_key) <- task_hour_key(task),
+         segment_id when is_binary(segment_id) <- actual_index_segment_id(task),
+         delete_task_id when is_binary(delete_task_id) <- actual_index_delete_task_id(task) do
+      {:ok, volume_id, camera, hour_key, segment_id, delete_task_id}
+    else
+      _missing -> :ignore
+    end
+  end
+
+  defp actual_index_delete_task(_task), do: :ignore
+
+  defp actual_index_segment_id(%{segment_id: segment_id})
+       when is_binary(segment_id) and segment_id != "",
+       do: segment_id
+
+  defp actual_index_segment_id(%{segmentId: segment_id})
+       when is_binary(segment_id) and segment_id != "",
+       do: segment_id
+
+  defp actual_index_segment_id(%{"segment_id" => segment_id})
+       when is_binary(segment_id) and segment_id != "",
+       do: segment_id
+
+  defp actual_index_segment_id(%{"segmentId" => segment_id})
+       when is_binary(segment_id) and segment_id != "",
+       do: segment_id
+
+  defp actual_index_segment_id(%{path: path}) when is_binary(path), do: Path.basename(path)
+  defp actual_index_segment_id(_task), do: nil
+
+  defp actual_index_delete_task_id(%{actual_index_delete_task_id: id})
+       when is_binary(id) and id != "",
+       do: id
+
+  defp actual_index_delete_task_id(%{actualIndexDeleteTaskId: id})
+       when is_binary(id) and id != "",
+       do: id
+
+  defp actual_index_delete_task_id(%{"actual_index_delete_task_id" => id})
+       when is_binary(id) and id != "",
+       do: id
+
+  defp actual_index_delete_task_id(%{"actualIndexDeleteTaskId" => id})
+       when is_binary(id) and id != "",
+       do: id
+
+  defp actual_index_delete_task_id(%{path: path}) when is_binary(path), do: path
+  defp actual_index_delete_task_id(_task), do: nil
 
   defp forget_delete_task(task, state, opts) do
     :ok = ActualDeleteState.forget(task)

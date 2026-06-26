@@ -8,6 +8,7 @@ defmodule SesameDvr.Ingest.FileContract do
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.Ingest.LiveBuffer
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
@@ -356,6 +357,8 @@ defmodule SesameDvr.Ingest.FileContract do
 
     with {:ok, hour_index} <-
            native_or_upsert_hour_index(target, segment_metadata, registrations, index_opts) do
+      mark_actual_segments_committed(registrations)
+
       index_opts = maybe_put_native_cidx_already_enqueued(index_opts, hour_index)
 
       HourIndexCache.put_latest(
@@ -387,6 +390,29 @@ defmodule SesameDvr.Ingest.FileContract do
           index_opts
         )
     end
+  end
+
+  defp mark_actual_segments_committed(registrations) when is_list(registrations) do
+    Enum.each(registrations, fn
+      %{target: %{volume: %Volume{} = volume} = target, segment_metadata: metadata} ->
+        metadata =
+          metadata
+          |> Map.put_new(:unix_ms, Map.get(target, :unix_ms))
+          |> Map.put_new(:duration, Map.get(target, :duration))
+
+        ActualIndexState.segment_committed(
+          volume.id,
+          target.camera,
+          target.hour_key,
+          target.hour_path,
+          target.segment_path,
+          metadata,
+          loaded_from: :ingest
+        )
+
+      _other ->
+        :ok
+    end)
   end
 
   defp native_hour_index_for_registrations(registrations, target) do

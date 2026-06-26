@@ -31,6 +31,7 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod actual_index_state;
 mod hls_playlist;
 mod license_guard;
 mod segment_index;
@@ -6946,6 +6947,103 @@ fn nif_native_hour_index_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         .map_put("failures", NATIVE_HIDX_FAILURES.load(Ordering::Relaxed))?
         .map_put("fallbacks", NATIVE_HIDX_FALLBACKS.load(Ordering::Relaxed))?
         .map_put("intentQueue", native_hidx_intent_stats_term(env)?)
+}
+
+#[rustler::nif]
+fn nif_actual_index_state_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    actual_index_state::stats_term(env)
+}
+
+#[rustler::nif]
+fn nif_actual_index_segment_committed(
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    hour_path: String,
+    segment_id: String,
+    path: String,
+    unix_ms: i64,
+    duration_ms: i64,
+    bytes: u64,
+    loaded_from: String,
+    ttl_ms: i64,
+) -> Atom {
+    actual_index_state::segment_committed(
+        volume_id,
+        camera,
+        hour_key,
+        hour_path,
+        segment_id,
+        path,
+        unix_ms,
+        duration_ms,
+        bytes,
+        loaded_from,
+        ttl_ms,
+    );
+    atoms::ok()
+}
+
+#[rustler::nif]
+fn nif_actual_index_retention_candidates<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    camera: String,
+    cutoff_ms: i64,
+    limit: u64,
+) -> NifResult<Term<'a>> {
+    actual_index_state::candidates_term(
+        env,
+        actual_index_state::retention_candidates(volume_id, camera, cutoff_ms, limit),
+    )
+}
+
+#[rustler::nif]
+fn nif_actual_index_retention_hour_candidates<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    cutoff_ms: i64,
+    limit: u64,
+) -> NifResult<Term<'a>> {
+    actual_index_state::candidates_term(
+        env,
+        actual_index_state::retention_hour_candidates(
+            volume_id, camera, hour_key, cutoff_ms, limit,
+        ),
+    )
+}
+
+#[rustler::nif]
+fn nif_actual_index_hour_known(volume_id: String, camera: String, hour_key: String) -> bool {
+    actual_index_state::hour_known(volume_id, camera, hour_key)
+}
+
+#[rustler::nif]
+fn nif_actual_index_mark_delete_queued(
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    segment_ids: Vec<String>,
+    delete_task_id: String,
+) -> u64 {
+    actual_index_state::mark_delete_queued(volume_id, camera, hour_key, segment_ids, delete_task_id)
+}
+
+#[rustler::nif]
+fn nif_actual_index_mark_delete_active(delete_task_id: String) -> u64 {
+    actual_index_state::mark_delete_active(delete_task_id)
+}
+
+#[rustler::nif]
+fn nif_actual_index_mark_delete_done(delete_task_id: String) -> u64 {
+    actual_index_state::mark_delete_done(delete_task_id)
+}
+
+#[rustler::nif]
+fn nif_actual_index_mark_delete_failed(delete_task_id: String) -> u64 {
+    actual_index_state::mark_delete_failed(delete_task_id)
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
