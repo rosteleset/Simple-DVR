@@ -9293,7 +9293,7 @@ fn archive_target_from_plan(
     } else {
         None
     };
-    let native_cidx_materializer = config.output_mode.writes_native_hidx();
+    let native_cidx_materializer = false;
     let cidx_path = if native_cidx_materializer {
         Some(archive_target_cidx_path(
             &volume.root,
