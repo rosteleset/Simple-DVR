@@ -757,9 +757,11 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   defp rebuild_storage_volume_catalog_opts(params) do
-    params
-    |> storage_volume_catalog_rebuild_mode()
+    mode = storage_volume_catalog_rebuild_mode(params)
+
+    mode
     |> storage_volume_catalog_rebuild_opts()
+    |> maybe_put_storage_volume_catalog_rebuild_concurrency(params, mode)
   end
 
   defp storage_volume_catalog_rebuild_mode(params) do
@@ -815,6 +817,32 @@ defmodule SesameDvr.Web.SystemController do
       prefer_existing_hour_indexes: true
     ]
   end
+
+  defp maybe_put_storage_volume_catalog_rebuild_concurrency(opts, params, mode) do
+    case storage_volume_catalog_rebuild_concurrency(params) do
+      concurrency when is_integer(concurrency) and concurrency > 0 ->
+        Keyword.put(opts, :catalog_camera_concurrency, concurrency)
+
+      _other ->
+        maybe_put_safe_volume_catalog_rebuild_concurrency(opts, mode)
+    end
+  end
+
+  defp storage_volume_catalog_rebuild_concurrency(params) when is_map(params) do
+    parse_int(params["catalogConcurrency"]) ||
+      parse_int(params["catalog_concurrency"]) ||
+      parse_int(params["concurrency"]) ||
+      parse_int(params["schedulers"])
+  end
+
+  defp storage_volume_catalog_rebuild_concurrency(_params), do: nil
+
+  defp maybe_put_safe_volume_catalog_rebuild_concurrency(opts, mode)
+       when mode in ["files", "hour-indexes"] do
+    Keyword.put_new(opts, :catalog_camera_concurrency, 2)
+  end
+
+  defp maybe_put_safe_volume_catalog_rebuild_concurrency(opts, _mode), do: opts
 
   defp storage_volume_catalog_action(conn, volume_id, opts) do
     case Store.get() |> CatalogJobStore.start_volume_job(volume_id, opts) do

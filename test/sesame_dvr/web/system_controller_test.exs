@@ -569,7 +569,10 @@ defmodule SesameDvr.Web.SystemControllerTest do
              "storageCatalogJob" => %{
                "id" => rebuild_files_job_id,
                "action" => "rebuild_catalog",
-               "progress" => %{"catalogRebuildMode" => "files"}
+               "progress" => %{
+                 "catalogRebuildMode" => "files",
+                 "catalogConcurrencyTarget" => 2
+               }
              }
            } = Jason.decode!(rebuild_files_conn.resp_body)
 
@@ -597,7 +600,10 @@ defmodule SesameDvr.Web.SystemControllerTest do
              "storageCatalogJob" => %{
                "id" => rebuild_hour_indexes_job_id,
                "action" => "rebuild_catalog",
-               "progress" => %{"catalogRebuildMode" => "hour-indexes"}
+               "progress" => %{
+                 "catalogRebuildMode" => "hour-indexes",
+                 "catalogConcurrencyTarget" => 2
+               }
              }
            } = Jason.decode!(rebuild_hour_indexes_conn.resp_body)
 
@@ -609,6 +615,37 @@ defmodule SesameDvr.Web.SystemControllerTest do
                "status" => "ok"
              }
            } = wait_storage_catalog_job(rebuild_hour_indexes_job_id)
+
+    rebuild_hour_indexes_concurrency_conn =
+      conn(
+        :post,
+        "/api/storage/volumes/#{volume.id}/rebuild-catalog",
+        Jason.encode!(%{catalogRebuildMode: "hour-indexes", catalogConcurrency: 4})
+      )
+      |> put_req_header("content-type", "application/json")
+      |> Router.call([])
+
+    assert rebuild_hour_indexes_concurrency_conn.status == 202
+
+    assert %{
+             "storageCatalogJob" => %{
+               "id" => rebuild_hour_indexes_concurrency_job_id,
+               "action" => "rebuild_catalog",
+               "progress" => %{
+                 "catalogRebuildMode" => "hour-indexes",
+                 "catalogConcurrencyTarget" => 4
+               }
+             }
+           } = Jason.decode!(rebuild_hour_indexes_concurrency_conn.resp_body)
+
+    assert %{
+             "status" => "completed",
+             "result" => %{
+               "action" => "rebuild_catalog",
+               "catalogRebuildMode" => "hour-indexes",
+               "status" => "ok"
+             }
+           } = wait_storage_catalog_job(rebuild_hour_indexes_concurrency_job_id)
 
     rebuild_event =
       assert_event(fn event ->
