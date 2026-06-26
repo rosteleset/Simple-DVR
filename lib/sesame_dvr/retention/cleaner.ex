@@ -5467,6 +5467,7 @@ defmodule SesameDvr.Retention.Cleaner do
       fingerprint_samples: false,
       hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
       hour_index_cache_volume_id: volume.id,
+      retention_prefix_summary_only: true,
       validate_loaded_segments: false
     )
   end

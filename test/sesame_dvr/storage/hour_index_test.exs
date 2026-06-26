@@ -1468,6 +1468,60 @@ defmodule SesameDvr.Storage.HourIndexTest do
     on_exit(fn -> File.rm_rf(root) end)
   end
 
+  test "retention prefix delete can return summary without carrying segment list" do
+    root = tmp_dir()
+    hour_key = "2026/05/09/14"
+    hour_path = Path.join([root, "segments", "cam1" | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    first_ms = DateTime.to_unix(~U[2026-05-09 14:00:00Z], :millisecond)
+
+    segments =
+      [first_ms, first_ms + 4_000, first_ms + 20_000, first_ms + 24_000]
+      |> Enum.map(fn unix_ms ->
+        segment = hour_segment(unix_ms)
+        File.write!(Path.join(hour_path, segment.filename), "segment")
+        segment
+      end)
+
+    [first_segment, second_segment, third_segment, fourth_segment] = segments
+
+    index =
+      hour_index("cam1", hour_key, segments, [
+        %{from: div(first_ms, 1_000), duration: 8.0},
+        %{from: div(third_segment.unix_ms, 1_000), duration: 8.0}
+      ])
+
+    assert {:ok, updated} =
+             HourIndex.delete_segments_from_index(
+               "cam1",
+               hour_key,
+               hour_path,
+               index,
+               [first_segment.filename, second_segment.filename],
+               segment_duration: 4,
+               fingerprint_dir_stat: false,
+               fingerprint_samples: false,
+               retention_prefix_summary_only: true,
+               write: false
+             )
+
+    refute Map.has_key?(updated, :segments)
+    assert updated.summary.count == 2
+    assert updated.summary.from_unix_ms == third_segment.unix_ms
+    assert updated.summary.to_unix_ms == fourth_segment.unix_ms
+    assert updated.summary.bytes == 14
+
+    assert updated.summary.ranges == [
+             %{from: div(third_segment.unix_ms, 1_000), duration: 8.0}
+           ]
+
+    assert updated.folder_fingerprint.file_count == 2
+    assert updated.folder_fingerprint.samples == []
+
+    on_exit(fn -> File.rm_rf(root) end)
+  end
+
   test "retention delete does not fill full HourIndex cache unless explicitly requested" do
     HourIndexCache.clear()
 

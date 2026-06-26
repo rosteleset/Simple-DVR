@@ -1243,7 +1243,53 @@ defmodule SesameDvr.Storage.HourIndex do
     end
   end
 
+  defp persist_deleted_segments(
+         camera,
+         hour_key,
+         hour_path,
+         index,
+         segments,
+         opts,
+         {:prefix, deleted_segments} = delete_mode
+       )
+       when is_list(deleted_segments) do
+    if Keyword.get(opts, :retention_prefix_summary_only, false) == true do
+      persist_deleted_prefix_summary(
+        camera,
+        hour_key,
+        hour_path,
+        index,
+        segments,
+        deleted_segments,
+        opts,
+        delete_mode
+      )
+    else
+      persist_deleted_segments_full(
+        camera,
+        hour_key,
+        hour_path,
+        index,
+        segments,
+        opts,
+        delete_mode
+      )
+    end
+  end
+
   defp persist_deleted_segments(camera, hour_key, hour_path, index, segments, opts, delete_mode) do
+    persist_deleted_segments_full(camera, hour_key, hour_path, index, segments, opts, delete_mode)
+  end
+
+  defp persist_deleted_segments_full(
+         camera,
+         hour_key,
+         hour_path,
+         index,
+         segments,
+         opts,
+         delete_mode
+       ) do
     segment_duration = Keyword.get(opts, :segment_duration, 4)
     ranges = ranges_for_deleted_segments(index, hour_key, segments, segment_duration, delete_mode)
     now = System.system_time(:second)
@@ -1279,6 +1325,56 @@ defmodule SesameDvr.Storage.HourIndex do
       end
     end
   end
+
+  defp persist_deleted_prefix_summary(
+         camera,
+         hour_key,
+         hour_path,
+         index,
+         segments,
+         deleted_segments,
+         opts,
+         delete_mode
+       ) do
+    segment_duration = Keyword.get(opts, :segment_duration, 4)
+    ranges = ranges_for_deleted_segments(index, hour_key, segments, segment_duration, delete_mode)
+    now = System.system_time(:second)
+    generation = generation_now()
+    deleted_count = deleted_segment_count(index, segments, delete_mode)
+    segment_count = segment_count_for_delete(index, segments, delete_mode, deleted_count)
+
+    index =
+      index
+      |> Map.delete(:segments)
+      |> Map.put(:version, @version)
+      |> Map.put(:camera, camera)
+      |> Map.put(:hour_key, hour_key)
+      |> Map.put(:layout, layout_for_prefix_summary_delete(index, segment_count))
+      |> Map.put(:generation, generation)
+      |> Map.put_new(:created_at_unix, now)
+      |> Map.put(:updated_at_unix, now)
+      |> Map.put(
+        :folder_fingerprint,
+        folder_fingerprint(hour_path, [], opts, segment_count)
+      )
+      |> Map.put(
+        :summary,
+        summary_for_delete(index, segments, ranges, {:prefix, deleted_segments}, segment_count)
+      )
+
+    opts = Keyword.put(opts, :cache_loaded_index, false)
+
+    if read_only?(opts) do
+      {:ok, index}
+    else
+      with :ok <- persist_deleted_index(hour_path, index, deleted_count, :prefix, opts) do
+        {:ok, index}
+      end
+    end
+  end
+
+  defp layout_for_prefix_summary_delete(_index, 0), do: nil
+  defp layout_for_prefix_summary_delete(index, _segment_count), do: Map.get(index, :layout)
 
   defp segment_count_for_delete(index, segments, {:prefix, _deleted_segments}, deleted_count)
        when is_list(segments) and is_integer(deleted_count) do
