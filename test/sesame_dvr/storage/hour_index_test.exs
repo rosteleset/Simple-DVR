@@ -737,6 +737,8 @@ defmodule SesameDvr.Storage.HourIndexTest do
   end
 
   test "writes and appends archive segments into hidx hour index" do
+    previous_header_cache = Application.get_env(:sesame_dvr, :storage_hidx_header_cache_enabled)
+    Application.put_env(:sesame_dvr, :storage_hidx_header_cache_enabled, true)
     HourIndexHidx.clear_header_cache()
     HourIndexHidx.reset_metrics()
 
@@ -861,7 +863,11 @@ defmodule SesameDvr.Storage.HourIndexTest do
     assert header_summary.summary == loaded.summary
     assert :error = HourIndex.load(hour_path, segment_duration: 4)
 
-    on_exit(fn -> File.rm_rf(root) end)
+    on_exit(fn ->
+      restore_app_env(:storage_hidx_header_cache_enabled, previous_header_cache)
+      HourIndexHidx.clear_header_cache()
+      File.rm_rf(root)
+    end)
   end
 
   test "fast summary append patches hidx header without loading full hour index" do
@@ -1684,6 +1690,9 @@ defmodule SesameDvr.Storage.HourIndexTest do
   end
 
   defp map_get(_other, _key), do: nil
+
+  defp restore_app_env(key, nil), do: Application.delete_env(:sesame_dvr, key)
+  defp restore_app_env(key, value), do: Application.put_env(:sesame_dvr, key, value)
 
   defp wait_until(fun, attempts \\ 100)
 

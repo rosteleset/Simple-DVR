@@ -74,6 +74,17 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "kernelIoWritebackTmpBytes",
                  "kernelIoWriteBytesPerSecond",
                  "kernelIoWritesPerSecond",
+                 "deleteQueueActualCameraEntries",
+                 "deleteQueueActualDeleteSkips",
+                 "deleteQueueActualDirtyCidxHours",
+                 "deleteQueueActualDirtyHidxHours",
+                 "deleteQueueActualEntries",
+                 "deleteQueueActualHourEntries",
+                 "deleteQueueCrashRecoveredCompletedDeletes",
+                 "deleteQueueCrashRecoveredPendingDeletes",
+                 "deleteQueueDeleteActiveSegments",
+                 "deleteQueueDeleteQueuedSegments",
+                 "deleteQueueDeletedNotMaterializedSegments",
                  "deleteQueueActiveTasks",
                  "deleteQueueActiveWorkers",
                  "deleteQueueFailures",
@@ -530,6 +541,8 @@ defmodule SesameDvr.SystemMetricsHistory do
     write_catalog_queue = map_value(write_queue, :catalogQueue)
     retention = map_value(snapshot, :retention)
     delete_queue = map_value(retention, :deleteQueue)
+    delete_queue_actual = map_value(delete_queue, :actualDeleteState)
+    delete_pending_journal = map_value(delete_queue, :deletePendingJournal)
     camera_index_materializer = map_value(retention, :cameraIndexMaterializer)
     native_cidx_queue = map_value(camera_index_materializer, :nativeCidxQueue)
     cidx_intent_flusher = map_value(camera_index_materializer, :cidxIntentFlusher)
@@ -1370,6 +1383,28 @@ defmodule SesameDvr.SystemMetricsHistory do
           unix_ms,
           map_value(previous_sample, :unixMs)
         ),
+      deleteQueueActualEntries: integer_value(map_value(delete_queue_actual, :entries)),
+      deleteQueueActualHourEntries:
+        integer_value(map_value(delete_queue_actual, :actualHourEntries)),
+      deleteQueueActualCameraEntries:
+        integer_value(map_value(delete_queue_actual, :actualCameraEntries)),
+      deleteQueueDeleteQueuedSegments:
+        integer_value(map_value(delete_queue_actual, :deleteQueuedSegments)),
+      deleteQueueDeleteActiveSegments:
+        integer_value(map_value(delete_queue_actual, :deleteActiveSegments)),
+      deleteQueueDeletedNotMaterializedSegments:
+        integer_value(map_value(delete_queue_actual, :deletedNotMaterializedSegments)),
+      deleteQueueActualDirtyHidxHours:
+        integer_value(map_value(delete_queue_actual, :dirtyHidxHours)),
+      deleteQueueActualDirtyCidxHours:
+        integer_value(map_value(delete_queue_actual, :dirtyCidxHours)),
+      deleteQueueActualDeleteSkips: integer_value(map_value(delete_queue, :actualDeleteSkips)),
+      deleteQueueCrashRecoveredCompletedDeletes:
+        integer_value(map_value(delete_pending_journal, :recoveredCompletedTasks)),
+      deleteQueueCrashRecoveredPendingDeletes:
+        integer_value(map_value(delete_pending_journal, :recoveredTasks)),
+      deleteQueueCrashRestoredCompletedIndexTombstones:
+        integer_value(map_value(delete_pending_journal, :restoredCompletedIndexTombstones)),
       deleteQueuePendingTasks: integer_value(map_value(delete_queue, :pending)),
       deleteQueueQueuedTasks: integer_value(map_value(delete_queue, :queuedDeletes)),
       deleteQueueActiveWorkers: integer_value(map_value(delete_queue, :activeDeletes)),
@@ -2881,6 +2916,17 @@ defmodule SesameDvr.SystemMetricsHistory do
         kernelIoPressureSomeMsPerSecond: nil,
         kernelIoPressureFullMsPerSecond: nil,
         kernelIoPressureVolumes: nil,
+        deleteQueueActualEntries: nil,
+        deleteQueueActualHourEntries: nil,
+        deleteQueueActualCameraEntries: nil,
+        deleteQueueDeleteQueuedSegments: nil,
+        deleteQueueDeleteActiveSegments: nil,
+        deleteQueueDeletedNotMaterializedSegments: nil,
+        deleteQueueActualDirtyHidxHours: nil,
+        deleteQueueActualDirtyCidxHours: nil,
+        deleteQueueActualDeleteSkips: nil,
+        deleteQueueCrashRecoveredCompletedDeletes: nil,
+        deleteQueueCrashRecoveredPendingDeletes: nil,
         deleteQueueActiveTasks: nil,
         deleteQueueActiveWorkers: nil,
         deleteQueueFailures: nil,

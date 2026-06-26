@@ -1445,6 +1445,7 @@
       deleteQueue: lifecycleCard("delete-queue", "DeleteQueue", "physical delete", [
         ["pending", deleteQueuePendingSplitText(deleteQueue)],
         ["active", `${formatCount(deleteQueue.activeTasks)} tasks · ${formatCount(deleteQueue.activeWorkers)} workers`],
+        ["actual", deleteQueueActualStateText(deleteQueue)],
         ["throughput", deleteQueueThroughputText(deleteQueue)],
         ["head", lifecycleDeleteHeadText(deleteQueue)]
       ]),
@@ -2583,6 +2584,7 @@
         ["Queued / active", deleteQueueQueuedActiveSplitText(deleteQueue)],
         ["Dir deletes", `${formatCount(deleteQueue.activeDirDeletes)} / ${formatCount(deleteQueue.maxActiveDirDeletes)}`],
         ["Workers", `${formatCount(deleteQueue.activeDeletes)} / ${formatCount(deleteQueue.maxWorkers)}`],
+        ["Actual state", deleteQueueActualStateText(deleteQueue)],
         ["Queue limits", deleteQueueLimitsText(deleteQueue)],
         ["Throughput counters", deleteQueueThroughputText(deleteQueue)],
         ["Retries / failures", `${formatCount(deleteQueue.retries)} / ${formatCount(deleteQueue.failures)}`]
@@ -4409,6 +4411,32 @@
       queue.missingDirIndexSkipped ? `${formatCount(queue.missingDirIndexSkipped)} hour-dir index tombstones skipped` : null,
       queue.deletedBytesUnknownDirs != null ? `${formatCount(queue.deletedBytesUnknownDirs)} unknown-size dirs` : null,
       queue.deletedHours != null ? `${formatCount(queue.deletedHours)} hours` : null
+    ].filter(Boolean).join(" · ");
+  }
+
+  function deleteQueueActualStateText(queue) {
+    const actual = queue.actualDeleteState || {};
+    const journal = queue.deletePendingJournal || {};
+    return [
+      `${formatCount(actual.entries)} entries`,
+      `${formatCount(actual.actualHourEntries)} hours`,
+      `${formatCount(actual.actualCameraEntries)} cameras`,
+      `${formatCount(actual.deleteQueued)} queued`,
+      `${formatCount(actual.deleteActive)} active`,
+      `${formatCount(actual.deleted)} deleted`,
+      `${formatCount(actual.deleteFailed)} failed`,
+      `${formatCount(actual.dirtyHidxHours)} dirty hidx`,
+      `${formatCount(actual.dirtyCidxHours)} dirty cidx`,
+      queue.actualDeleteSkips != null ? `${formatCount(queue.actualDeleteSkips)} skips` : null,
+      journal.enabled === false ? "journal off" : null,
+      journal.recoveredTasks ? `${formatCount(journal.recoveredTasks)} recovered queued` : null,
+      journal.recoveredCompletedTasks ? `${formatCount(journal.recoveredCompletedTasks)} recovered deleted` : null,
+      journal.restoredQueueTasks ? `${formatCount(journal.restoredQueueTasks)} restored queued` : null,
+      journal.restoredCompletedTasks ? `${formatCount(journal.restoredCompletedTasks)} restored deleted` : null,
+      journal.restoredCompletedIndexTombstones ? `${formatCount(journal.restoredCompletedIndexTombstones)} restored index tombstones` : null,
+      journal.compacted ? `${formatCount(journal.compacted)} compacted` : null,
+      journal.errors ? `${formatCount(journal.errors)} journal errors` : null,
+      actual.oldestActualChangeAgeMs != null ? `oldest ${formatMs(actual.oldestActualChangeAgeMs)}` : null
     ].filter(Boolean).join(" · ");
   }
 
@@ -7266,9 +7294,12 @@
       `queued ${formatCount(row.deleteQueueQueuedTasks)}`,
       `active ${formatCount(row.deleteQueueActiveTasks)}`,
       `workers ${formatCount(row.deleteQueueActiveWorkers)}`,
+      row.deleteQueueActualEntries != null ? `actual ${formatCount(row.deleteQueueActualEntries)}` : null,
+      row.deleteQueueCrashRecoveredPendingDeletes != null ? `recovered queued ${formatCount(row.deleteQueueCrashRecoveredPendingDeletes)}` : null,
+      row.deleteQueueCrashRecoveredCompletedDeletes != null ? `recovered deleted ${formatCount(row.deleteQueueCrashRecoveredCompletedDeletes)}` : null,
       `retries ${formatCount(row.deleteQueueRetries)}`,
       `failures ${formatCount(row.deleteQueueFailures)}`
-    ].join(" · ");
+    ].filter(Boolean).join(" · ");
   }
 
   function historyWriteQueueNote(row) {

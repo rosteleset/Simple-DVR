@@ -4,6 +4,8 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
   alias SesameDvr.DiskFlowMetrics
+  alias SesameDvr.Retention.ActualDeleteState
+  alias SesameDvr.Retention.DeletePendingJournal
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Storage.CameraIndexMaterializer
@@ -27,16 +29,19 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
       "SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_QUEUED_DIRS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_VOLUME_REFRESH_INTERVAL_MS",
       "SESAME_DVR_RETENTION_DELETE_QUEUE_COMPLETED_CACHE_TTL_MS",
-      "SESAME_DVR_RETENTION_DELETE_QUEUE_COMPLETED_CACHE_MAX"
+      "SESAME_DVR_RETENTION_DELETE_QUEUE_COMPLETED_CACHE_MAX",
+      "SESAME_DVR_RETENTION_DELETE_PENDING_JOURNAL_ENABLED"
     ]
 
     old_config = Store.get()
     old_env = Map.new(env_keys, &{&1, System.get_env(&1)})
     DiskFlowMetrics.reset!()
+    ActualDeleteState.clear()
 
     on_exit(fn ->
       :sys.replace_state(Store, fn _state -> old_config end)
       DiskFlowMetrics.reset!()
+      ActualDeleteState.clear()
 
       Enum.each(old_env, fn
         {key, nil} -> System.delete_env(key)
@@ -77,6 +82,8 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              completedCacheSize: 0,
              skippedCompleted: 0,
              skippedCoveredFiles: 0,
+             actualDeleteSkips: 0,
+             actualDeleteState: %{entries: 0},
              missingFiles: 0,
              missingDirs: 0,
              enqueuedFiles: 0,
@@ -335,6 +342,37 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     assert %{retentionLogicalDeletedBytes: 12, retentionLogicalDeleteTasks: 1} =
              DiskFlowMetrics.counters()
+  end
+
+  test "actual delete state suppresses stale file work after physical delete" do
+    path = Path.join(System.tmp_dir!(), "delete-queue-actual-state.fmp4")
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         delete_fun: fn %{type: :file, path: ^path} ->
+           {:ok, %{files: 1, dirs: 0, bytes: 0, missing_files: 0, missing_dirs: 0}}
+         end}
+      )
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: path, bytes: :unknown}})
+    send(pid, :drain)
+
+    assert wait_until(fn ->
+             %{pending: pending, actualDeleteState: %{deleted: deleted}} =
+               GenServer.call(pid, :stats, 5_000)
+
+             pending == 0 and deleted == 1
+           end)
+
+    :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: path, bytes: :unknown}})
+
+    assert wait_until(fn ->
+             %{pending: pending, actualDeleteSkips: skips} = GenServer.call(pid, :stats, 5_000)
+             pending == 0 and skips == 1
+           end)
   end
 
   test "tracks deleted unknown-size hour directory counters" do
@@ -657,7 +695,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
                    1_000
   end
 
-  test "does not keep completed file tasks in the long-lived cache" do
+  test "suppresses repeated completed file tasks through actual delete state" do
     parent = self()
     path = Path.join(System.tmp_dir!(), "delete-queue-completed-cache.fmp4")
 
@@ -692,19 +730,19 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: path, bytes: :unknown}})
     send(pid, :drain)
 
-    assert_receive {:delete_attempted, ^path}, 1_000
-
     assert wait_until(fn ->
              %{
                pending: pending,
                missingFiles: missing_files,
                skippedCompleted: skipped_completed,
                enqueuedFiles: enqueued,
-               completedCacheSize: completed_cache_size
+               completedCacheSize: completed_cache_size,
+               actualDeleteSkips: actual_delete_skips,
+               actualDeleteState: %{deleted: deleted}
              } = GenServer.call(pid, :stats, 5_000)
 
-             pending == 0 and missing_files == 2 and skipped_completed == 0 and enqueued == 2 and
-               completed_cache_size == 0
+             pending == 0 and missing_files == 1 and skipped_completed == 0 and enqueued == 1 and
+               completed_cache_size == 0 and actual_delete_skips == 1 and deleted == 1
            end)
   end
 
@@ -2169,6 +2207,122 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     refute_received :delete_attempted
 
     assert %{pending: 1, activeDeletes: 0, failures: 1} = GenServer.call(pid, :stats, 5_000)
+  end
+
+  test "restores pending delete tasks from journal after restart" do
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_journal_replay_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    volume_root = Path.join(root, "volume-a")
+    file = Path.join(volume_root, "segments/cam-a/2026/06/08/04/segment.fmp4")
+    File.mkdir_p!(Path.dirname(file))
+    File.write!(file, "segment")
+
+    name = Module.concat(DeleteQueue, "JournalReplay#{unique_id()}")
+    task = %{type: :file, path: file, bytes: 7, volume_id: "volume-a", camera: "cam-a"}
+
+    {:ok, pid} = DeleteQueue.start_link(name: name, drain_interval_ms: 60_000)
+
+    assert :ok = GenServer.call(pid, {:enqueue_many, [task]}, 5_000)
+
+    assert %{pending: 1, deletePendingJournal: %{recoveredTasks: 0}} =
+             GenServer.call(pid, :stats, 5_000)
+
+    assert %{recoveredTasks: 1} =
+             DeletePendingJournal.replay_volume_roots([{"volume-a", volume_root}])
+
+    :ok = GenServer.stop(pid)
+    ActualDeleteState.clear()
+
+    {:ok, replayed_pid} = DeleteQueue.start_link(name: name, drain_interval_ms: 60_000)
+
+    assert %{
+             pending: 1,
+             actualDeleteState: %{deleteQueued: 1},
+             deletePendingJournal: %{recoveredTasks: 1, restoredQueueTasks: 1}
+           } = GenServer.call(replayed_pid, :stats, 5_000)
+
+    assert :ok = GenServer.call(replayed_pid, :flush, 5_000)
+    refute File.exists?(file)
+
+    :ok = GenServer.stop(replayed_pid)
+    ActualDeleteState.clear()
+
+    {:ok, final_pid} = DeleteQueue.start_link(name: name, drain_interval_ms: 60_000)
+
+    assert %{
+             pending: 0,
+             actualDeleteState: %{deleted: 1},
+             deletePendingJournal: %{
+               recoveredTasks: 0,
+               recoveredCompletedTasks: 1,
+               restoredQueueTasks: 0,
+               restoredCompletedTasks: 1
+             }
+           } =
+             GenServer.call(final_pid, :stats, 5_000)
+
+    :ok = GenServer.stop(final_pid)
+  end
+
+  test "restores completed hour directory index tombstone from journal after restart" do
+    parent = self()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_journal_done_dir_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    volume_root = Path.join(root, "volume-a")
+    hour_dir = Path.join(volume_root, "segments/cam-a/2026/06/08/04")
+
+    task = %{
+      type: :dir,
+      path: hour_dir,
+      bytes: :unknown,
+      metric: :hour_dir,
+      volume_id: "volume-a",
+      camera: "cam-a",
+      hour_key: "2026/06/08/04"
+    }
+
+    assert :ok = DeletePendingJournal.put_done(task, [{"volume-a", volume_root}])
+    ActualDeleteState.clear()
+
+    name = Module.concat(DeleteQueue, "JournalDoneDir#{unique_id()}")
+
+    {:ok, pid} =
+      DeleteQueue.start_link(
+        name: name,
+        drain_interval_ms: 60_000,
+        index_feedback_fun: fn changes ->
+          send(parent, {:index_feedback, changes})
+          :ok
+        end,
+        index_feedback_flush_fun: fn -> :ok end
+      )
+
+    assert_receive {:index_feedback,
+                    [
+                      %{
+                        volume: %{id: "volume-a", root: ^volume_root},
+                        deletes_by_camera: %{"cam-a" => ["2026/06/08/04"]},
+                        upserts: %{}
+                      }
+                    ]},
+                   1_000
+
+    assert %{
+             pending: 0,
+             missingDirIndexEnqueues: 1,
+             actualDeleteState: %{deleted: 1},
+             deletePendingJournal: %{
+               recoveredCompletedTasks: 1,
+               restoredCompletedTasks: 1,
+               restoredCompletedIndexTombstones: 1
+             }
+           } = GenServer.call(pid, :stats, 5_000)
+
+    :ok = GenServer.stop(pid)
   end
 
   test "reads background drain limits from runtime environment" do

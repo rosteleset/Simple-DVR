@@ -28,6 +28,7 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.Onvif.EventStore
   alias SesameDvr.Onvif.MotionEventRangeStore
   alias SesameDvr.Onvif.MotionTimelineCache
+  alias SesameDvr.Retention.ActualDeleteState
   alias SesameDvr.Web.AdminPassword
   alias SesameDvr.Web.HLSSessionStore
   alias SesameDvr.Web.InternalPlaybackToken
@@ -35,6 +36,7 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.Web.SegmentPartCache
   alias SesameDvr.Web.StatusController
   alias SesameDvr.Storage.CameraIndexCache
+  alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CatalogAudit
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.HourIndex
@@ -84,6 +86,9 @@ defmodule SesameDvr.Web.RouterTest do
     HLSSessionStore.clear()
     SegmentPartCache.clear()
     RecordingStatusCache.clear()
+    ActualDeleteState.clear()
+    CameraIndexCache.clear()
+    HourIndexCache.clear()
     TimelapseSegmentsCache.clear()
     MotionTimelineCache.clear()
 
@@ -110,6 +115,9 @@ defmodule SesameDvr.Web.RouterTest do
     on_exit(fn ->
       HLSSessionStore.clear()
       SegmentPartCache.clear()
+      ActualDeleteState.clear()
+      CameraIndexCache.clear()
+      HourIndexCache.clear()
       FFmpegLogStore.clear(camera.name)
       FFprobeStore.clear(camera.name)
       RecordingStatusCache.clear()
@@ -2149,6 +2157,74 @@ defmodule SesameDvr.Web.RouterTest do
              RecordingStatusCache.ranges(config, camera_name, status_snapshot: status_snapshot)
 
     assert %{syncBuilds: 1} = RecordingStatusCache.stats()
+  end
+
+  test "recording status hides actual delete state before cidx catches up", %{
+    camera_name: camera_name,
+    dvr_root: dvr_root
+  } do
+    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
+    hour_key = "2026/05/09/12"
+    first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
+    second_ms = first_ms + 4_000
+    first_unix = div(first_ms, 1_000)
+    second_unix = div(second_ms, 1_000)
+    hour_path = Path.join([volume.root, "segments", camera_name | String.split(hour_key, "/")])
+    first_path = Path.join(hour_path, "#{first_ms}.fmp4")
+    second_path = Path.join(hour_path, "#{second_ms}.fmp4")
+    status_snapshot = %{volumes: [%{id: volume.id, online: true, writable: true}]}
+
+    File.mkdir_p!(hour_path)
+    File.write!(first_path, "segment")
+    File.write!(second_path, "segment")
+
+    :sys.replace_state(Store, fn config ->
+      %{
+        config
+        | storage: %Storage{
+            mode: "multi_volume",
+            volumes: [volume],
+            write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+          }
+      }
+    end)
+
+    config = Store.get()
+
+    assert {:ok, %{segment_count: 2}} =
+             CameraIndex.rebuild(volume, camera_name, rebuild_preview_indexes: false)
+
+    assert [%{from: ^first_unix, duration: 8}] =
+             RecordingStatusCache.ranges(config, camera_name, status_snapshot: status_snapshot)
+
+    :ok =
+      ActualDeleteState.mark_delete_queued(%{
+        type: :file,
+        path: first_path,
+        volume_id: volume.id,
+        camera: camera_name,
+        hour_key: hour_key,
+        hour_path: hour_path
+      })
+
+    assert [%{from: ^second_unix, duration: 4}] =
+             RecordingStatusCache.ranges(config, camera_name, status_snapshot: status_snapshot)
+
+    :ok =
+      ActualDeleteState.mark_delete_failed(
+        %{
+          type: :file,
+          path: first_path,
+          volume_id: volume.id,
+          camera: camera_name,
+          hour_key: hour_key,
+          hour_path: hour_path
+        },
+        :eacces
+      )
+
+    assert [%{from: ^first_unix, duration: 8}] =
+             RecordingStatusCache.ranges(config, camera_name, status_snapshot: status_snapshot)
   end
 
   test "recording status treats stale volume index as a conservative prefilter", %{

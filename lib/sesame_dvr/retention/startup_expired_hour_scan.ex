@@ -192,6 +192,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
       |> Enum.map(
         &expired_year_hour_tasks(
           volume,
+          camera_name,
           camera_path,
           &1,
           cutoff,
@@ -207,6 +208,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
 
   defp expired_year_hour_tasks(
          volume,
+         camera_name,
          camera_path,
          year_name,
          cutoff,
@@ -222,6 +224,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
       |> Enum.map(
         &expired_month_hour_tasks(
           volume,
+          camera_name,
           year_path,
           year_name,
           year,
@@ -239,6 +242,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
 
   defp expired_month_hour_tasks(
          volume,
+         camera_name,
          year_path,
          year_name,
          year,
@@ -257,6 +261,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
       |> Enum.map(
         &expired_day_hour_tasks(
           volume,
+          camera_name,
           month_path,
           year_name,
           month_name,
@@ -276,6 +281,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
 
   defp expired_day_hour_tasks(
          volume,
+         camera_name,
          month_path,
          year_name,
          month_name,
@@ -296,6 +302,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
       |> Enum.map(
         &expired_hour_task(
           volume,
+          camera_name,
           day_path,
           year_name,
           month_name,
@@ -317,6 +324,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
 
   defp expired_hour_task(
          volume,
+         camera_name,
          day_path,
          year_name,
          month_name,
@@ -347,7 +355,10 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
              metric: :hour_dir,
              source: :startup_expired_hour_scan,
              io_volume_key: volume_key(volume),
-             hour_key: hour_key
+             volume_id: volume.id,
+             camera: camera_name,
+             hour_key: hour_key,
+             hour_path: hour_path
            }
          ], 0}
       end

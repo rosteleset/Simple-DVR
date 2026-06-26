@@ -372,7 +372,23 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           activeDeletes: 2,
           activeDeleteTasks: 10,
           failures: 3,
-          retries: 4
+          retries: 4,
+          actualDeleteSkips: 5,
+          actualDeleteState: %{
+            entries: 6,
+            actualHourEntries: 7,
+            actualCameraEntries: 8,
+            deleteQueuedSegments: 9,
+            deleteActiveSegments: 10,
+            deletedNotMaterializedSegments: 11,
+            dirtyHidxHours: 12,
+            dirtyCidxHours: 13
+          },
+          deletePendingJournal: %{
+            recoveredTasks: 14,
+            recoveredCompletedTasks: 15,
+            restoredCompletedIndexTombstones: 16
+          }
         },
         cameraIndexMaterializer: %{
           oldestPendingAgeMs: 2_500,
@@ -536,6 +552,18 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.storageRetentionLogicalDeleteBytesPerSecond == 300.0
     assert sample.storageRetentionPhysicalDeletedBytes == 900
     assert sample.storageRetentionPhysicalDeleteBytesPerSecond == 300.0
+    assert sample.deleteQueueActualEntries == 6
+    assert sample.deleteQueueActualHourEntries == 7
+    assert sample.deleteQueueActualCameraEntries == 8
+    assert sample.deleteQueueDeleteQueuedSegments == 9
+    assert sample.deleteQueueDeleteActiveSegments == 10
+    assert sample.deleteQueueDeletedNotMaterializedSegments == 11
+    assert sample.deleteQueueActualDirtyHidxHours == 12
+    assert sample.deleteQueueActualDirtyCidxHours == 13
+    assert sample.deleteQueueActualDeleteSkips == 5
+    assert sample.deleteQueueCrashRecoveredPendingDeletes == 14
+    assert sample.deleteQueueCrashRecoveredCompletedDeletes == 15
+    assert sample.deleteQueueCrashRestoredCompletedIndexTombstones == 16
     assert sample.deleteQueuePendingTasks == 30
     assert sample.deleteQueueQueuedTasks == 20
     assert sample.deleteQueueActiveWorkers == 2

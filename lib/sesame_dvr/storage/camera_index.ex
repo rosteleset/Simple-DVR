@@ -5,6 +5,7 @@ defmodule SesameDvr.Storage.CameraIndex do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Retention.ActualDeleteState
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ArchiveStorage
@@ -809,7 +810,11 @@ defmodule SesameDvr.Storage.CameraIndex do
       end)
 
     (overlaid_pairs ++ actual_only_pairs)
-    |> Enum.flat_map(fn {_volume, index} -> index_ranges(index) end)
+    |> Enum.flat_map(fn {volume, index} ->
+      index
+      |> index_ranges()
+      |> overlay_actual_delete_ranges(volume, camera_name, config.segment_duration, opts)
+    end)
     |> merge_ranges(config.segment_duration)
   end
 
@@ -824,14 +829,18 @@ defmodule SesameDvr.Storage.CameraIndex do
         Enum.flat_map(entries, &actual_delta_present_ranges/1)
       end)
 
-    if actual_ranges == [] do
-      ranges
-    else
+    ranges =
       ranges
       |> Enum.flat_map(&normalize_index_range/1)
       |> Kernel.++(actual_ranges)
       |> merge_ranges(config.segment_duration)
-    end
+
+    config
+    |> Config.storage_volumes()
+    |> Enum.reduce(ranges, fn volume, acc ->
+      overlay_actual_delete_ranges(acc, volume, camera_name, config.segment_duration, opts)
+    end)
+    |> merge_ranges(config.segment_duration)
   end
 
   def overlay_actual_ranges(_config, _camera_name, ranges, _opts), do: ranges
@@ -2318,6 +2327,69 @@ defmodule SesameDvr.Storage.CameraIndex do
   end
 
   defp normalize_index_range(_range), do: []
+
+  defp overlay_actual_delete_ranges(
+         ranges,
+         %Volume{} = volume,
+         camera_name,
+         segment_duration,
+         opts
+       )
+       when is_list(ranges) and is_binary(camera_name) do
+    if Keyword.get(opts, :actual_delete_overlay, true) do
+      case ActualDeleteState.hidden_ranges(volume, camera_name, segment_duration, opts) do
+        [] -> ranges
+        hidden_ranges -> subtract_ranges(ranges, hidden_ranges)
+      end
+    else
+      ranges
+    end
+  end
+
+  defp overlay_actual_delete_ranges(ranges, _volume, _camera_name, _segment_duration, _opts),
+    do: ranges
+
+  defp subtract_ranges(ranges, hidden_ranges) do
+    hidden_ranges =
+      hidden_ranges
+      |> Enum.flat_map(&normalize_index_range/1)
+      |> Enum.sort_by(& &1.from)
+
+    ranges
+    |> Enum.flat_map(&normalize_index_range/1)
+    |> Enum.flat_map(fn range ->
+      Enum.reduce(hidden_ranges, [range], fn hidden, visible ->
+        Enum.flat_map(visible, &subtract_range(&1, hidden))
+      end)
+    end)
+  end
+
+  defp subtract_range(%{from: from, duration: duration} = range, %{
+         from: hidden_from,
+         duration: hidden_duration
+       })
+       when is_number(from) and is_number(duration) and is_number(hidden_from) and
+              is_number(hidden_duration) do
+    range_to = from + duration
+    hidden_to = hidden_from + hidden_duration
+
+    cond do
+      hidden_to <= from or hidden_from >= range_to ->
+        [range]
+
+      true ->
+        [
+          maybe_range(from, hidden_from - from),
+          maybe_range(hidden_to, range_to - hidden_to)
+        ]
+        |> Enum.reject(&is_nil/1)
+    end
+  end
+
+  defp subtract_range(range, _hidden), do: [range]
+
+  defp maybe_range(_from, duration) when not is_number(duration) or duration <= 0, do: nil
+  defp maybe_range(from, duration), do: %{from: from, duration: duration}
 
   defp merge_ranges([], _segment_duration), do: []
 
