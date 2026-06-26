@@ -4417,14 +4417,37 @@ defmodule SesameDvr.Retention.Cleaner do
                   event_archive_policy
                 )
 
-              case retention_catalog_summary_existing_hour_dirs(
-                     volume,
-                     camera_name,
-                     base_dir,
-                     cutoff_ms,
-                     deleted_hour_keys,
-                     edge_hour_keys
-                   ) do
+              # Do not fall back to a full CameraIndex candidate load when the
+              # per-camera workset exists but its edge TTL just expired. That
+              # path reloaded the same .cidx data for every cursor slice and
+              # made planner runtime explode after cache warmup. Stale workset
+              # data is only used for already-known candidates; exact edge
+              # hours are still loaded below via edge_hour_keys.
+              existing_hour_dirs =
+                case retention_catalog_cached_existing_hour_dirs(
+                       catalog,
+                       volume,
+                       camera_name,
+                       base_dir,
+                       cutoff_ms,
+                       deleted_hour_keys,
+                       edge_hour_keys
+                     ) do
+                  {:ok, existing_dirs} ->
+                    {:ok, existing_dirs}
+
+                  :missing ->
+                    retention_catalog_summary_existing_hour_dirs(
+                      volume,
+                      camera_name,
+                      base_dir,
+                      cutoff_ms,
+                      deleted_hour_keys,
+                      edge_hour_keys
+                    )
+                end
+
+              case existing_hour_dirs do
                 {:ok, existing_dirs} when is_list(existing_dirs) ->
                   case edge_hour_keys do
                     [] -> {:ok, existing_dirs}
@@ -4470,6 +4493,99 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp event_archive_policy_enabled?(%{enabled?: true}), do: true
   defp event_archive_policy_enabled?(_event_archive_policy), do: false
+
+  defp retention_catalog_cached_existing_hour_dirs(
+         %{cache_key: cache_key, camera_cache_ttl_ms: ttl_ms},
+         volume,
+         camera_name,
+         base_dir,
+         cutoff_ms,
+         deleted_hour_keys,
+         overlay_hour_keys
+       ) do
+    table = ensure_retention_catalog_cache_table()
+    camera_key = retention_catalog_camera_key(cache_key, camera_name)
+    now_ms = System.monotonic_time(:millisecond)
+
+    case cached_retention_catalog_camera_workset(
+           table,
+           camera_key,
+           now_ms,
+           ttl_ms,
+           deleted_hour_keys,
+           false
+         ) do
+      {:ok, hours} when is_map(hours) and map_size(hours) > 0 ->
+        {:ok,
+         cached_retention_catalog_existing_hour_dirs(
+           hours,
+           volume,
+           base_dir,
+           cutoff_ms,
+           deleted_hour_keys,
+           overlay_hour_keys
+         )}
+
+      {:ok, _empty_hours} ->
+        :missing
+
+      :expired ->
+        case stale_retention_catalog_camera_workset(table, camera_key, deleted_hour_keys) do
+          {:ok, hours} when is_map(hours) and map_size(hours) > 0 ->
+            {:ok,
+             cached_retention_catalog_existing_hour_dirs(
+               hours,
+               volume,
+               base_dir,
+               cutoff_ms,
+               deleted_hour_keys,
+               overlay_hour_keys
+             )}
+
+          {:ok, _empty_hours} ->
+            :missing
+
+          :missing ->
+            :missing
+        end
+
+      _missing ->
+        :missing
+    end
+  end
+
+  defp retention_catalog_cached_existing_hour_dirs(
+         _catalog,
+         _volume,
+         _camera_name,
+         _base_dir,
+         _cutoff_ms,
+         _deleted_hour_keys,
+         _overlay_hour_keys
+       ),
+       do: :missing
+
+  defp cached_retention_catalog_existing_hour_dirs(
+         hours,
+         volume,
+         base_dir,
+         cutoff_ms,
+         deleted_hour_keys,
+         overlay_hour_keys
+       )
+       when is_map(hours) do
+    overlay_hours = Map.new(overlay_hour_keys, &{&1, true})
+
+    hours
+    |> retention_catalog_candidate_hour_dirs(
+      volume,
+      base_dir,
+      cutoff_ms,
+      deleted_hour_keys,
+      overlay_hours
+    )
+    |> uniq_retention_hour_dirs()
+  end
 
   defp retention_catalog_summary_existing_hour_dirs(
          volume,
