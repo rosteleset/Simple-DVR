@@ -6,7 +6,6 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Storage.ArchiveStorage
-  alias SesameDvr.Storage.CameraIndexCache
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.IndexNaming
   alias SesameDvr.Storage.IndexWriteBudget
@@ -27,15 +26,12 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   @nil_i64 -1
   @default_retention_hours 72
   @default_safety_hours 4
-  @default_layout_cache_ttl_ms 15 * 60 * 1_000
-  @default_layout_cache_max_size 8_192
   @state_empty 0
   @state_present 1
   @state_deleted 2
   @header_magic <<"SESAME_CIDX_HDR1">>
   @block_magic <<"SESAME_CIDX_BLK1">>
   @block_event_summary_magic <<"EVS1">>
-  @layout_cache_marker :cidx_layout_cache_v1
   @header_prefix_bytes byte_size(@header_magic) + 2 + 2 + 8 + 4 + 4 + 4 + 8 + 8 + 8 +
                          8 + 8 + 4 + 8 + 8 + 4 + 4 + 4 + 4
   @block_body_bytes byte_size(@block_magic) + 2 + 1 + 1 + 8 + 8 + 8 + 8 + 8 + 4 + 8 +
@@ -133,9 +129,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     :ok
   end
 
-  def clear_layout_cache do
-    CameraIndexCache.clear_layout_cache()
-  end
+  def clear_layout_cache, do: :ok
 
   def rewrite(path, index, opts \\ []) when is_binary(path) and is_map(index) do
     started_us = System.monotonic_time(:microsecond)
@@ -430,15 +424,8 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   end
 
   defp load_hours_layout(path) do
-    case get_layout_cache(path) do
-      {:ok, %{header: _header, table_entries: _table_entries} = layout} ->
-        metric_incr(:layout_cache_hit)
-        {:ok, layout, 0}
-
-      :miss ->
-        metric_incr(:layout_cache_miss)
-        read_hours_layout(path)
-    end
+    metric_incr(:layout_cache_miss)
+    read_hours_layout(path)
   end
 
   defp read_hours_layout(path) do
@@ -1303,15 +1290,8 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   end
 
   defp patch_layout(path) do
-    case get_layout_cache(path) do
-      {:ok, %{header: _header, table_entries: _table_entries} = layout} ->
-        metric_incr(:layout_cache_hit)
-        {:ok, layout, 0}
-
-      :miss ->
-        metric_incr(:layout_cache_miss)
-        read_patch_layout(path)
-    end
+    metric_incr(:layout_cache_miss)
+    read_patch_layout(path)
   end
 
   defp read_patch_layout(path) do
@@ -2149,117 +2129,21 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     |> Enum.sort()
   end
 
-  defp get_layout_cache(path) when is_binary(path) do
-    if layout_cache_enabled?() do
-      case CameraIndexCache.get_layout(path, ttl_ms: layout_cache_ttl_ms()) do
-        :expired ->
-          metric_incr(:layout_cache_expired)
-          :miss
-
-        {:ok, cached_layout} ->
-          case expand_cached_layout(cached_layout) do
-            {:ok, layout} ->
-              {:ok, layout}
-
-            :error ->
-              invalidate_layout_cache(path)
-              :miss
-          end
-
-        other ->
-          other
-      end
-    else
-      :miss
-    end
-  end
-
   defp put_layout_cache(path, %{header: header, table_entries: table_entries} = layout)
        when is_binary(path) and is_map(header) and is_list(table_entries) do
-    if layout_cache_enabled?() do
-      case compact_layout_cache(layout) do
-        {:ok, cached_layout} ->
-          {:ok, prune_stats} =
-            CameraIndexCache.put_layout(path, cached_layout,
-              ttl_ms: layout_cache_ttl_ms(),
-              max_size: layout_cache_max_size()
-            )
-
-          metric_incr(:layout_cache_put)
-          metric_incr_by(:layout_cache_pruned_expired, Map.get(prune_stats, :expired, 0))
-          metric_incr_by(:layout_cache_pruned_over_limit, Map.get(prune_stats, :overLimit, 0))
-
-        :error ->
-          CameraIndexCache.invalidate_layout(path)
-          metric_incr(:layout_cache_skipped)
-      end
-    else
-      CameraIndexCache.invalidate_layout(path)
-      metric_incr(:layout_cache_skipped)
-    end
+    _ = layout
+    metric_incr(:layout_cache_skipped)
 
     :ok
   end
 
   defp invalidate_layout_cache(path) when is_binary(path) do
-    CameraIndexCache.invalidate_layout(path)
+    _ = path
     metric_incr(:layout_cache_invalidate)
     :ok
   end
 
   defp invalidate_layout_cache(_path), do: :ok
-
-  defp compact_layout_cache(%{header: %{table: table} = header}) when is_binary(table) do
-    {:ok,
-     {@layout_cache_marker, 1, Map.fetch!(header, :slot), Map.fetch!(header, :generation),
-      Map.fetch!(header, :capacity), Map.fetch!(header, :retention_hours),
-      Map.get(header, :created_at_unix, 0), Map.fetch!(header, :updated_at_unix),
-      Map.fetch!(header, :from_unix_ms), Map.fetch!(header, :to_unix_ms),
-      Map.fetch!(header, :latest_segment_unix_ms), Map.fetch!(header, :hour_count),
-      Map.fetch!(header, :segment_count), Map.fetch!(header, :bytes),
-      Map.fetch!(header, :retention_pending_count), Map.get(header, :flags, 0), table}}
-  rescue
-    _error -> :error
-  end
-
-  defp compact_layout_cache(_layout), do: :error
-
-  defp expand_cached_layout(%{header: _header, table_entries: _table_entries} = layout) do
-    {:ok, layout}
-  end
-
-  defp expand_cached_layout(
-         {@layout_cache_marker, 1, slot, generation, capacity, retention_hours, created_at_unix,
-          updated_at_unix, from_unix_ms, to_unix_ms, latest_segment_unix_ms, hour_count,
-          segment_count, bytes, retention_pending_count, flags, table}
-       )
-       when is_integer(slot) and slot in [0, 1] and is_integer(capacity) and capacity > 0 and
-              is_binary(table) do
-    header = %{
-      slot: slot,
-      generation: generation,
-      capacity: capacity,
-      retention_hours: retention_hours,
-      block_size: @block_size,
-      created_at_unix: created_at_unix,
-      updated_at_unix: updated_at_unix,
-      from_unix_ms: from_unix_ms,
-      to_unix_ms: to_unix_ms,
-      latest_segment_unix_ms: latest_segment_unix_ms,
-      hour_count: hour_count,
-      segment_count: segment_count,
-      bytes: bytes,
-      retention_pending_count: retention_pending_count,
-      flags: flags,
-      table: table
-    }
-
-    with {:ok, table_entries} <- decode_table(table) do
-      {:ok, layout_from(header, table_entries)}
-    end
-  end
-
-  defp expand_cached_layout(_cached_layout), do: :error
 
   defp normalize_hours(hours) when is_map(hours) do
     Map.new(hours, fn {hour_key, placements} ->
@@ -2319,26 +2203,6 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     end)
     |> integer_value(@default_safety_hours)
     |> max(0)
-  end
-
-  defp layout_cache_enabled? do
-    layout_cache_ttl_ms() > 0 and layout_cache_max_size() > 0
-  end
-
-  defp layout_cache_ttl_ms do
-    RuntimeEnv.app_env_int(
-      :storage_camera_index_cidx_layout_cache_ttl_ms,
-      @default_layout_cache_ttl_ms,
-      0
-    )
-  end
-
-  defp layout_cache_max_size do
-    RuntimeEnv.app_env_int(
-      :storage_camera_index_cidx_layout_cache_max_size,
-      @default_layout_cache_max_size,
-      0
-    )
   end
 
   defp coverage_bitmap_from_ranges(hour_key, ranges) when is_list(ranges) do
@@ -2594,11 +2458,6 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
 
   defp metric_incr(key), do: metric_update_counter(ensure_metrics_table(), key, 1, {key, 0})
 
-  defp metric_incr_by(_key, value) when not is_integer(value) or value <= 0, do: :ok
-
-  defp metric_incr_by(key, value),
-    do: metric_update_counter(ensure_metrics_table(), key, value, {key, 0})
-
   defp metric_update_counter(:undefined, _key, _value, _default), do: :ok
 
   defp metric_update_counter(table, key, value, default) do
@@ -2666,14 +2525,12 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   end
 
   defp layout_cache_stats(metrics_table) do
-    layout_stats = CameraIndexCache.layout_cache_stats()
-
     %{
-      entries: Map.get(layout_stats, :entries, 0),
-      memoryBytes: Map.get(layout_stats, :memoryBytes, 0),
-      ttlMs: layout_cache_ttl_ms(),
-      maxEntries: layout_cache_max_size(),
-      enabled: layout_cache_enabled?(),
+      entries: 0,
+      memoryBytes: 0,
+      ttlMs: 0,
+      maxEntries: 0,
+      enabled: false,
       hits: metric_value(metrics_table, :layout_cache_hit),
       misses: metric_value(metrics_table, :layout_cache_miss),
       puts: metric_value(metrics_table, :layout_cache_put),

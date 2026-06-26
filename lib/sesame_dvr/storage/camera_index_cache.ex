@@ -32,9 +32,13 @@ defmodule SesameDvr.Storage.CameraIndexCache do
   alias SesameDvr.RuntimeEnv
 
   def start_link(opts) do
-    case GenServer.start_link(__MODULE__, opts, name: __MODULE__) do
-      {:error, {:already_started, pid}} -> {:ok, pid}
-      other -> other
+    if legacy_cache_allowed?(opts) or layout_cache_allowed?(opts) do
+      case GenServer.start_link(__MODULE__, opts, name: __MODULE__) do
+        {:error, {:already_started, pid}} -> {:ok, pid}
+        other -> other
+      end
+    else
+      :ignore
     end
   end
 
@@ -116,24 +120,28 @@ defmodule SesameDvr.Storage.CameraIndexCache do
   end
 
   def get_layout(path, opts \\ []) when is_binary(path) do
-    ttl_ms = Keyword.get(opts, :ttl_ms)
-    now_ms = System.monotonic_time(:millisecond)
+    if layout_cache_allowed?(opts) do
+      ttl_ms = Keyword.get(opts, :ttl_ms)
+      now_ms = System.monotonic_time(:millisecond)
 
-    case ets_lookup(ensure_table(@layout_table), path) do
-      [{^path, layout, inserted_at_ms}] when is_integer(inserted_at_ms) ->
-        if layout_expired?(now_ms, inserted_at_ms, ttl_ms) do
-          ets_delete(@layout_table, path)
-          :expired
-        else
+      case ets_lookup(ensure_table(@layout_table), path) do
+        [{^path, layout, inserted_at_ms}] when is_integer(inserted_at_ms) ->
+          if layout_expired?(now_ms, inserted_at_ms, ttl_ms) do
+            ets_delete(@layout_table, path)
+            :expired
+          else
+            {:ok, layout}
+          end
+
+        [{^path, layout}] ->
+          ets_insert(@layout_table, {path, layout, now_ms})
           {:ok, layout}
-        end
 
-      [{^path, layout}] ->
-        ets_insert(@layout_table, {path, layout, now_ms})
-        {:ok, layout}
-
-      _other ->
-        :miss
+        _other ->
+          :miss
+      end
+    else
+      :miss
     end
   end
 
@@ -141,11 +149,15 @@ defmodule SesameDvr.Storage.CameraIndexCache do
 
   def put_layout(path, %{header: header, table_entries: table_entries} = layout, opts)
       when is_binary(path) and is_map(header) and is_list(table_entries) do
-    do_put_layout(path, layout, opts)
+    if layout_cache_allowed?(opts),
+      do: do_put_layout(path, layout, opts),
+      else: {:ok, %{expired: 0, overLimit: 0}}
   end
 
   def put_layout(path, layout, opts) when is_binary(path) and is_tuple(layout) do
-    do_put_layout(path, layout, opts)
+    if layout_cache_allowed?(opts),
+      do: do_put_layout(path, layout, opts),
+      else: {:ok, %{expired: 0, overLimit: 0}}
   end
 
   def put_layout(_path, _layout, _opts), do: {:ok, %{expired: 0, overLimit: 0}}
@@ -159,9 +171,13 @@ defmodule SesameDvr.Storage.CameraIndexCache do
   end
 
   def invalidate_layout(path) when is_binary(path) do
-    case :ets.whereis(@layout_table) do
-      :undefined -> :ok
-      _table -> ets_delete(@layout_table, path)
+    if layout_cache_allowed?([]) do
+      case :ets.whereis(@layout_table) do
+        :undefined -> :ok
+        _table -> ets_delete(@layout_table, path)
+      end
+    else
+      :ok
     end
   end
 
@@ -174,78 +190,81 @@ defmodule SesameDvr.Storage.CameraIndexCache do
   end
 
   def stats(opts \\ []) do
-    ttl = ttl_ms(opts)
-    max_entries = max_size(opts)
-    max_bytes = max_bytes(opts)
-    volume_delta_max_entries = volume_delta_max_size(opts)
+    if legacy_cache_allowed?(opts) do
+      ttl = ttl_ms(opts)
+      max_entries = max_size(opts)
+      max_bytes = max_bytes(opts)
+      volume_delta_max_entries = volume_delta_max_size(opts)
 
-    %{
-      running:
-        :ets.whereis(@table) != :undefined or :ets.whereis(@path_table) != :undefined or
-          :ets.whereis(@layout_table) != :undefined or
-          :ets.whereis(@volume_delta_table) != :undefined,
-      index: %{
-        entries: table_size(@table),
-        memoryBytes: table_memory_bytes(@table),
-        hits: counter_value(:index_hit),
-        misses: counter_value(:index_miss),
-        expired: counter_value(:index_expired),
-        writes: counter_value(:index_write),
-        updates: counter_value(:index_write),
-        ttlMinMs: ttl,
-        ttlMaxMs: ttl,
-        maxEntries: max_entries,
-        maxBytes: max_bytes,
-        runtime: %{
-          storageCameraIndexCacheTtlMs: ttl,
-          storageCameraIndexCacheMaxSize: max_entries,
-          storageCameraIndexCacheMaxBytes: max_bytes
-        }
-      },
-      paths: %{
-        entries: table_size(@path_table),
-        memoryBytes: table_memory_bytes(@path_table),
-        hits: counter_value(:path_hit),
-        misses: counter_value(:path_miss),
-        expired: counter_value(:path_expired),
-        writes: counter_value(:path_write),
-        updates: counter_value(:path_write),
-        ttlMinMs: ttl,
-        ttlMaxMs: ttl,
-        maxEntries: max_entries,
-        maxBytes: max_bytes,
-        runtime: %{
-          storageCameraIndexCacheTtlMs: ttl,
-          storageCameraIndexCacheMaxSize: max_entries,
-          storageCameraIndexCacheMaxBytes: max_bytes
-        }
-      },
-      layout: layout_cache_stats(),
-      volumeDelta: %{
-        entries: table_size(@volume_delta_table),
-        memoryBytes: table_memory_bytes(@volume_delta_table),
-        hits: counter_value(:volume_delta_read),
-        misses: 0,
-        expired: counter_value(:volume_delta_expired),
-        writes: counter_value(:volume_delta_write),
-        updates: counter_value(:volume_delta_write) + counter_value(:volume_delta_ack),
-        acks: counter_value(:volume_delta_ack),
-        ttlMinMs: ttl,
-        ttlMaxMs: ttl,
-        maxEntries: volume_delta_max_entries,
-        runtime: %{
-          storageCameraIndexCacheTtlMs: ttl,
-          storageCameraIndexDeltaCacheMaxSize: volume_delta_max_entries
+      %{
+        running:
+          :ets.whereis(@table) != :undefined or :ets.whereis(@path_table) != :undefined or
+            :ets.whereis(@layout_table) != :undefined or
+            :ets.whereis(@volume_delta_table) != :undefined,
+        index: %{
+          entries: table_size(@table),
+          memoryBytes: table_memory_bytes(@table),
+          hits: counter_value(:index_hit),
+          misses: counter_value(:index_miss),
+          expired: counter_value(:index_expired),
+          writes: counter_value(:index_write),
+          updates: counter_value(:index_write),
+          ttlMinMs: ttl,
+          ttlMaxMs: ttl,
+          maxEntries: max_entries,
+          maxBytes: max_bytes,
+          runtime: %{
+            storageCameraIndexCacheTtlMs: ttl,
+            storageCameraIndexCacheMaxSize: max_entries,
+            storageCameraIndexCacheMaxBytes: max_bytes
+          }
+        },
+        paths: %{
+          entries: table_size(@path_table),
+          memoryBytes: table_memory_bytes(@path_table),
+          hits: counter_value(:path_hit),
+          misses: counter_value(:path_miss),
+          expired: counter_value(:path_expired),
+          writes: counter_value(:path_write),
+          updates: counter_value(:path_write),
+          ttlMinMs: ttl,
+          ttlMaxMs: ttl,
+          maxEntries: max_entries,
+          maxBytes: max_bytes,
+          runtime: %{
+            storageCameraIndexCacheTtlMs: ttl,
+            storageCameraIndexCacheMaxSize: max_entries,
+            storageCameraIndexCacheMaxBytes: max_bytes
+          }
+        },
+        layout: layout_cache_stats(opts),
+        volumeDelta: %{
+          entries: table_size(@volume_delta_table),
+          memoryBytes: table_memory_bytes(@volume_delta_table),
+          hits: counter_value(:volume_delta_read),
+          misses: 0,
+          expired: counter_value(:volume_delta_expired),
+          writes: counter_value(:volume_delta_write),
+          updates: counter_value(:volume_delta_write) + counter_value(:volume_delta_ack),
+          acks: counter_value(:volume_delta_ack),
+          ttlMinMs: ttl,
+          ttlMaxMs: ttl,
+          maxEntries: volume_delta_max_entries,
+          runtime: %{
+            storageCameraIndexCacheTtlMs: ttl,
+            storageCameraIndexDeltaCacheMaxSize: volume_delta_max_entries
+          }
         }
       }
-    }
+    else
+      disabled_stats()
+    end
   end
 
-  def layout_cache_stats do
-    %{
-      entries: table_size(@layout_table),
-      memoryBytes: table_memory_bytes(@layout_table)
-    }
+  def layout_cache_stats(opts \\ []) do
+    if layout_cache_allowed?(opts),
+      do: %{entries: table_size(@layout_table), memoryBytes: table_memory_bytes(@layout_table)},
+      else: %{entries: 0, memoryBytes: 0, enabled: false, status: "disabled"}
   end
 
   defp layout_expired?(_now_ms, _inserted_at_ms, ttl_ms)
@@ -565,7 +584,8 @@ defmodule SesameDvr.Storage.CameraIndexCache do
   end
 
   defp cache_enabled?(opts) do
-    Keyword.get(opts, :camera_index_cache, true) and max_size(opts) > 0 and ttl_ms(opts) > 0
+    legacy_cache_allowed?(opts) and Keyword.get(opts, :camera_index_cache, true) and
+      max_size(opts) > 0 and ttl_ms(opts) > 0
   end
 
   defp cacheable_camera_index_result?({:ok, %{hours: hours}}) when is_map(hours) do
@@ -583,8 +603,47 @@ defmodule SesameDvr.Storage.CameraIndexCache do
   defp cacheable_camera_index_result?(_result), do: true
 
   defp volume_delta_enabled?(opts) do
-    Keyword.get(opts, :volume_delta_cache, true) and volume_delta_max_size(opts) > 0 and
-      ttl_ms(opts) > 0
+    legacy_cache_allowed?(opts) and Keyword.get(opts, :volume_delta_cache, true) and
+      volume_delta_max_size(opts) > 0 and ttl_ms(opts) > 0
+  end
+
+  defp legacy_cache_allowed?(opts) do
+    Keyword.get(opts, :read_from_actual_index?, true) == false or
+      Keyword.get(opts, :legacy_camera_index_cache?, false) == true
+  end
+
+  defp layout_cache_allowed?(opts) do
+    legacy_cache_allowed?(opts) or Keyword.get(opts, :legacy_cidx_layout_cache?, false) == true
+  end
+
+  defp disabled_stats do
+    %{
+      running: false,
+      status: "disabled",
+      reason: "native_actual_index_only",
+      index: disabled_bucket(),
+      paths: disabled_bucket(),
+      layout: %{entries: 0, memoryBytes: 0, enabled: false, status: "disabled"},
+      volumeDelta: disabled_bucket()
+    }
+  end
+
+  defp disabled_bucket do
+    %{
+      entries: 0,
+      memoryBytes: 0,
+      hits: 0,
+      misses: 0,
+      expired: 0,
+      writes: 0,
+      updates: 0,
+      acks: 0,
+      ttlMinMs: 0,
+      ttlMaxMs: 0,
+      maxEntries: 0,
+      maxBytes: 0,
+      runtime: %{}
+    }
   end
 
   defp max_size(opts) do
@@ -637,9 +696,10 @@ defmodule SesameDvr.Storage.CameraIndexCache do
   defp normalize_ttl_ms(_value), do: @default_ttl_ms
 
   defp clear_table(table_name) do
-    table_name
-    |> ensure_table()
-    |> ets_delete_all_objects()
+    case :ets.whereis(table_name) do
+      :undefined -> :ok
+      table -> ets_delete_all_objects(table)
+    end
   end
 
   defp table_size(table_name) do

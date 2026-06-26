@@ -10,14 +10,10 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.HourIndex
-  alias SesameDvr.Storage.HourIndexCache
 
-  # Hour indexes are written by ArchiveIndexQueue on the ingest path. This queue
-  # only coalesces HourIndex writes and refreshes HourIndexCache states. The
-  # autonomous CameraIndex/VolumeIndex materializers read those states on their
-  # own schedule. This queue must not rewrite upper indexes on every flush:
-  # HourIndex is the durable source of truth, while the hierarchy can lag and
-  # collapse many intermediate changes into one later materialization.
+  # Segment registrations are committed into native actual-index state by
+  # FileContract. This queue remains as a batching/diagnostic compatibility
+  # layer and must not rewrite HIDX/CIDX through legacy BEAM caches.
   # The update threshold is per shard; a value of 1000 means each catalog shard
   # may coalesce 1000 distinct dirty hours before it hands off, not 1000 divided
   # by the shard count.
@@ -45,8 +41,6 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   @heap_shrink_interval_ms 60_000
   @default_shard_count 64
   @shard_count_env :archive_catalog_queue_shards
-  @hour_index_cache_table :sesame_dvr_storage_hour_index_cache
-  @hour_index_cache_delta_table :sesame_dvr_storage_hour_index_cache_camera_delta
   @runtime_update_keys [
     :enabled,
     :catalog_flush_delay_ms,
@@ -187,7 +181,7 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
           |> aggregate_stats()
       end
 
-    Map.merge(stats, hour_index_cache_live_stats())
+    stats
   end
 
   def update_runtime(updates, timeout \\ 5_000) when is_map(updates) do
@@ -488,9 +482,6 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
        cameraIndexRenameMs: state.camera_index_rename_last_ms,
        cameraIndexRenameMaxMs: state.camera_index_rename_max_ms,
        cameraIndexRenameTotalMs: state.camera_index_rename_ms_total,
-       cameraIndexCacheMs: state.camera_index_cache_last_ms,
-       cameraIndexCacheMaxMs: state.camera_index_cache_max_ms,
-       cameraIndexCacheTotalMs: state.camera_index_cache_ms_total,
        volumeIndexFlushes: state.volume_index_flushes,
        volumeIndexLastMs: state.volume_index_last_ms,
        volumeIndexMaxMs: state.volume_index_max_ms,
@@ -1517,9 +1508,6 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
       cameraIndexRenameMs: max_stats(stats, :cameraIndexRenameMs),
       cameraIndexRenameMaxMs: max_stats(stats, :cameraIndexRenameMaxMs),
       cameraIndexRenameTotalMs: sum_stats(stats, :cameraIndexRenameTotalMs),
-      cameraIndexCacheMs: max_stats(stats, :cameraIndexCacheMs),
-      cameraIndexCacheMaxMs: max_stats(stats, :cameraIndexCacheMaxMs),
-      cameraIndexCacheTotalMs: sum_stats(stats, :cameraIndexCacheTotalMs),
       volumeIndexFlushes: sum_stats(stats, :volumeIndexFlushes),
       volumeIndexLastMs: max_stats(stats, :volumeIndexLastMs),
       volumeIndexMaxMs: max_stats(stats, :volumeIndexMaxMs),
@@ -1544,40 +1532,6 @@ defmodule SesameDvr.Ingest.ArchiveCatalogQueue do
   defp normalize_shard_stats(%{} = stats), do: stats
   defp normalize_shard_stats(:ok), do: %{pending: 0, running: true, enabled: true}
   defp normalize_shard_stats(_other), do: %{pending: 0, running: false, error: :bad_stats}
-
-  defp hour_index_cache_live_stats do
-    delta_stats = HourIndexCache.camera_delta_stats()
-
-    %{
-      hourIndexCachePayloadEntries: ets_table_size(@hour_index_cache_table),
-      hourIndexCacheDeltaEntries: ets_table_size(@hour_index_cache_delta_table),
-      hourIndexCacheDeltaPendingCameras: stat_int(delta_stats, :pending_cameras),
-      hourIndexCacheDeltaPendingHours: stat_int(delta_stats, :pending_entries),
-      hourIndexCacheOldestPendingAgeMs: stat_int(delta_stats, :oldest_pending_age_ms)
-    }
-  catch
-    _kind, _reason ->
-      %{
-        hourIndexCachePayloadEntries: 0,
-        hourIndexCacheDeltaEntries: 0,
-        hourIndexCacheDeltaPendingCameras: 0,
-        hourIndexCacheDeltaPendingHours: 0,
-        hourIndexCacheOldestPendingAgeMs: 0
-      }
-  end
-
-  defp ets_table_size(table_name) do
-    case :ets.whereis(table_name) do
-      :undefined ->
-        0
-
-      table ->
-        case :ets.info(table, :size) do
-          size when is_integer(size) -> size
-          _other -> 0
-        end
-    end
-  end
 
   defp sum_stats(stats, key) do
     Enum.reduce(stats, 0, fn stat, acc ->

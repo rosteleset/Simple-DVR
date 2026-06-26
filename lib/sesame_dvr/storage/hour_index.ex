@@ -60,84 +60,92 @@ defmodule SesameDvr.Storage.HourIndex do
   def writer_id_for_volume(volume), do: IndexNaming.writer_id_for_volume(volume)
 
   def load(hour_path, opts \\ []) when is_binary(hour_path) do
-    note_actual_index_legacy_direct_read(opts)
+    if legacy_hour_index_read_allowed?(opts) do
+      note_actual_index_legacy_direct_read(opts)
 
-    if Keyword.get(opts, :load_writer_only, false) do
-      # Writer-only load is the segment-close hot path for one concrete writer
-      # id. The unchecked candidate list intentionally contains both the modern
-      # .hidx file and its legacy .term sibling so old deployments can be
-      # migrated on first write. Once .hidx loads successfully, though, reading
-      # the missing legacy sibling only creates one ENOENT per segment. Stop on
-      # the first successful candidate and keep the legacy read only as a
-      # fallback.
-      hour_path
-      |> writer_only_index_paths(opts)
-      |> load_first_writer_index(opts)
-      |> case do
-        {:ok, index} ->
-          hour_path
-          |> normalize_loaded_index(index, opts)
-          |> maybe_repair_missing_generation(hour_path, opts)
+      if Keyword.get(opts, :load_writer_only, false) do
+        # Writer-only load is the segment-close hot path for one concrete writer
+        # id. The unchecked candidate list intentionally contains both the modern
+        # .hidx file and its legacy .term sibling so old deployments can be
+        # migrated on first write. Once .hidx loads successfully, though, reading
+        # the missing legacy sibling only creates one ENOENT per segment. Stop on
+        # the first successful candidate and keep the legacy read only as a
+        # fallback.
+        hour_path
+        |> writer_only_index_paths(opts)
+        |> load_first_writer_index(opts)
+        |> case do
+          {:ok, index} ->
+            hour_path
+            |> normalize_loaded_index(index, opts)
+            |> maybe_repair_missing_generation(hour_path, opts)
 
-        :error ->
-          :error
-      end
-    else
-      hour_path
-      |> index_paths(opts)
-      |> Enum.flat_map(fn index_path ->
-        case load_index_path(index_path, opts) do
-          {:ok, index} -> [{index_path, index}]
-          :error -> []
+          :error ->
+            :error
         end
-      end)
-      |> case do
-        [] ->
-          :error
-
-        [{_path, index}] ->
-          hour_path
-          |> normalize_loaded_index(index, opts)
-          |> maybe_repair_missing_generation(hour_path, opts)
-
-        loaded_indexes ->
-          with {:ok, index} <- merge_loaded_indexes(hour_path, loaded_indexes, opts) do
-            maybe_repair_missing_generation(index, hour_path, opts)
-          end
-      end
-    end
-  end
-
-  def load_summary(hour_path, opts \\ []) when is_binary(hour_path) do
-    index_paths = index_paths(hour_path, opts)
-
-    cond do
-      index_paths == [] ->
-        :error
-
-      needs_full_index_merge_for_summary?(index_paths, opts) ->
-        load_summary_from_full_index(hour_path, opts)
-
-      true ->
-        index_paths
+      else
+        hour_path
+        |> index_paths(opts)
         |> Enum.flat_map(fn index_path ->
-          case load_summary_index_path(index_path, opts) do
+          case load_index_path(index_path, opts) do
             {:ok, index} -> [{index_path, index}]
             :error -> []
           end
         end)
         |> case do
           [] ->
-            load_summary_from_full_index(hour_path, opts)
+            :error
 
           [{_path, index}] ->
-            if valid_generation?(index),
-              do: {:ok, index},
-              else: load_summary_from_full_index(hour_path, opts)
+            hour_path
+            |> normalize_loaded_index(index, opts)
+            |> maybe_repair_missing_generation(hour_path, opts)
 
-          _loaded_summaries ->
-            load_summary_from_full_index(hour_path, opts)
+          loaded_indexes ->
+            with {:ok, index} <- merge_loaded_indexes(hour_path, loaded_indexes, opts) do
+              maybe_repair_missing_generation(index, hour_path, opts)
+            end
         end
+      end
+    else
+      :error
+    end
+  end
+
+  def load_summary(hour_path, opts \\ []) when is_binary(hour_path) do
+    if legacy_hour_index_read_allowed?(opts) do
+      index_paths = index_paths(hour_path, opts)
+
+      cond do
+        index_paths == [] ->
+          :error
+
+        needs_full_index_merge_for_summary?(index_paths, opts) ->
+          load_summary_from_full_index(hour_path, opts)
+
+        true ->
+          index_paths
+          |> Enum.flat_map(fn index_path ->
+            case load_summary_index_path(index_path, opts) do
+              {:ok, index} -> [{index_path, index}]
+              :error -> []
+            end
+          end)
+          |> case do
+            [] ->
+              load_summary_from_full_index(hour_path, opts)
+
+            [{_path, index}] ->
+              if valid_generation?(index),
+                do: {:ok, index},
+                else: load_summary_from_full_index(hour_path, opts)
+
+            _loaded_summaries ->
+              load_summary_from_full_index(hour_path, opts)
+          end
+      end
+    else
+      :error
     end
   end
 
@@ -154,18 +162,22 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   def save(hour_path, index, opts \\ []) when is_binary(hour_path) and is_map(index) do
-    index = Map.put(index, :version, @version)
-    index_path = path(hour_path, opts)
-    hidx_path = HourIndexHidx.path_for_term_path(index_path)
-    reason = Keyword.get(opts, :hour_index_hidx_rewrite_reason, :save)
-    legacy_term_exists? = RawFileIO.exists?(index_path, source: :hour_index_legacy_term_exists)
+    unless legacy_hour_index_write_allowed?(opts) do
+      {:error, :legacy_hour_index_write_disabled}
+    else
+      index = Map.put(index, :version, @version)
+      index_path = path(hour_path, opts)
+      hidx_path = HourIndexHidx.path_for_term_path(index_path)
+      reason = Keyword.get(opts, :hour_index_hidx_rewrite_reason, :save)
+      legacy_term_exists? = RawFileIO.exists?(index_path, source: :hour_index_legacy_term_exists)
 
-    with :ok <- IndexWriteBudget.charge(opts, :hour_index, hidx_estimated_bytes(index)),
-         :ok <- HourIndexHidx.rewrite(hidx_path, index, opts, reason) do
-      maybe_cache_writer_index(hidx_path, index, opts)
-      maybe_cache_loaded_index(hour_path, index, opts)
-      maybe_enqueue_legacy_term_delete(index_path, legacy_term_exists?)
-      :ok
+      with :ok <- IndexWriteBudget.charge(opts, :hour_index, hidx_estimated_bytes(index)),
+           :ok <- HourIndexHidx.rewrite(hidx_path, index, opts, reason) do
+        maybe_cache_writer_index(hidx_path, index, opts)
+        maybe_cache_loaded_index(hour_path, index, opts)
+        maybe_enqueue_legacy_term_delete(index_path, legacy_term_exists?)
+        :ok
+      end
     end
   end
 
@@ -853,32 +865,40 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   def ensure(camera, hour_key, hour_path, opts \\ []) do
-    case load(hour_path, opts) do
-      {:ok, index} ->
-        if force_rebuild?(opts) or stale?(hour_path, index) do
-          ensure_rebuild(camera, hour_key, hour_path, opts)
-        else
-          {:ok, index}
-        end
+    if legacy_hour_index_read_allowed?(opts) do
+      case load(hour_path, opts) do
+        {:ok, index} ->
+          if force_rebuild?(opts) or stale?(hour_path, index) do
+            ensure_rebuild(camera, hour_key, hour_path, opts)
+          else
+            {:ok, index}
+          end
 
-      :error ->
-        opts = Keyword.put(opts, :quarantine_invalid_term, true)
-        ensure_rebuild(camera, hour_key, hour_path, opts)
+        :error ->
+          opts = Keyword.put(opts, :quarantine_invalid_term, true)
+          ensure_rebuild(camera, hour_key, hour_path, opts)
+      end
+    else
+      :error
     end
   end
 
   def ensure_summary(camera, hour_key, hour_path, opts \\ []) do
-    case load_summary(hour_path, opts) do
-      {:ok, index} ->
-        if force_rebuild?(opts) or stale?(hour_path, index) do
-          ensure_summary_rebuild(camera, hour_key, hour_path, opts)
-        else
-          {:ok, index}
-        end
+    if legacy_hour_index_read_allowed?(opts) do
+      case load_summary(hour_path, opts) do
+        {:ok, index} ->
+          if force_rebuild?(opts) or stale?(hour_path, index) do
+            ensure_summary_rebuild(camera, hour_key, hour_path, opts)
+          else
+            {:ok, index}
+          end
 
-      :error ->
-        opts = Keyword.put(opts, :quarantine_invalid_term, true)
-        ensure_summary_rebuild(camera, hour_key, hour_path, opts)
+        :error ->
+          opts = Keyword.put(opts, :quarantine_invalid_term, true)
+          ensure_summary_rebuild(camera, hour_key, hour_path, opts)
+      end
+    else
+      :error
     end
   end
 
@@ -909,35 +929,111 @@ defmodule SesameDvr.Storage.HourIndex do
       Keyword.get(opts, :force_hour_index_rebuild, false)
   end
 
+  defp legacy_hour_index_read_allowed?(opts) do
+    Keyword.get(opts, :actual_index_internal?, false) == true or
+      Keyword.get(opts, :read_from_actual_index?, true) == false or
+      Keyword.get(opts, :legacy_hour_index_read?, false) == true
+  end
+
+  defp legacy_hour_index_write_allowed?(opts) do
+    Keyword.get(opts, :actual_index_internal?, false) == true or
+      Keyword.get(opts, :read_from_actual_index?, true) == false or
+      Keyword.get(opts, :legacy_hour_index_write?, false) == true
+  end
+
   def rebuild(camera, hour_key, hour_path, opts \\ [])
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) do
-    note_actual_index_legacy_direct_write(opts)
+    unless legacy_hour_index_write_allowed?(opts) do
+      {:error, :legacy_hour_index_write_disabled}
+    else
+      note_actual_index_legacy_direct_write(opts)
 
-    opts = Keyword.put_new(opts, :hour_index_hidx_rewrite_reason, :rebuild)
-    index = build_index(camera, hour_key, hour_path, opts)
+      opts = Keyword.put_new(opts, :hour_index_hidx_rewrite_reason, :rebuild)
+      index = build_index(camera, hour_key, hour_path, opts)
 
-    with :ok <- maybe_quarantine_invalid_term(hour_path, opts),
-         :ok <- save(hour_path, index, opts) do
-      {:ok, index}
+      with :ok <- maybe_quarantine_invalid_term(hour_path, opts),
+           :ok <- save(hour_path, index, opts) do
+        {:ok, index}
+      end
     end
   end
 
   def delete_segments(camera, hour_key, hour_path, filenames, opts \\ [])
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
              is_list(filenames) do
-    filenames =
-      filenames
-      |> Enum.filter(&is_binary/1)
-      |> MapSet.new()
-
-    if MapSet.size(filenames) == 0 do
-      load(hour_path, opts)
+    unless legacy_hour_index_write_allowed?(opts) do
+      {:error, :legacy_hour_index_write_disabled}
     else
-      case load(hour_path, opts) do
-        {:ok, %{segments: existing_segments} = index} when is_list(existing_segments) ->
+      filenames =
+        filenames
+        |> Enum.filter(&is_binary/1)
+        |> MapSet.new()
+
+      if MapSet.size(filenames) == 0 do
+        load(hour_path, opts)
+      else
+        case load(hour_path, opts) do
+          {:ok, %{segments: existing_segments} = index} when is_list(existing_segments) ->
+            case delete_segments_from_existing(existing_segments, filenames) do
+              {:unchanged, _segments} ->
+                rebuild(camera, hour_key, hour_path, opts)
+
+              {:prefix, segments, deleted_segments} ->
+                persist_deleted_segments(
+                  camera,
+                  hour_key,
+                  hour_path,
+                  index,
+                  segments,
+                  opts,
+                  {:prefix, deleted_segments}
+                )
+
+              {delete_mode, segments} ->
+                persist_deleted_segments(
+                  camera,
+                  hour_key,
+                  hour_path,
+                  index,
+                  segments,
+                  opts,
+                  delete_mode
+                )
+            end
+
+          _error ->
+            rebuild(camera, hour_key, hour_path, opts)
+        end
+      end
+    end
+  end
+
+  def delete_segments_from_index(camera, hour_key, hour_path, index, filenames, opts \\ [])
+      when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
+             is_map(index) and is_list(filenames) do
+    unless legacy_hour_index_write_allowed?(opts) do
+      {:error, :legacy_hour_index_write_disabled}
+    else
+      note_actual_index_legacy_direct_write(opts)
+
+      filenames =
+        filenames
+        |> Enum.filter(&is_binary/1)
+        |> MapSet.new()
+
+      cond do
+        MapSet.size(filenames) == 0 ->
+          {:ok, index}
+
+        not is_list(Map.get(index, :segments)) ->
+          rebuild(camera, hour_key, hour_path, opts)
+
+        true ->
+          existing_segments = Map.get(index, :segments)
+
           case delete_segments_from_existing(existing_segments, filenames) do
             {:unchanged, _segments} ->
-              rebuild(camera, hour_key, hour_path, opts)
+              {:ok, index}
 
             {:prefix, segments, deleted_segments} ->
               persist_deleted_segments(
@@ -961,59 +1057,7 @@ defmodule SesameDvr.Storage.HourIndex do
                 delete_mode
               )
           end
-
-        _error ->
-          rebuild(camera, hour_key, hour_path, opts)
       end
-    end
-  end
-
-  def delete_segments_from_index(camera, hour_key, hour_path, index, filenames, opts \\ [])
-      when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
-             is_map(index) and is_list(filenames) do
-    note_actual_index_legacy_direct_write(opts)
-
-    filenames =
-      filenames
-      |> Enum.filter(&is_binary/1)
-      |> MapSet.new()
-
-    cond do
-      MapSet.size(filenames) == 0 ->
-        {:ok, index}
-
-      not is_list(Map.get(index, :segments)) ->
-        rebuild(camera, hour_key, hour_path, opts)
-
-      true ->
-        existing_segments = Map.get(index, :segments)
-
-        case delete_segments_from_existing(existing_segments, filenames) do
-          {:unchanged, _segments} ->
-            {:ok, index}
-
-          {:prefix, segments, deleted_segments} ->
-            persist_deleted_segments(
-              camera,
-              hour_key,
-              hour_path,
-              index,
-              segments,
-              opts,
-              {:prefix, deleted_segments}
-            )
-
-          {delete_mode, segments} ->
-            persist_deleted_segments(
-              camera,
-              hour_key,
-              hour_path,
-              index,
-              segments,
-              opts,
-              delete_mode
-            )
-        end
     end
   end
 
@@ -1026,21 +1070,25 @@ defmodule SesameDvr.Storage.HourIndex do
   def upsert_segments(camera, hour_key, hour_path, segment_attrs_list, opts \\ [])
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
              is_list(segment_attrs_list) do
-    note_actual_index_legacy_direct_write(opts)
+    unless legacy_hour_index_write_allowed?(opts) do
+      {:error, :legacy_hour_index_write_disabled}
+    else
+      note_actual_index_legacy_direct_write(opts)
 
-    with {:ok, segments_to_upsert} <-
-           normalize_segment_attrs_list(hour_key, hour_path, segment_attrs_list) do
-      if segments_to_upsert == [] do
-        {:ok, load_or_build_index(camera, hour_key, hour_path, opts)}
-      else
-        index =
-          if fast_summary_append?(opts) do
-            :fast_summary_append
-          else
-            load_or_build_index(camera, hour_key, hour_path, opts)
-          end
+      with {:ok, segments_to_upsert} <-
+             normalize_segment_attrs_list(hour_key, hour_path, segment_attrs_list) do
+        if segments_to_upsert == [] do
+          {:ok, load_or_build_index(camera, hour_key, hour_path, opts)}
+        else
+          index =
+            if fast_summary_append?(opts) do
+              :fast_summary_append
+            else
+              load_or_build_index(camera, hour_key, hour_path, opts)
+            end
 
-        upsert_normalized_segments(camera, hour_key, hour_path, index, segments_to_upsert, opts)
+          upsert_normalized_segments(camera, hour_key, hour_path, index, segments_to_upsert, opts)
+        end
       end
     end
   end

@@ -4,13 +4,17 @@ defmodule SesameDvr.Storage.CameraIndexIntentFlusher do
   use GenServer
 
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.CameraIndex
 
   @metrics_table __MODULE__.Metrics
   @default_timeout 60_000
+  @disabled_error {:error, :legacy_camera_index_intent_flusher_disabled}
 
   def start_link(opts \\ []) do
-    GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+    if enabled?(opts),
+      do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__)),
+      else: :ignore
   end
 
   def pid do
@@ -20,23 +24,29 @@ defmodule SesameDvr.Storage.CameraIndexIntentFlusher do
   def flush_requests(requests, timeout \\ @default_timeout)
 
   def flush_requests(requests, opts) when is_list(requests) and is_list(opts) do
-    flush_requests(requests, Keyword.get(opts, :timeout, @default_timeout))
+    if enabled?(opts),
+      do: flush_requests(requests, Keyword.get(opts, :timeout, @default_timeout)),
+      else: disabled_results(requests)
   end
 
   def flush_requests(requests, timeout) when is_list(requests) and is_integer(timeout) do
-    case pid() do
-      nil ->
-        flush_requests_direct(requests)
+    if enabled?([]) do
+      case pid() do
+        nil ->
+          flush_requests_direct(requests)
 
-      _pid ->
-        GenServer.call(__MODULE__, {:flush_requests, requests}, timeout)
+        _pid ->
+          GenServer.call(__MODULE__, {:flush_requests, requests}, timeout)
+      end
+    else
+      disabled_results(requests)
     end
   catch
     :exit, {:noproc, _call} ->
-      flush_requests_direct(requests)
+      disabled_results(requests)
 
     :exit, {:normal, _call} ->
-      flush_requests_direct(requests)
+      disabled_results(requests)
   end
 
   def flush_sync(requests, opts \\ []) when is_list(requests) and is_list(opts) do
@@ -136,6 +146,16 @@ defmodule SesameDvr.Storage.CameraIndexIntentFlusher do
     |> :ets.delete_all_objects()
 
     :ok
+  end
+
+  defp enabled?(opts) do
+    Keyword.get_lazy(opts, :camera_index_intent_flusher, fn ->
+      RuntimeEnv.app_env_bool(:camera_index_intent_flusher_enabled, false)
+    end)
+  end
+
+  defp disabled_results(requests) when is_list(requests) do
+    List.duplicate(@disabled_error, length(requests))
   end
 
   defp normalize_requests(requests) do

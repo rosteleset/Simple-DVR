@@ -1395,7 +1395,7 @@
         ["batch", formatCount(catalogQueue.maxCamerasPerFlush || catalogQueue.batchCameras)],
         ["oldest", formatMs(catalogQueue.oldestAgeMs)]
       ]),
-      hourIndex: lifecycleCard("hour-index", "HourIndex", ".hidx source of truth", [
+      hourIndex: lifecycleCard("hour-index", "HIDX materializer", "actual -> disk mirror", [
         ["retention IO", lifecycleArchiveIndexBrief(retention.archive || {})],
         ["hidx write", lifecycleHidxWriteBrief(source.hourIndexHidx || {})],
         ["hidx read", lifecycleHidxReadBrief(source.hourIndexHidx || {})]
@@ -1647,8 +1647,8 @@
       ["capture", "Capture"],
       ["commit", "Archive commit"],
       ["archive-index", "ArchiveIndexQueue"],
-      ["hour-cache", "HourIndex cache"],
-      ["camera-index", "CameraIndex"],
+      ["hour-cache", "HIDX actual"],
+      ["camera-index", "CIDX actual"],
       ["volume-index", "VolumeIndex"],
       ["planner", "Planner"],
       ["delete-queue", "DeleteQueue"],
@@ -2052,7 +2052,6 @@
       materializerPhaseText("load", queue.cameraIndexLoadMs, queue.cameraIndexLoadMaxMs),
       materializerPhaseText("encode", queue.cameraIndexEncodeMs, queue.cameraIndexEncodeMaxMs),
       materializerPhaseText("write", queue.cameraIndexWriteMs, queue.cameraIndexWriteMaxMs),
-      materializerPhaseText("cache", queue.cameraIndexCacheMs, queue.cameraIndexCacheMaxMs)
     ].filter(Boolean).join(" · ") || "-";
   }
 
@@ -4526,7 +4525,6 @@
       materializerPhaseText("encode", queue.cameraIndexEncodeMs, queue.cameraIndexEncodeMaxMs),
       materializerPhaseText("write", queue.cameraIndexWriteMs, queue.cameraIndexWriteMaxMs),
       materializerPhaseText("rename", queue.cameraIndexRenameMs, queue.cameraIndexRenameMaxMs),
-      materializerPhaseText("cache", queue.cameraIndexCacheMs, queue.cameraIndexCacheMaxMs)
     ].filter(Boolean).join(" · ") || "-";
   }
 
@@ -4765,8 +4763,6 @@
     return {
       retentionCatalog: caches.retentionCatalog || catalogFallback || {},
       actualIndexState: caches.actualIndexState || {},
-      hourIndex: caches.hourIndex || {},
-      cameraIndex: caches.cameraIndex || {},
       previewIndex: caches.previewIndex || {},
       segmentIndex: caches.segmentIndex || {},
       recordingStatus: caches.recordingStatus || recordingFallback || {},

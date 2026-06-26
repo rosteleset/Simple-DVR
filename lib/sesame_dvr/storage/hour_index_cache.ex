@@ -33,7 +33,9 @@ defmodule SesameDvr.Storage.HourIndexCache do
   @default_ttl_ms 3_600_000
 
   def start_link(opts \\ []) do
-    GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+    if legacy_cache_allowed?(opts),
+      do: GenServer.start_link(__MODULE__, opts, name: __MODULE__),
+      else: :ignore
   end
 
   @impl true
@@ -509,50 +511,54 @@ defmodule SesameDvr.Storage.HourIndexCache do
   end
 
   def stats(opts \\ []) do
-    ttl = ttl_ms(opts)
-    full_max_size = max_size(opts)
-    delta_max_size = delta_max_size(opts)
+    if legacy_cache_allowed?(opts) do
+      ttl = ttl_ms(opts)
+      full_max_size = max_size(opts)
+      delta_max_size = delta_max_size(opts)
 
-    %{
-      running: :ets.whereis(@table) != :undefined or :ets.whereis(@delta_table) != :undefined,
-      full: %{
-        entries: table_size(@table),
-        memoryBytes: table_memory_bytes(@table),
-        hits: counter_value(:full_hit),
-        misses: counter_value(:full_miss),
-        expired: counter_value(:full_expired),
-        writes: counter_value(:full_write),
-        updates: counter_value(:full_write),
-        ttlMinMs: ttl,
-        ttlMaxMs: ttl,
-        maxEntries: full_max_size,
-        runtime: %{
-          storageHourIndexCacheTtlMs: ttl,
-          storageHourIndexCacheMaxSize: full_max_size
-        }
-      },
-      delta: %{
-        entries: table_size(@delta_table),
-        memoryBytes: table_memory_bytes(@delta_table),
-        hits: counter_value(:delta_hit),
-        misses: counter_value(:delta_miss),
-        expired: counter_value(:delta_expired),
-        writes: counter_value(:delta_write) + counter_value(:delta_delete),
-        updates:
-          counter_value(:delta_write) + counter_value(:delta_delete) + counter_value(:delta_ack),
-        deletes: counter_value(:delta_delete),
-        acks: counter_value(:delta_ack),
-        skippedOldGeneration: counter_value(:delta_skip_old_generation),
-        skippedCovered: counter_value(:delta_skip_covered),
-        ttlMinMs: ttl,
-        ttlMaxMs: ttl,
-        maxEntries: delta_max_size,
-        runtime: %{
-          storageHourIndexCacheTtlMs: ttl,
-          storageHourIndexCacheDeltaMaxSize: delta_max_size
+      %{
+        running: :ets.whereis(@table) != :undefined or :ets.whereis(@delta_table) != :undefined,
+        full: %{
+          entries: table_size(@table),
+          memoryBytes: table_memory_bytes(@table),
+          hits: counter_value(:full_hit),
+          misses: counter_value(:full_miss),
+          expired: counter_value(:full_expired),
+          writes: counter_value(:full_write),
+          updates: counter_value(:full_write),
+          ttlMinMs: ttl,
+          ttlMaxMs: ttl,
+          maxEntries: full_max_size,
+          runtime: %{
+            storageHourIndexCacheTtlMs: ttl,
+            storageHourIndexCacheMaxSize: full_max_size
+          }
+        },
+        delta: %{
+          entries: table_size(@delta_table),
+          memoryBytes: table_memory_bytes(@delta_table),
+          hits: counter_value(:delta_hit),
+          misses: counter_value(:delta_miss),
+          expired: counter_value(:delta_expired),
+          writes: counter_value(:delta_write) + counter_value(:delta_delete),
+          updates:
+            counter_value(:delta_write) + counter_value(:delta_delete) + counter_value(:delta_ack),
+          deletes: counter_value(:delta_delete),
+          acks: counter_value(:delta_ack),
+          skippedOldGeneration: counter_value(:delta_skip_old_generation),
+          skippedCovered: counter_value(:delta_skip_covered),
+          ttlMinMs: ttl,
+          ttlMaxMs: ttl,
+          maxEntries: delta_max_size,
+          runtime: %{
+            storageHourIndexCacheTtlMs: ttl,
+            storageHourIndexCacheDeltaMaxSize: delta_max_size
+          }
         }
       }
-    }
+    else
+      disabled_stats()
+    end
   end
 
   defp get_or_load_cached(volume_id, hour_path, generation, loader, opts) do
@@ -719,7 +725,8 @@ defmodule SesameDvr.Storage.HourIndexCache do
   defp cache_enabled?(nil, _opts), do: false
 
   defp cache_enabled?(_generation, opts) do
-    Keyword.get(opts, :hour_index_cache, true) and max_size(opts) > 0 and ttl_ms(opts) > 0
+    legacy_cache_allowed?(opts) and Keyword.get(opts, :hour_index_cache, true) and
+      max_size(opts) > 0 and ttl_ms(opts) > 0
   end
 
   defp cache_latest_without_generation?(nil, opts) do
@@ -732,7 +739,43 @@ defmodule SesameDvr.Storage.HourIndexCache do
   defp valid_generation?(_hour_index), do: false
 
   defp delta_cache_enabled?(opts) do
-    Keyword.get(opts, :hour_index_cache, true) and delta_max_size(opts) > 0 and ttl_ms(opts) > 0
+    legacy_cache_allowed?(opts) and Keyword.get(opts, :hour_index_cache, true) and
+      delta_max_size(opts) > 0 and ttl_ms(opts) > 0
+  end
+
+  defp legacy_cache_allowed?(opts) do
+    Keyword.get(opts, :read_from_actual_index?, true) == false or
+      Keyword.get(opts, :legacy_hour_index_cache?, false) == true
+  end
+
+  defp disabled_stats do
+    %{
+      running: false,
+      status: "disabled",
+      reason: "native_actual_index_only",
+      full: disabled_bucket(),
+      delta: disabled_bucket()
+    }
+  end
+
+  defp disabled_bucket do
+    %{
+      entries: 0,
+      memoryBytes: 0,
+      hits: 0,
+      misses: 0,
+      expired: 0,
+      writes: 0,
+      updates: 0,
+      deletes: 0,
+      acks: 0,
+      skippedOldGeneration: 0,
+      skippedCovered: 0,
+      ttlMinMs: 0,
+      ttlMaxMs: 0,
+      maxEntries: 0,
+      runtime: %{}
+    }
   end
 
   defp max_size(opts) do

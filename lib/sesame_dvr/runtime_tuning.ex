@@ -10,7 +10,6 @@ defmodule SesameDvr.RuntimeTuning do
   alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Retention.Scheduler
   alias SesameDvr.RuntimeEnv
-  alias SesameDvr.Storage.CameraIndexDirtyJournal
   alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.VolumeIndexMaterializer
 
@@ -51,7 +50,6 @@ defmodule SesameDvr.RuntimeTuning do
     "cameraIndexMaterializer.max_cameras_per_slice" => 100,
     "cameraIndexMaterializer.max_workers" => 12,
     "cameraIndexMaterializer.max_workers_per_volume" => 1,
-    "cameraIndexDirtyJournal.flush_interval_ms" => 500,
     "volumeIndexMaterializer.enabled" => true,
     "volumeIndexMaterializer.idle_delay_ms" => 10_000,
     "volumeIndexMaterializer.slice_delay_ms" => 500,
@@ -847,18 +845,6 @@ defmodule SesameDvr.RuntimeTuning do
     }
   ]
 
-  @camera_index_dirty_journal_fields [
-    %{
-      key: "flush_interval_ms",
-      label: "Dirty journal flush interval, ms",
-      type: :integer,
-      min: 1,
-      state_key: :flush_interval_ms,
-      stat_key: :flushIntervalMs,
-      apply: {:state, CameraIndexDirtyJournal}
-    }
-  ]
-
   @disk_io_scheduler_fields [
     %{
       key: "enabled",
@@ -1106,33 +1092,6 @@ defmodule SesameDvr.RuntimeTuning do
     }
   ]
 
-  @camera_index_cache_fields [
-    %{
-      key: "storage_camera_index_cache_ttl_ms",
-      label: "CameraIndex cache TTL, ms",
-      type: :integer,
-      min: 0,
-      default: 3_600_000,
-      apply: :app_env
-    },
-    %{
-      key: "storage_camera_index_cache_max_size",
-      label: "CameraIndex cache max entries",
-      type: :integer,
-      min: 0,
-      default: 25_000,
-      apply: :app_env
-    },
-    %{
-      key: "storage_camera_index_cache_max_bytes",
-      label: "CameraIndex cache max bytes",
-      type: :integer,
-      min: 0,
-      default: 512 * 1024 * 1024,
-      apply: :app_env
-    }
-  ]
-
   @camera_index_cidx_fields [
     %{
       key: "storage_camera_index_cidx_safety_hours",
@@ -1140,49 +1099,6 @@ defmodule SesameDvr.RuntimeTuning do
       type: :integer,
       min: 0,
       default: 4,
-      apply: :app_env
-    },
-    %{
-      key: "storage_camera_index_cidx_layout_cache_ttl_ms",
-      label: "CameraIndex cidx layout cache TTL, ms",
-      type: :integer,
-      min: 0,
-      default: 15 * 60 * 1_000,
-      apply: :app_env
-    },
-    %{
-      key: "storage_camera_index_cidx_layout_cache_max_size",
-      label: "CameraIndex cidx layout cache max entries",
-      type: :integer,
-      min: 0,
-      default: 8_192,
-      apply: :app_env
-    }
-  ]
-
-  @hour_index_cache_fields [
-    %{
-      key: "storage_hour_index_cache_ttl_ms",
-      label: "HourIndex cache TTL, ms",
-      type: :integer,
-      min: 0,
-      default: 3_600_000,
-      apply: :app_env
-    },
-    %{
-      key: "storage_hour_index_cache_max_size",
-      label: "HourIndex latest cache max entries",
-      type: :integer,
-      min: 0,
-      default: 4_096,
-      apply: :app_env
-    },
-    %{
-      key: "storage_hour_index_cache_delta_max_size",
-      label: "HourIndex delta cache max entries",
-      type: :integer,
-      min: 0,
-      default: 65_536,
       apply: :app_env
     }
   ]
@@ -1465,17 +1381,17 @@ defmodule SesameDvr.RuntimeTuning do
     "archiveCatalogQueue.catalog_flush_max_updates" =>
       "Сколько distinct dirty hour updates shard coalesce-ит до flush. Значение применяется per shard.",
     "archiveCatalogQueue.catalog_flush_max_cameras" =>
-      "Сколько камер catalog flush обрабатывает за один batch. Ограничивает fan-out в HourIndexCache/materializers.",
+      "Сколько камер catalog flush обрабатывает за один batch. Ограничивает fan-out передачи изменений в native actual indexes/materializers.",
     "archiveCatalogQueue.catalog_flush_delay_ms" =>
       "Idle delay до catalog flush. Позволяет собрать много мелких ingest updates в один batch.",
     "archiveCatalogQueue.catalog_force_flush_ms" =>
       "Максимальный возраст dirty updates до принудительного flush, даже если обычный delay еще не сработал.",
     "retentionIndexQueue.flush_delay_ms" =>
-      "Idle delay до flush retention index mutations. Позволяет coalesce-ить feedback от retention/delete queue перед передачей в HourIndex cache/materializers.",
+      "Idle delay до flush retention index mutations. Позволяет coalesce-ить feedback от retention/delete queue перед передачей в HIDX actual/materializers.",
     "retentionIndexQueue.force_flush_ms" =>
       "Максимальный возраст pending retention index mutations до принудительного flush, даже если обычный delay еще не сработал.",
     "cameraIndexMaterializer.enabled" =>
-      "Включает CameraIndex materializer. При выключении pending deltas остаются в cache, а CameraIndex отстает от HourIndex.",
+      "Включает CIDX materializer. При выключении pending deltas остаются в CIDX actual, а CIDX disk mirror отстает от HIDX actual.",
     "cameraIndexMaterializer.idle_delay_ms" =>
       "Пауза перед следующим проходом, когда pending работы нет или slice закончился полностью.",
     "cameraIndexMaterializer.slice_delay_ms" =>
@@ -1485,11 +1401,9 @@ defmodule SesameDvr.RuntimeTuning do
     "cameraIndexMaterializer.max_workers" =>
       "Сколько CameraIndex targets materializer может обрабатывать параллельно. DiskIoScheduler дополнительно ограничивает fan-out по lane и volume.",
     "cameraIndexMaterializer.max_workers_per_volume" =>
-      "Сколько CameraIndex targets materializer может обрабатывать параллельно на одном volume. Значение 1 означает максимум один .cidx patch на диск.",
-    "cameraIndexDirtyJournal.flush_interval_ms" =>
-      "Как часто CameraIndex dirty journal сбрасывает накопленные pending hour pointers на диск. Больше значение сильнее батчит записи, но увеличивает crash-window до восстановления из журнала.",
+      "Сколько CIDX targets materializer может обрабатывать параллельно на одном volume. Значение 1 означает максимум один .cidx patch на диск.",
     "volumeIndexMaterializer.enabled" =>
-      "Включает VolumeIndex materializer. При выключении VolumeIndex перестает догонять CameraIndex.",
+      "Включает VolumeIndex materializer. При выключении VolumeIndex перестает догонять CIDX disk mirror.",
     "volumeIndexMaterializer.idle_delay_ms" =>
       "Пауза перед следующим проходом, когда materializer не видит pending volume work.",
     "volumeIndexMaterializer.slice_delay_ms" =>
@@ -1498,24 +1412,8 @@ defmodule SesameDvr.RuntimeTuning do
       "Сколько volumes VolumeIndex materializer обходит за один tick курсора.",
     "volumeIndexMaterializer.max_cameras_per_slice" =>
       "Сколько самых старых camera summaries внутри выбранных volumes VolumeIndex materializer может обработать за один slice.",
-    "cameraIndexCache.storage_camera_index_cache_ttl_ms" =>
-      "TTL in-memory cache entry для .camera_index term файлов. Значение 0 отключает cache.",
-    "cameraIndexCache.storage_camera_index_cache_max_size" =>
-      "Максимальное число CameraIndex cache entries. Значение 0 отключает cache.",
-    "cameraIndexCache.storage_camera_index_cache_max_bytes" =>
-      "Приблизительный memory budget CameraIndex cache. При превышении старые entries удаляются.",
     "cameraIndexCidx.storage_camera_index_cidx_safety_hours" =>
       "Дополнительный запас fixed slots поверх retention конкретной камеры, чтобы hot path реже попадал в controlled full rewrite.",
-    "cameraIndexCidx.storage_camera_index_cidx_layout_cache_ttl_ms" =>
-      "TTL in-memory .cidx layout cache entry. Значение 0 отключает layout cache.",
-    "cameraIndexCidx.storage_camera_index_cidx_layout_cache_max_size" =>
-      "Максимальное число .cidx layout cache entries. Значение 0 отключает layout cache.",
-    "hourIndexCache.storage_hour_index_cache_ttl_ms" =>
-      "TTL shared HourIndex latest/delta cache. Больше TTL снижает риск fallback-чтений HourIndex с диска между catalog/materializer стадиями.",
-    "hourIndexCache.storage_hour_index_cache_max_size" =>
-      "Максимальное число latest HourIndex payload entries. Значение 0 отключает HourIndexCache; слишком большое значение может увеличить RSS, потому что payload может включать segment list.",
-    "hourIndexCache.storage_hour_index_cache_delta_max_size" =>
-      "Максимальное число pending {volume,camera} delta rows для CameraIndex/VolumeIndex materializers. Должно покрывать число камер на volumes с запасом.",
     "previewIndexCache.storage_preview_index_cache_ttl_ms" =>
       "TTL PreviewHourIndex cache entries. Больше TTL снижает повторные чтения .preview_index при retention cleanup и playback preview lookups.",
     "previewIndexCache.storage_preview_index_cache_max_size" =>
@@ -1595,7 +1493,7 @@ defmodule SesameDvr.RuntimeTuning do
       id: "archiveCatalogQueue",
       title: "Archive catalog queue",
       description:
-        "Patches HourIndex cache handoff batching and timing across live catalog queue shards.",
+        "Patches native actual index handoff batching and timing across live catalog queue shards.",
       fields: @archive_catalog_queue_fields
     },
     %{
@@ -1607,16 +1505,9 @@ defmodule SesameDvr.RuntimeTuning do
     },
     %{
       id: "cameraIndexMaterializer",
-      title: "CameraIndex materializer",
-      description: "Controls autonomous CameraIndex materialization from HourIndex cache deltas.",
+      title: "CIDX materializer",
+      description: "Controls CIDX disk mirror materialization from CIDX actual state.",
       fields: @camera_index_materializer_fields
-    },
-    %{
-      id: "cameraIndexDirtyJournal",
-      title: "CameraIndex dirty journal",
-      description:
-        "Controls durable pending-hour journal batching before CameraIndex materialization.",
-      fields: @camera_index_dirty_journal_fields
     },
     %{
       id: "diskIoScheduler",
@@ -1631,23 +1522,10 @@ defmodule SesameDvr.RuntimeTuning do
       fields: @volume_index_materializer_fields
     },
     %{
-      id: "cameraIndexCache",
-      title: "CameraIndex cache",
-      description: "Controls in-memory .camera_index term cache used by playback/status reads.",
-      fields: @camera_index_cache_fields
-    },
-    %{
       id: "cameraIndexCidx",
-      title: "CameraIndex cidx",
-      description: "Controls fixed-slot .cidx CameraIndex storage rollout and capacity.",
+      title: "CIDX disk format",
+      description: "Controls fixed-slot .cidx disk mirror capacity.",
       fields: @camera_index_cidx_fields
-    },
-    %{
-      id: "hourIndexCache",
-      title: "HourIndex cache",
-      description:
-        "Controls shared HourIndex latest/delta cache used by catalog and materializers.",
-      fields: @hour_index_cache_fields
     },
     %{
       id: "previewIndexCache",
@@ -1710,21 +1588,13 @@ defmodule SesameDvr.RuntimeTuning do
     "retention_index" => "retentionIndexQueue",
     "cameraIndexMaterializer" => "cameraIndexMaterializer",
     "camera_index_materializer" => "cameraIndexMaterializer",
-    "cameraIndexDirtyJournal" => "cameraIndexDirtyJournal",
-    "camera_index_dirty_journal" => "cameraIndexDirtyJournal",
-    "cameraIndexDirty" => "cameraIndexDirtyJournal",
-    "camera_index_dirty" => "cameraIndexDirtyJournal",
     "diskIoScheduler" => "diskIoScheduler",
     "disk_io_scheduler" => "diskIoScheduler",
     "volumeIndexMaterializer" => "volumeIndexMaterializer",
     "volume_index_materializer" => "volumeIndexMaterializer",
-    "cameraIndexCache" => "cameraIndexCache",
-    "camera_index_cache" => "cameraIndexCache",
     "cameraIndexCidx" => "cameraIndexCidx",
     "camera_index_cidx" => "cameraIndexCidx",
     "cidx" => "cameraIndexCidx",
-    "hourIndexCache" => "hourIndexCache",
-    "hour_index_cache" => "hourIndexCache",
     "recordingStatusCache" => "recordingStatusCache",
     "recording_status_cache" => "recordingStatusCache",
     "timelapseSegmentsCache" => "timelapseSegmentsCache",
@@ -1936,7 +1806,6 @@ defmodule SesameDvr.RuntimeTuning do
   defp state_stats(stats, ArchiveCatalogQueue), do: Map.get(stats, :archiveCatalogQueue)
   defp state_stats(stats, IndexMutationQueue), do: Map.get(stats, :retentionIndexQueue)
   defp state_stats(stats, CameraIndexMaterializer), do: Map.get(stats, :cameraIndexMaterializer)
-  defp state_stats(stats, CameraIndexDirtyJournal), do: Map.get(stats, :cameraIndexDirtyJournal)
   defp state_stats(stats, VolumeIndexMaterializer), do: Map.get(stats, :volumeIndexMaterializer)
   defp state_stats(stats, DiskIoScheduler), do: Map.get(stats, :diskIoScheduler)
   defp state_stats(_stats, _server), do: nil
@@ -2735,9 +2604,6 @@ defmodule SesameDvr.RuntimeTuning do
   defp startup_env_name("cameraIndexMaterializer", %{key: "max_workers_per_volume"}),
     do: "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS_PER_VOLUME"
 
-  defp startup_env_name("cameraIndexDirtyJournal", %{key: "flush_interval_ms"}),
-    do: "SESAME_DVR_CAMERA_INDEX_DIRTY_JOURNAL_FLUSH_INTERVAL_MS"
-
   defp startup_env_name("volumeIndexMaterializer", %{key: "enabled"}),
     do: "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_ENABLED"
 
@@ -2859,7 +2725,6 @@ defmodule SesameDvr.RuntimeTuning do
       retentionIndexQueue:
         safe_call(fn -> IndexMutationQueue.stats(timeout: 500, include_shards: false) end),
       cameraIndexMaterializer: safe_call(fn -> CameraIndexMaterializer.stats(500) end),
-      cameraIndexDirtyJournal: safe_call(fn -> CameraIndexDirtyJournal.stats(500) end),
       volumeIndexMaterializer: safe_call(fn -> VolumeIndexMaterializer.stats(500) end),
       diskIoScheduler: safe_call(fn -> DiskIoScheduler.stats(500) end)
     }

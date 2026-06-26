@@ -22,7 +22,6 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CatalogRepairQueue
   alias SesameDvr.Storage.HourIndex
-  alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.PreviewCameraIndex
   alias SesameDvr.Storage.PreviewHourIndex
   alias SesameDvr.Storage.RawFileIO
@@ -5168,10 +5167,6 @@ defmodule SesameDvr.Retention.Cleaner do
               metadata: hour_metadata,
               source: Map.get(hour_dir, :source)
             )
-
-          if result.expired_dirs_left < before_dirs_left do
-            HourIndexCache.drop(volume.id, hour_path)
-          end
 
           if result.delete_mode == :sync and result.expired_dirs_left < before_dirs_left do
             prune_empty_parent_dirs(hour_path, base_dir, result)

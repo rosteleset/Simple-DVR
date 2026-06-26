@@ -31,7 +31,6 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.Storage.CatalogJobStore
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.CameraIndex
-  alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Streams.BulkJobStore
@@ -592,7 +591,6 @@ defmodule SesameDvr.Streams do
           :ok ->
             catalog_failures = purge_archive_catalogs(config, camera_name)
             CatalogReader.clear_cache()
-            HourIndexCache.clear()
 
             {:ok,
              %{

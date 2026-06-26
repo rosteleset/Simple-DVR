@@ -41,8 +41,14 @@ defmodule SesameDvr.Storage.CameraIndex do
   def load(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
     case load_actual_index_camera(volume, camera_name, opts) do
       {:ok, index} -> {:ok, index}
-      :error -> load_legacy_camera_index(volume, camera_name, opts)
+      :error -> maybe_load_legacy_camera_index(volume, camera_name, opts)
     end
+  end
+
+  defp maybe_load_legacy_camera_index(%Volume{} = volume, camera_name, opts) do
+    if legacy_camera_index_read_allowed?(opts),
+      do: load_legacy_camera_index(volume, camera_name, opts),
+      else: :error
   end
 
   defp load_legacy_camera_index(%Volume{} = volume, camera_name, opts)
@@ -97,10 +103,30 @@ defmodule SesameDvr.Storage.CameraIndex do
   end
 
   defp actual_index_camera_read_enabled?(opts) do
-    not Keyword.get(opts, :actual_index_internal?, false) and
+    not legacy_camera_index_read_allowed?(opts) and
       Keyword.get(opts, :read_from_actual_index?, true) != false and
       Keyword.get(opts, :legacy_camera_index_read?, false) != true
   end
+
+  defp legacy_camera_index_read_allowed?(opts) do
+    Keyword.get(opts, :actual_index_internal?, false) == true or
+      Keyword.get(opts, :read_from_actual_index?, true) == false or
+      Keyword.get(opts, :legacy_camera_index_read?, false) == true
+  end
+
+  defp legacy_camera_index_write_allowed?(opts) do
+    Keyword.get(opts, :actual_index_internal?, false) == true or
+      Keyword.get(opts, :read_from_actual_index?, true) == false or
+      Keyword.get(opts, :legacy_camera_index_write?, false) == true
+  end
+
+  defp legacy_camera_index_batch_write_disabled?(%{opts: opts}) when is_list(opts),
+    do: not legacy_camera_index_write_allowed?(opts)
+
+  defp legacy_camera_index_batch_write_disabled?(%{original_opts: opts}) when is_list(opts),
+    do: not legacy_camera_index_write_allowed?(opts)
+
+  defp legacy_camera_index_batch_write_disabled?(_request), do: true
 
   defp camera_index_from_actual_snapshot(%Volume{} = volume, camera_name, snapshot, opts) do
     index_writer_id = writer_id(volume, opts)
@@ -197,10 +223,14 @@ defmodule SesameDvr.Storage.CameraIndex do
 
   def save(%Volume{} = volume, camera_name, index, opts \\ [])
       when is_binary(camera_name) and is_map(index) do
-    case save_with_stats(volume, camera_name, index, opts) do
-      {:ok, index, _stats} -> {:ok, index}
-      {:error, _reason} = error -> error
-      :error -> :error
+    if legacy_camera_index_write_allowed?(opts) do
+      case save_with_stats(volume, camera_name, index, opts) do
+        {:ok, index, _stats} -> {:ok, index}
+        {:error, _reason} = error -> error
+        :error -> :error
+      end
+    else
+      {:error, :legacy_camera_index_write_disabled}
     end
   end
 
@@ -493,11 +523,15 @@ defmodule SesameDvr.Storage.CameraIndex do
   end
 
   def rebuild(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
-    index = build(volume, camera_name, opts)
+    if legacy_camera_index_write_allowed?(opts) do
+      index = build(volume, camera_name, opts)
 
-    with {:ok, index} <- save(volume, camera_name, index, opts),
-         {:ok, _stats} <- maybe_repair_rebuilt_writer_indexes(volume, camera_name, index, opts) do
-      {:ok, index}
+      with {:ok, index} <- save(volume, camera_name, index, opts),
+           {:ok, _stats} <- maybe_repair_rebuilt_writer_indexes(volume, camera_name, index, opts) do
+        {:ok, index}
+      end
+    else
+      {:error, :legacy_camera_index_write_disabled}
     end
   end
 
@@ -531,46 +565,54 @@ defmodule SesameDvr.Storage.CameraIndex do
   end
 
   def upsert_hours(%Volume{} = volume, updates, opts \\ []) when is_list(updates) do
-    updates = normalize_hour_updates(updates)
+    if legacy_camera_index_write_allowed?(opts) do
+      updates = normalize_hour_updates(updates)
 
-    if updates == [] do
-      {:ok, %{}}
-    else
-      case upsert_hours_with_stats(volume, updates, opts) do
-        {:ok, %{indexes: indexes}} -> {:ok, indexes}
-        {:error, _reason} = error -> error
-        :error -> :error
+      if updates == [] do
+        {:ok, %{}}
+      else
+        case upsert_hours_with_stats(volume, updates, opts) do
+          {:ok, %{indexes: indexes}} -> {:ok, indexes}
+          {:error, _reason} = error -> error
+          :error -> :error
+        end
       end
+    else
+      {:error, :legacy_camera_index_write_disabled}
     end
   end
 
   def upsert_hours_with_stats(%Volume{} = volume, updates, opts \\ []) when is_list(updates) do
-    updates = normalize_hour_updates(updates)
+    if legacy_camera_index_write_allowed?(opts) do
+      updates = normalize_hour_updates(updates)
 
-    if updates == [] do
-      {:ok, %{indexes: %{}, stats: empty_upsert_stats()}}
+      if updates == [] do
+        {:ok, %{indexes: %{}, stats: empty_upsert_stats()}}
+      else
+        updates
+        |> Enum.group_by(& &1.camera)
+        |> Enum.reduce_while({:ok, %{indexes: %{}, stats: empty_upsert_stats()}}, fn {camera_name,
+                                                                                      camera_updates},
+                                                                                     {:ok, acc} ->
+          case upsert_camera_hours_with_stats(volume, camera_name, camera_updates, opts) do
+            {:ok, index, stats} ->
+              {:cont,
+               {:ok,
+                %{
+                  indexes: Map.put(acc.indexes, camera_name, index),
+                  stats: merge_upsert_stats(acc.stats, stats)
+                }}}
+
+            {:error, _reason} = error ->
+              {:halt, error}
+
+            :error ->
+              {:halt, {:error, :camera_index_failed}}
+          end
+        end)
+      end
     else
-      updates
-      |> Enum.group_by(& &1.camera)
-      |> Enum.reduce_while({:ok, %{indexes: %{}, stats: empty_upsert_stats()}}, fn {camera_name,
-                                                                                    camera_updates},
-                                                                                   {:ok, acc} ->
-        case upsert_camera_hours_with_stats(volume, camera_name, camera_updates, opts) do
-          {:ok, index, stats} ->
-            {:cont,
-             {:ok,
-              %{
-                indexes: Map.put(acc.indexes, camera_name, index),
-                stats: merge_upsert_stats(acc.stats, stats)
-              }}}
-
-          {:error, _reason} = error ->
-            {:halt, error}
-
-          :error ->
-            {:halt, {:error, :camera_index_failed}}
-        end
-      end)
+      {:error, :legacy_camera_index_write_disabled}
     end
   end
 
@@ -582,28 +624,38 @@ defmodule SesameDvr.Storage.CameraIndex do
         opts \\ []
       )
       when is_binary(camera_name) and is_list(updates) do
-    deleted_hour_keys = hour_key_set(deleted_hour_keys)
+    if legacy_camera_index_write_allowed?(opts) do
+      deleted_hour_keys = hour_key_set(deleted_hour_keys)
 
-    updates =
-      if Keyword.get(opts, :trusted_single_camera_updates?, false) do
-        updates
+      updates =
+        if Keyword.get(opts, :trusted_single_camera_updates?, false) do
+          updates
+        else
+          updates
+          |> normalize_hour_updates()
+          |> Enum.filter(&(&1.camera == camera_name))
+        end
+
+      if MapSet.size(deleted_hour_keys) == 0 and updates == [] do
+        case load(volume, camera_name, opts) do
+          {:ok, index} ->
+            {:ok, index, Map.put(empty_upsert_stats(), :deleted_hours, 0)}
+
+          :error ->
+            {:ok, empty_index(volume, camera_name, writer_id(volume, opts)),
+             Map.put(empty_upsert_stats(), :deleted_hours, 0)}
+        end
       else
-        updates
-        |> normalize_hour_updates()
-        |> Enum.filter(&(&1.camera == camera_name))
-      end
-
-    if MapSet.size(deleted_hour_keys) == 0 and updates == [] do
-      case load(volume, camera_name, opts) do
-        {:ok, index} ->
-          {:ok, index, Map.put(empty_upsert_stats(), :deleted_hours, 0)}
-
-        :error ->
-          {:ok, empty_index(volume, camera_name, writer_id(volume, opts)),
-           Map.put(empty_upsert_stats(), :deleted_hours, 0)}
+        apply_camera_hour_changes_with_stats(
+          volume,
+          camera_name,
+          deleted_hour_keys,
+          updates,
+          opts
+        )
       end
     else
-      apply_camera_hour_changes_with_stats(volume, camera_name, deleted_hour_keys, updates, opts)
+      {:error, :legacy_camera_index_write_disabled}
     end
   end
 
@@ -615,172 +667,192 @@ defmodule SesameDvr.Storage.CameraIndex do
         opts \\ []
       )
       when is_binary(camera_name) and is_list(updates) do
-    note_actual_index_legacy_direct_write(opts)
+    if legacy_camera_index_write_allowed?(opts) do
+      note_actual_index_legacy_direct_write(opts)
 
-    deleted_hour_keys = hour_key_set(deleted_hour_keys)
+      deleted_hour_keys = hour_key_set(deleted_hour_keys)
 
-    updates =
-      if Keyword.get(opts, :trusted_single_camera_updates?, false) do
-        updates
+      updates =
+        if Keyword.get(opts, :trusted_single_camera_updates?, false) do
+          updates
+        else
+          updates
+          |> normalize_hour_updates()
+          |> Enum.filter(&(&1.camera == camera_name))
+        end
+
+      if MapSet.size(deleted_hour_keys) == 0 and updates == [] do
+        apply_hour_changes_with_stats(volume, camera_name, deleted_hour_keys, updates, opts)
       else
-        updates
-        |> normalize_hour_updates()
-        |> Enum.filter(&(&1.camera == camera_name))
-      end
+        case apply_camera_hour_changes_cidx_fast_with_stats(
+               volume,
+               camera_name,
+               deleted_hour_keys,
+               updates,
+               opts
+             ) do
+          {:ok, _index, _stats} = ok ->
+            ok
 
-    if MapSet.size(deleted_hour_keys) == 0 and updates == [] do
-      apply_hour_changes_with_stats(volume, camera_name, deleted_hour_keys, updates, opts)
+          :error ->
+            apply_camera_hour_changes_with_stats(
+              volume,
+              camera_name,
+              deleted_hour_keys,
+              updates,
+              opts
+            )
+        end
+      end
     else
-      case apply_camera_hour_changes_cidx_fast_with_stats(
-             volume,
-             camera_name,
-             deleted_hour_keys,
-             updates,
-             opts
-           ) do
-        {:ok, _index, _stats} = ok ->
-          ok
-
-        :error ->
-          apply_camera_hour_changes_with_stats(
-            volume,
-            camera_name,
-            deleted_hour_keys,
-            updates,
-            opts
-          )
-      end
+      {:error, :legacy_camera_index_write_disabled}
     end
   end
 
   def apply_hour_changes_fast_batch_with_stats(requests) when is_list(requests) do
-    prepared =
-      requests
-      |> Enum.map(&prepare_fast_batch_request/1)
+    if Enum.any?(requests, &legacy_camera_index_batch_write_disabled?/1) do
+      List.duplicate({:error, :legacy_camera_index_write_disabled}, length(requests))
+    else
+      prepared =
+        requests
+        |> Enum.map(&prepare_fast_batch_request/1)
 
-    batch =
-      prepared
-      |> Enum.flat_map(fn
-        {:ok, request} -> [request]
-        _other -> []
-      end)
-
-    case apply_prepared_fast_batch(batch) do
-      {:ok, patch_results} ->
-        Enum.map(prepared, fn
-          {:ok, request} ->
-            result = Map.fetch!(patch_results, request.key)
-            finish_fast_batch_request(request, result)
-
-          {:fallback, volume, camera_name, deleted_hour_keys, updates, opts} ->
-            apply_hour_changes_fast_with_stats(
-              volume,
-              camera_name,
-              deleted_hour_keys,
-              updates,
-              opts
-            )
-
-          {:error, reason} ->
-            {:error, reason}
+      batch =
+        prepared
+        |> Enum.flat_map(fn
+          {:ok, request} -> [request]
+          _other -> []
         end)
 
-      {:error, _reason} ->
-        Enum.map(prepared, fn
-          {:ok, request} ->
-            apply_hour_changes_fast_with_stats(
-              request.volume,
-              request.camera,
-              request.deleted_hour_keys,
-              request.updates,
-              request.original_opts
-            )
+      case apply_prepared_fast_batch(batch) do
+        {:ok, patch_results} ->
+          Enum.map(prepared, fn
+            {:ok, request} ->
+              result = Map.fetch!(patch_results, request.key)
+              finish_fast_batch_request(request, result)
 
-          {:fallback, volume, camera_name, deleted_hour_keys, updates, opts} ->
-            apply_hour_changes_fast_with_stats(
-              volume,
-              camera_name,
-              deleted_hour_keys,
-              updates,
-              opts
-            )
+            {:fallback, volume, camera_name, deleted_hour_keys, updates, opts} ->
+              apply_hour_changes_fast_with_stats(
+                volume,
+                camera_name,
+                deleted_hour_keys,
+                updates,
+                opts
+              )
 
-          {:error, reason} ->
-            {:error, reason}
-        end)
+            {:error, reason} ->
+              {:error, reason}
+          end)
+
+        {:error, _reason} ->
+          Enum.map(prepared, fn
+            {:ok, request} ->
+              apply_hour_changes_fast_with_stats(
+                request.volume,
+                request.camera,
+                request.deleted_hour_keys,
+                request.updates,
+                request.original_opts
+              )
+
+            {:fallback, volume, camera_name, deleted_hour_keys, updates, opts} ->
+              apply_hour_changes_fast_with_stats(
+                volume,
+                camera_name,
+                deleted_hour_keys,
+                updates,
+                opts
+              )
+
+            {:error, reason} ->
+              {:error, reason}
+          end)
+      end
     end
   end
 
   def delete_hours(%Volume{} = volume, camera_name, hour_keys, opts \\ [])
       when is_binary(camera_name) and is_list(hour_keys) do
-    hour_key_set = hour_keys |> Enum.filter(&is_binary/1) |> MapSet.new()
+    if legacy_camera_index_write_allowed?(opts) do
+      hour_key_set = hour_keys |> Enum.filter(&is_binary/1) |> MapSet.new()
 
-    if MapSet.size(hour_key_set) == 0 do
-      :ok
-    else
-      volume
-      |> paths(camera_name)
-      |> Enum.reduce_while(:ok, fn index_path, :ok ->
-        case delete_hours_from_index_path(volume, camera_name, index_path, hour_key_set, opts) do
-          :ok -> {:cont, :ok}
-          {:error, _reason} = error -> {:halt, error}
+      if MapSet.size(hour_key_set) == 0 do
+        :ok
+      else
+        volume
+        |> paths(camera_name)
+        |> Enum.reduce_while(:ok, fn index_path, :ok ->
+          case delete_hours_from_index_path(volume, camera_name, index_path, hour_key_set, opts) do
+            :ok -> {:cont, :ok}
+            {:error, _reason} = error -> {:halt, error}
+          end
+        end)
+        |> case do
+          :ok ->
+            maybe_clear_reader_cache(opts)
+
+          {:error, _reason} = error ->
+            error
         end
-      end)
-      |> case do
-        :ok ->
-          maybe_clear_reader_cache(opts)
-
-        {:error, _reason} = error ->
-          error
       end
+    else
+      {:error, :legacy_camera_index_write_disabled}
     end
   end
 
   def tombstone_hours(%Volume{} = volume, camera_name, hour_keys, opts \\ [])
       when is_binary(camera_name) and is_list(hour_keys) do
-    case tombstone_hours_with_index(volume, camera_name, hour_keys, opts) do
-      {:ok, _index} -> :ok
-      {:error, _reason} = error -> error
+    if legacy_camera_index_write_allowed?(opts) do
+      case tombstone_hours_with_index(volume, camera_name, hour_keys, opts) do
+        {:ok, _index} -> :ok
+        {:error, _reason} = error -> error
+      end
+    else
+      {:error, :legacy_camera_index_write_disabled}
     end
   end
 
   def tombstone_hours_with_index(%Volume{} = volume, camera_name, hour_keys, opts \\ [])
       when is_binary(camera_name) and is_list(hour_keys) do
-    hour_key_set = hour_keys |> Enum.filter(&is_binary/1) |> MapSet.new()
+    if legacy_camera_index_write_allowed?(opts) do
+      hour_key_set = hour_keys |> Enum.filter(&is_binary/1) |> MapSet.new()
 
-    if MapSet.size(hour_key_set) == 0 do
-      case load(volume, camera_name, opts) do
-        {:ok, index} -> {:ok, index}
-        :error -> {:ok, empty_index(volume, camera_name, writer_id(volume, opts))}
+      if MapSet.size(hour_key_set) == 0 do
+        case load(volume, camera_name, opts) do
+          {:ok, index} -> {:ok, index}
+          :error -> {:ok, empty_index(volume, camera_name, writer_id(volume, opts))}
+        end
+      else
+        opts =
+          opts
+          |> Keyword.put(:load_writer_only, true)
+          |> Keyword.put(:validate_loaded_placements, false)
+
+        index =
+          case load(volume, camera_name, opts) do
+            {:ok, index} -> index
+            :error -> empty_index(volume, camera_name, writer_id(volume, opts))
+          end
+
+        deleted = MapSet.union(deleted_hour_keys(index), hour_key_set)
+
+        hours =
+          index
+          |> Map.get(:hours, %{})
+          |> Map.drop(MapSet.to_list(deleted))
+
+        index =
+          index
+          |> Map.put(:deleted_hours, deleted |> MapSet.to_list() |> Enum.sort())
+          |> put_camera_totals(hours)
+
+        case save(volume, camera_name, index, opts) do
+          {:ok, index} -> {:ok, index}
+          {:error, _reason} = error -> error
+        end
       end
     else
-      opts =
-        opts
-        |> Keyword.put(:load_writer_only, true)
-        |> Keyword.put(:validate_loaded_placements, false)
-
-      index =
-        case load(volume, camera_name, opts) do
-          {:ok, index} -> index
-          :error -> empty_index(volume, camera_name, writer_id(volume, opts))
-        end
-
-      deleted = MapSet.union(deleted_hour_keys(index), hour_key_set)
-
-      hours =
-        index
-        |> Map.get(:hours, %{})
-        |> Map.drop(MapSet.to_list(deleted))
-
-      index =
-        index
-        |> Map.put(:deleted_hours, deleted |> MapSet.to_list() |> Enum.sort())
-        |> put_camera_totals(hours)
-
-      case save(volume, camera_name, index, opts) do
-        {:ok, index} -> {:ok, index}
-        {:error, _reason} = error -> error
-      end
+      {:error, :legacy_camera_index_write_disabled}
     end
   end
 
@@ -843,18 +915,22 @@ defmodule SesameDvr.Storage.CameraIndex do
   end
 
   def delete_camera(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
-    volume
-    |> paths(camera_name)
-    |> Enum.each(fn index_path ->
-      _ = delete_index_path(index_path, opts)
-    end)
+    if legacy_camera_index_write_allowed?(opts) do
+      volume
+      |> paths(camera_name)
+      |> Enum.each(fn index_path ->
+        _ = delete_index_path(index_path, opts)
+      end)
 
-    volume
-    |> ArchiveStorage.camera_path(camera_name)
-    |> CameraIndexCache.invalidate_dir()
+      volume
+      |> ArchiveStorage.camera_path(camera_name)
+      |> CameraIndexCache.invalidate_dir()
 
-    RecordingStatusCache.invalidate(camera_name)
-    maybe_clear_reader_cache(opts)
+      RecordingStatusCache.invalidate(camera_name)
+      maybe_clear_reader_cache(opts)
+    else
+      {:error, :legacy_camera_index_write_disabled}
+    end
   end
 
   def ranges(%Config{} = config, camera_name, opts \\ []) when is_binary(camera_name) do

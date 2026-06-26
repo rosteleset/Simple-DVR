@@ -20,7 +20,9 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
   @nil_int -1
 
   def start_link(opts \\ []) do
-    GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+    if enabled?(opts),
+      do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__)),
+      else: :ignore
   end
 
   def put_entry(entry, opts \\ [])
@@ -912,7 +914,7 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
   defp enabled?(opts) do
     Keyword.get_lazy(opts, :camera_index_dirty_journal, fn ->
-      RuntimeEnv.app_env_bool(:camera_index_dirty_journal_enabled, true)
+      RuntimeEnv.app_env_bool(:camera_index_dirty_journal_enabled, false)
     end)
   end
 
