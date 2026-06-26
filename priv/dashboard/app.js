@@ -4772,6 +4772,12 @@
     };
   }
 
+  function retentionCatalogActualIndexOnly(catalog) {
+    const runtime = (catalog && catalog.runtime) || {};
+    const value = runtime.actualIndexOnly;
+    return value === true || value === 1 || value === "1" || value === "true";
+  }
+
   function cacheDiagnosticsRows(caches, previousCaches, snapshot, previousSnapshot) {
     const catalog = caches.retentionCatalog || {};
     const previousCatalog = (previousCaches && previousCaches.retentionCatalog) || {};
@@ -4792,8 +4798,8 @@
     const writeQueue = (snapshot && snapshot.writeQueue) || {};
     const catalogQueue = writeQueue.catalogQueue || {};
     const deleteQueue = (snapshot && snapshot.retention && snapshot.retention.deleteQueue) || {};
-
-    return [
+    const showRetentionCatalog = !retentionCatalogActualIndexOnly(catalog);
+    const retentionCatalogRows = showRetentionCatalog ? [
       [
         "Retention catalog total",
         cacheStatsText(catalog, previousCatalog, snapshot, previousSnapshot)
@@ -4827,7 +4833,16 @@
           previousSnapshot,
           { entries: catalog.knownCameraEntries, memoryBytes: catalog.memoryBytes }
         )
-      ],
+      ]
+    ] : [];
+    const retentionCatalogDetailRows = showRetentionCatalog ? [
+      ["Catalog load", retentionCatalogCacheLoadText(catalog)],
+      ["Slow workset loads", retentionCatalogSlowWorksetLoadsText(catalog)],
+      ["Catalog prune", retentionCatalogCachePruneText(catalog)]
+    ] : [];
+
+    return [
+      ...retentionCatalogRows,
       ["HIDX actual cache", actualIndexHidxActualText(actualIndexState)],
       ["HIDX disk mirror cache", actualIndexHidxDiskMirrorText(actualIndexState)],
       ["HIDX materializer", actualIndexHidxMaterializerText(actualIndexState, deleteQueue)],
@@ -4913,9 +4928,7 @@
         )
       ],
       ["Timeline direct build", recordingStatusBuildText(timelineDirect)],
-      ["Catalog load", retentionCatalogCacheLoadText(catalog)],
-      ["Slow workset loads", retentionCatalogSlowWorksetLoadsText(catalog)],
-      ["Catalog prune", retentionCatalogCachePruneText(catalog)]
+      ...retentionCatalogDetailRows
     ];
   }
 
