@@ -468,12 +468,14 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
 
     assert %{
              patch: %{count: 2},
+             patchBatch: %{count: 1, batchRequestCount: 2},
              patchPhases: %{
-               prepare: %{count: 2},
-               pwrite: %{count: 1}
+               prepare: %{count: 2}
              },
              rewrite: %{count: 0}
-           } = CameraIndexCidx.stats()
+           } = stats = CameraIndexCidx.stats()
+
+    assert stats.patchPhases.pwrite.count in [0, 1]
 
     CameraIndexCache.clear()
 
@@ -531,6 +533,11 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     assert patched.segment_count == 25
     assert summary.segment_count == 25
 
+    assert %{
+             patch: %{count: 1},
+             patchBatch: %{count: 1, batchRequestCount: 1}
+           } = CameraIndexCidx.stats()
+
     on_exit(fn -> File.rm_rf(root) end)
   end
 
@@ -583,8 +590,12 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
              lastBatchSize: 1
            } = CameraIndexIntentFlusher.stats()
 
-    assert %{patch: %{count: 1}, patchPhases: %{pwrite: %{count: 1}}} =
-             CameraIndexCidx.stats()
+    assert %{
+             patch: %{count: 1},
+             patchBatch: %{count: 1, batchRequestCount: 1}
+           } = stats = CameraIndexCidx.stats()
+
+    assert stats.patchPhases.pwrite.count in [0, 1]
 
     CameraIndexCache.clear()
 

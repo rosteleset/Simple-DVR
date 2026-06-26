@@ -112,6 +112,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     %{
       rewrite: metric_op_stats(table, :rewrite),
       patch: metric_op_stats(table, :patch),
+      patchBatch: metric_batch_stats(table, :patch_batch),
       patchPhases: %{
         prepare: metric_op_stats(table, :patch_prepare),
         readHeader: metric_op_stats(table, :patch_read_header),
@@ -836,8 +837,9 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
           _other, acc -> acc
         end)
 
-      :ok = metric_record(:patch_pwrite, total_bytes, elapsed_us)
-      :ok = metric_record(:patch, total_bytes, elapsed_us)
+      request_count = length(native_results)
+      :ok = metric_record_batch(:patch_batch, request_count, total_bytes, elapsed_us)
+      :ok = metric_record_many(:patch, request_count, total_bytes, elapsed_us)
 
       Enum.each(requests, fn request ->
         request
@@ -1271,6 +1273,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
           total_bytes = Enum.reduce(prepared, 0, fn item, acc -> acc + elem(item, 5) end)
 
           metric_record(:patch_pwrite, total_bytes, write_us)
+          metric_record_batch(:patch_batch, length(prepared), total_bytes, write_us)
 
           results =
             Enum.reduce(prepared, results, fn
@@ -2550,14 +2553,42 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
   end
 
   defp metric_record(op, bytes, elapsed_us) when is_atom(op) do
+    metric_record_many(op, 1, bytes, elapsed_us)
+  end
+
+  defp metric_record_many(_op, count, _bytes, _elapsed_us)
+       when not is_integer(count) or count <= 0,
+       do: :ok
+
+  defp metric_record_many(op, count, bytes, elapsed_us) when is_atom(op) do
     table = ensure_metrics_table()
     bytes = if is_integer(bytes) and bytes > 0, do: bytes, else: 0
+    elapsed_us = if is_integer(elapsed_us) and elapsed_us > 0, do: elapsed_us, else: 0
+    per_item_us = div(elapsed_us, count)
 
-    metric_update_counter(table, {op, :count}, 1, {{op, :count}, 0})
+    metric_update_counter(table, {op, :count}, count, {{op, :count}, 0})
     metric_update_counter(table, {op, :bytes}, bytes, {{op, :bytes}, 0})
     metric_update_counter(table, {op, :us_total}, elapsed_us, {{op, :us_total}, 0})
-    metric_insert(table, {{op, :us_last}, elapsed_us})
-    metric_put_max(table, {op, :us_max}, elapsed_us)
+    metric_insert(table, {{op, :us_last}, per_item_us})
+    metric_put_max(table, {op, :us_max}, per_item_us)
+    :ok
+  end
+
+  defp metric_record_batch(op, request_count, bytes, elapsed_us) when is_atom(op) do
+    table = ensure_metrics_table()
+    request_count = if is_integer(request_count) and request_count > 0, do: request_count, else: 0
+
+    metric_record(op, bytes, elapsed_us)
+
+    metric_update_counter(
+      table,
+      {op, :batch_request_count},
+      request_count,
+      {{op, :batch_request_count}, 0}
+    )
+
+    metric_insert(table, {{op, :batch_request_last}, request_count})
+    metric_put_max(table, {op, :batch_request_max}, request_count)
     :ok
   end
 
@@ -2610,6 +2641,21 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
       totalMs: us_to_ms(us_total),
       avgMs: if(count > 0, do: us_to_ms(div(us_total, count)), else: 0)
     }
+  end
+
+  defp metric_batch_stats(table, op) do
+    stats = metric_op_stats(table, op)
+    count = Map.get(stats, :count, 0)
+    request_count = metric_value(table, {op, :batch_request_count})
+    us_total = metric_value(table, {op, :us_total})
+
+    Map.merge(stats, %{
+      batchRequestCount: request_count,
+      lastRequests: metric_value(table, {op, :batch_request_last}),
+      maxRequests: metric_value(table, {op, :batch_request_max}),
+      avgRequestsPerBatch: if(count > 0, do: request_count / count, else: 0),
+      avgMsPerRequest: if(request_count > 0, do: us_total / request_count / 1_000, else: 0)
+    })
   end
 
   defp metric_value(table, key) do

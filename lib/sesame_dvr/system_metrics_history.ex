@@ -198,8 +198,11 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "cameraIndexCidxLoadOpsPerSecond",
                  "cameraIndexCidxPatchAvgMs",
                  "cameraIndexCidxPatchBatchAvgMs",
+                 "cameraIndexCidxPatchBatchAvgMsPerRequest",
+                 "cameraIndexCidxPatchBatchAvgRequestsPerBatch",
                  "cameraIndexCidxPatchBatchCount",
                  "cameraIndexCidxPatchBatchOpsPerSecond",
+                 "cameraIndexCidxPatchBatchRequestCount",
                  "cameraIndexCidxPatchCount",
                  "cameraIndexCidxPatchOpsPerSecond",
                  "cameraIndexCidxRewriteAvgMs",
@@ -1782,16 +1785,23 @@ defmodule SesameDvr.SystemMetricsHistory do
           unix_ms
         ),
       cameraIndexCidxPatchAvgMs: index_format_op_number(camera_index_cidx, :patch, :avgMs),
-      cameraIndexCidxPatchBatchCount: index_format_op_count(camera_index_cidx, :patch),
+      cameraIndexCidxPatchBatchCount: index_format_op_count(camera_index_cidx, :patchBatch),
       cameraIndexCidxPatchBatchOpsPerSecond:
         index_format_op_rate(
           camera_index_cidx,
-          :patch,
+          :patchBatch,
           previous_sample,
           :cameraIndexCidxPatchBatchCount,
           unix_ms
         ),
-      cameraIndexCidxPatchBatchAvgMs: index_format_op_number(camera_index_cidx, :patch, :avgMs),
+      cameraIndexCidxPatchBatchAvgMs:
+        index_format_op_number(camera_index_cidx, :patchBatch, :avgMs),
+      cameraIndexCidxPatchBatchRequestCount:
+        index_format_op_count(camera_index_cidx, :patchBatch, :batchRequestCount),
+      cameraIndexCidxPatchBatchAvgRequestsPerBatch:
+        index_format_op_number(camera_index_cidx, :patchBatch, :avgRequestsPerBatch),
+      cameraIndexCidxPatchBatchAvgMsPerRequest:
+        index_format_op_number(camera_index_cidx, :patchBatch, :avgMsPerRequest),
       cameraIndexCidxRewriteCount: index_format_op_count(camera_index_cidx, :rewrite),
       cameraIndexCidxRewriteOpsPerSecond:
         index_format_op_rate(
@@ -2887,6 +2897,9 @@ defmodule SesameDvr.SystemMetricsHistory do
         cameraIndexCidxPatchBatchCount: nil,
         cameraIndexCidxPatchBatchOpsPerSecond: nil,
         cameraIndexCidxPatchBatchAvgMs: nil,
+        cameraIndexCidxPatchBatchRequestCount: nil,
+        cameraIndexCidxPatchBatchAvgRequestsPerBatch: nil,
+        cameraIndexCidxPatchBatchAvgMsPerRequest: nil,
         storageArchiveSegments: nil,
         storageArchiveWrittenBytes: nil,
         storageArchiveWriteBytesPerSecond: nil,
@@ -3692,6 +3705,13 @@ defmodule SesameDvr.SystemMetricsHistory do
     stats
     |> map_value(op)
     |> map_value(:count)
+    |> integer_value()
+  end
+
+  defp index_format_op_count(stats, op, key) do
+    stats
+    |> map_value(op)
+    |> map_value(key)
     |> integer_value()
   end
 

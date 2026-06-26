@@ -1940,10 +1940,26 @@
     if (stats.status) return stats.status;
     const phases = stats.patchPhases || {};
     return [
-      lifecycleOpBrief("batch", stats.patch),
+      lifecycleOpBrief("patch", stats.patch),
+      lifecycleCidxBatchBrief("batch", stats.patchBatch),
       lifecyclePhaseBrief("prepare", phases.prepare),
-      lifecyclePhaseBrief("batch wall", phases.pwrite)
+      lifecyclePhaseBrief("pwrite", phases.pwrite)
     ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function lifecycleCidxBatchBrief(label, batch) {
+    if (!batch) return null;
+    const count = numberOrNull(batch.count) || 0;
+    const requestCount = numberOrNull(batch.batchRequestCount) || 0;
+    if (count === 0 && requestCount === 0) return `${label} 0`;
+
+    return [
+      `${label} ${formatCount(count)}`,
+      requestCount > 0 ? `${formatCount(requestCount)} req` : null,
+      batch.avgRequestsPerBatch != null ? `${formatNumber(batch.avgRequestsPerBatch)} req/batch` : null,
+      batch.avgMsPerRequest != null ? `${formatMs(batch.avgMsPerRequest)}/req` : null,
+      batch.avgMs != null ? `avg ${formatMs(batch.avgMs)}` : null
+    ].filter(Boolean).join(" ");
   }
 
   function lifecycleCidxReadBrief(stats) {
@@ -4592,7 +4608,8 @@
 
     return [
       cameraIndexCidxOpText("rewrite", stats.rewrite),
-      cameraIndexCidxOpText("native batch wall", stats.patch),
+      cameraIndexCidxOpText("patch requests", stats.patch),
+      cameraIndexCidxBatchText("patch batches", stats.patchBatch),
       cameraIndexCidxPatchPhasesText(stats.patchPhases),
       cameraIndexCidxOpText("load", stats.load),
       stats.fallbackRewriteCount != null ? `fallback rewrites ${formatCount(stats.fallbackRewriteCount)}` : null,
@@ -4615,18 +4632,36 @@
     ].filter(Boolean).join(" ");
   }
 
+  function cameraIndexCidxBatchText(label, batch) {
+    if (!batch) return null;
+    const count = numberOrNull(batch.count) || 0;
+    const requestCount = numberOrNull(batch.batchRequestCount) || 0;
+    const bytes = numberOrNull(batch.bytes) || 0;
+    if (count === 0 && requestCount === 0 && bytes === 0) return `${label} 0`;
+
+    return [
+      `${label} ${formatCount(count)}`,
+      requestCount > 0 ? `${formatCount(requestCount)} req` : null,
+      batch.avgRequestsPerBatch != null ? `avg ${formatNumber(batch.avgRequestsPerBatch)} req/batch` : null,
+      batch.avgMsPerRequest != null ? `avg ${formatMs(batch.avgMsPerRequest)}/req` : null,
+      batch.avgMs != null ? `batch avg ${formatMs(batch.avgMs)}` : null,
+      batch.maxMs != null ? `max ${formatMs(batch.maxMs)}` : null,
+      bytes > 0 ? formatBytes(bytes) : null
+    ].filter(Boolean).join(" ");
+  }
+
   function cameraIndexCidxPatchPhasesText(phases) {
     if (!phases) return null;
 
     const parts = [
-      cameraIndexCidxPhaseText("prepare total", phases.prepare),
+      cameraIndexCidxPhaseText("prepare", phases.prepare),
       cameraIndexCidxPhaseText("read", phases.readHeader),
       cameraIndexCidxPhaseText("decode", phases.decodeTable),
       cameraIndexCidxPhaseText("encode", phases.encode),
-      cameraIndexCidxPhaseText("native batch", phases.pwrite)
+      cameraIndexCidxPhaseText("pwrite", phases.pwrite)
     ].filter(Boolean);
 
-    return parts.length ? `batch phases ${parts.join(" · ")}` : null;
+    return parts.length ? `patch phases ${parts.join(" · ")}` : null;
   }
 
   function cameraIndexCidxPhaseText(label, op) {
@@ -6391,9 +6426,17 @@
       {
         key: "cameraIndexCidxPatchOpsPerSecond",
         avgKey: "cameraIndexCidxPatchAvgMs",
-        label: "patch",
+        label: "patch requests",
         color: "#2aa876",
         format: formatOpsRate
+      },
+      {
+        key: "cameraIndexCidxPatchBatchOpsPerSecond",
+        avgKey: "cameraIndexCidxPatchBatchAvgMs",
+        label: "patch batches",
+        color: "#14b8a6",
+        format: formatOpsRate,
+        dash: [4, 3]
       },
       {
         key: "cameraIndexCidxRewriteOpsPerSecond",

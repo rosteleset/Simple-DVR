@@ -66,13 +66,8 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
       hourIndexHidxRewriteCount: 30,
       hourIndexHidxFallbackRewriteCount: 1,
       cameraIndexCidxPatchCount: 100,
-      cameraIndexCidxPatchBatchCount: 100,
-      cameraIndexCidxNativeFlushes: 10,
-      cameraIndexCidxNativeRequests: 1_000,
-      cameraIndexCidxNativeReceivedIntents: 1_200,
-      cameraIndexCidxNativeReplacedIntents: 200,
-      cameraIndexCidxNativeWrittenPatches: 1_000,
-      cameraIndexCidxNativeErrors: 1,
+      cameraIndexCidxPatchBatchCount: 10,
+      cameraIndexCidxPatchBatchRequestCount: 100,
       cameraIndexCidxRewriteCount: 50,
       cameraIndexCidxLoadCount: 80,
       cameraIndexCidxFallbackRewriteCount: 4,
@@ -333,6 +328,13 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
       },
       cameraIndexCidx: %{
         patch: %{count: 110, avgMs: 3},
+        patchBatch: %{
+          count: 14,
+          avgMs: 30,
+          batchRequestCount: 110,
+          avgRequestsPerBatch: 7.9,
+          avgMsPerRequest: 3.8
+        },
         rewrite: %{count: 54, avgMs: 14},
         load: %{count: 86, avgMs: 1},
         fallbackRewriteCount: 6
@@ -630,28 +632,12 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.cameraIndexCidxPatchCount == 110
     assert sample.cameraIndexCidxPatchOpsPerSecond == 5.0
     assert sample.cameraIndexCidxPatchAvgMs == 3
-    assert sample.cameraIndexCidxPatchBatchCount == 110
-    assert sample.cameraIndexCidxPatchBatchOpsPerSecond == 5.0
-    assert sample.cameraIndexCidxPatchBatchAvgMs == 3
-    assert sample.cameraIndexCidxNativeFlushes == 12
-    assert sample.cameraIndexCidxNativeFlushesPerSecond == 1.0
-    assert sample.cameraIndexCidxNativeRequests == 1_300
-    assert sample.cameraIndexCidxNativeRequestsPerSecond == 150.0
-    assert sample.cameraIndexCidxNativeReceivedIntents == 1_500
-    assert sample.cameraIndexCidxNativeReceivedIntentsPerSecond == 150.0
-    assert sample.cameraIndexCidxNativeReplacedIntents == 250
-    assert sample.cameraIndexCidxNativeReplacedIntentsPerSecond == 25.0
-    assert sample.cameraIndexCidxNativeWrittenPatches == 1_300
-    assert sample.cameraIndexCidxNativeWrittenPatchesPerSecond == 150.0
-    assert sample.cameraIndexCidxNativeErrors == 3
-    assert sample.cameraIndexCidxNativeErrorsPerSecond == 1.0
-    assert sample.cameraIndexCidxNativeAvgFlushMs == 20.0
-    assert sample.cameraIndexCidxNativeLastFlushMs == 30
-    assert sample.cameraIndexCidxNativeMaxFlushMs == 40
-    assert sample.cameraIndexCidxNativeLastBatchSize == 200
-    assert sample.cameraIndexCidxNativeMaxBatchSize == 250
-    assert sample.cameraIndexCidxNativeActiveFlushes == 1
-    assert sample.cameraIndexCidxNativeMaxActiveFlushes == 4
+    assert sample.cameraIndexCidxPatchBatchCount == 14
+    assert sample.cameraIndexCidxPatchBatchOpsPerSecond == 2.0
+    assert sample.cameraIndexCidxPatchBatchAvgMs == 30
+    assert sample.cameraIndexCidxPatchBatchRequestCount == 110
+    assert sample.cameraIndexCidxPatchBatchAvgRequestsPerBatch == 7.9
+    assert sample.cameraIndexCidxPatchBatchAvgMsPerRequest == 3.8
     assert sample.cameraIndexCidxRewriteCount == 54
     assert sample.cameraIndexCidxRewriteOpsPerSecond == 2.0
     assert sample.cameraIndexCidxRewriteAvgMs == 14
@@ -1190,7 +1176,7 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
         hourIndexHidxAppendCommitOpsPerSecond: 4.0,
         hourIndexHidxAppendOpsPerSecond: 3.0,
         cameraIndexCidxPatchOpsPerSecond: 5.0,
-        cameraIndexCidxNativeWrittenPatchesPerSecond: 120.0,
+        cameraIndexCidxPatchBatchOpsPerSecond: 12.0,
         indexMaterializationLagTotalMs: 6_000,
         indexMaterializationLagHourMs: 1_000,
         indexMaterializationLagCameraMs: 2_000,
@@ -1231,7 +1217,7 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample["hourIndexHidxAppendCommitOpsPerSecond"] == 4.0
     assert sample["hourIndexHidxAppendOpsPerSecond"] == 3.0
     assert sample["cameraIndexCidxPatchOpsPerSecond"] == 5.0
-    assert sample["cameraIndexCidxNativeWrittenPatchesPerSecond"] == 120.0
+    assert sample["cameraIndexCidxPatchBatchOpsPerSecond"] == 12.0
     refute Map.has_key?(sample, "cpuPercent")
     refute Map.has_key?(sample, "diskIoQueued")
 
@@ -1248,7 +1234,7 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample["hourIndexHidxAppendCommitOpsPerSecond"] == 4.0
     assert sample["hourIndexHidxAppendOpsPerSecond"] == 3.0
     assert sample["cameraIndexCidxPatchOpsPerSecond"] == 5.0
-    assert sample["cameraIndexCidxNativeWrittenPatchesPerSecond"] == 120.0
+    assert sample["cameraIndexCidxPatchBatchOpsPerSecond"] == 12.0
 
     decoded =
       "1h"
