@@ -4971,6 +4971,8 @@
         previousSnapshot.retention &&
         previousSnapshot.retention.cameraIndexMaterializer) ||
       {};
+    const writeQueue = (snapshot && snapshot.writeQueue) || {};
+    const catalogQueue = writeQueue.catalogQueue || {};
     const deleteQueue = (snapshot && snapshot.retention && snapshot.retention.deleteQueue) || {};
 
     return [
@@ -5008,11 +5010,13 @@
           { entries: catalog.knownCameraEntries, memoryBytes: catalog.memoryBytes }
         )
       ],
-      ["DeleteQueue completed cache", deleteQueueCompletedCacheText(deleteQueue)],
-      ["Actual delete state cache", deleteQueueActualStateCacheText(deleteQueue)],
+      ["ActualHourState head cache", actualHourStateHeadCacheText(catalogQueue)],
+      ["ActualHourState tail/delete cache", actualHourStateTailCacheText(deleteQueue)],
+      ["ActualCameraState cache", actualCameraStateCacheText(deleteQueue, cameraMaterializer)],
+      ["CIDX dirty journal", cidxDirtyJournalCacheText(cameraMaterializer)],
       ["Delete pending journal", deletePendingJournalCacheText(deleteQueue.deletePendingJournal || {})],
       [
-        "Full HourIndex cache",
+        "Disk mirror HIDX / Full HourIndex cache",
         cacheStatsText(hourIndex.full || {}, previousHourIndex.full || {}, snapshot, previousSnapshot)
       ],
       [
@@ -5025,7 +5029,7 @@
         )
       ],
       [
-        "CameraIndex layout",
+        "Disk mirror CIDX layout",
         cameraIndexLayoutCacheText(
           cameraIndex.layout || {},
           previousCameraIndex.layout || {},
@@ -5047,11 +5051,11 @@
         )
       ],
       [
-        "CameraIndex index",
+        "Disk mirror CIDX index",
         cacheStatsText(cameraIndex.index || {}, previousCameraIndex.index || {}, snapshot, previousSnapshot)
       ],
       [
-        "CameraIndex paths",
+        "Disk mirror CIDX paths",
         cacheStatsText(cameraIndex.paths || {}, previousCameraIndex.paths || {}, snapshot, previousSnapshot)
       ],
       [
@@ -5147,30 +5151,41 @@
     ];
   }
 
-  function deleteQueueCompletedCacheText(queue) {
-    if (!queue) return "-";
+  function actualHourStateHeadCacheText(catalogQueue) {
+    if (!catalogQueue || typeof catalogQueue !== "object") return "-";
+    const liveCache = catalogQueue.hourIndexLiveCache || {};
     return [
-      `${formatCount(queue.completedCacheSize)} entries`,
-      queue.completedCacheMax != null ? `max ${formatCount(queue.completedCacheMax)}` : null,
-      queue.completedCacheTtlMs != null ? `ttl ${formatDurationMsShort(queue.completedCacheTtlMs)}` : null,
-      queue.skippedCompleted != null ? `${formatCount(queue.skippedCompleted)} completed skips` : null,
-      queue.skippedCoveredFiles != null ? `${formatCount(queue.skippedCoveredFiles)} covered files` : null,
-      queue.missingDirIndexEnqueues != null
-        ? `${formatCount(queue.missingDirIndexEnqueues)} index tombstones enqueued`
+      catalogQueue.hourIndexCachePayloadEntries != null
+        ? `payload ${formatCount(catalogQueue.hourIndexCachePayloadEntries)} entries`
         : null,
-      queue.missingDirIndexErrors ? `${formatCount(queue.missingDirIndexErrors)} index tombstone errors` : null,
-      queue.missingDirIndexSkipped ? `${formatCount(queue.missingDirIndexSkipped)} index tombstones skipped` : null
-    ].filter(Boolean).join(" · ") || "-";
+      catalogQueue.hourIndexCacheDeltaEntries != null
+        ? `delta ${formatCount(catalogQueue.hourIndexCacheDeltaEntries)} entries`
+        : null,
+      catalogQueue.hourIndexCacheDeltaPendingCameras != null
+        ? `pending ${formatCount(catalogQueue.hourIndexCacheDeltaPendingCameras)} cameras`
+        : null,
+      catalogQueue.hourIndexCacheDeltaPendingHours != null
+        ? `${formatCount(catalogQueue.hourIndexCacheDeltaPendingHours)} hours`
+        : null,
+      catalogQueue.hourIndexCacheOldestPendingAgeMs != null
+        ? `oldest ${formatDurationMsShort(catalogQueue.hourIndexCacheOldestPendingAgeMs)}`
+        : null,
+      liveCache.payloadEntries != null ? `payload ${formatCount(liveCache.payloadEntries)} entries` : null,
+      liveCache.deltaEntries != null ? `delta ${formatCount(liveCache.deltaEntries)} entries` : null,
+      liveCache.pendingCameras != null ? `pending ${formatCount(liveCache.pendingCameras)} cameras` : null,
+      liveCache.pendingHours != null ? `${formatCount(liveCache.pendingHours)} hours` : null,
+      liveCache.oldestMs != null ? `oldest ${formatDurationMsShort(liveCache.oldestMs)}` : null
+    ].filter(Boolean).join(" · ") || "not populated yet";
   }
 
-  function deleteQueueActualStateCacheText(queue) {
+  function actualHourStateTailCacheText(queue) {
     if (!queue) return "-";
     const actual = queue.actualDeleteState || {};
     const ttl = actual.ttlMs || {};
+    if (Object.keys(actual).length === 0) return "not populated yet";
     return [
       `${formatCount(actual.entries)} entries`,
       `${formatCount(actual.actualHourEntries)} hours`,
-      `${formatCount(actual.actualCameraEntries)} cameras`,
       `${formatCount(actual.deleteQueued)} queued`,
       `${formatCount(actual.deleteActive)} active`,
       `${formatCount(actual.deleted)} deleted`,
@@ -5191,11 +5206,59 @@
     ].filter(Boolean).join(" · ") || "-";
   }
 
+  function actualCameraStateCacheText(queue, cameraMaterializer) {
+    const actual = (queue && queue.actualDeleteState) || {};
+    const materializer = cameraMaterializer || {};
+    const hasActual = Object.keys(actual).length > 0;
+    const hasMaterializer = Object.keys(materializer).length > 0;
+    if (!hasActual && !hasMaterializer) return "not populated yet";
+
+    return [
+      hasActual ? `${formatCount(actual.actualCameraEntries)} cameras` : null,
+      hasActual ? `${formatCount(actual.dirtyCidxHours)} dirty cidx hours` : null,
+      materializer.pending != null ? `${formatCount(materializer.pending)} pending` : null,
+      materializer.pendingCameras != null ? `${formatCount(materializer.pendingCameras)} pending cameras` : null,
+      materializer.pendingUpserts != null ? `${formatCount(materializer.pendingUpserts)} upserts` : null,
+      materializer.pendingDeletes != null ? `${formatCount(materializer.pendingDeletes)} deletes` : null,
+      materializer.deltaHourSnapshots != null ? `${formatCount(materializer.deltaHourSnapshots)} snapshots` : null,
+      materializer.missingHourSummaries != null
+        ? `${formatCount(materializer.missingHourSummaries)} missing summaries`
+        : null,
+      materializer.lastLagMs != null ? `lag ${formatDurationMsShort(materializer.lastLagMs)}` : null,
+      materializer.oldestPendingAgeMs != null
+        ? `oldest ${formatDurationMsShort(materializer.oldestPendingAgeMs)}`
+        : null,
+      materializer.materializedCameras != null
+        ? `${formatCount(materializer.materializedCameras)} materialized`
+        : null,
+      materializer.upsertedHours != null ? `${formatCount(materializer.upsertedHours)} hours` : null,
+      materializer.failures != null ? `${formatCount(materializer.failures)} failures` : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function cidxDirtyJournalCacheText(cameraMaterializer) {
+    const materializer = cameraMaterializer || {};
+    const flusher = materializer.cidxIntentFlusher || {};
+    if (Object.keys(materializer).length === 0 && Object.keys(flusher).length === 0) {
+      return "not populated yet";
+    }
+
+    return [
+      materializer.pending != null ? `${formatCount(materializer.pending)} dirty hours pending` : null,
+      materializer.pendingCameras != null ? `${formatCount(materializer.pendingCameras)} cameras` : null,
+      materializer.pendingUpserts != null ? `${formatCount(materializer.pendingUpserts)} upserts` : null,
+      materializer.pendingDeletes != null ? `${formatCount(materializer.pendingDeletes)} deletes` : null,
+      materializer.deltaHourSnapshots != null ? `${formatCount(materializer.deltaHourSnapshots)} snapshots` : null,
+      Object.keys(flusher).length > 0 ? retentionCidxIntentFlusherText(flusher) : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
   function deletePendingJournalCacheText(journal) {
-    if (!journal) return "-";
+    if (!journal || Object.keys(journal).length === 0) return "not populated yet";
     return [
       journal.enabled === false ? "disabled" : "enabled",
       journal.volumes != null ? `${formatCount(journal.volumes)} volumes` : null,
+      journal.records != null ? `${formatCount(journal.records)} records` : null,
       journal.recoveredTasks != null ? `${formatCount(journal.recoveredTasks)} recovered queued` : null,
       journal.recoveredCompletedTasks != null
         ? `${formatCount(journal.recoveredCompletedTasks)} recovered deleted`
