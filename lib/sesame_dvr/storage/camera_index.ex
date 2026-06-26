@@ -2086,7 +2086,11 @@ defmodule SesameDvr.Storage.CameraIndex do
     with hour_path when is_binary(hour_path) <- Map.get(placement, :hour_path) do
       full_path = Path.join(volume.root, hour_path)
       generation = Map.get(placement, :generation)
-      opts = Keyword.put_new(opts, :hour_index_writer_id, HourIndex.writer_id_for_volume(volume))
+
+      opts =
+        opts
+        |> Keyword.put_new(:hour_index_writer_id, HourIndex.writer_id_for_volume(volume))
+        |> Keyword.put_new(:hour_index_cache_volume_id, volume.id)
 
       if Keyword.get(opts, :ensure_indexes, false) do
         hour_key = Map.get(placement, :hour_key) || hour_path_to_key(hour_path, camera_name)
@@ -2097,7 +2101,7 @@ defmodule SesameDvr.Storage.CameraIndex do
         end
       else
         case HourIndexCache.get_or_load(
-               HourIndex.writer_id_for_volume(volume),
+               volume.id,
                hour_path,
                generation,
                fn -> HourIndex.load(full_path, opts) end,
