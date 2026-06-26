@@ -2,8 +2,13 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
   use ExUnit.Case, async: false
 
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Storage.ActualIndexState
+  alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexCidx
   alias SesameDvr.Storage.CameraIndexIntentFlusher
+  alias SesameDvr.Storage.CameraIndexMaterializer
+  alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.HourIndexHidx
   alias SesameDvr.Storage.RawFileIO
 
   setup do
@@ -63,6 +68,90 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
 
     assert %{patch: %{count: 0}, patchPhases: %{pwrite: %{count: 0}}} =
              CameraIndexCidx.stats()
+  end
+
+  test "materializer writes full hidx summary instead of partial actual delta" do
+    root = tmp_dir()
+    on_exit(fn -> File.rm_rf(root) end)
+
+    previous_enabled = Map.get(CameraIndexMaterializer.stats(500), :enabled)
+    :ok = CameraIndexMaterializer.update_runtime(%{enabled: true}, 5_000)
+
+    on_exit(fn ->
+      if is_boolean(previous_enabled) do
+        _ = CameraIndexMaterializer.update_runtime(%{enabled: previous_enabled}, 5_000)
+      end
+    end)
+
+    unique = System.unique_integer([:positive])
+    volume = %Volume{id: "dvr-cidx-full-#{unique}", root: root}
+    camera = "cam-cidx-full-#{unique}"
+    hour_key = "2026/06/26/17"
+    hour_path = Path.join([root, "segments", camera | String.split(hour_key, "/")])
+    writer_id = HourIndex.writer_id_for_volume(volume)
+
+    File.mkdir_p!(hour_path)
+
+    segment_ms = [
+      DateTime.to_unix(~U[2026-06-26 17:00:00Z], :millisecond),
+      DateTime.to_unix(~U[2026-06-26 17:01:00Z], :millisecond),
+      DateTime.to_unix(~U[2026-06-26 17:02:00Z], :millisecond)
+    ]
+
+    Enum.with_index(segment_ms, 1)
+    |> Enum.each(fn {unix_ms, index} ->
+      File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), String.duplicate("x", index))
+    end)
+
+    assert %{generation: hidx_generation, summary: %{count: 3, bytes: full_bytes}} =
+             hour_index = HourIndex.build(camera, hour_key, hour_path, segment_duration: 4)
+
+    assert :ok =
+             hour_path
+             |> HourIndex.hidx_path(hour_index_writer_id: writer_id)
+             |> HourIndexHidx.rewrite(hour_index, compression_level: 0)
+
+    tail_ms = List.last(segment_ms)
+    tail_path = Path.join(hour_path, "#{tail_ms}.fmp4")
+
+    ActualIndexState.segment_committed(
+      volume,
+      camera,
+      hour_key,
+      hour_path,
+      tail_path,
+      %{
+        unix_ms: tail_ms,
+        duration_ms: 4_000,
+        bytes: 3,
+        native_hour_index: %{generation: hidx_generation}
+      }
+    )
+
+    assert [
+             %{
+               entries: [
+                 %{
+                   hour_index: %{summary: %{count: 1, bytes: 3}},
+                   hidx_status: "hidx_materialized"
+                 }
+               ]
+             }
+           ] = ActualIndexState.cidx_deltas([{volume.id, camera}])
+
+    assert :ok = CameraIndexMaterializer.flush(5_000)
+
+    cidx_path =
+      volume
+      |> CameraIndex.path(camera, writer_id: writer_id)
+      |> CameraIndexCidx.path_for_term_path()
+
+    assert {:ok, cidx} = CameraIndexCidx.load(cidx_path, volume.id, camera, writer_id)
+    assert [%{segment_count: 3, bytes: ^full_bytes}] = Map.fetch!(cidx.hours, hour_key)
+
+    assert {:ok, snapshot} = ActualIndexState.cidx_camera_snapshot(volume, camera)
+    assert get_in(snapshot, [:hours, hour_key, :hour_index, :summary, :count]) == 3
+    assert get_in(snapshot, [:hours, hour_key, :hour_index, :summary, :bytes]) == full_bytes
   end
 
   defp tmp_dir do

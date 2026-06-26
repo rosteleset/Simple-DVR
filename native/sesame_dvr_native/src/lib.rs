@@ -1855,8 +1855,6 @@ struct CidxTableEntry {
 
 pub(crate) struct CidxSnapshot {
     pub generation: u64,
-    pub hours: u64,
-    pub bytes: u64,
     pub entries: Vec<CidxSnapshotEntry>,
 }
 
@@ -3497,14 +3495,8 @@ pub(crate) fn cidx_load_snapshot(path: &str) -> Result<Option<CidxSnapshot>, Str
         .collect::<Vec<_>>();
     entries.sort_by(|left, right| left.hour_key.cmp(&right.hour_key));
 
-    let bytes = entries
-        .iter()
-        .fold(0_u64, |acc, entry| acc.saturating_add(entry.bytes));
-
     Ok(Some(CidxSnapshot {
         generation: header.generation,
-        hours: entries.len() as u64,
-        bytes,
         entries,
     }))
 }
