@@ -4923,6 +4923,7 @@
     if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
     const hidx = actual.hidxActual || {};
     return [
+      actualIndexMemoryText(hidx.memoryBytes),
       `${formatCount(hidx.hours ?? actual.actualHourEntries)} hours`,
       `${formatCount(hidx.deletedHourTombstones || 0)} tombstones`,
       `${formatCount(hidx.segments ?? actual.segmentEntries)} segments`,
@@ -4935,7 +4936,9 @@
       `${formatCount(actual.committedSegments)} committed`,
       hidx.oldestDirtyAgeMs != null
         ? `oldest dirty ${formatDurationMsShort(hidx.oldestDirtyAgeMs)}`
-        : null
+        : null,
+      actualIndexTtlText(hidx.headEffectiveTtlMs ?? hidx.headTtlMs, "head ttl"),
+      actualIndexTtlText(hidx.tailTtlMs, "tail ttl")
     ].filter(Boolean).join(" · ") || "-";
   }
 
@@ -4943,6 +4946,7 @@
     if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
     const mirror = actual.hidxDiskMirror || {};
     return [
+      actualIndexMemoryText(mirror.memoryBytes),
       `${formatCount(mirror.loadedHours || 0)} loaded hours`,
       `${formatCount(mirror.loadedSegments || 0)} loaded segments`,
       formatBytes(mirror.bytes || 0),
@@ -4950,7 +4954,8 @@
       `${formatCount(mirror.misses || 0)} misses`,
       `${formatCount(mirror.fileLoads || 0)} .hidx loads`,
       `${formatCount(mirror.fileLoadFailures || 0)} failures`,
-      mirror.oldestLoadedAgeMs != null ? `oldest ${formatDurationMsShort(mirror.oldestLoadedAgeMs)}` : null
+      mirror.oldestLoadedAgeMs != null ? `oldest ${formatDurationMsShort(mirror.oldestLoadedAgeMs)}` : null,
+      actualIndexTtlText(mirror.effectiveTtlMs ?? mirror.ttlMs)
     ].filter(Boolean).join(" · ") || "-";
   }
 
@@ -4978,6 +4983,7 @@
     if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
     const cidx = actual.cidxActual || {};
     return [
+      actualIndexMemoryText(cidx.memoryBytes),
       `${formatCount(cidx.cameras ?? actual.actualCameraEntries)} cameras`,
       `${formatCount(cidx.hourSummaries ?? actual.actualCameraHourEntries)} hour summaries`,
       `${formatCount(cidx.deletedHours || 0)} deleted hours`,
@@ -4987,7 +4993,8 @@
       `${formatCount(cidx.dirtyCameras ?? actual.dirtyCidxCameras)} dirty cameras`,
       `${formatCount(cidx.dirtyHours ?? actual.dirtyCidxHours)} dirty hours`,
       cidx.oldestDirtyAgeMs != null ? `oldest dirty ${formatDurationMsShort(cidx.oldestDirtyAgeMs)}` : null,
-      `${formatCount(cidx.reads || 0)} reads`
+      `${formatCount(cidx.reads || 0)} reads`,
+      actualIndexTtlText(cidx.ttlMs)
     ].filter(Boolean).join(" · ") || "-";
   }
 
@@ -4995,13 +5002,26 @@
     if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
     const mirror = actual.cidxDiskMirror || {};
     return [
+      actualIndexMemoryText(mirror.memoryBytes),
       `${formatCount(mirror.loadedCameras || 0)} loaded cameras`,
       `${formatCount(mirror.loadedHours || 0)} loaded hours`,
       formatBytes(mirror.bytes || 0),
       mirror.oldestMaterializedAgeMs != null
         ? `oldest materialized ${formatDurationMsShort(mirror.oldestMaterializedAgeMs)}`
-        : null
+        : null,
+      actualIndexTtlText(mirror.ttlMs)
     ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function actualIndexMemoryText(value) {
+    const bytes = numberOrNull(value);
+    return bytes == null ? null : `mem ${formatBytes(bytes)}`;
+  }
+
+  function actualIndexTtlText(value, label = "ttl") {
+    const ttl = numberOrNull(value);
+    if (ttl == null) return null;
+    return `${label} ${ttl < 0 ? "INF" : formatDurationMsShort(ttl)}`;
   }
 
   function actualIndexCidxMaterializerText(actual) {

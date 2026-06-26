@@ -3,16 +3,21 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Native.FFmpegIngest
+  alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexCidx
   alias SesameDvr.Storage.CameraIndexDirtyJournal
   alias SesameDvr.Storage.HourIndex
 
-  @default_tail_ttl_ms 2 * 60 * 60 * 1_000
   @nil_int -1
+  @default_hidx_actual_head_ttl_ms 2 * 60 * 60 * 1_000
+  @default_hidx_actual_tail_ttl_ms 0
+  @default_hidx_disk_mirror_ttl_ms 2 * 60 * 60 * 1_000
+  @default_cidx_actual_ttl_ms 2 * 60 * 60 * 1_000
+  @default_cidx_disk_mirror_ttl_ms 2 * 60 * 60 * 1_000
 
-  def stats, do: FFmpegIngest.actual_index_state_stats()
+  def stats, do: FFmpegIngest.actual_index_state_stats(ttl_config())
 
   def segment_committed(
         volume,
@@ -42,7 +47,8 @@ defmodule SesameDvr.Storage.ActualIndexState do
         bytes(metadata),
         to_string(Keyword.get(opts, :loaded_from, :ingest)),
         native_hidx_generation(metadata),
-        Keyword.get(opts, :ttl_ms, @default_tail_ttl_ms)
+        Keyword.get(opts, :ttl_ms, hidx_actual_head_ttl_ms()),
+        Keyword.get(opts, :cidx_actual_ttl_ms, cidx_actual_ttl_ms())
       )
 
     persist_cidx_actual_journal(volume_id(volume), camera, opts)
@@ -74,7 +80,9 @@ defmodule SesameDvr.Storage.ActualIndexState do
         volume_root(volume, opts),
         hour_path,
         hidx_path(volume, hour_path, opts),
-        Keyword.get(opts, :ttl_ms, @default_tail_ttl_ms)
+        Keyword.get(opts, :ttl_ms, hidx_actual_head_ttl_ms()),
+        Keyword.get(opts, :hidx_disk_mirror_ttl_ms, hidx_disk_mirror_ttl_ms()),
+        Keyword.get(opts, :cidx_actual_ttl_ms, cidx_actual_ttl_ms())
       )
       |> normalize_hidx_snapshot()
 
@@ -145,7 +153,15 @@ defmodule SesameDvr.Storage.ActualIndexState do
     do: FFmpegIngest.actual_index_mark_delete_failed(delete_task_id)
 
   def mark_hour_deleted(volume_id, camera, hour_key) do
-    result = FFmpegIngest.actual_index_mark_hour_deleted(volume_id, camera, hour_key)
+    result =
+      FFmpegIngest.actual_index_mark_hour_deleted(
+        volume_id,
+        camera,
+        hour_key,
+        hidx_actual_tail_ttl_ms(),
+        cidx_actual_ttl_ms()
+      )
+
     persist_cidx_actual_journal(volume_id, camera, [])
     result
   end
@@ -173,7 +189,9 @@ defmodule SesameDvr.Storage.ActualIndexState do
       camera,
       volume_root(volume, opts),
       camera_path(volume, camera, opts),
-      cidx_path(volume, camera, opts)
+      cidx_path(volume, camera, opts),
+      Keyword.get(opts, :cidx_actual_ttl_ms, cidx_actual_ttl_ms()),
+      Keyword.get(opts, :cidx_disk_mirror_ttl_ms, cidx_disk_mirror_ttl_ms())
     )
     |> normalize_cidx_snapshot()
   end
@@ -181,7 +199,12 @@ defmodule SesameDvr.Storage.ActualIndexState do
   def cidx_camera_snapshot(_volume, _camera, _opts), do: :not_found
 
   def cidx_ack_delta(volume_id, camera, generation, _opts \\ []) do
-    case FFmpegIngest.actual_index_cidx_ack_delta(volume_id, camera, generation) do
+    case FFmpegIngest.actual_index_cidx_ack_delta(
+           volume_id,
+           camera,
+           generation,
+           cidx_disk_mirror_ttl_ms()
+         ) do
       true -> :ok
       false -> {:error, :not_found}
       {:error, _reason} = error -> error
@@ -191,7 +214,14 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   def hidx_ack_materialized(volume_id, camera, hour_key, generation) do
     result =
-      FFmpegIngest.actual_index_hidx_ack_materialized(volume_id, camera, hour_key, generation)
+      FFmpegIngest.actual_index_hidx_ack_materialized(
+        volume_id,
+        camera,
+        hour_key,
+        generation,
+        hidx_disk_mirror_ttl_ms(),
+        cidx_actual_ttl_ms()
+      )
 
     persist_cidx_actual_journal(volume_id, camera, [])
     result
@@ -217,7 +247,12 @@ defmodule SesameDvr.Storage.ActualIndexState do
   def restore_cidx_actual_entries(_entries, _opts), do: {:ok, 0}
 
   def hidx_materialize_pending(limit \\ 128) do
-    FFmpegIngest.actual_index_hidx_materialize_pending(limit)
+    FFmpegIngest.actual_index_hidx_materialize_pending(
+      limit,
+      hidx_actual_tail_ttl_ms(),
+      hidx_disk_mirror_ttl_ms(),
+      cidx_actual_ttl_ms()
+    )
   end
 
   def note_legacy_direct_read, do: FFmpegIngest.actual_index_note_legacy_direct_usage(:read)
@@ -228,6 +263,52 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   def note_legacy_camera_write,
     do: FFmpegIngest.actual_index_note_legacy_direct_usage(:camera_write)
+
+  defp ttl_config do
+    %{
+      hidx_actual_head_ttl_ms: hidx_actual_head_ttl_ms(),
+      hidx_actual_tail_ttl_ms: hidx_actual_tail_ttl_ms(),
+      hidx_disk_mirror_ttl_ms: hidx_disk_mirror_ttl_ms(),
+      cidx_actual_ttl_ms: cidx_actual_ttl_ms(),
+      cidx_disk_mirror_ttl_ms: cidx_disk_mirror_ttl_ms()
+    }
+  end
+
+  defp hidx_actual_head_ttl_ms do
+    RuntimeEnv.app_env_int(
+      :actual_index_hidx_actual_head_ttl_ms,
+      @default_hidx_actual_head_ttl_ms,
+      0
+    )
+  end
+
+  defp hidx_actual_tail_ttl_ms do
+    RuntimeEnv.app_env_int(
+      :actual_index_hidx_actual_tail_ttl_ms,
+      @default_hidx_actual_tail_ttl_ms,
+      0
+    )
+  end
+
+  defp hidx_disk_mirror_ttl_ms do
+    RuntimeEnv.app_env_int(
+      :actual_index_hidx_disk_mirror_ttl_ms,
+      @default_hidx_disk_mirror_ttl_ms,
+      0
+    )
+  end
+
+  defp cidx_actual_ttl_ms do
+    RuntimeEnv.app_env_int(:actual_index_cidx_actual_ttl_ms, @default_cidx_actual_ttl_ms, 0)
+  end
+
+  defp cidx_disk_mirror_ttl_ms do
+    RuntimeEnv.app_env_int(
+      :actual_index_cidx_disk_mirror_ttl_ms,
+      @default_cidx_disk_mirror_ttl_ms,
+      0
+    )
+  end
 
   defp normalize_hidx_snapshot(%{} = snapshot) do
     case string_value(snapshot, "status") do

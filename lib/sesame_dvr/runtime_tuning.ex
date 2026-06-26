@@ -1103,6 +1103,49 @@ defmodule SesameDvr.RuntimeTuning do
     }
   ]
 
+  @actual_index_state_fields [
+    %{
+      key: "actual_index_hidx_actual_head_ttl_ms",
+      label: "HIDX actual head TTL, ms",
+      type: :integer,
+      min: 0,
+      default: 7_200_000,
+      apply: :app_env
+    },
+    %{
+      key: "actual_index_hidx_actual_tail_ttl_ms",
+      label: "HIDX actual tail/delete TTL, ms",
+      type: :integer,
+      min: 0,
+      default: 0,
+      apply: :app_env
+    },
+    %{
+      key: "actual_index_hidx_disk_mirror_ttl_ms",
+      label: "HIDX disk mirror TTL, ms",
+      type: :integer,
+      min: 0,
+      default: 7_200_000,
+      apply: :app_env
+    },
+    %{
+      key: "actual_index_cidx_actual_ttl_ms",
+      label: "CIDX actual TTL, ms",
+      type: :integer,
+      min: 0,
+      default: 7_200_000,
+      apply: :app_env
+    },
+    %{
+      key: "actual_index_cidx_disk_mirror_ttl_ms",
+      label: "CIDX disk mirror TTL, ms",
+      type: :integer,
+      min: 0,
+      default: 7_200_000,
+      apply: :app_env
+    }
+  ]
+
   @preview_index_cache_fields [
     %{
       key: "storage_preview_index_cache_ttl_ms",
@@ -1528,6 +1571,13 @@ defmodule SesameDvr.RuntimeTuning do
       fields: @camera_index_cidx_fields
     },
     %{
+      id: "actualIndexState",
+      title: "Actual index state",
+      description:
+        "Controls native HIDX/CIDX actual state and disk mirror TTLs used by planner and materializers.",
+      fields: @actual_index_state_fields
+    },
+    %{
       id: "previewIndexCache",
       title: "Preview index cache",
       description:
@@ -1595,6 +1645,11 @@ defmodule SesameDvr.RuntimeTuning do
     "cameraIndexCidx" => "cameraIndexCidx",
     "camera_index_cidx" => "cameraIndexCidx",
     "cidx" => "cameraIndexCidx",
+    "actualIndexState" => "actualIndexState",
+    "actual_index_state" => "actualIndexState",
+    "actualIndex" => "actualIndexState",
+    "actual_index" => "actualIndexState",
+    "hidx_cidx_actual" => "actualIndexState",
     "recordingStatusCache" => "recordingStatusCache",
     "recording_status_cache" => "recordingStatusCache",
     "timelapseSegmentsCache" => "timelapseSegmentsCache",

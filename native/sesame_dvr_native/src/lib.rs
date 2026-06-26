@@ -7024,8 +7024,24 @@ fn nif_native_hour_index_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
 }
 
 #[rustler::nif]
-fn nif_actual_index_state_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
-    actual_index_state::stats_term(env)
+fn nif_actual_index_state_stats<'a>(
+    env: Env<'a>,
+    hidx_actual_head_ttl_ms: i64,
+    hidx_actual_tail_ttl_ms: i64,
+    hidx_disk_mirror_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+    cidx_disk_mirror_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    actual_index_state::stats_term_with_ttl(
+        env,
+        actual_index_state::ActualIndexTtlConfig::new(
+            hidx_actual_head_ttl_ms,
+            hidx_actual_tail_ttl_ms,
+            hidx_disk_mirror_ttl_ms,
+            cidx_actual_ttl_ms,
+            cidx_disk_mirror_ttl_ms,
+        ),
+    )
 }
 
 #[rustler::nif]
@@ -7043,7 +7059,8 @@ fn nif_actual_index_segment_committed(
     bytes: u64,
     loaded_from: String,
     materialized_hidx_generation: u64,
-    ttl_ms: i64,
+    hidx_actual_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
 ) -> Atom {
     actual_index_state::segment_committed(
         volume_id,
@@ -7059,7 +7076,8 @@ fn nif_actual_index_segment_committed(
         bytes,
         loaded_from,
         materialized_hidx_generation,
-        ttl_ms,
+        hidx_actual_ttl_ms,
+        cidx_actual_ttl_ms,
     );
     atoms::ok()
 }
@@ -7073,7 +7091,9 @@ fn nif_actual_index_hidx_hour_snapshot<'a>(
     volume_root: String,
     hour_path: String,
     hidx_path: String,
-    ttl_ms: i64,
+    hidx_actual_ttl_ms: i64,
+    hidx_disk_mirror_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
 ) -> NifResult<Term<'a>> {
     actual_index_state::hidx_hour_snapshot_term(
         env,
@@ -7083,7 +7103,9 @@ fn nif_actual_index_hidx_hour_snapshot<'a>(
         volume_root,
         hour_path,
         hidx_path,
-        ttl_ms,
+        hidx_actual_ttl_ms,
+        hidx_disk_mirror_ttl_ms,
+        cidx_actual_ttl_ms,
     )
 }
 
@@ -7150,8 +7172,20 @@ fn nif_actual_index_mark_delete_failed(delete_task_id: String) -> u64 {
 }
 
 #[rustler::nif]
-fn nif_actual_index_mark_hour_deleted(volume_id: String, camera: String, hour_key: String) -> bool {
-    actual_index_state::mark_hour_deleted(volume_id, camera, hour_key)
+fn nif_actual_index_mark_hour_deleted(
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    hidx_actual_tail_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+) -> bool {
+    actual_index_state::mark_hour_deleted(
+        volume_id,
+        camera,
+        hour_key,
+        hidx_actual_tail_ttl_ms,
+        cidx_actual_ttl_ms,
+    )
 }
 
 #[rustler::nif]
@@ -7190,6 +7224,8 @@ fn nif_actual_index_cidx_camera_snapshot<'a>(
     volume_root: String,
     camera_path: String,
     cidx_path: String,
+    cidx_actual_ttl_ms: i64,
+    cidx_disk_mirror_ttl_ms: i64,
 ) -> NifResult<Term<'a>> {
     actual_index_state::cidx_camera_snapshot_term(
         env,
@@ -7198,12 +7234,19 @@ fn nif_actual_index_cidx_camera_snapshot<'a>(
         volume_root,
         camera_path,
         cidx_path,
+        cidx_actual_ttl_ms,
+        cidx_disk_mirror_ttl_ms,
     )
 }
 
 #[rustler::nif]
-fn nif_actual_index_cidx_ack_delta(volume_id: String, camera: String, generation: u64) -> bool {
-    actual_index_state::cidx_ack_delta(volume_id, camera, generation)
+fn nif_actual_index_cidx_ack_delta(
+    volume_id: String,
+    camera: String,
+    generation: u64,
+    cidx_disk_mirror_ttl_ms: i64,
+) -> bool {
+    actual_index_state::cidx_ack_delta(volume_id, camera, generation, cidx_disk_mirror_ttl_ms)
 }
 
 #[rustler::nif]
@@ -7212,13 +7255,34 @@ fn nif_actual_index_hidx_ack_materialized(
     camera: String,
     hour_key: String,
     generation: u64,
+    hidx_disk_mirror_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
 ) -> bool {
-    actual_index_state::hidx_ack_materialized(volume_id, camera, hour_key, generation)
+    actual_index_state::hidx_ack_materialized(
+        volume_id,
+        camera,
+        hour_key,
+        generation,
+        hidx_disk_mirror_ttl_ms,
+        cidx_actual_ttl_ms,
+    )
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
-fn nif_actual_index_hidx_materialize_pending<'a>(env: Env<'a>, limit: u64) -> NifResult<Term<'a>> {
-    actual_index_state::hidx_materialize_pending_term(env, limit)
+fn nif_actual_index_hidx_materialize_pending<'a>(
+    env: Env<'a>,
+    limit: u64,
+    hidx_actual_tail_ttl_ms: i64,
+    hidx_disk_mirror_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    actual_index_state::hidx_materialize_pending_term(
+        env,
+        limit,
+        hidx_actual_tail_ttl_ms,
+        hidx_disk_mirror_ttl_ms,
+        cidx_actual_ttl_ms,
+    )
 }
 
 #[rustler::nif]
