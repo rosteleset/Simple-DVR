@@ -2553,26 +2553,49 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
     table = ensure_metrics_table()
     bytes = if is_integer(bytes) and bytes > 0, do: bytes, else: 0
 
-    :ets.update_counter(table, {op, :count}, {2, 1}, {{op, :count}, 0})
-    :ets.update_counter(table, {op, :bytes}, {2, bytes}, {{op, :bytes}, 0})
-    :ets.update_counter(table, {op, :us_total}, {2, elapsed_us}, {{op, :us_total}, 0})
-    :ets.insert(table, {{op, :us_last}, elapsed_us})
+    metric_update_counter(table, {op, :count}, 1, {{op, :count}, 0})
+    metric_update_counter(table, {op, :bytes}, bytes, {{op, :bytes}, 0})
+    metric_update_counter(table, {op, :us_total}, elapsed_us, {{op, :us_total}, 0})
+    metric_insert(table, {{op, :us_last}, elapsed_us})
     metric_put_max(table, {op, :us_max}, elapsed_us)
     :ok
   end
 
-  defp metric_incr(key), do: :ets.update_counter(ensure_metrics_table(), key, {2, 1}, {key, 0})
+  defp metric_incr(key), do: metric_update_counter(ensure_metrics_table(), key, 1, {key, 0})
 
   defp metric_incr_by(_key, value) when not is_integer(value) or value <= 0, do: :ok
 
   defp metric_incr_by(key, value),
-    do: :ets.update_counter(ensure_metrics_table(), key, {2, value}, {key, 0})
+    do: metric_update_counter(ensure_metrics_table(), key, value, {key, 0})
+
+  defp metric_update_counter(:undefined, _key, _value, _default), do: :ok
+
+  defp metric_update_counter(table, key, value, default) do
+    :ets.update_counter(table, key, {2, value}, default)
+    :ok
+  rescue
+    ArgumentError ->
+      :ok
+  end
+
+  defp metric_insert(:undefined, _object), do: :ok
+
+  defp metric_insert(table, object) do
+    :ets.insert(table, object)
+    :ok
+  rescue
+    ArgumentError ->
+      :ok
+  end
 
   defp metric_put_max(table, key, value) do
     case :ets.lookup(table, key) do
       [{^key, existing}] when existing >= value -> :ok
       _other -> :ets.insert(table, {key, value})
     end
+  rescue
+    ArgumentError ->
+      :ok
   end
 
   defp metric_op_stats(table, op) do
