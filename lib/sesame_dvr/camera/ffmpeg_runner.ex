@@ -626,8 +626,8 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       now_unix_ms = System.system_time(:millisecond)
       state = update_source_health_from_stats(state, stats, now_ms, now_unix_ms, thresholds)
       health = source_health(state)
-      input_absent_ms = input_absent_ms(stats, health, now_ms, now_unix_ms)
-      video_absent_ms = video_absent_ms(stats, health, now_ms)
+      input_absent_ms = input_absent_ms(state, stats, health, now_ms, now_unix_ms)
+      video_absent_ms = video_absent_ms(state, stats, health, now_ms, now_unix_ms)
 
       cond do
         input_absent_ms >= thresholds.input_absent_ms ->
@@ -1233,19 +1233,19 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   end
 
   defp source_health_on_start(state) do
-    current = source_health(state)
     now_ms = System.monotonic_time(:millisecond)
 
-    current
-    |> Map.put(:index, source_failover_index(state))
-    |> Map.update(:input_absent_since_ms, now_ms, &(&1 || now_ms))
-    |> Map.put_new(:input_progressed, false)
-    |> Map.put_new(:last_input_packets, 0)
-    |> Map.put_new(:last_audio_packets, 0)
-    |> Map.put_new(:last_bytes_in, 0)
-    |> Map.put_new(:last_packet_unix_ms, 0)
-    |> Map.put_new(:last_video_packets, 0)
-    |> Map.update(:last_video_seen_at_ms, now_ms, &(&1 || now_ms))
+    %{
+      index: source_failover_index(state),
+      input_absent_since_ms: now_ms,
+      input_progressed: false,
+      last_input_packets: 0,
+      last_audio_packets: 0,
+      last_bytes_in: 0,
+      last_packet_unix_ms: 0,
+      last_video_packets: 0,
+      last_video_seen_at_ms: now_ms
+    }
   end
 
   defp reset_source_health(state) do
@@ -1308,22 +1308,48 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     end
   end
 
-  defp input_absent_ms(stats, health, now_ms, now_unix_ms) do
+  defp input_absent_ms(state, stats, health, now_ms, now_unix_ms) do
     case stat_int(stats, :lastPacketUnixMs) do
-      last_packet_ms when last_packet_ms > 0 -> max(now_unix_ms - last_packet_ms, 0)
-      _other -> monotonic_elapsed_ms(Map.get(health, :input_absent_since_ms), now_ms)
+      last_packet_ms when last_packet_ms > 0 ->
+        now_unix_ms
+        |> Kernel.-(last_packet_ms)
+        |> max(0)
+        |> clamp_to_producer_uptime_ms(state, now_unix_ms)
+
+      _other ->
+        health
+        |> Map.get(:input_absent_since_ms)
+        |> monotonic_elapsed_ms(now_ms)
+        |> clamp_to_producer_uptime_ms(state, now_unix_ms)
     end
   end
 
-  defp video_absent_ms(stats, health, now_ms) do
+  defp video_absent_ms(state, stats, health, now_ms, now_unix_ms) do
     if Map.get(health, :input_progressed, false) and
          input_seen?(stats) and
          stat_int(stats, :videoPackets) <= (Map.get(health, :last_video_packets) || 0) do
-      monotonic_elapsed_ms(Map.get(health, :last_video_seen_at_ms), now_ms)
+      health
+      |> Map.get(:last_video_seen_at_ms)
+      |> monotonic_elapsed_ms(now_ms)
+      |> clamp_to_producer_uptime_ms(state, now_unix_ms)
     else
       0
     end
   end
+
+  defp clamp_to_producer_uptime_ms(value_ms, state, now_unix_ms) when is_integer(value_ms) do
+    case producer_uptime_ms(state, now_unix_ms) do
+      uptime_ms when is_integer(uptime_ms) -> min(value_ms, uptime_ms)
+      _unknown -> value_ms
+    end
+  end
+
+  defp producer_uptime_ms(%{ffmpeg_started_at_unix: started_at_unix}, now_unix_ms)
+       when is_integer(started_at_unix) and started_at_unix > 0 and is_integer(now_unix_ms) do
+    max(now_unix_ms - started_at_unix * 1_000, 0)
+  end
+
+  defp producer_uptime_ms(_state, _now_unix_ms), do: nil
 
   defp input_seen?(stats) do
     Enum.any?([:lastPacketUnixMs, :packetsTotal, :bytesIn, :audioPackets], fn key ->
