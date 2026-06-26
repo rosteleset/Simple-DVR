@@ -36,6 +36,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   @static_image_live_buffer_min_segments 30
   @target_request_drain_limit 256
   @shard_count_env :archive_target_broker_shards
+  @hidx_actual_live_buffer_ttl_ms 10 * 60 * 1_000
+  @cidx_actual_live_buffer_ttl_ms 10 * 60 * 1_000
 
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, __MODULE__)
@@ -811,8 +813,19 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     :ok
   end
 
+  defp actual_index_live_buffer_opts do
+    [
+      hidx_actual_ttl_ms: @hidx_actual_live_buffer_ttl_ms,
+      cidx_actual_ttl_ms: @cidx_actual_live_buffer_ttl_ms
+    ]
+  end
+
   defp prune_live_buffer_volume(%Volume{} = volume, camera_name, keep_target, limit) do
-    case ActualIndexState.cidx_camera_snapshot(volume, camera_name) do
+    case ActualIndexState.cidx_camera_snapshot(
+           volume,
+           camera_name,
+           actual_index_live_buffer_opts()
+         ) do
       {:ok, %{hours: snapshot_hours}} when is_map(snapshot_hours) ->
         camera_hours = live_buffer_camera_hours(volume, snapshot_hours)
         result = prune_live_buffer_hours(volume, camera_name, camera_hours, keep_target, limit)
@@ -933,7 +946,13 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       if same_path?(hour_path, keep_target.hour_path) do
         keep_filename = Path.basename(keep_target.segment_path)
 
-        case ActualIndexState.hidx_hour_snapshot(volume, camera_name, hour_key, hour_path) do
+        case ActualIndexState.hidx_hour_snapshot(
+               volume,
+               camera_name,
+               hour_key,
+               hour_path,
+               actual_index_live_buffer_opts()
+             ) do
           {:ok, %{hour_index: %{segments: segments}}} when is_list(segments) ->
             keep_filenames = live_buffer_keep_filenames(segments, keep_filename, limit)
 

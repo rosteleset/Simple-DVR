@@ -7157,6 +7157,47 @@ fn nif_actual_index_retention_hour_candidates<'a>(
 }
 
 #[rustler::nif]
+fn nif_actual_index_retention_plan<'a>(
+    env: Env<'a>,
+    requests: Vec<actual_index_state::RetentionPlanRequestTerm>,
+    hidx_actual_head_ttl_ms: i64,
+    hidx_actual_tail_ttl_ms: i64,
+    hidx_disk_mirror_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+    cidx_disk_mirror_ttl_ms: i64,
+    hidx_actual_max_entries: u64,
+    hidx_actual_max_bytes: u64,
+    hidx_disk_mirror_max_entries: u64,
+    hidx_disk_mirror_max_bytes: u64,
+    cidx_actual_max_entries: u64,
+    cidx_actual_max_bytes: u64,
+    cidx_disk_mirror_max_entries: u64,
+    cidx_disk_mirror_max_bytes: u64,
+) -> NifResult<Term<'a>> {
+    actual_index_state::retention_plan_term(
+        env,
+        actual_index_state::retention_plan(
+            requests,
+            actual_index_state::ActualIndexTtlConfig::new(
+                hidx_actual_head_ttl_ms,
+                hidx_actual_tail_ttl_ms,
+                hidx_disk_mirror_ttl_ms,
+                cidx_actual_ttl_ms,
+                cidx_disk_mirror_ttl_ms,
+                hidx_actual_max_entries,
+                hidx_actual_max_bytes,
+                hidx_disk_mirror_max_entries,
+                hidx_disk_mirror_max_bytes,
+                cidx_actual_max_entries,
+                cidx_actual_max_bytes,
+                cidx_disk_mirror_max_entries,
+                cidx_disk_mirror_max_bytes,
+            ),
+        ),
+    )
+}
+
+#[rustler::nif]
 fn nif_actual_index_hour_known(volume_id: String, camera: String, hour_key: String) -> bool {
     actual_index_state::hour_known(volume_id, camera, hour_key)
 }

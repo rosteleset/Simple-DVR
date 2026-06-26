@@ -26,6 +26,7 @@ defmodule SesameDvr.Web.PreviewController do
   @latest_preview_hour_scan_limit 48
   @preview_filesystem_fallback_cache_ttl_ms 5_000
   @preview_filesystem_fallback_cache_max_size 4096
+  @hidx_actual_preview_ttl_ms 5 * 60 * 1_000
 
   def show(conn, camera_name, year, month, day, hour, minute, resource) do
     with {:ok, config, camera} <- fetch_camera_config(camera_name),
@@ -1047,7 +1048,11 @@ defmodule SesameDvr.Web.PreviewController do
 
   defp source_shard_hour_index(volume, camera_name, hour_key) do
     hour_path = ArchiveStorage.hour_path(volume, camera_name, hour_key)
-    opts = [hour_index_writer_id: HourIndex.writer_id_for_volume(volume)]
+
+    opts = [
+      hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
+      hidx_actual_ttl_ms: @hidx_actual_preview_ttl_ms
+    ]
 
     case ActualIndexState.hidx_hour_snapshot(volume, camera_name, hour_key, hour_path, opts) do
       {:ok, %{hour_index: index}} when is_map(index) -> {:ok, index}

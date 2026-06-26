@@ -55,7 +55,7 @@ defmodule SesameDvr.Storage.ActualIndexState do
         bytes(metadata),
         to_string(Keyword.get(opts, :loaded_from, :ingest)),
         native_hidx_generation(metadata),
-        Keyword.get(opts, :ttl_ms, hidx_actual_head_ttl_ms()),
+        hidx_actual_ttl_ms(opts),
         Keyword.get(opts, :cidx_actual_ttl_ms, cidx_actual_ttl_ms())
       )
 
@@ -88,7 +88,7 @@ defmodule SesameDvr.Storage.ActualIndexState do
         volume_root(volume, opts),
         hour_path,
         hidx_path(volume, hour_path, opts),
-        Keyword.get(opts, :ttl_ms, hidx_actual_head_ttl_ms()),
+        hidx_actual_ttl_ms(opts),
         Keyword.get(opts, :hidx_disk_mirror_ttl_ms, hidx_disk_mirror_ttl_ms()),
         Keyword.get(opts, :cidx_actual_ttl_ms, cidx_actual_ttl_ms())
       )
@@ -126,6 +126,26 @@ defmodule SesameDvr.Storage.ActualIndexState do
   end
 
   def retention_hour_candidates(_volume_id, _camera, _hour_key, _cutoff_ms, _limit), do: []
+
+  def retention_plan(volumes, camera, cutoff_ms, limit \\ 512, opts \\ [])
+
+  def retention_plan(volumes, camera, cutoff_ms, limit, opts)
+      when is_list(volumes) and is_binary(camera) and is_integer(cutoff_ms) do
+    volumes
+    |> Enum.map(&retention_plan_request(&1, camera, cutoff_ms, limit, opts))
+    |> Enum.reject(&is_nil/1)
+    |> case do
+      [] ->
+        []
+
+      requests ->
+        requests
+        |> FFmpegIngest.actual_index_retention_plan(ttl_config())
+        |> normalize_retention_plan()
+    end
+  end
+
+  def retention_plan(_volumes, _camera, _cutoff_ms, _limit, _opts), do: []
 
   def hour_known?(volume_id, camera, hour_key)
       when is_binary(volume_id) and is_binary(camera) and is_binary(hour_key) do
@@ -315,6 +335,12 @@ defmodule SesameDvr.Storage.ActualIndexState do
     )
   end
 
+  defp hidx_actual_ttl_ms(opts) do
+    opts
+    |> Keyword.get(:hidx_actual_ttl_ms, Keyword.get(opts, :ttl_ms, hidx_actual_head_ttl_ms()))
+    |> normalize_ttl_ms(hidx_actual_head_ttl_ms())
+  end
+
   defp hidx_actual_tail_ttl_ms do
     RuntimeEnv.app_env_int(
       :actual_index_hidx_actual_tail_ttl_ms,
@@ -407,6 +433,24 @@ defmodule SesameDvr.Storage.ActualIndexState do
     )
   end
 
+  defp normalize_ttl_ms(value, _default) when is_integer(value), do: max(value, 0)
+  defp normalize_ttl_ms(:infinity, _default), do: 0
+
+  defp normalize_ttl_ms(value, default) when is_binary(value) do
+    trimmed = String.trim(value)
+
+    if String.downcase(trimmed) in ["inf", "infinity"] do
+      0
+    else
+      case Integer.parse(trimmed) do
+        {int, ""} -> max(int, 0)
+        _other -> max(default, 0)
+      end
+    end
+  end
+
+  defp normalize_ttl_ms(_value, default), do: max(default, 0)
+
   defp normalize_hidx_snapshot(%{} = snapshot) do
     case string_value(snapshot, "status") do
       "present" ->
@@ -458,6 +502,39 @@ defmodule SesameDvr.Storage.ActualIndexState do
   end
 
   defp normalize_candidates(_candidates), do: []
+
+  defp normalize_retention_plan(plan) when is_list(plan) do
+    plan
+    |> Enum.map(&normalize_retention_plan_hour/1)
+    |> Enum.reject(&is_nil/1)
+  end
+
+  defp normalize_retention_plan(_plan), do: []
+
+  defp normalize_retention_plan_hour(%{} = hour) do
+    hour_key = string_value(hour, "hourKey")
+    hour_path = string_value(hour, "hourPath")
+
+    if hour_key == "" or hour_path == "" do
+      nil
+    else
+      %{
+        volume_id: string_value(hour, "volumeId"),
+        camera: string_value(hour, "camera"),
+        hour_key: hour_key,
+        hour_path: hour_path,
+        source: string_value(hour, "source"),
+        bytes: int_value(hour, "bytes"),
+        files: int_value(hour, "files"),
+        candidates:
+          hour
+          |> list_value("candidates")
+          |> normalize_candidates()
+      }
+    end
+  end
+
+  defp normalize_retention_plan_hour(_hour), do: nil
 
   defp normalize_cidx_delta(%{} = delta) do
     %{
@@ -771,6 +848,14 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   defp hidx_path_for_volume(_volume, _hour_path), do: ""
 
+  defp hidx_filename(%{} = volume) do
+    volume
+    |> hidx_path_for_volume("__hour__")
+    |> Path.basename()
+  end
+
+  defp hidx_filename(_volume), do: ""
+
   defp camera_path(%Volume{} = volume, camera, opts) do
     case Keyword.get(opts, :camera_path) do
       path when is_binary(path) -> path
@@ -793,6 +878,24 @@ defmodule SesameDvr.Storage.ActualIndexState do
   end
 
   defp cidx_path(_volume, _camera, opts), do: to_string(Keyword.get(opts, :cidx_path, ""))
+
+  defp retention_plan_request(%Volume{} = volume, camera, cutoff_ms, limit, opts) do
+    %{
+      volume_id: volume_id(volume),
+      volume_root: volume_root(volume, opts),
+      camera: camera,
+      camera_path: camera_path(volume, camera, opts),
+      cidx_path: cidx_path(volume, camera, opts),
+      hidx_filename: hidx_filename(volume),
+      cutoff_ms: cutoff_ms,
+      limit: normalize_limit(limit)
+    }
+  end
+
+  defp retention_plan_request(_volume, _camera, _cutoff_ms, _limit, _opts), do: nil
+
+  defp normalize_limit(limit) when is_integer(limit) and limit > 0, do: limit
+  defp normalize_limit(_limit), do: 512
 
   defp segment_id(segment_path, metadata) do
     metadata

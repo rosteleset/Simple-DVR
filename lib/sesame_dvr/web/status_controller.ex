@@ -21,6 +21,7 @@ defmodule SesameDvr.Web.StatusController do
   @timeline_direct_cache_ttl_ms 10_000
   @timeline_direct_cache_max_entries 4_096
   @timeline_direct_fallback_max_window_seconds 2 * 60 * 60
+  @hidx_actual_timeline_ttl_ms 2 * 60 * 1_000
   @timelapse_segments_default_window_seconds 24 * 60 * 60
   @timelapse_segments_max_window_seconds 7 * 24 * 60 * 60
 
@@ -761,6 +762,7 @@ defmodule SesameDvr.Web.StatusController do
       validate_loaded_placements: false,
       validate_loaded_segments: false,
       direct_hour_index_lookup: true,
+      hidx_actual_ttl_ms: @hidx_actual_timeline_ttl_ms,
       log_conflicts: false
     ]
     |> maybe_put_status_snapshot(timeline_status_snapshot())

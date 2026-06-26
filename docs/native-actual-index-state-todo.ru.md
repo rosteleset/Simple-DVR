@@ -620,6 +620,9 @@ fallback. Repair - отдельный явный режим. Глобальны�
 - crash-recovered pending deletes;
 - usage by module: retention planner reads, catalog reads, history/status reads,
   materializer reads;
+- per-caller actual-cache TTL for HIDX/CIDX reads. Normal callers must pass
+  explicit TTL (`hidx_actual_ttl_ms` / `cidx_actual_ttl_ms`) instead of relying
+  on global cache defaults; global defaults are compatibility fallback only;
 - legacy direct reads/writes: direct `HourIndex.load`, direct `HourIndexCache`,
   direct filesystem fallback. Эти счетчики должны стремиться к нулю.
 
@@ -721,6 +724,9 @@ fallback. Repair - отдельный явный режим. Глобальны�
 - Обычные `CameraIndex.load` / `CatalogReader` reads идут через native
   `CIDX actual cache`; hour-level segment reads из этих paths идут через native
   `HIDX actual cache`, а не через `HourIndex.load`.
+- Все normal read callers явно задают TTL удержания HIDX/CIDX actual snapshot;
+  дефолтные TTL actual-state cache не должны быть скрытой частью semantics
+  конкретного read path.
 - `HourIndexCache.full` либо удален из retention/read hot path, либо является
   thin compatibility wrapper/disk mirror layer без права принимать freshness
   решения.

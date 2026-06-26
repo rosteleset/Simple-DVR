@@ -20,6 +20,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
   @default_enqueue_batch_size 1024
   @event_archive_padding_ms 5_000
   @event_archive_retention_feature "event_archive_retention"
+  @cidx_actual_startup_scan_ttl_ms 5 * 60 * 1_000
 
   def enqueue_expired_hour_deletes(
         %Config{} = config,
@@ -617,7 +618,11 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
 
   defp catalog_hour_bytes(%Volume{} = volume, camera_name, _cutoff_ms)
        when is_binary(camera_name) do
-    case ActualIndexState.cidx_camera_snapshot(volume, camera_name) do
+    case ActualIndexState.cidx_camera_snapshot(
+           volume,
+           camera_name,
+           cidx_actual_ttl_ms: @cidx_actual_startup_scan_ttl_ms
+         ) do
       {:ok, %{hours: hours}} when is_map(hours) ->
         Map.new(hours, fn {hour_key, hour} ->
           {hour_key, actual_snapshot_hour_bytes(hour)}

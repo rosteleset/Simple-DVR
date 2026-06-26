@@ -19,6 +19,7 @@ defmodule SesameDvr.Storage.CatalogReader do
   @default_view_cache_ttl_ms 1_000
   @default_status_snapshot_cache_ttl_ms 1_000
   @view_cache_max_size 1
+  @hidx_actual_catalog_read_ttl_ms 5 * 60 * 1_000
 
   def load(%Config{} = config, opts \\ []) do
     if view_cache_enabled?(opts) do
@@ -466,6 +467,7 @@ defmodule SesameDvr.Storage.CatalogReader do
       |> Keyword.put_new(:hour_index_writer_id, HourIndex.writer_id_for_volume(volume))
       |> Keyword.put_new(:hour_index_cache_volume_id, volume.id)
       |> Keyword.put_new(:hour_index_hidx_load_source, :catalog_reader_hour_load)
+      |> Keyword.put_new(:hidx_actual_ttl_ms, @hidx_actual_catalog_read_ttl_ms)
 
     cond do
       not actual_index_hour_read_enabled?(opts) ->

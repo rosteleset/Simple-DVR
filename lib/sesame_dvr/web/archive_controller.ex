@@ -45,6 +45,7 @@ defmodule SesameDvr.Web.ArchiveController do
   @immutable_cache_control "public, max-age=31536000, immutable"
   @default_video_timescale 90_000
   @hour_ms 3_600_000
+  @hidx_actual_playback_ttl_ms 5 * 60 * 1_000
 
   def playlist_from_query(conn, camera_name, params) do
     with start_at when is_binary(start_at) <- Map.get(params, "start"),
@@ -1408,6 +1409,7 @@ defmodule SesameDvr.Web.ArchiveController do
       validate_loaded_placements: false,
       validate_loaded_segments: false,
       direct_hour_index_lookup: true,
+      hidx_actual_ttl_ms: @hidx_actual_playback_ttl_ms,
       log_conflicts: false
     ]
   catch

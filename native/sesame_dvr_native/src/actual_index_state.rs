@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{cidx_load_snapshot, CidxSnapshotEntry};
+use crate::{cidx_load_snapshot, CidxSnapshot, CidxSnapshotEntry};
 
 const HIDX_SUPERBLOCK_SIZE: usize = 4096;
 const HIDX_RECORDS_OFFSET: usize = HIDX_SUPERBLOCK_SIZE * 2;
@@ -233,6 +233,7 @@ impl ActualIndexTtlConfig {
 #[derive(Default)]
 struct ActualIndexState {
     hours: HashMap<HourKey, ActualHourState>,
+    hours_by_camera: HashMap<CameraKey, HashSet<String>>,
     cameras: HashMap<CameraKey, ActualCameraState>,
     hidx_disk_mirror: HashMap<HourKey, HidxDiskMirrorState>,
     cidx_disk_mirror: HashMap<CameraKey, CidxDiskMirrorState>,
@@ -277,6 +278,29 @@ pub struct RetentionCandidate {
     pub unix_ms: i64,
     pub duration_ms: i64,
     pub bytes: u64,
+}
+
+#[derive(Clone, rustler::NifMap)]
+pub struct RetentionPlanRequestTerm {
+    volume_id: String,
+    volume_root: String,
+    camera: String,
+    camera_path: String,
+    cidx_path: String,
+    hidx_filename: String,
+    cutoff_ms: i64,
+    limit: u64,
+}
+
+pub(crate) struct RetentionPlanHour {
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    hour_path: String,
+    source: String,
+    bytes: u64,
+    files: u64,
+    candidates: Vec<RetentionCandidate>,
 }
 
 #[derive(Clone)]
@@ -365,6 +389,31 @@ struct HidxMaterializeResult {
 static STATE: Lazy<Mutex<ActualIndexState>> = Lazy::new(|| Mutex::new(ActualIndexState::default()));
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 
+fn camera_key_for_hour(key: &HourKey) -> CameraKey {
+    CameraKey {
+        volume_id: key.volume_id.clone(),
+        camera: key.camera.clone(),
+    }
+}
+
+fn index_hour(state: &mut ActualIndexState, key: &HourKey) {
+    state
+        .hours_by_camera
+        .entry(camera_key_for_hour(key))
+        .or_default()
+        .insert(key.hour_key.clone());
+}
+
+fn unindex_hour(state: &mut ActualIndexState, key: &HourKey) {
+    let camera_key = camera_key_for_hour(key);
+    if let Some(hours) = state.hours_by_camera.get_mut(&camera_key) {
+        hours.remove(&key.hour_key);
+        if hours.is_empty() {
+            state.hours_by_camera.remove(&camera_key);
+        }
+    }
+}
+
 pub fn segment_committed(
     volume_id: String,
     camera: String,
@@ -405,7 +454,7 @@ pub fn segment_committed(
     let summary = {
         let hour = state
             .hours
-            .entry(hour_key_struct)
+            .entry(hour_key_struct.clone())
             .or_insert_with(|| ActualHourState {
                 volume_id: volume_id.clone(),
                 camera: camera.clone(),
@@ -469,6 +518,7 @@ pub fn segment_committed(
         now_ms,
         cidx_actual_ttl_ms,
     );
+    index_hour(&mut state, &hour_key_struct);
     state.committed_segments = state.committed_segments.saturating_add(1);
 }
 
@@ -552,6 +602,379 @@ pub fn retention_hour_candidates(
     let mut candidates = Vec::new();
     append_retention_candidates(&key, hour, cutoff_ms, max, &mut candidates);
     candidates
+}
+
+pub fn retention_plan(
+    requests: Vec<RetentionPlanRequestTerm>,
+    ttl_config: ActualIndexTtlConfig,
+) -> Vec<RetentionPlanHour> {
+    let now = now_ms();
+    let mut planned = Vec::new();
+
+    for request in requests {
+        if request.volume_id.is_empty() || request.camera.is_empty() {
+            continue;
+        }
+
+        ensure_cidx_camera_loaded_for_plan(&request, ttl_config, now);
+        let candidate_hours = retention_plan_candidate_hours(&request, now);
+        let max = if request.limit == 0 {
+            usize::MAX
+        } else {
+            request.limit as usize
+        };
+        let mut used = 0_usize;
+
+        for (hour_key, hour_path) in candidate_hours {
+            if used >= max {
+                break;
+            }
+
+            let Some(hour) =
+                ensure_hidx_hour_loaded_for_plan(&request, &hour_key, &hour_path, ttl_config, now)
+            else {
+                continue;
+            };
+
+            let key = HourKey {
+                volume_id: request.volume_id.clone(),
+                camera: request.camera.clone(),
+                hour_key: hour.hour_key.clone(),
+            };
+            let mut candidates = Vec::new();
+            append_retention_candidates(
+                &key,
+                &hour,
+                request.cutoff_ms,
+                max.saturating_sub(used),
+                &mut candidates,
+            );
+            if candidates.is_empty() {
+                continue;
+            }
+
+            used = used.saturating_add(candidates.len());
+            let bytes = candidates
+                .iter()
+                .fold(0_u64, |acc, candidate| acc.saturating_add(candidate.bytes));
+
+            planned.push(RetentionPlanHour {
+                volume_id: request.volume_id.clone(),
+                camera: request.camera.clone(),
+                hour_key: hour.hour_key,
+                hour_path: hour.hour_path,
+                source: "actual_retention_plan".to_string(),
+                bytes,
+                files: candidates.len() as u64,
+                candidates,
+            });
+        }
+    }
+
+    planned
+}
+
+fn ensure_cidx_camera_loaded_for_plan(
+    request: &RetentionPlanRequestTerm,
+    ttl_config: ActualIndexTtlConfig,
+    now: i64,
+) {
+    let key = CameraKey {
+        volume_id: request.volume_id.clone(),
+        camera: request.camera.clone(),
+    };
+
+    {
+        let mut state = STATE.lock().unwrap();
+        prune_state(&mut state, now);
+        state.cidx_actual_reads = state.cidx_actual_reads.saturating_add(1);
+        if state.cameras.contains_key(&key) {
+            return;
+        }
+    }
+
+    if request.cidx_path.is_empty() {
+        return;
+    }
+
+    let loaded = cidx_load_snapshot(&request.cidx_path);
+    let mut state = STATE.lock().unwrap();
+    if state.cameras.contains_key(&key) {
+        return;
+    }
+
+    if let Ok(Some(snapshot)) = loaded {
+        install_cidx_snapshot(
+            &mut state,
+            key,
+            request.volume_id.clone(),
+            request.camera.clone(),
+            request.volume_root.clone(),
+            request.camera_path.clone(),
+            snapshot,
+            now,
+            ttl_config.cidx_actual_ttl_ms,
+            ttl_config.cidx_disk_mirror_ttl_ms,
+        );
+    }
+}
+
+fn install_cidx_snapshot(
+    state: &mut ActualIndexState,
+    key: CameraKey,
+    volume_id: String,
+    camera: String,
+    volume_root: String,
+    camera_path: String,
+    snapshot: CidxSnapshot,
+    now: i64,
+    cidx_actual_ttl_ms: i64,
+    cidx_disk_mirror_ttl_ms: i64,
+) {
+    let camera_state = state
+        .cameras
+        .entry(key.clone())
+        .or_insert_with(|| ActualCameraState {
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
+            volume_root: volume_root.clone(),
+            hours: HashMap::new(),
+            deleted_hours: HashSet::new(),
+            generation: snapshot.generation,
+            dirty_cidx: false,
+            disk_generation: snapshot.generation,
+            last_materialized_at_ms: now,
+            updated_ms: now,
+            expires_at_ms: expires_at(now, cidx_actual_ttl_ms),
+        });
+
+    camera_state.volume_root = volume_root.clone();
+    camera_state.disk_generation = camera_state.disk_generation.max(snapshot.generation);
+    camera_state.last_materialized_at_ms = now;
+    camera_state.expires_at_ms = expires_at(now, cidx_actual_ttl_ms);
+    if camera_state.generation == 0 {
+        camera_state.generation = snapshot.generation;
+    }
+
+    for entry in &snapshot.entries {
+        camera_state
+            .hours
+            .entry(entry.hour_key.clone())
+            .or_insert_with(|| {
+                cidx_disk_hour_summary(
+                    entry,
+                    &camera_path,
+                    snapshot.generation,
+                    now,
+                    cidx_actual_ttl_ms,
+                )
+            });
+    }
+
+    camera_state.dirty_cidx = camera_has_unapplied_cidx_changes(camera_state);
+    state.cidx_disk_mirror.insert(
+        key,
+        CidxDiskMirrorState {
+            volume_id,
+            camera,
+            generation: snapshot.generation,
+            hours: snapshot.hours,
+            bytes: snapshot.bytes,
+            materialized_at_ms: now,
+            expires_at_ms: expires_at(now, cidx_disk_mirror_ttl_ms),
+        },
+    );
+}
+
+fn retention_plan_candidate_hours(
+    request: &RetentionPlanRequestTerm,
+    now: i64,
+) -> Vec<(String, String)> {
+    let camera_key = CameraKey {
+        volume_id: request.volume_id.clone(),
+        camera: request.camera.clone(),
+    };
+    let mut by_hour = HashMap::<String, String>::new();
+    let mut state = STATE.lock().unwrap();
+    prune_state(&mut state, now);
+    state.hidx_materializer_reads = state.hidx_materializer_reads.saturating_add(1);
+
+    if let Some(camera_state) = state.cameras.get(&camera_key) {
+        for (hour_key, summary) in &camera_state.hours {
+            if camera_state.deleted_hours.contains(hour_key) {
+                continue;
+            }
+            if summary_needs_retention(summary, request.cutoff_ms) {
+                by_hour.insert(
+                    hour_key.clone(),
+                    retention_plan_hour_path(request, hour_key, &summary.hour_path),
+                );
+            }
+        }
+    }
+
+    if let Some(hour_keys) = state.hours_by_camera.get(&camera_key) {
+        for hour_key in hour_keys {
+            let key = HourKey {
+                volume_id: request.volume_id.clone(),
+                camera: request.camera.clone(),
+                hour_key: hour_key.clone(),
+            };
+            if let Some(hour) = state.hours.get(&key) {
+                if hour_has_retention_candidates(hour, request.cutoff_ms) {
+                    by_hour.insert(
+                        hour_key.clone(),
+                        retention_plan_hour_path(request, hour_key, &hour.hour_path),
+                    );
+                }
+            }
+        }
+    }
+
+    let mut hours = by_hour.into_iter().collect::<Vec<_>>();
+    hours.sort_by(|left, right| left.0.cmp(&right.0));
+    hours
+}
+
+fn ensure_hidx_hour_loaded_for_plan(
+    request: &RetentionPlanRequestTerm,
+    hour_key: &str,
+    hour_path: &str,
+    ttl_config: ActualIndexTtlConfig,
+    now: i64,
+) -> Option<ActualHourState> {
+    let key = HourKey {
+        volume_id: request.volume_id.clone(),
+        camera: request.camera.clone(),
+        hour_key: hour_key.to_string(),
+    };
+
+    {
+        let mut state = STATE.lock().unwrap();
+        if state
+            .deleted_hour_tombstones
+            .get(&key)
+            .is_some_and(|expires| !is_expired(*expires, now))
+        {
+            state.hidx_tombstone_hits = state.hidx_tombstone_hits.saturating_add(1);
+            return None;
+        }
+
+        if let Some(hour) = state.hours.get(&key).cloned() {
+            state.hidx_actual_hits = state.hidx_actual_hits.saturating_add(1);
+            return Some(hour);
+        }
+
+        if state.hidx_disk_mirror.contains_key(&key) {
+            state.hidx_disk_mirror_hits = state.hidx_disk_mirror_hits.saturating_add(1);
+        } else {
+            state.hidx_disk_mirror_misses = state.hidx_disk_mirror_misses.saturating_add(1);
+        }
+    }
+
+    let hour_path = retention_plan_hour_path(request, hour_key, hour_path);
+    let hidx_path = retention_plan_hidx_path(&hour_path, &request.hidx_filename);
+    if hidx_path.is_empty() {
+        let mut state = STATE.lock().unwrap();
+        state.hidx_actual_misses = state.hidx_actual_misses.saturating_add(1);
+        state.hidx_not_found = state.hidx_not_found.saturating_add(1);
+        return None;
+    }
+
+    match load_hidx_hour_from_file(&hidx_path) {
+        Ok(Some(loaded)) => {
+            let mut state = STATE.lock().unwrap();
+            if let Some(hour) = state.hours.get(&key).cloned() {
+                return Some(hour);
+            }
+            let hour = install_loaded_hidx_hour(
+                &mut state,
+                key,
+                request.volume_id.clone(),
+                request.camera.clone(),
+                hour_key.to_string(),
+                request.volume_root.clone(),
+                hour_path,
+                hidx_path,
+                loaded,
+                ttl_config.hidx_actual_tail_ttl_ms,
+                ttl_config.hidx_disk_mirror_ttl_ms,
+                ttl_config.cidx_actual_ttl_ms,
+                now,
+            );
+            state.hidx_file_loads = state.hidx_file_loads.saturating_add(1);
+            Some(hour)
+        }
+        Ok(None) => {
+            let mut state = STATE.lock().unwrap();
+            state.hidx_actual_misses = state.hidx_actual_misses.saturating_add(1);
+            state.hidx_not_found = state.hidx_not_found.saturating_add(1);
+            None
+        }
+        Err(_reason) => {
+            let mut state = STATE.lock().unwrap();
+            state.hidx_file_load_failures = state.hidx_file_load_failures.saturating_add(1);
+            state.hidx_actual_misses = state.hidx_actual_misses.saturating_add(1);
+            None
+        }
+    }
+}
+
+fn summary_needs_retention(summary: &HourSummary, cutoff_ms: i64) -> bool {
+    if summary.count == 0 {
+        return false;
+    }
+
+    if hour_fully_before_cutoff(&summary.hour_key, cutoff_ms) {
+        return true;
+    }
+
+    if summary
+        .from_unix_ms
+        .is_some_and(|from_ms| from_ms < cutoff_ms)
+    {
+        return true;
+    }
+
+    summary.ranges.iter().any(|range| {
+        range
+            .from
+            .checked_mul(1_000)
+            .is_some_and(|from_ms| from_ms < cutoff_ms)
+    })
+}
+
+fn hour_has_retention_candidates(hour: &ActualHourState, cutoff_ms: i64) -> bool {
+    hour.segments
+        .values()
+        .any(|segment| segment.status == SegmentStatus::Present && segment.unix_ms < cutoff_ms)
+}
+
+fn hour_fully_before_cutoff(hour_key: &str, cutoff_ms: i64) -> bool {
+    hidx_hour_start_unix(hour_key)
+        .ok()
+        .and_then(|start_unix| start_unix.checked_mul(1_000))
+        .map(|start_ms| start_ms.saturating_add((HIDX_COVERAGE_SECONDS as i64) * 1_000))
+        .is_some_and(|end_ms| end_ms < cutoff_ms)
+}
+
+fn retention_plan_hour_path(
+    request: &RetentionPlanRequestTerm,
+    hour_key: &str,
+    hour_path: &str,
+) -> String {
+    if !hour_path.is_empty() {
+        return hour_path.to_string();
+    }
+    join_path(&request.camera_path, hour_key)
+}
+
+fn retention_plan_hidx_path(hour_path: &str, hidx_filename: &str) -> String {
+    if hour_path.is_empty() || hidx_filename.is_empty() {
+        String::new()
+    } else {
+        join_path(hour_path, hidx_filename)
+    }
 }
 
 pub fn hour_known(volume_id: String, camera: String, hour_key: String) -> bool {
@@ -677,6 +1100,7 @@ pub fn mark_hour_deleted(
     let generation = next_generation();
     let mut state = STATE.lock().unwrap();
     let removed_hour = state.hours.remove(&key);
+    unindex_hour(&mut state, &key);
     state.hidx_disk_mirror.remove(&key);
     state
         .deleted_hour_tombstones
@@ -1535,21 +1959,48 @@ pub fn candidates_term<'a>(
 ) -> NifResult<Term<'a>> {
     let terms = candidates
         .into_iter()
-        .map(|candidate| {
+        .map(|candidate| candidate_term(env, &candidate))
+        .collect::<NifResult<Vec<_>>>()?;
+
+    Ok(terms.encode(env))
+}
+
+pub fn retention_plan_term<'a>(env: Env<'a>, hours: Vec<RetentionPlanHour>) -> NifResult<Term<'a>> {
+    let terms = hours
+        .into_iter()
+        .map(|hour| {
+            let candidates = hour
+                .candidates
+                .iter()
+                .map(|candidate| candidate_term(env, candidate))
+                .collect::<NifResult<Vec<_>>>()?;
+
             Term::map_new(env)
-                .map_put("volumeId", candidate.volume_id)?
-                .map_put("camera", candidate.camera)?
-                .map_put("hourKey", candidate.hour_key)?
-                .map_put("hourPath", candidate.hour_path)?
-                .map_put("segmentId", candidate.segment_id)?
-                .map_put("path", candidate.path)?
-                .map_put("unixMs", candidate.unix_ms)?
-                .map_put("durationMs", candidate.duration_ms)?
-                .map_put("bytes", candidate.bytes)
+                .map_put("volumeId", hour.volume_id)?
+                .map_put("camera", hour.camera)?
+                .map_put("hourKey", hour.hour_key)?
+                .map_put("hourPath", hour.hour_path)?
+                .map_put("source", hour.source)?
+                .map_put("bytes", hour.bytes)?
+                .map_put("files", hour.files)?
+                .map_put("candidates", candidates)
         })
         .collect::<NifResult<Vec<_>>>()?;
 
     Ok(terms.encode(env))
+}
+
+fn candidate_term<'a>(env: Env<'a>, candidate: &RetentionCandidate) -> NifResult<Term<'a>> {
+    Term::map_new(env)
+        .map_put("volumeId", candidate.volume_id.clone())?
+        .map_put("camera", candidate.camera.clone())?
+        .map_put("hourKey", candidate.hour_key.clone())?
+        .map_put("hourPath", candidate.hour_path.clone())?
+        .map_put("segmentId", candidate.segment_id.clone())?
+        .map_put("path", candidate.path.clone())?
+        .map_put("unixMs", candidate.unix_ms)?
+        .map_put("durationMs", candidate.duration_ms)?
+        .map_put("bytes", candidate.bytes)
 }
 
 fn hidx_hour_snapshot(
@@ -1801,7 +2252,8 @@ fn install_loaded_hidx_hour(
         now,
         cidx_actual_ttl_ms,
     );
-    state.hours.insert(key, hour.clone());
+    state.hours.insert(key.clone(), hour.clone());
+    index_hour(state, &key);
     hour
 }
 
@@ -3865,9 +4317,22 @@ fn prune_tombstones(state: &mut ActualIndexState, now: i64) {
 }
 
 fn prune_hidx_actual_head(state: &mut ActualIndexState, now: i64) {
-    state
+    let expired = state
         .hours
-        .retain(|_key, hour| !hidx_actual_head_expired(hour, now));
+        .iter()
+        .filter_map(|(key, hour)| {
+            if hidx_actual_head_expired(hour, now) {
+                Some(key.clone())
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+
+    for key in expired {
+        state.hours.remove(&key);
+        unindex_hour(state, &key);
+    }
 }
 
 fn hidx_actual_head_expired(hour: &ActualHourState, now: i64) -> bool {
@@ -4163,6 +4628,7 @@ mod tests {
         state.cameras.remove(&camera_key);
         state.cidx_disk_mirror.remove(&camera_key);
         state.hours.remove(&hour_struct_key);
+        unindex_hour(&mut state, &hour_struct_key);
         state.hidx_disk_mirror.remove(&hour_struct_key);
         state.deleted_hour_tombstones.remove(&hour_struct_key);
     }

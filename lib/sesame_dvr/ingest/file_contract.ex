@@ -14,6 +14,8 @@ defmodule SesameDvr.Ingest.FileContract do
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeManager
 
+  @hidx_actual_ingest_read_ttl_ms 5 * 60 * 1_000
+
   def archive_root(%Config{} = config) do
     ArchiveStorage.segments_root(config)
   end
@@ -385,7 +387,13 @@ defmodule SesameDvr.Ingest.FileContract do
          hour_path: hour_path
        })
        when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) do
-    case ActualIndexState.hidx_hour_snapshot(volume, camera, hour_key, hour_path) do
+    case ActualIndexState.hidx_hour_snapshot(
+           volume,
+           camera,
+           hour_key,
+           hour_path,
+           hidx_actual_ttl_ms: @hidx_actual_ingest_read_ttl_ms
+         ) do
       {:ok, %{hour_index: hour_index}} when is_map(hour_index) -> {:ok, hour_index}
       {:deleted, _info} -> {:error, :actual_hour_deleted}
       _other -> {:error, :native_actual_hour_index_missing}
