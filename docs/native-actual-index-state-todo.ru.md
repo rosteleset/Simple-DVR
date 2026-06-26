@@ -177,6 +177,9 @@ TTL/eviction policy может учитывать разные рабочие с
 
 - актуальные hour summaries, которые должны попасть в `.cidx`;
 - dirty hour keys;
+- per-hour HIDX materialization state:
+  `hidx_pending` / `hidx_materialized`;
+- per-hour source HIDX generation and materialized HIDX generation;
 - deleted hour keys;
 - `generation`;
 - `disk_generation`;
@@ -188,6 +191,12 @@ TTL/eviction policy может учитывать разные рабочие с
 `ActualCameraState` не должен быть единственным источником для retention
 freshness. Retention работает с `ActualHourState`. `ActualCameraState` нужен
 для быстрых camera-level read/status paths и для materialization `.cidx`.
+
+`ActualCameraState` должен видеть изменения `ActualHourState` сразу, но CIDX
+materializer не имеет права брать их в disk materialization, пока
+соответствующий HIDX hour не получил статус `hidx_materialized`. Это защищает
+от расхождения, где `.cidx` уже указывает на изменение, которого еще нет в
+`.hidx`.
 
 ## Целевой flow записи головы
 
@@ -202,7 +211,11 @@ freshness. Retention работает с `ActualHourState`. `ActualCameraState` 
    - hour summary для этого `hour_key`;
    - `dirty_cidx? = true`.
 6. HIDX materializer быстро append/patch-ит `.hidx`.
-7. CIDX materializer может отставать и коалесцировать изменения.
+7. После успешной HIDX materialization `HIDX actual cache` уведомляет
+   `CIDX actual cache`, что конкретный `{volume,camera,hour_key,generation}`
+   стал `hidx_materialized`.
+8. CIDX materializer может отставать и коалесцировать изменения, но берет в
+   disk materialization только `hidx_materialized` hour summaries.
 
 Критично: свежие сегменты головы доступны из actual state до того, как `.cidx`
 успел обновиться.
@@ -218,11 +231,15 @@ freshness. Retention работает с `ActualHourState`. `ActualCameraState` 
 6. После физического удаления:
    - segment становится `deleted`;
    - `dirty_hidx? = true`;
-   - соответствующий hour summary в `ActualCameraState` обновляется;
-   - `dirty_cidx? = true`.
+   - соответствующий hour summary в `ActualCameraState` обновляется как
+     `hidx_pending`;
+   - `dirty_cidx? = true`, но CIDX disk materialization еще не разрешена.
 7. Если в hour не осталось `present/delete_queued/delete_active` segment-ов,
    planner может поставить whole-hour dir delete.
 8. После удаления hour dir engine помечает hour как deleted/tombstone.
+9. Только после успешной HIDX materialization deleted/prefix/whole-hour
+   изменения переходят в `hidx_materialized`, и CIDX materializer получает право
+   записать соответствующий `.cidx` delta.
 
 Критично: повторный planner pass не должен видеть работу, уже поставленную в
 DeleteQueue, даже если `.hidx` и `.cidx` еще не материализованы.
@@ -241,6 +258,31 @@ event/archive ranges:
 
 Whole-hour delete не должен требовать перечитывания `.hidx` при каждом цикле,
 если actual state уже был загружен и не истек.
+
+## Disk materialization file policy
+
+Native materializers должны учитывать физический формат `.hidx` / `.cidx` и
+выбирать самый дешевый корректный тип записи:
+
+- header-only patch допустим, когда изменение выражается только счетчиками,
+  generation, deleted prefix count, summary/range metadata или tombstone marker,
+  и при этом существующие segment/block records на диске остаются валидными;
+- prefix trim допустим только для строгого prefix delete, когда удаленные
+  segment-ы идут с начала упорядоченного HIDX hour и достаточно изменить header /
+  deleted-through metadata без переписывания оставшихся segment records;
+- append/link update допустим, когда формат позволяет добавить новые records
+  или переключить указатель/slot без full rewrite;
+- non-prefix delete нельзя материализовать как prefix trim. Для него нужен
+  native rewrite, deleted-filenames bitmap/list policy или явный repair режим;
+- whole-hour delete должен материализоваться как tombstone/deleted-hour state,
+  чтобы cold lookup не восстановил час из старого `.hidx` / `.cidx`;
+- CIDX block patch должен менять только затронутые hour blocks/table slots,
+  если capacity/layout позволяет; full rewrite допустим только при resize,
+  collision/corruption recovery или отсутствии безопасного patch path.
+
+Каждая materialization операция должна записывать в diagnostics тип фактической
+disk операции: `header_patch`, `prefix_trim`, `block_patch`, `append`,
+`rewrite`, `tombstone`, `repair_skip`.
 
 ## Durable state
 
@@ -449,12 +491,22 @@ fallback. Repair - отдельный явный режим.
 - HIDX materializer делает diff между `HIDX actual cache` и
   `HIDX disk mirror cache`.
 - Prefix trim/append/header patch выполняются native-side.
+- После успешной HIDX materialization worker обновляет `HIDX disk mirror cache`
+  и атомарно переводит соответствующий CIDX actual hour state из
+  `hidx_pending` в `hidx_materialized`.
+- Если HIDX materialization не удалась, CIDX actual state остается
+  `hidx_pending`; CIDX materializer не должен записывать этот hour в `.cidx`.
 - BEAM `HourIndex.delete_segments_from_index` уходит из retention hot path.
 - Full `HourIndexCache` больше не является обязательным для retention.
 
 ### Phase 6. CIDX materialization из actual state
 
 - CIDX materializer берет latest hour summaries из native state/durable journal.
+- CIDX materializer выбирает только hour summaries со статусом
+  `hidx_materialized`; `hidx_pending` summaries остаются в CIDX actual cache, но
+  не уходят в CIDX disk mirror.
+- CIDX disk mirror ack не должен продвигать generation выше последней
+  materialized HIDX generation, включенной в `.cidx`.
 - `.cidx` disk lag становится только read/status performance вопросом, а не
   retention correctness вопросом.
 - `CameraIndexCache` остается коротким read cache для полного `.cidx`, если он
