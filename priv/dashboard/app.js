@@ -5210,7 +5210,7 @@
     return [
       `${formatCount(mirror.loadedHours || 0)} loaded hours`,
       `${formatCount(mirror.loadedSegments || 0)} loaded segments`,
-      formatBytesCompact(mirror.bytes || 0),
+      formatBytes(mirror.bytes || 0),
       `${formatCount(mirror.hits || 0)} hits`,
       `${formatCount(mirror.misses || 0)} misses`,
       `${formatCount(mirror.fileLoads || 0)} .hidx loads`,
@@ -5259,7 +5259,7 @@
     return [
       `${formatCount(mirror.loadedCameras || 0)} loaded cameras`,
       `${formatCount(mirror.loadedHours || 0)} loaded hours`,
-      formatBytesCompact(mirror.bytes || 0),
+      formatBytes(mirror.bytes || 0),
       mirror.oldestMaterializedAgeMs != null
         ? `oldest materialized ${formatDurationMsShort(mirror.oldestMaterializedAgeMs)}`
         : null
