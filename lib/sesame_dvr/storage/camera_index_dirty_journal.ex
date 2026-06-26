@@ -810,21 +810,6 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
     ]
   end
 
-  defp restore_entry(%{state: :present, hour_path: hour_path} = entry, _volume, opts)
-       when is_binary(hour_path) do
-    case HourIndex.load_summary(hour_path, hour_summary_opts(opts)) do
-      {:ok, hour_index} ->
-        [
-          entry
-          |> Map.put(:hour_index, Map.drop(hour_index, [:segments]))
-          |> Map.put(:hour_generation, Map.get(hour_index, :generation))
-        ]
-
-      _missing ->
-        []
-    end
-  end
-
   defp restore_entry(_entry, _volume, _opts), do: []
 
   defp put_restore_writer_id(entry, %Volume{} = volume) when is_map(entry) do
@@ -982,14 +967,6 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
       hour_index_cache_delta_max_size: Keyword.get(opts, :hour_index_cache_delta_max_size)
     ]
     |> Enum.reject(fn {_key, value} -> is_nil(value) end)
-  end
-
-  defp hour_summary_opts(opts) do
-    opts
-    |> Keyword.take([:segment_duration, :hour_index_writer_id])
-    |> Keyword.put_new(:validate_loaded_segments, false)
-    |> Keyword.put_new(:read_only, true)
-    |> Keyword.put_new(:hour_index_hidx_load_source, :camera_index_dirty_journal_restore)
   end
 
   defp new_cycle_path(root) do

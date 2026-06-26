@@ -468,10 +468,6 @@ defmodule SesameDvr.Storage.CatalogReader do
       |> Keyword.put_new(:hour_index_hidx_load_source, :catalog_reader_hour_load)
 
     cond do
-      Keyword.get(opts, :ensure_indexes, false) ->
-        hour_key = hour_path_to_key(hour_path, camera_name)
-        HourIndex.ensure(camera_name, hour_key, full_path, opts)
-
       not actual_index_hour_read_enabled?(opts) ->
         HourIndexCache.get_or_load(
           volume.id,
@@ -708,7 +704,6 @@ defmodule SesameDvr.Storage.CatalogReader do
   defp view_cache_enabled?(opts) do
     Keyword.get(opts, :view_cache, true) and
       not Keyword.get(opts, :ensure_catalogs, false) and
-      not Keyword.get(opts, :ensure_indexes, false) and
       view_cache_ttl_ms(opts) > 0
   end
 

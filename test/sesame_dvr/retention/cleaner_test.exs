@@ -920,7 +920,7 @@ defmodule SesameDvr.Retention.CleanerTest do
              )
   end
 
-  test "startup cleanup after unclean restart enqueues tombstoned deletes", %{
+  test "startup cleanup after unclean restart ignores hour tombstones", %{
     dvr_root: dvr_root
   } do
     # A previous retention test can leave delete work that enqueues missing-dir
@@ -1003,7 +1003,7 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     assert %{
              cleanupStarted: true,
-             cleanupReport: %{queuedFiles: 3, queuedDirs: 1}
+             cleanupReport: %{hourTombstoneFiles: 0, queuedFiles: 1, queuedDirs: 1}
            } = wait_for_startup_cleanup(pid)
 
     # Startup recovery only enqueues best-effort physical work. The delete queue
@@ -1014,8 +1014,8 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     assert :ok = DeleteQueue.flush()
 
-    refute File.exists?(expired)
-    refute File.exists?(hour_tombstone_path)
+    assert File.exists?(expired)
+    assert File.exists?(hour_tombstone_path)
     refute File.exists?(camera_tombstone_path)
     refute File.exists?(stale_hour_dir)
   end

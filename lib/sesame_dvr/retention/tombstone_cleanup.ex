@@ -5,7 +5,6 @@ defmodule SesameDvr.Retention.TombstoneCleanup do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.ArchiveStorage
-  alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.RawFileIO
 
   def enqueue_stale_deletes(%Config{} = config) do
@@ -18,41 +17,14 @@ defmodule SesameDvr.Retention.TombstoneCleanup do
   def enqueue_volume_stale_deletes(%Volume{} = volume) do
     report = %{hourTombstoneFiles: 0, cameraTombstoneFiles: 0, queuedFiles: 0, queuedDirs: 0}
 
-    volume
-    |> enqueue_hour_tombstone_deletes(report)
-    |> then(&enqueue_camera_tombstone_deletes(volume, &1))
-  end
-
-  defp enqueue_hour_tombstone_deletes(%Volume{} = volume, report) do
-    volume
-    |> hour_tombstone_index_paths()
-    |> Enum.reduce(report, fn index_path, report ->
-      case read_tombstone_index(index_path) do
-        {:ok, %{deleted_filenames: filenames}} when is_list(filenames) ->
-          hour_path = Path.dirname(index_path)
-
-          payload_tasks =
-            filenames
-            |> Enum.filter(&safe_child_filename?/1)
-            |> Enum.map(fn filename -> file_delete_task(Path.join(hour_path, filename)) end)
-
-          queued = enqueue_delete_tasks(payload_tasks ++ [file_delete_task(index_path)])
-
-          report
-          |> Map.update!(:hourTombstoneFiles, &(&1 + 1))
-          |> Map.update!(:queuedFiles, &(&1 + queued.files))
-
-        _other ->
-          report
-      end
-    end)
+    enqueue_camera_tombstone_deletes(volume, report)
   end
 
   defp enqueue_camera_tombstone_deletes(%Volume{} = volume, report) do
     volume
     |> camera_tombstone_index_paths()
     |> Enum.reduce(report, fn index_path, report ->
-      case read_tombstone_index(index_path) do
+      case read_term_tombstone_index(index_path) do
         {:ok, %{deleted_hours: hour_keys}} when is_list(hour_keys) ->
           camera_path = Path.dirname(index_path)
 
@@ -110,23 +82,6 @@ defmodule SesameDvr.Retention.TombstoneCleanup do
   defp file_delete_task(path), do: %{type: :file, path: path, bytes: :unknown}
   defp dir_delete_task(path), do: %{type: :dir, path: path, bytes: :unknown}
 
-  defp hour_tombstone_index_paths(%Volume{} = volume) do
-    volume
-    |> ArchiveStorage.segments_root()
-    |> child_dirs()
-    |> Enum.flat_map(&child_dirs/1)
-    |> Enum.flat_map(&child_dirs/1)
-    |> Enum.flat_map(&child_dirs/1)
-    |> Enum.flat_map(&child_dirs/1)
-    |> Enum.flat_map(fn hour_path ->
-      hour_path
-      |> safe_ls()
-      |> Enum.map(&Path.join(hour_path, &1))
-      |> Enum.filter(&hour_tombstone_index_path?/1)
-    end)
-    |> Enum.uniq()
-  end
-
   defp camera_tombstone_index_paths(%Volume{} = volume) do
     volume
     |> ArchiveStorage.segments_root()
@@ -139,28 +94,6 @@ defmodule SesameDvr.Retention.TombstoneCleanup do
     end)
   end
 
-  defp read_tombstone_index(path) do
-    if hour_index_tombstone_path?(path) do
-      read_hour_tombstone_index(path)
-    else
-      read_term_tombstone_index(path)
-    end
-  end
-
-  defp read_hour_tombstone_index(path) do
-    case HourIndex.load(Path.dirname(path),
-           hour_index_paths: [path],
-           validate_loaded_segments: false,
-           hour_index_hidx_load_source: :tombstone_cleanup_hour_load
-         ) do
-      {:ok, index} ->
-        if tombstone_index?(index), do: {:ok, index}, else: :error
-
-      _error ->
-        read_term_tombstone_index(path)
-    end
-  end
-
   defp read_term_tombstone_index(path) do
     with {:ok, body} <- RawFileIO.read(path, source: :tombstone_cleanup_read_index),
          index when is_map(index) <- :erlang.binary_to_term(body),
@@ -171,20 +104,6 @@ defmodule SesameDvr.Retention.TombstoneCleanup do
     end
   rescue
     ArgumentError -> :error
-  end
-
-  defp hour_index_tombstone_path?(path) do
-    path
-    |> Path.basename()
-    |> String.starts_with?(".hour_index.")
-  end
-
-  defp hour_tombstone_index_path?(path) do
-    name = Path.basename(path)
-
-    String.starts_with?(name, ".hour_index.") and
-      String.contains?(name, "retention-shard") and
-      (String.ends_with?(name, ".hidx") or String.ends_with?(name, ".term"))
   end
 
   defp camera_tombstone_index_path?(path) do
@@ -209,15 +128,8 @@ defmodule SesameDvr.Retention.TombstoneCleanup do
     end
   end
 
-  defp tombstone_index?(%{deleted_filenames: filenames}) when is_list(filenames), do: true
   defp tombstone_index?(%{deleted_hours: hour_keys}) when is_list(hour_keys), do: true
   defp tombstone_index?(_index), do: false
-
-  defp safe_child_filename?(filename) when is_binary(filename) do
-    Path.basename(filename) == filename and filename not in [".", ".."]
-  end
-
-  defp safe_child_filename?(_filename), do: false
 
   defp valid_hour_key?(hour_key) when is_binary(hour_key) do
     case String.split(hour_key, "/", trim: true) do

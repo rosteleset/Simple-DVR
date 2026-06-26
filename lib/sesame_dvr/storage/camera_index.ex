@@ -2271,14 +2271,6 @@ defmodule SesameDvr.Storage.CameraIndex do
         |> Keyword.put_new(:hour_index_cache_volume_id, volume.id)
 
       cond do
-        Keyword.get(opts, :ensure_indexes, false) ->
-          hour_key = Map.get(placement, :hour_key) || hour_path_to_key(hour_path, camera_name)
-
-          case HourIndex.ensure(camera_name, hour_key, full_path, opts) do
-            {:ok, index} -> {:ok, index}
-            :error -> :error
-          end
-
         not actual_index_hour_read_enabled?(opts) ->
           case HourIndexCache.get_or_load(
                  volume.id,
