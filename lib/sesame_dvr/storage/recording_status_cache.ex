@@ -10,10 +10,13 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
   @cache_table __MODULE__.Cache
   @watched_table __MODULE__.Watched
   @stats_table __MODULE__.Stats
+  @refresh_table __MODULE__.Refresh
   @stats_key :latest
 
   @default_cache_ttl_ms 300_000
+  @default_stale_ttl_ms 30 * 60 * 1_000
   @default_max_entries 4_096
+  @refresh_lock_ttl_ms 5 * 60 * 1_000
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -48,6 +51,7 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
     clear_table(@cache_table)
     clear_table(@watched_table)
     clear_table(@stats_table)
+    clear_table(@refresh_table)
   end
 
   def flush(timeout_or_opts \\ 60_000)
@@ -63,15 +67,18 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
         }
 
     base
-    |> Map.put(:pending, 0)
+    |> Map.put(:pending, refresh_size())
+    |> Map.put(:refreshing, refresh_size())
     |> Map.put(:cacheEntries, cache_size())
     |> Map.put(:memoryBytes, table_memory_bytes(@cache_table))
     |> Map.put(:watchedCameras, watched_size())
     |> Map.put(:ttlMinMs, cache_ttl_ms([]))
     |> Map.put(:ttlMaxMs, cache_ttl_ms([]))
+    |> Map.put(:staleTtlMs, stale_ttl_ms([]))
     |> Map.put(:maxEntries, max_entries([]))
     |> Map.put(:runtime, %{
       recordingStatusCacheTtlMs: cache_ttl_ms([]),
+      recordingStatusCacheStaleTtlMs: stale_ttl_ms([]),
       recordingStatusCacheMaxEntries: max_entries([])
     })
     |> merge_counter_stats(counter_stats())
@@ -93,6 +100,18 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
       {:ok, ranges, freshness} ->
         touch_watched(camera_name)
         bump_counter(counter_key(freshness))
+
+        CameraIndex.overlay_actual_ranges(
+          config,
+          camera_name,
+          ranges,
+          recording_status_reader_opts(opts)
+        )
+
+      {:stale, ranges} ->
+        touch_watched(camera_name)
+        bump_counter(:stale_hits)
+        maybe_refresh_async(config, camera_name, key, opts)
 
         CameraIndex.overlay_actual_ranges(
           config,
@@ -128,12 +147,19 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
 
     case :ets.lookup(table, key) do
       [{^key, entry, inserted_at_ms}] ->
-        if now_ms - inserted_at_ms <= ttl_ms do
-          {:ok, entry.ranges, :hit}
-        else
-          :ets.delete(table, key)
-          bump_counter(:expired)
-          :miss
+        age_ms = now_ms - inserted_at_ms
+
+        cond do
+          age_ms <= ttl_ms ->
+            {:ok, entry.ranges, :hit}
+
+          stale_while_revalidate?(opts) and age_ms <= ttl_ms + stale_ttl_ms(opts) ->
+            {:stale, entry.ranges}
+
+          true ->
+            :ets.delete(table, key)
+            bump_counter(:expired)
+            :miss
         end
 
       _miss ->
@@ -200,12 +226,25 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
     Keyword.get(opts, :recording_status_cache, true) and cache_ttl_ms(opts) > 0
   end
 
+  defp stale_while_revalidate?(opts) do
+    Keyword.get(opts, :recording_status_cache_stale_while_revalidate, false) == true and
+      stale_ttl_ms(opts) > 0
+  end
+
   defp cache_ttl_ms(opts) do
     opts
     |> Keyword.get_lazy(:recording_status_cache_ttl_ms, fn ->
       RuntimeEnv.app_env_int(:recording_status_cache_ttl_ms, @default_cache_ttl_ms, 0)
     end)
     |> option_int(@default_cache_ttl_ms, 0)
+  end
+
+  defp stale_ttl_ms(opts) do
+    opts
+    |> Keyword.get_lazy(:recording_status_cache_stale_ttl_ms, fn ->
+      RuntimeEnv.app_env_int(:recording_status_cache_stale_ttl_ms, @default_stale_ttl_ms, 0)
+    end)
+    |> option_int(@default_stale_ttl_ms, 0)
   end
 
   defp max_entries(opts) do
@@ -250,6 +289,9 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
       expired: counter_value(table, :expired),
       writes: counter_value(table, :writes),
       updates: counter_value(table, :writes),
+      staleHits: counter_value(table, :stale_hits),
+      asyncRefreshes: counter_value(table, :async_refreshes),
+      asyncRefreshFailures: counter_value(table, :async_refresh_failures),
       syncBuilds: sync_builds,
       syncBuildMsLast: counter_value_or_nil(table, :sync_build_ms_last),
       syncBuildMsMin: counter_value_or_nil(table, :sync_build_ms_min),
@@ -297,6 +339,59 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
     update_min(table, :sync_build_ms_min, elapsed_ms)
     update_max(table, :sync_build_ms_max, elapsed_ms)
     :ok
+  end
+
+  defp maybe_refresh_async(%Config{} = config, camera_name, key, opts) do
+    if mark_refreshing(key) do
+      Task.start(fn ->
+        started_ms = monotonic_ms()
+
+        try do
+          ranges = build_ranges(config, camera_name, opts)
+          put_cache(key, camera_name, ranges, opts)
+          record_sync_build_ms(elapsed_ms(started_ms))
+          bump_counter(:async_refreshes)
+        rescue
+          _error -> bump_counter(:async_refresh_failures)
+        catch
+          :exit, _reason -> bump_counter(:async_refresh_failures)
+        after
+          unmark_refreshing(key)
+        end
+      end)
+    end
+
+    :ok
+  end
+
+  defp mark_refreshing(key) do
+    table = ensure_refresh_table()
+    now_ms = monotonic_ms()
+
+    case :ets.insert_new(table, {key, now_ms}) do
+      true ->
+        true
+
+      false ->
+        case :ets.lookup(table, key) do
+          [{^key, started_at_ms}]
+          when is_integer(started_at_ms) and now_ms - started_at_ms > @refresh_lock_ttl_ms ->
+            :ets.delete(table, key)
+            :ets.insert_new(table, {key, now_ms})
+
+          _fresh_or_missing ->
+            false
+        end
+    end
+  catch
+    :error, :badarg -> false
+  end
+
+  defp unmark_refreshing(key) do
+    :ets.delete(ensure_refresh_table(), key)
+    :ok
+  catch
+    :error, :badarg -> :ok
   end
 
   defp update_min(table, key, value) do
@@ -368,6 +463,7 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
 
   defp cache_size, do: table_size(@cache_table)
   defp watched_size, do: table_size(@watched_table)
+  defp refresh_size, do: table_size(@refresh_table)
 
   defp table_size(table) do
     case :ets.whereis(table) do
@@ -387,6 +483,7 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
     ensure_cache_table()
     ensure_watched_table()
     ensure_stats_table()
+    ensure_refresh_table()
     :ok
   end
 
@@ -399,6 +496,16 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
   defp ensure_stats_table,
     do:
       ensure_table(@stats_table, [
+        :named_table,
+        :public,
+        :set,
+        read_concurrency: true,
+        write_concurrency: true
+      ])
+
+  defp ensure_refresh_table,
+    do:
+      ensure_table(@refresh_table, [
         :named_table,
         :public,
         :set,

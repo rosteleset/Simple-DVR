@@ -5,6 +5,8 @@ defmodule SesameDvr.Web.Router do
 
   import Plug.Conn
 
+  require Logger
+
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.Web.AdminController
   alias SesameDvr.Web.AdminAuthController
@@ -53,6 +55,7 @@ defmodule SesameDvr.Web.Router do
   @cors_allowed_methods "GET, HEAD, POST, PATCH, DELETE, OPTIONS"
   @cors_allowed_headers "accept, authorization, content-type, origin, range, x-management-token"
   @cors_exposed_headers "accept-ranges, cache-control, content-length, content-range, content-type, location"
+  @slow_request_log_ms 2_000
 
   plug(:maybe_log_request)
   plug(:put_playback_cors_headers)
@@ -1259,9 +1262,50 @@ defmodule SesameDvr.Web.Router do
     if hot_media_request?(conn) do
       conn
     else
-      Plug.Logger.call(conn, Plug.Logger.init([]))
+      conn
+      |> put_slow_request_logger()
+      |> Plug.Logger.call(Plug.Logger.init([]))
     end
   end
+
+  defp put_slow_request_logger(conn) do
+    started_ms = System.monotonic_time(:millisecond)
+    method = conn.method
+    path = conn.request_path
+    query_keys = query_keys(conn.query_string)
+
+    register_before_send(conn, fn conn ->
+      elapsed_ms = System.monotonic_time(:millisecond) - started_ms
+
+      if elapsed_ms >= slow_request_log_ms() do
+        Logger.warning(
+          "slow web request method=#{method} path=#{path} query_keys=#{Enum.join(query_keys, ",")} status=#{conn.status} duration_ms=#{elapsed_ms}"
+        )
+      end
+
+      conn
+    end)
+  end
+
+  defp slow_request_log_ms do
+    case Application.get_env(:sesame_dvr, :web_slow_request_log_ms, @slow_request_log_ms) do
+      value when is_integer(value) and value >= 0 -> value
+      _other -> @slow_request_log_ms
+    end
+  end
+
+  defp query_keys(query_string) when is_binary(query_string) and query_string != "" do
+    query_string
+    |> String.split("&", trim: true)
+    |> Enum.map(fn part -> part |> String.split("=", parts: 2) |> hd() end)
+    |> Enum.map(&URI.decode_www_form/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.uniq()
+  rescue
+    _error -> ["<parse_error>"]
+  end
+
+  defp query_keys(_query_string), do: []
 
   defp put_playback_cors_headers(conn, _opts) do
     if playback_cors_request?(conn) do

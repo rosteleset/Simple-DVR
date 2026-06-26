@@ -22,6 +22,7 @@ defmodule SesameDvr.Web.StatusController do
   @timeline_direct_cache_max_entries 4_096
   @timeline_direct_fallback_max_window_seconds 2 * 60 * 60
   @hidx_actual_timeline_ttl_ms 2 * 60 * 1_000
+  @recording_status_stale_ttl_ms 30 * 60 * 1_000
   @timelapse_segments_default_window_seconds 24 * 60 * 60
   @timelapse_segments_max_window_seconds 7 * 24 * 60 * 60
 
@@ -61,7 +62,7 @@ defmodule SesameDvr.Web.StatusController do
   end
 
   defp archive_status(%Config{storage: %Config.Storage{}} = config, camera_name, _camera, params) do
-    status_snapshot = VolumeManager.snapshot(include_catalog_counts: false)
+    status_snapshot = storage_status_snapshot(config)
     unavailable_volumes = storage_unavailable_volumes(config, status_snapshot)
 
     %{
@@ -79,6 +80,17 @@ defmodule SesameDvr.Web.StatusController do
 
   defp archive_status(_config, camera_name, _camera, params),
     do: legacy_archive_status(camera_name, params)
+
+  defp storage_status_snapshot(%Config{} = config) do
+    {snapshot, _source} =
+      VolumeManager.target_snapshot(config, include_catalog_counts: false, active_writes: false)
+
+    snapshot
+  rescue
+    _error -> VolumeManager.configured_target_snapshot(config)
+  catch
+    :exit, _reason -> VolumeManager.configured_target_snapshot(config)
+  end
 
   defp send_no_store_json(conn, status, body) do
     conn
@@ -255,6 +267,8 @@ defmodule SesameDvr.Web.StatusController do
     RecordingStatusCache.ranges(config, camera_name,
       status_snapshot: status_snapshot,
       use_volume_index: true,
+      recording_status_cache_stale_while_revalidate: true,
+      recording_status_cache_stale_ttl_ms: @recording_status_stale_ttl_ms,
       # Timeline/status polling is a UI hot path. The storage indexes already
       # encode the archive ranges. VolumeIndex is used only as a conservative
       # volume prefilter; CameraIndex still owns exact ranges.
