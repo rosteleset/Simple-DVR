@@ -254,12 +254,9 @@ struct ActualIndexState {
     duplicate_delete_skips: u64,
     missing_delete_marks: u64,
     hidx_actual_hits: u64,
-    hidx_actual_misses: u64,
+    hidx_actual_cold_loads: u64,
+    hidx_actual_load_failures: u64,
     hidx_tombstone_hits: u64,
-    hidx_disk_mirror_hits: u64,
-    hidx_disk_mirror_misses: u64,
-    hidx_file_loads: u64,
-    hidx_file_load_failures: u64,
     hidx_not_found: u64,
     hidx_materializer_reads: u64,
     hidx_materializer_acks: u64,
@@ -1267,19 +1264,12 @@ fn ensure_hidx_hour_loaded_for_plan(
             state.hidx_actual_hits = state.hidx_actual_hits.saturating_add(1);
             return Some(hour);
         }
-
-        if state.hidx_disk_mirror.contains_key(&key) {
-            state.hidx_disk_mirror_hits = state.hidx_disk_mirror_hits.saturating_add(1);
-        } else {
-            state.hidx_disk_mirror_misses = state.hidx_disk_mirror_misses.saturating_add(1);
-        }
     }
 
     let hour_path = retention_plan_hour_path(request, hour_key, hour_path);
     let hidx_path = retention_plan_hidx_path(&hour_path, &request.hidx_filename);
     if hidx_path.is_empty() {
         let mut state = STATE.lock().unwrap();
-        state.hidx_actual_misses = state.hidx_actual_misses.saturating_add(1);
         state.hidx_not_found = state.hidx_not_found.saturating_add(1);
         return None;
     }
@@ -1305,19 +1295,17 @@ fn ensure_hidx_hour_loaded_for_plan(
                 ttl_config.cidx_actual_ttl_ms,
                 now,
             );
-            state.hidx_file_loads = state.hidx_file_loads.saturating_add(1);
+            state.hidx_actual_cold_loads = state.hidx_actual_cold_loads.saturating_add(1);
             Some(hour)
         }
         Ok(None) => {
             let mut state = STATE.lock().unwrap();
-            state.hidx_actual_misses = state.hidx_actual_misses.saturating_add(1);
             state.hidx_not_found = state.hidx_not_found.saturating_add(1);
             None
         }
         Err(_reason) => {
             let mut state = STATE.lock().unwrap();
-            state.hidx_file_load_failures = state.hidx_file_load_failures.saturating_add(1);
-            state.hidx_actual_misses = state.hidx_actual_misses.saturating_add(1);
+            state.hidx_actual_load_failures = state.hidx_actual_load_failures.saturating_add(1);
             None
         }
     }
@@ -2151,7 +2139,6 @@ pub fn hidx_materialize_pending_term<'a>(
             }
         }
     }
-
     Term::map_new(env)
         .map_put("attempted", result.attempted)?
         .map_put("written", result.written)?
@@ -2861,7 +2848,7 @@ fn repair_camera_from_hidx(
                         cidx_actual_ttl_ms,
                         now,
                     );
-                    state.hidx_file_loads = state.hidx_file_loads.saturating_add(1);
+                    state.hidx_actual_cold_loads = state.hidx_actual_cold_loads.saturating_add(1);
                     report.hidx_files = report.hidx_files.saturating_add(1);
                     report.hours = report.hours.saturating_add(1);
                     report.segments = report.segments.saturating_add(segment_count);
@@ -3472,17 +3459,10 @@ fn hidx_hour_snapshot(
                 hour,
             };
         }
-
-        if state.hidx_disk_mirror.contains_key(&key) {
-            state.hidx_disk_mirror_hits = state.hidx_disk_mirror_hits.saturating_add(1);
-        } else {
-            state.hidx_disk_mirror_misses = state.hidx_disk_mirror_misses.saturating_add(1);
-        }
     }
 
     if hidx_path.is_empty() {
         let mut state = STATE.lock().unwrap();
-        state.hidx_actual_misses = state.hidx_actual_misses.saturating_add(1);
         state.hidx_not_found = state.hidx_not_found.saturating_add(1);
         return Snapshot::NotFound {
             volume_id,
@@ -3510,7 +3490,7 @@ fn hidx_hour_snapshot(
                 cidx_actual_ttl_ms,
                 now,
             );
-            state.hidx_file_loads = state.hidx_file_loads.saturating_add(1);
+            state.hidx_actual_cold_loads = state.hidx_actual_cold_loads.saturating_add(1);
             Snapshot::Present {
                 source: "hidx_file".to_string(),
                 hour,
@@ -3518,7 +3498,6 @@ fn hidx_hour_snapshot(
         }
         Ok(None) => {
             let mut state = STATE.lock().unwrap();
-            state.hidx_actual_misses = state.hidx_actual_misses.saturating_add(1);
             state.hidx_not_found = state.hidx_not_found.saturating_add(1);
             Snapshot::NotFound {
                 volume_id,
@@ -3529,8 +3508,7 @@ fn hidx_hour_snapshot(
         }
         Err(reason) => {
             let mut state = STATE.lock().unwrap();
-            state.hidx_file_load_failures = state.hidx_file_load_failures.saturating_add(1);
-            state.hidx_actual_misses = state.hidx_actual_misses.saturating_add(1);
+            state.hidx_actual_load_failures = state.hidx_actual_load_failures.saturating_add(1);
             Snapshot::NotFound {
                 volume_id,
                 camera,
@@ -4881,6 +4859,10 @@ fn hidx_actual_stats<'a>(
             }
         }
     }
+    let misses = state
+        .hidx_actual_cold_loads
+        .saturating_add(state.hidx_not_found)
+        .saturating_add(state.hidx_actual_load_failures);
 
     Term::map_new(env)
         .map_put("running", true)?
@@ -4899,9 +4881,11 @@ fn hidx_actual_stats<'a>(
         .map_put("headHours", head_hours)?
         .map_put("oldestDirtyAgeMs", oldest_dirty)?
         .map_put("hits", state.hidx_actual_hits)?
-        .map_put("misses", state.hidx_actual_misses)?
+        .map_put("misses", misses)?
+        .map_put("coldLoads", state.hidx_actual_cold_loads)?
         .map_put("tombstoneHits", state.hidx_tombstone_hits)?
         .map_put("notFound", state.hidx_not_found)?
+        .map_put("loadFailures", state.hidx_actual_load_failures)?
         .map_put("memoryBytes", memory_bytes)?
         .map_put("maxEntries", ttl_config.hidx_actual_max_entries)?
         .map_put("maxBytes", ttl_config.hidx_actual_max_bytes)?
@@ -4956,6 +4940,11 @@ fn hidx_disk_mirror_stats<'a>(
         .values()
         .filter(|entry| entry.is_head)
         .count() as u64;
+    let dirty_baselines = state
+        .hidx_disk_mirror
+        .keys()
+        .filter(|key| state.hours.get(key).is_some_and(|hour| hour.dirty_hidx))
+        .count() as u64;
     let memory_bytes = hidx_disk_mirror_memory_bytes(state);
     let shared_entries = hidx_cache_entry_count(state);
     let shared_memory_bytes = hidx_cache_memory_bytes(state);
@@ -4972,12 +4961,9 @@ fn hidx_disk_mirror_stats<'a>(
         .map_put("running", true)?
         .map_put("loadedHours", state.hidx_disk_mirror.len() as u64)?
         .map_put("headLoadedHours", head_loaded)?
+        .map_put("dirtyBaselineEntries", dirty_baselines)?
         .map_put("loadedSegments", segments)?
         .map_put("bytes", bytes)?
-        .map_put("hits", state.hidx_disk_mirror_hits)?
-        .map_put("misses", state.hidx_disk_mirror_misses)?
-        .map_put("fileLoads", state.hidx_file_loads)?
-        .map_put("fileLoadFailures", state.hidx_file_load_failures)?
         .map_put("oldestLoadedAgeMs", oldest_loaded)?
         .map_put("memoryBytes", memory_bytes)?
         .map_put("maxEntries", ttl_config.hidx_disk_mirror_max_entries)?

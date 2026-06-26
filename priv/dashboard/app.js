@@ -4922,9 +4922,10 @@
       `${formatCount(hidx.deleteFailedSegments ?? actual.deleteFailedSegments)} failed`,
       `${formatCount(hidx.dirtyHours ?? actual.dirtyHidxHours)} dirty`,
       `${formatCount(hidx.hits || 0)} hits`,
-      `${formatCount(hidx.misses || 0)} misses`,
+      `${formatCount(hidx.coldLoads || 0)} cold loads`,
       `${formatCount(hidx.tombstoneHits || 0)} tombstone hits`,
       `${formatCount(hidx.notFound || 0)} not found`,
+      `${formatCount(hidx.loadFailures || 0)} load failures`,
       `${formatCount(actual.committedSegments)} committed`,
       hidx.oldestDirtyAgeMs != null
         ? `oldest dirty ${formatDurationMsShort(hidx.oldestDirtyAgeMs)}`
@@ -4947,11 +4948,8 @@
       actualIndexSharedOverLimitText(mirror, hidx),
       `${formatCount(mirror.loadedHours || 0)} loaded hours`,
       `${formatCount(mirror.loadedSegments || 0)} loaded segments`,
+      `${formatCount(mirror.dirtyBaselineEntries || 0)} dirty baselines`,
       formatBytes(mirror.bytes || 0),
-      `${formatCount(mirror.hits || 0)} hits`,
-      `${formatCount(mirror.misses || 0)} misses`,
-      `${formatCount(mirror.fileLoads || 0)} .hidx loads`,
-      `${formatCount(mirror.fileLoadFailures || 0)} failures`,
       mirror.oldestLoadedAgeMs != null ? `oldest ${formatDurationMsShort(mirror.oldestLoadedAgeMs)}` : null,
       actualIndexTtlText(mirror.effectiveTtlMs ?? mirror.ttlMs)
     ].filter(Boolean).join(" · ") || "-";
