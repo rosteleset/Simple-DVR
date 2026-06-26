@@ -4948,6 +4948,10 @@
       `${formatCount(hidx.deletedSegments ?? actual.deletedSegments)} deleted`,
       `${formatCount(hidx.deleteFailedSegments ?? actual.deleteFailedSegments)} failed`,
       `${formatCount(hidx.dirtyHours ?? actual.dirtyHidxHours)} dirty`,
+      `${formatCount(hidx.hits || 0)} hits`,
+      `${formatCount(hidx.misses || 0)} misses`,
+      `${formatCount(hidx.tombstoneHits || 0)} tombstone hits`,
+      `${formatCount(hidx.notFound || 0)} not found`,
       `${formatCount(actual.committedSegments)} committed`,
       hidx.oldestDirtyAgeMs != null
         ? `oldest dirty ${formatDurationMsShort(hidx.oldestDirtyAgeMs)}`
@@ -5013,6 +5017,8 @@
       `${formatCount(cidx.dirtyHours ?? actual.dirtyCidxHours)} dirty hours`,
       cidx.oldestDirtyAgeMs != null ? `oldest dirty ${formatDurationMsShort(cidx.oldestDirtyAgeMs)}` : null,
       `${formatCount(cidx.reads || 0)} reads`,
+      `${formatCount(cidx.hits || 0)} hits`,
+      `${formatCount(cidx.misses || 0)} misses`,
       actualIndexTtlText(cidx.ttlMs)
     ].filter(Boolean).join(" · ") || "-";
   }

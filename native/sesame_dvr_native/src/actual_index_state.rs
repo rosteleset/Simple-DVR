@@ -260,6 +260,8 @@ struct ActualIndexState {
     hidx_materializer_skipped_non_prefix: u64,
     hidx_materializer_skipped_missing_seq: u64,
     cidx_actual_reads: u64,
+    cidx_actual_hits: u64,
+    cidx_actual_misses: u64,
     cidx_materializer_reads: u64,
     cidx_materializer_acks: u64,
     legacy_direct_reads: u64,
@@ -722,8 +724,10 @@ fn ensure_cidx_camera_loaded_for_plan(
         prune_state(&mut state, now);
         state.cidx_actual_reads = state.cidx_actual_reads.saturating_add(1);
         if state.cameras.contains_key(&key) {
+            state.cidx_actual_hits = state.cidx_actual_hits.saturating_add(1);
             return;
         }
+        state.cidx_actual_misses = state.cidx_actual_misses.saturating_add(1);
     }
 
     if request.cidx_path.is_empty() {
@@ -1558,6 +1562,8 @@ pub fn cidx_deltas_term<'a>(env: Env<'a>, keys: Vec<(String, String)>) -> NifRes
     let mut state = STATE.lock().unwrap();
     state.cidx_actual_reads = state.cidx_actual_reads.saturating_add(keys.len() as u64);
     let mut deltas = Vec::new();
+    let mut hits = 0_u64;
+    let mut misses = 0_u64;
 
     for (volume_id, camera) in keys {
         let key = CameraKey {
@@ -1565,8 +1571,10 @@ pub fn cidx_deltas_term<'a>(env: Env<'a>, keys: Vec<(String, String)>) -> NifRes
             camera: camera.clone(),
         };
         let Some(camera_state) = state.cameras.get(&key) else {
+            misses = misses.saturating_add(1);
             continue;
         };
+        hits = hits.saturating_add(1);
         if !camera_has_materializable_cidx_delta(camera_state) {
             continue;
         }
@@ -1574,6 +1582,9 @@ pub fn cidx_deltas_term<'a>(env: Env<'a>, keys: Vec<(String, String)>) -> NifRes
             deltas.push(delta);
         }
     }
+
+    state.cidx_actual_hits = state.cidx_actual_hits.saturating_add(hits);
+    state.cidx_actual_misses = state.cidx_actual_misses.saturating_add(misses);
 
     Ok(deltas.encode(env))
 }
@@ -1691,9 +1702,12 @@ pub fn cidx_camera_snapshot_term<'a>(
     {
         let mut state = STATE.lock().unwrap();
         state.cidx_actual_reads = state.cidx_actual_reads.saturating_add(1);
-        if let Some(camera_state) = state.cameras.get(&key) {
+        if state.cameras.contains_key(&key) {
+            state.cidx_actual_hits = state.cidx_actual_hits.saturating_add(1);
+            let camera_state = state.cameras.get(&key).unwrap();
             return cidx_camera_snapshot_from_state_term(env, camera_state);
         }
+        state.cidx_actual_misses = state.cidx_actual_misses.saturating_add(1);
     }
 
     let loaded = if cidx_path.is_empty() {
@@ -3938,6 +3952,8 @@ fn cidx_actual_stats<'a>(
         .map_put("dirtyCameras", dirty_cameras)?
         .map_put("oldestDirtyAgeMs", oldest_dirty)?
         .map_put("reads", state.cidx_actual_reads)?
+        .map_put("hits", state.cidx_actual_hits)?
+        .map_put("misses", state.cidx_actual_misses)?
         .map_put("memoryBytes", memory_bytes)?
         .map_put("maxEntries", ttl_config.cidx_actual_max_entries)?
         .map_put("maxBytes", ttl_config.cidx_actual_max_bytes)?
