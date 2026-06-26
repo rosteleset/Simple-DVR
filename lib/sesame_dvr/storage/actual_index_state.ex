@@ -9,6 +9,7 @@ defmodule SesameDvr.Storage.ActualIndexState do
   alias SesameDvr.Storage.CameraIndexCidx
   alias SesameDvr.Storage.CameraIndexDirtyJournal
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.RawFileIO
 
   @nil_int -1
   @default_hidx_actual_head_ttl_ms 2 * 60 * 60 * 1_000
@@ -29,7 +30,8 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   def repair_volume(%Volume{} = volume, opts \\ []) do
     mode = Keyword.get(opts, :catalog_rebuild_mode, "files")
-    cameras = catalog_camera_names(opts)
+    requested_cameras = catalog_camera_names(opts)
+    repair_cameras = repair_camera_names(volume, requested_cameras)
     progress_pid = Keyword.get(opts, :actual_index_repair_progress_pid, self())
 
     progress_ref =
@@ -44,18 +46,32 @@ defmodule SesameDvr.Storage.ActualIndexState do
       cidx_disk_mirror_ttl_ms: Keyword.get(opts, :cidx_disk_mirror_ttl_ms, 0)
     }
 
-    case FFmpegIngest.actual_index_repair_volume(
-           mode,
-           volume_id(volume),
-           volume.root,
-           HourIndex.writer_id_for_volume(volume),
-           cameras,
-           progress_pid,
-           progress_ref,
-           repair_segment_duration_ms(opts),
-           ttl_config
-         ) do
-      %{} = report ->
+    result =
+      if length(repair_cameras) > 1 do
+        repair_volume_parallel(
+          volume,
+          mode,
+          repair_cameras,
+          progress_pid,
+          progress_ref,
+          repair_segment_duration_ms(opts),
+          ttl_config,
+          opts
+        )
+      else
+        repair_volume_native(
+          volume,
+          mode,
+          if(repair_cameras == [], do: requested_cameras, else: repair_cameras),
+          progress_pid,
+          progress_ref,
+          repair_segment_duration_ms(opts),
+          ttl_config
+        )
+      end
+
+    case result do
+      {:ok, report} ->
         report = normalize_repair_report(report)
 
         Enum.each(
@@ -70,9 +86,558 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
       {:error, _reason} = error ->
         error
+    end
+  end
 
-      other ->
-        {:error, {:unexpected_result, other}}
+  defp repair_volume_native(
+         %Volume{} = volume,
+         mode,
+         cameras,
+         progress_pid,
+         progress_ref,
+         segment_duration_ms,
+         ttl_config
+       ) do
+    case FFmpegIngest.actual_index_repair_volume(
+           mode,
+           volume_id(volume),
+           volume.root,
+           HourIndex.writer_id_for_volume(volume),
+           cameras,
+           progress_pid,
+           progress_ref,
+           segment_duration_ms,
+           ttl_config
+         ) do
+      %{} = report -> {:ok, report}
+      :unavailable -> :unavailable
+      {:error, _reason} = error -> error
+      other -> {:error, {:unexpected_result, other}}
+    end
+  end
+
+  defp repair_volume_parallel(
+         %Volume{} = volume,
+         mode,
+         cameras,
+         progress_pid,
+         progress_ref,
+         segment_duration_ms,
+         ttl_config,
+         opts
+       ) do
+    total = length(cameras)
+    provider = repair_concurrency_provider(opts, total)
+
+    report = empty_repair_report(volume, mode, total)
+
+    emit_repair_progress(
+      progress_pid,
+      progress_ref,
+      "scan_started",
+      nil,
+      report,
+      total,
+      provider.(),
+      0,
+      %{}
+    )
+
+    emit_repair_progress(
+      progress_pid,
+      progress_ref,
+      "scan_done",
+      nil,
+      report,
+      total,
+      provider.(),
+      0,
+      %{}
+    )
+
+    repair_volume_parallel_loop(
+      volume,
+      mode,
+      cameras,
+      %{},
+      report,
+      0,
+      total,
+      progress_pid,
+      progress_ref,
+      segment_duration_ms,
+      ttl_config,
+      provider
+    )
+  end
+
+  defp repair_volume_parallel_loop(
+         volume,
+         mode,
+         pending,
+         running,
+         report,
+         done,
+         total,
+         progress_pid,
+         progress_ref,
+         segment_duration_ms,
+         ttl_config,
+         provider
+       ) do
+    {pending, running} =
+      start_repair_camera_workers(
+        volume,
+        mode,
+        pending,
+        running,
+        report,
+        done,
+        total,
+        progress_pid,
+        progress_ref,
+        segment_duration_ms,
+        ttl_config,
+        provider
+      )
+
+    cond do
+      pending == [] and map_size(running) == 0 ->
+        emit_repair_progress(
+          progress_pid,
+          progress_ref,
+          "ok",
+          nil,
+          %{report | cameras_done: done},
+          total,
+          provider.(),
+          0,
+          %{}
+        )
+
+        {:ok, %{report | cameras_done: done}}
+
+      true ->
+        receive do
+          {:actual_index_repair_progress, worker_ref, worker_progress} ->
+            {running, current_camera} =
+              update_repair_runner_progress(running, worker_ref, worker_progress)
+
+            emit_repair_progress(
+              progress_pid,
+              progress_ref,
+              Map.get(worker_progress, :phase) || Map.get(worker_progress, "phase") ||
+                "camera_progress",
+              current_camera,
+              %{report | cameras_done: done},
+              total,
+              provider.(),
+              map_size(running),
+              running
+            )
+
+            repair_volume_parallel_loop(
+              volume,
+              mode,
+              pending,
+              running,
+              report,
+              done,
+              total,
+              progress_pid,
+              progress_ref,
+              segment_duration_ms,
+              ttl_config,
+              provider
+            )
+
+          {ref, {camera, result}} ->
+            {runner, running} = Map.pop(running, ref)
+            if runner && runner.task, do: Process.demonitor(runner.task.ref, [:flush])
+
+            done = done + 1
+            report = merge_repair_result(report, camera, result)
+
+            emit_repair_progress(
+              progress_pid,
+              progress_ref,
+              "camera_done",
+              camera,
+              %{report | cameras_done: done},
+              total,
+              provider.(),
+              map_size(running),
+              running
+            )
+
+            repair_volume_parallel_loop(
+              volume,
+              mode,
+              pending,
+              running,
+              report,
+              done,
+              total,
+              progress_pid,
+              progress_ref,
+              segment_duration_ms,
+              ttl_config,
+              provider
+            )
+
+          {:DOWN, ref, :process, _pid, reason} ->
+            {runner, running} = Map.pop(running, ref)
+            camera = if runner, do: runner.camera, else: "unknown"
+            done = done + if(runner, do: 1, else: 0)
+            report = merge_repair_error(report, "#{camera}:#{inspect(reason)}")
+
+            repair_volume_parallel_loop(
+              volume,
+              mode,
+              pending,
+              running,
+              report,
+              done,
+              total,
+              progress_pid,
+              progress_ref,
+              segment_duration_ms,
+              ttl_config,
+              provider
+            )
+        after
+          500 ->
+            emit_repair_progress(
+              progress_pid,
+              progress_ref,
+              "camera_progress",
+              nil,
+              %{report | cameras_done: done},
+              total,
+              provider.(),
+              map_size(running),
+              running
+            )
+
+            repair_volume_parallel_loop(
+              volume,
+              mode,
+              pending,
+              running,
+              report,
+              done,
+              total,
+              progress_pid,
+              progress_ref,
+              segment_duration_ms,
+              ttl_config,
+              provider
+            )
+        end
+    end
+  end
+
+  defp start_repair_camera_workers(
+         volume,
+         mode,
+         pending,
+         running,
+         report,
+         done,
+         total,
+         progress_pid,
+         progress_ref,
+         segment_duration_ms,
+         ttl_config,
+         provider
+       ) do
+    target = provider.()
+    slots = max(target - map_size(running), 0)
+    {to_start, pending} = Enum.split(pending, slots)
+    parent = self()
+
+    running =
+      Enum.reduce(to_start, running, fn camera, acc ->
+        scheduler_index = next_repair_scheduler_index(acc)
+        worker_ref = "#{progress_ref}:#{camera}:#{System.unique_integer([:positive])}"
+
+        task =
+          Task.async(fn ->
+            result =
+              repair_volume_native(
+                volume,
+                mode,
+                [camera],
+                parent,
+                worker_ref,
+                segment_duration_ms,
+                ttl_config
+              )
+
+            {camera, result}
+          end)
+
+        runner = %{
+          task: task,
+          camera: camera,
+          worker_ref: worker_ref,
+          scheduler_index: scheduler_index,
+          progress: %{
+            schedulerIndex: scheduler_index,
+            cameraName: camera,
+            phase: "camera_started"
+          }
+        }
+
+        acc = Map.put(acc, task.ref, runner)
+
+        emit_repair_progress(
+          progress_pid,
+          progress_ref,
+          "camera_started",
+          camera,
+          %{report | cameras_done: done},
+          total,
+          target,
+          map_size(acc),
+          acc
+        )
+
+        acc
+      end)
+
+    {pending, running}
+  end
+
+  defp update_repair_runner_progress(running, worker_ref, worker_progress) do
+    phase =
+      Map.get(worker_progress, :phase) || Map.get(worker_progress, "phase") || "camera_progress"
+
+    current_camera =
+      Map.get(worker_progress, :currentCamera) || Map.get(worker_progress, "currentCamera")
+
+    Enum.reduce(running, {running, current_camera}, fn {ref, runner}, {acc, camera_acc} ->
+      if runner.worker_ref == worker_ref do
+        progress =
+          runner.progress
+          |> Map.merge(%{
+            schedulerIndex: runner.scheduler_index,
+            cameraName: runner.camera,
+            phase: phase
+          })
+          |> maybe_put_progress_value(:currentHour, worker_progress, "currentHour")
+          |> maybe_put_progress_value(:cameraHoursDone, worker_progress, "cameraHoursDone")
+          |> maybe_put_progress_value(:cameraHoursTotal, worker_progress, "cameraHoursTotal")
+          |> maybe_put_progress_value(
+            :cameraHourSegmentsDone,
+            worker_progress,
+            "cameraHourSegmentsDone"
+          )
+          |> maybe_put_progress_value(
+            :cameraHourSegmentsTotal,
+            worker_progress,
+            "cameraHourSegmentsTotal"
+          )
+
+        {Map.put(acc, ref, %{runner | progress: progress}), camera_acc || runner.camera}
+      else
+        {acc, camera_acc}
+      end
+    end)
+  end
+
+  defp maybe_put_progress_value(progress, key, source, source_key) do
+    case Map.get(source, key) || Map.get(source, source_key) do
+      nil -> progress
+      value -> Map.put(progress, key, value)
+    end
+  end
+
+  defp emit_repair_progress(
+         progress_pid,
+         progress_ref,
+         phase,
+         current_camera,
+         report,
+         total,
+         target,
+         active,
+         running
+       ) do
+    send(progress_pid, {
+      :actual_index_repair_progress,
+      progress_ref,
+      %{
+        phase: phase,
+        catalogRebuildMode: report.catalog_rebuild_mode,
+        volumeId: report.volume_id,
+        currentCamera: current_camera || "",
+        camerasDone: report.cameras_done,
+        camerasTotal: total,
+        catalogConcurrency: target,
+        catalogConcurrencyTarget: target,
+        catalogConcurrencyActive: active,
+        catalogSchedulerProgress: repair_scheduler_progress(running),
+        hours: report.hours,
+        segments: report.segments,
+        bytes: report.bytes,
+        hidxFiles: report.hidx_files,
+        cidxFiles: report.cidx_files,
+        fileSegments: report.file_segments,
+        errors: length(report.errors),
+        percent: repair_percent(phase, report.cameras_done, total)
+      }
+    })
+  rescue
+    _error -> :ok
+  catch
+    _kind, _reason -> :ok
+  end
+
+  defp repair_scheduler_progress(running) do
+    running
+    |> Map.values()
+    |> Enum.map(& &1.progress)
+    |> Enum.sort_by(&Map.get(&1, :schedulerIndex, 0))
+  end
+
+  defp repair_percent("ok", _done, _total), do: 100
+  defp repair_percent(_phase, _done, total) when total in [nil, 0], do: 0
+  defp repair_percent(_phase, done, total), do: min(100, div(done * 100, max(total, 1)))
+
+  defp repair_concurrency_provider(opts, total) do
+    fallback =
+      opts
+      |> Keyword.get(
+        :catalog_camera_concurrency,
+        min(max(System.schedulers_online(), 1), max(total, 1))
+      )
+      |> normalize_repair_concurrency(1)
+
+    provider = Keyword.get(opts, :catalog_camera_concurrency_provider)
+
+    fn ->
+      value =
+        case provider do
+          provider when is_function(provider, 0) -> provider.()
+          _other -> fallback
+        end
+
+      value
+      |> normalize_repair_concurrency(fallback)
+      |> min(max(total, 1))
+      |> max(1)
+    end
+  end
+
+  defp normalize_repair_concurrency(value, _fallback) when is_integer(value), do: value
+
+  defp normalize_repair_concurrency(value, fallback) when is_binary(value) do
+    case Integer.parse(value) do
+      {parsed, ""} -> parsed
+      _other -> fallback
+    end
+  end
+
+  defp normalize_repair_concurrency(_value, fallback), do: fallback
+
+  defp next_repair_scheduler_index(running) do
+    used =
+      running
+      |> Map.values()
+      |> Enum.map(& &1.scheduler_index)
+      |> MapSet.new()
+
+    1
+    |> Stream.iterate(&(&1 + 1))
+    |> Enum.find(&(not MapSet.member?(used, &1)))
+  end
+
+  defp merge_repair_result(report, _camera, {:ok, %{} = child}) do
+    child = normalize_repair_report(child)
+
+    report
+    |> Map.update!(:skipped_cameras, &(&1 + child.skipped_cameras))
+    |> Map.update!(:hours, &(&1 + child.hours))
+    |> Map.update!(:segments, &(&1 + child.segments))
+    |> Map.update!(:bytes, &(&1 + child.bytes))
+    |> Map.update!(:hidx_files, &(&1 + child.hidx_files))
+    |> Map.update!(:cidx_files, &(&1 + child.cidx_files))
+    |> Map.update!(:file_segments, &(&1 + child.file_segments))
+    |> Map.update!(:errors, &Enum.take(&1 ++ child.errors, 64))
+    |> maybe_mark_repair_warning()
+    |> Map.update!(:camera_names, fn names ->
+      child.camera_names
+      |> Enum.reduce(names, &MapSet.put(&2, &1))
+    end)
+  end
+
+  defp merge_repair_result(report, camera, :unavailable) do
+    merge_repair_error(report, "#{camera}:native_actual_index_repair_unavailable")
+  end
+
+  defp merge_repair_result(report, camera, {:error, reason}) do
+    merge_repair_error(report, "#{camera}:#{inspect(reason)}")
+  end
+
+  defp merge_repair_result(report, camera, other) do
+    merge_repair_error(report, "#{camera}:unexpected_result:#{inspect(other)}")
+  end
+
+  defp merge_repair_error(report, reason) do
+    report
+    |> Map.update!(:errors, &Enum.take(&1 ++ [reason], 64))
+    |> maybe_mark_repair_warning()
+  end
+
+  defp maybe_mark_repair_warning(%{errors: errors} = report) when errors != [] do
+    %{report | status: "warning"}
+  end
+
+  defp maybe_mark_repair_warning(report), do: report
+
+  defp empty_repair_report(%Volume{} = volume, mode, total) do
+    %{
+      status: "ok",
+      source: "native_actual_index_repair",
+      catalog_rebuild_mode: to_string(mode || "files"),
+      volume_id: volume_id(volume),
+      root: volume.root,
+      cameras: 0,
+      cameras_total: total,
+      cameras_done: 0,
+      skipped_cameras: 0,
+      hours: 0,
+      segments: 0,
+      bytes: 0,
+      retention_pending: 0,
+      hidx_files: 0,
+      cidx_files: 0,
+      file_segments: 0,
+      errors: [],
+      camera_names: MapSet.new()
+    }
+  end
+
+  defp repair_camera_names(_volume, requested) when is_list(requested) and requested != [] do
+    requested
+  end
+
+  defp repair_camera_names(%Volume{} = volume, _requested) do
+    segments_root = Path.join(volume.root, "segments")
+
+    with {:ok, entries} <-
+           RawFileIO.ls_optional(segments_root, source: :actual_index_repair_camera_dirs) do
+      entries
+      |> Enum.filter(&is_binary/1)
+      |> Enum.filter(fn entry ->
+        RawFileIO.dir?(Path.join(segments_root, entry),
+          source: :actual_index_repair_camera_dir
+        )
+      end)
+      |> Enum.sort()
+    else
+      _other -> []
     end
   end
 
@@ -359,13 +924,15 @@ defmodule SesameDvr.Storage.ActualIndexState do
     do: FFmpegIngest.actual_index_note_legacy_direct_usage(:camera_write)
 
   defp normalize_repair_report(%{} = report) do
+    camera_names = repair_report_camera_names(report)
+
     %{
       status: string_value(report, "status", "ok"),
       source: string_value(report, "source", "native_actual_index_repair"),
       catalog_rebuild_mode: string_value(report, "catalogRebuildMode"),
       volume_id: string_value(report, "volumeId"),
       root: string_value(report, "root"),
-      cameras: int_value(report, "cameras"),
+      cameras: repair_report_camera_count(report, camera_names),
       cameras_total: int_value(report, "camerasTotal"),
       cameras_done: int_value(report, "camerasDone"),
       skipped_cameras: int_value(report, "skippedCameras"),
@@ -377,8 +944,33 @@ defmodule SesameDvr.Storage.ActualIndexState do
       cidx_files: int_value(report, "cidxFiles"),
       file_segments: int_value(report, "fileSegments"),
       errors: list_value(report, "errors"),
-      camera_names: list_value(report, "cameraNames") |> Enum.filter(&is_binary/1)
+      camera_names: camera_names
     }
+  end
+
+  defp repair_report_camera_count(report, camera_names) do
+    case int_value(report, "cameras") do
+      0 -> length(camera_names)
+      value -> value
+    end
+  end
+
+  defp repair_report_camera_names(report) do
+    value = map_get(report, "cameraNames") || map_get(report, :camera_names)
+
+    cond do
+      is_list(value) ->
+        value
+
+      match?(%MapSet{}, value) ->
+        MapSet.to_list(value)
+
+      true ->
+        []
+    end
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
+    |> Enum.sort()
   end
 
   defp catalog_camera_names(opts) do
