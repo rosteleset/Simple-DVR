@@ -24,6 +24,7 @@ const HIDX_METADATA_VERSION_V2: u16 = 2;
 const HIDX_METADATA_VERSION_V3: u16 = 3;
 const HIDX_METADATA_VERSION_V4: u16 = 4;
 const HIDX_SEGMENT_VERSION: u16 = 1;
+const HIDX_SEGMENT_FIXED_PAYLOAD_BYTES: usize = 74;
 const HIDX_NIL_I64: i64 = -1;
 const HIDX_HEADER_FLAG_HAS_DELETED_FILENAMES: u32 = 0x01;
 const HIDX_FLAG_HAS_DURATION: u32 = 0x02;
@@ -2106,14 +2107,14 @@ fn decode_metadata(version: u16, payload: &[u8]) -> Result<LoadedHidxMetadata, S
 }
 
 fn decode_segment(seq: u64, payload: &[u8]) -> Result<LoadedHidxSegment, String> {
-    if payload.len() < 78 {
+    if payload.len() < HIDX_SEGMENT_FIXED_PAYLOAD_BYTES {
         return Err("hidx_segment_short".to_string());
     }
     let unix_ms = read_i64_be(payload, 0).ok_or("hidx_segment_unix_ms")?;
     let duration_us = read_i64_be(payload, 16).ok_or("hidx_segment_duration")?;
     let bytes = read_u64_be(payload, 24).ok_or("hidx_segment_size")?;
     let flags = read_u32_be(payload, 34).ok_or("hidx_segment_flags")?;
-    let rest = &payload[78..];
+    let rest = &payload[HIDX_SEGMENT_FIXED_PAYLOAD_BYTES..];
     let (filename, tail) = take_sized_string(rest)?;
     let (_init_signature, tail) = take_sized_string(tail)?;
     if !tail.is_empty() {
@@ -3001,6 +3002,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hidx_file_loader_reads_native_writer_segment_payload_layout() {
+        let suffix = next_generation();
+        let path = std::env::temp_dir().join(format!("actual-index-hidx-loader-{suffix}.hidx"));
+        let camera = "cam1";
+        let hour_key = "2026/06/25/12";
+        let filename = "1782390000000.fmp4";
+        let unix_ms = 1_782_390_000_000_i64;
+        let duration_us = 4_000_000_i64;
+        let bytes = 1_234_567_u64;
+
+        let metadata_frame = test_hidx_metadata_frame(1, camera, hour_key, unix_ms / 1_000);
+        let segment_frame = test_hidx_segment_frame(2, filename, unix_ms, duration_us, bytes);
+        let committed_offset = HIDX_RECORDS_OFFSET + metadata_frame.len() + segment_frame.len();
+        let mut coverage_bitmap = [0_u8; HIDX_COVERAGE_BITMAP_BYTES];
+        hidx_set_coverage_bit(&mut coverage_bitmap, 60);
+
+        let header = HidxHeader {
+            slot: 0,
+            generation: 42,
+            committed_offset: committed_offset as u64,
+            record_count: 2,
+            live_count: 1,
+            deleted_through_seq: 0,
+            created_at_unix: unix_ms / 1_000,
+            updated_at_unix: unix_ms / 1_000,
+            from_unix_ms: Some(unix_ms),
+            to_unix_ms: Some(unix_ms),
+            latest_segment_unix_ms: Some(unix_ms),
+            bytes_total: bytes,
+            flags: 0,
+            layout: 1,
+            coverage_bitmap,
+        };
+
+        let mut body = encode_hidx_superblock(&header).unwrap();
+        body.resize(HIDX_RECORDS_OFFSET, 0);
+        body.extend_from_slice(&metadata_frame);
+        body.extend_from_slice(&segment_frame);
+        std::fs::write(&path, body).unwrap();
+
+        let loaded = load_hidx_hour_from_file(path.to_str().unwrap())
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(loaded.metadata.camera, camera);
+        assert_eq!(loaded.metadata.hour_key, hour_key);
+        assert_eq!(loaded.segments.len(), 1);
+        assert_eq!(loaded.segments[0].seq, 2);
+        assert_eq!(loaded.segments[0].filename, filename);
+        assert_eq!(loaded.segments[0].unix_ms, unix_ms);
+        assert_eq!(loaded.segments[0].duration_ms, 4_000);
+        assert_eq!(loaded.segments[0].bytes, bytes);
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn whole_hour_delete_waits_for_hidx_materializer_before_cidx_materialization() {
         let suffix = next_generation();
         let volume_id = format!("test-volume-{suffix}");
@@ -3087,5 +3145,74 @@ mod tests {
         state.hours.remove(&hour_struct_key);
         state.hidx_disk_mirror.remove(&hour_struct_key);
         state.deleted_hour_tombstones.remove(&hour_struct_key);
+    }
+
+    fn test_hidx_metadata_frame(
+        seq: u64,
+        camera: &str,
+        hour_key: &str,
+        created_at_unix: i64,
+    ) -> Vec<u8> {
+        let mut payload = Vec::new();
+        push_i64_be(&mut payload, created_at_unix);
+        push_u16_be(&mut payload, 1);
+        test_push_sized_binary(&mut payload, camera.as_bytes());
+        test_push_sized_binary(&mut payload, hour_key.as_bytes());
+        payload.push(0);
+        push_u32_be(&mut payload, 0);
+        test_hidx_frame(
+            HIDX_METADATA_RECORD,
+            HIDX_METADATA_VERSION_V4,
+            seq,
+            &payload,
+        )
+    }
+
+    fn test_hidx_segment_frame(
+        seq: u64,
+        filename: &str,
+        unix_ms: i64,
+        duration_us: i64,
+        bytes: u64,
+    ) -> Vec<u8> {
+        let mut payload = Vec::new();
+        push_i64_be(&mut payload, unix_ms);
+        push_i64_be(&mut payload, unix_ms / 1_000);
+        push_i64_be(&mut payload, duration_us);
+        push_u64_be(&mut payload, bytes);
+        push_u16_be(&mut payload, 1);
+        push_u32_be(&mut payload, HIDX_FLAG_HAS_DURATION);
+        push_u64_be(&mut payload, 0);
+        push_u32_be(&mut payload, 0);
+        push_u64_be(&mut payload, 0);
+        push_u32_be(&mut payload, 0);
+        push_u64_be(&mut payload, 0);
+        push_u32_be(&mut payload, 0);
+        assert_eq!(payload.len(), HIDX_SEGMENT_FIXED_PAYLOAD_BYTES);
+        test_push_sized_binary(&mut payload, filename.as_bytes());
+        test_push_sized_binary(&mut payload, b"");
+        test_hidx_frame(
+            HIDX_SEGMENT_APPEND_RECORD,
+            HIDX_SEGMENT_VERSION,
+            seq,
+            &payload,
+        )
+    }
+
+    fn test_hidx_frame(record_type: u16, record_version: u16, seq: u64, payload: &[u8]) -> Vec<u8> {
+        let mut frame = Vec::new();
+        frame.extend_from_slice(HIDX_FRAME_MAGIC);
+        push_u16_be(&mut frame, record_type);
+        push_u16_be(&mut frame, record_version);
+        push_u64_be(&mut frame, seq);
+        push_u32_be(&mut frame, payload.len() as u32);
+        push_u32_be(&mut frame, crc32fast::hash(payload));
+        frame.extend_from_slice(payload);
+        frame
+    }
+
+    fn test_push_sized_binary(payload: &mut Vec<u8>, value: &[u8]) {
+        push_u16_be(payload, value.len() as u16);
+        payload.extend_from_slice(value);
     }
 }
