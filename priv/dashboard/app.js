@@ -4334,9 +4334,9 @@
       `${formatCount(queue.deletedFiles)} files`,
       `${formatCount(queue.deletedDirs)} dirs`,
       queue.missingDirs != null ? `${formatCount(queue.missingDirs)} missing dirs` : null,
-      queue.missingDirIndexEnqueues != null ? `${formatCount(queue.missingDirIndexEnqueues)} hour-dir index tombstones enqueued` : null,
-      queue.missingDirIndexErrors ? `${formatCount(queue.missingDirIndexErrors)} hour-dir index tombstone errors` : null,
-      queue.missingDirIndexSkipped ? `${formatCount(queue.missingDirIndexSkipped)} hour-dir index tombstones skipped` : null,
+      queue.missingDirIndexEnqueues != null ? `${formatCount(queue.missingDirIndexEnqueues)} hour-dir feedback enqueued` : null,
+      queue.missingDirIndexErrors ? `${formatCount(queue.missingDirIndexErrors)} hour-dir feedback errors` : null,
+      queue.missingDirIndexSkipped ? `${formatCount(queue.missingDirIndexSkipped)} hour-dir feedback skipped` : null,
       queue.deletedBytesUnknownDirs != null ? `${formatCount(queue.deletedBytesUnknownDirs)} unknown-size dirs` : null,
       queue.deletedHours != null ? `${formatCount(queue.deletedHours)} hours` : null
     ].filter(Boolean).join(" · ");
@@ -4344,7 +4344,6 @@
 
   function deleteQueueActualStateText(queue) {
     const actual = queue.actualDeleteState || {};
-    const journal = queue.deletePendingJournal || {};
     return [
       `${formatCount(actual.entries)} entries`,
       `${formatCount(actual.actualHourEntries)} hours`,
@@ -4356,14 +4355,6 @@
       `${formatCount(actual.dirtyHidxHours)} dirty hidx`,
       `${formatCount(actual.dirtyCidxHours)} dirty cidx`,
       queue.actualDeleteSkips != null ? `${formatCount(queue.actualDeleteSkips)} skips` : null,
-      journal.enabled === false ? "journal off" : null,
-      journal.recoveredTasks ? `${formatCount(journal.recoveredTasks)} recovered queued` : null,
-      journal.recoveredCompletedTasks ? `${formatCount(journal.recoveredCompletedTasks)} recovered deleted` : null,
-      journal.restoredQueueTasks ? `${formatCount(journal.restoredQueueTasks)} restored queued` : null,
-      journal.restoredCompletedTasks ? `${formatCount(journal.restoredCompletedTasks)} restored deleted` : null,
-      journal.restoredCompletedIndexTombstones ? `${formatCount(journal.restoredCompletedIndexTombstones)} restored index tombstones` : null,
-      journal.compacted ? `${formatCount(journal.compacted)} compacted` : null,
-      journal.errors ? `${formatCount(journal.errors)} journal errors` : null,
       actual.oldestActualChangeAgeMs != null ? `oldest ${formatMs(actual.oldestActualChangeAgeMs)}` : null
     ].filter(Boolean).join(" · ");
   }
@@ -4400,7 +4391,7 @@
     const plannerPending = numberOrNull(queue && queue.plannerDeleteBacklogPending);
 
     if (plannerPending != null) {
-      parts.push(`planner ${formatCount(plannerPending)}`);
+      parts.push(`planner backlog ${formatCount(plannerPending)}`);
     }
 
     if (pendingBySource && typeof pendingBySource === "object") {

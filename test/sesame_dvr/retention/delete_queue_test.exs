@@ -910,8 +910,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     assert :ok = GenServer.call(pid, :flush, 5_000)
     assert %{pending: 0} = IndexMutationQueue.stats(timeout: 5_000)
-    assert %{pending: pending} = CameraIndexMaterializer.stats(5_000)
-    assert pending > 0
+    assert %{pending: 0} = CameraIndexMaterializer.stats(5_000)
   end
 
   test "drops queued child file tasks when parent directory delete is queued" do
@@ -2249,7 +2248,12 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     :ok = GenServer.stop(replayed_pid)
     ActualDeleteState.clear()
 
-    {:ok, final_pid} = DeleteQueue.start_link(name: name, drain_interval_ms: 60_000)
+    {:ok, final_pid} =
+      DeleteQueue.start_link(
+        name: name,
+        drain_interval_ms: 60_000,
+        restore_actual_index_feedback?: false
+      )
 
     assert %{
              pending: 0,
@@ -2294,6 +2298,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
       DeleteQueue.start_link(
         name: name,
         drain_interval_ms: 60_000,
+        restore_actual_index_feedback?: false,
         index_feedback_fun: fn changes ->
           send(parent, {:index_feedback, changes})
           :ok
@@ -2314,6 +2319,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     assert %{
              pending: 0,
              missingDirIndexEnqueues: 1,
+             missingDirIndexErrors: 0,
              actualDeleteState: %{deleted: 1},
              deletePendingJournal: %{
                recoveredCompletedTasks: 1,

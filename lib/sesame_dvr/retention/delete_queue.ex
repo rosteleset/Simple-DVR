@@ -522,6 +522,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
     completed_tasks = Map.get(replay, :completedTasks, [])
     :ok = ActualDeleteState.mark_delete_done(completed_tasks)
+    :ok = restore_completed_actual_index_feedback(completed_tasks, opts)
 
     {state, restored_completed_index_tombstones} =
       restore_completed_index_feedback(state, completed_tasks)
@@ -535,6 +536,18 @@ defmodule SesameDvr.Retention.DeleteQueue do
     state = if restored > 0, do: schedule_drain(state), else: state
 
     %{state | delete_pending_journal_replay: replay}
+  end
+
+  defp restore_completed_actual_index_feedback([], _opts), do: :ok
+
+  defp restore_completed_actual_index_feedback(completed_tasks, opts)
+       when is_list(completed_tasks) do
+    if Keyword.get(opts, :restore_actual_index_feedback?, true) do
+      :ok = mark_actual_index_delete_done(completed_tasks)
+      ActualIndexMaterializer.trigger()
+    end
+
+    :ok
   end
 
   defp empty_delete_pending_journal_replay do
