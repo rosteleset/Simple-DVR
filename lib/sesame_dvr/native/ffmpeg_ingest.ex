@@ -93,6 +93,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
         duration_ms,
         bytes,
         loaded_from \\ "ingest",
+        materialized_hidx_generation \\ 0,
         ttl_ms \\ 0
       ) do
     case nif_actual_index_segment_committed(
@@ -108,6 +109,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
            normalize_int(duration_ms, 0),
            normalize_int(bytes, 0),
            to_string(loaded_from || "ingest"),
+           normalize_int(materialized_hidx_generation, 0),
            normalize_int(ttl_ms, 0)
          ) do
       :ok -> :ok
@@ -1884,6 +1886,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _duration_ms,
          _bytes,
          _loaded_from,
+         _materialized_hidx_generation,
          _ttl_ms
        ),
        do: :erlang.nif_error(:nif_not_loaded)

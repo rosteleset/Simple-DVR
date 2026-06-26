@@ -85,11 +85,21 @@ struct HourSummary {
     hour_key: String,
     hour_path: String,
     generation: u64,
+    hidx_source_generation: u64,
+    hidx_materialized_generation: u64,
+    hidx_status: HidxMaterializationStatus,
+    updated_ms: i64,
     count: u64,
     from_unix_ms: Option<i64>,
     to_unix_ms: Option<i64>,
     bytes: u64,
     ranges: Vec<RangeRecord>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum HidxMaterializationStatus {
+    Pending,
+    Materialized,
 }
 
 #[derive(Clone)]
@@ -272,6 +282,7 @@ pub fn segment_committed(
     duration_ms: i64,
     bytes: u64,
     loaded_from: String,
+    materialized_hidx_generation: u64,
     ttl_ms: i64,
 ) {
     if volume_id.is_empty() || camera.is_empty() || hour_key.is_empty() || segment_id.is_empty() {
@@ -279,7 +290,11 @@ pub fn segment_committed(
     }
 
     let now_ms = now_ms();
-    let generation = next_generation();
+    let generation = if materialized_hidx_generation > 0 {
+        materialized_hidx_generation
+    } else {
+        next_generation()
+    };
     let hour_key_struct = HourKey {
         volume_id: volume_id.clone(),
         camera: camera.clone(),
@@ -314,7 +329,13 @@ pub fn segment_committed(
         hour.hidx_path = hidx_path.clone();
         hour.loaded_from = loaded_from;
         hour.generation = generation;
-        hour.dirty_hidx = true;
+        if materialized_hidx_generation > 0 {
+            hour.disk_generation = hour.disk_generation.max(materialized_hidx_generation);
+            hour.last_materialized_at_ms = now_ms;
+            hour.dirty_hidx = hour.disk_generation < hour.generation;
+        } else {
+            hour.dirty_hidx = true;
+        }
         hour.updated_ms = now_ms;
         hour.expires_at_ms = expires_at(now_ms, ttl_ms);
         hour.segments.insert(
@@ -465,8 +486,9 @@ pub fn mark_hour_deleted(volume_id: String, camera: String, hour_key: String) ->
         hour_key: hour_key.clone(),
     };
     let now = now_ms();
+    let generation = next_generation();
     let mut state = STATE.lock().unwrap();
-    state.hours.remove(&key);
+    let removed_hour = state.hours.remove(&key);
     state.hidx_disk_mirror.remove(&key);
     state
         .deleted_hour_tombstones
@@ -474,9 +496,22 @@ pub fn mark_hour_deleted(volume_id: String, camera: String, hour_key: String) ->
 
     let camera_key = CameraKey { volume_id, camera };
     if let Some(camera_state) = state.cameras.get_mut(&camera_key) {
-        camera_state.hours.remove(&hour_key);
+        let hour_path = removed_hour
+            .as_ref()
+            .map(|hour| hour.hour_path.clone())
+            .or_else(|| {
+                camera_state
+                    .hours
+                    .get(&hour_key)
+                    .map(|summary| summary.hour_path.clone())
+            })
+            .unwrap_or_default();
+        camera_state.hours.insert(
+            hour_key.clone(),
+            deleted_hour_summary(hour_key.clone(), hour_path, generation, now),
+        );
         camera_state.deleted_hours.insert(hour_key);
-        camera_state.generation = next_generation();
+        camera_state.generation = generation;
         camera_state.dirty_cidx = true;
         camera_state.updated_ms = now;
     }
@@ -489,10 +524,10 @@ pub fn cidx_pending_keys_term<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
     let mut keys = state
         .cameras
         .values()
-        .filter(|camera| camera.dirty_cidx && camera.generation > camera.disk_generation)
+        .filter(|camera| camera_has_materializable_cidx_delta(camera))
         .map(|camera| {
             (
-                oldest_camera_dirty_ms(camera),
+                oldest_camera_materializable_dirty_ms(camera),
                 camera.volume_id.clone(),
                 camera.camera.clone(),
             )
@@ -522,10 +557,10 @@ pub fn cidx_pending_key_age_stats_term<'a>(
         let Some(camera_state) = state.cameras.get(&key) else {
             continue;
         };
-        if !camera_state.dirty_cidx || camera_state.generation <= camera_state.disk_generation {
+        if !camera_has_materializable_cidx_delta(camera_state) {
             continue;
         }
-        let age = now.saturating_sub(oldest_camera_dirty_ms(camera_state));
+        let age = now.saturating_sub(oldest_camera_materializable_dirty_ms(camera_state));
         count = count.saturating_add(1);
         oldest = oldest.max(age);
         newest = Some(newest.map(|current| current.min(age)).unwrap_or(age));
@@ -554,10 +589,12 @@ pub fn cidx_deltas_term<'a>(env: Env<'a>, keys: Vec<(String, String)>) -> NifRes
         let Some(camera_state) = state.cameras.get(&key) else {
             continue;
         };
-        if !camera_state.dirty_cidx || camera_state.generation <= camera_state.disk_generation {
+        if !camera_has_materializable_cidx_delta(camera_state) {
             continue;
         }
-        deltas.push(camera_delta_term(env, camera_state)?);
+        if let Some(delta) = camera_delta_term(env, camera_state)? {
+            deltas.push(delta);
+        }
     }
 
     Ok(deltas.encode(env))
@@ -576,9 +613,7 @@ pub fn cidx_ack_delta(volume_id: String, camera: String, generation: u64) -> boo
 
     camera_state.disk_generation = camera_state.disk_generation.max(generation);
     camera_state.last_materialized_at_ms = now;
-    if camera_state.disk_generation >= camera_state.generation {
-        camera_state.dirty_cidx = false;
-    }
+    camera_state.dirty_cidx = camera_has_unapplied_cidx_changes(camera_state);
 
     let bytes = camera_state
         .hours
@@ -610,7 +645,7 @@ pub fn hidx_ack_materialized(
     };
     let now = now_ms();
     let mut state = STATE.lock().unwrap();
-    let Some((hour_path, hidx_path, disk_generation, summary)) =
+    let Some((volume_root, hour_path, hidx_path, disk_generation, summary)) =
         state.hours.get_mut(&key).map(|hour| {
             hour.disk_generation = hour.disk_generation.max(generation);
             hour.last_materialized_at_ms = now;
@@ -618,6 +653,7 @@ pub fn hidx_ack_materialized(
                 hour.dirty_hidx = false;
             }
             (
+                hour.volume_root.clone(),
                 hour.hour_path.clone(),
                 hour.hidx_path.clone(),
                 hour.disk_generation,
@@ -630,8 +666,8 @@ pub fn hidx_ack_materialized(
     state.hidx_disk_mirror.insert(
         key,
         HidxDiskMirrorState {
-            volume_id,
-            camera,
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
             hour_key,
             hour_path,
             hidx_path,
@@ -642,6 +678,7 @@ pub fn hidx_ack_materialized(
             updated_ms: now,
         },
     );
+    put_camera_summary(&mut state, volume_id, camera, volume_root, summary, now);
     state.hidx_materializer_acks = state.hidx_materializer_acks.saturating_add(1);
     true
 }
@@ -1371,13 +1408,14 @@ fn put_camera_summary(
     volume_id: String,
     camera: String,
     volume_root: String,
-    summary: HourSummary,
+    mut summary: HourSummary,
     now_ms: i64,
 ) {
     let key = CameraKey {
         volume_id: volume_id.clone(),
         camera: camera.clone(),
     };
+    let camera_generation = next_generation();
     let camera_state = state
         .cameras
         .entry(key)
@@ -1394,8 +1432,10 @@ fn put_camera_summary(
             updated_ms: now_ms,
         });
 
+    summary.generation = camera_generation;
+    summary.updated_ms = now_ms;
     camera_state.volume_root = volume_root;
-    camera_state.generation = next_generation();
+    camera_state.generation = camera_generation;
     camera_state.dirty_cidx = true;
     camera_state.updated_ms = now_ms;
 
@@ -1422,6 +1462,14 @@ fn hour_summary(hour: &ActualHourState) -> HourSummary {
         hour_key: hour.hour_key.clone(),
         hour_path: hour.hour_path.clone(),
         generation: hour.generation,
+        hidx_source_generation: hour.generation,
+        hidx_materialized_generation: hour.disk_generation,
+        hidx_status: if hour.disk_generation >= hour.generation {
+            HidxMaterializationStatus::Materialized
+        } else {
+            HidxMaterializationStatus::Pending
+        },
+        updated_ms: hour.updated_ms,
         count: present.len() as u64,
         from_unix_ms: present.first().map(|segment| segment.unix_ms),
         to_unix_ms: present.last().map(|segment| segment.unix_ms),
@@ -1429,6 +1477,28 @@ fn hour_summary(hour: &ActualHourState) -> HourSummary {
             .iter()
             .fold(0_u64, |acc, segment| acc.saturating_add(segment.bytes)),
         ranges: ranges_for_segments(&present),
+    }
+}
+
+fn deleted_hour_summary(
+    hour_key: String,
+    hour_path: String,
+    generation: u64,
+    now_ms: i64,
+) -> HourSummary {
+    HourSummary {
+        hour_key,
+        hour_path,
+        generation,
+        hidx_source_generation: generation,
+        hidx_materialized_generation: generation,
+        hidx_status: HidxMaterializationStatus::Materialized,
+        updated_ms: now_ms,
+        count: 0,
+        from_unix_ms: None,
+        to_unix_ms: None,
+        bytes: 0,
+        ranges: Vec::new(),
     }
 }
 
@@ -1450,23 +1520,32 @@ fn ranges_for_segments(segments: &[&SegmentRecord]) -> Vec<RangeRecord> {
     ranges
 }
 
-fn camera_delta_term<'a>(env: Env<'a>, camera_state: &ActualCameraState) -> NifResult<Term<'a>> {
+fn camera_delta_term<'a>(
+    env: Env<'a>,
+    camera_state: &ActualCameraState,
+) -> NifResult<Option<Term<'a>>> {
     let mut entries = Vec::new();
+    let mut generation = camera_state.disk_generation;
     for summary in camera_state.hours.values() {
-        if summary.generation <= camera_state.disk_generation {
+        if !summary_is_materializable(summary, camera_state.disk_generation) {
             continue;
         }
+        generation = generation.max(summary.generation);
         entries.push(camera_delta_entry_term(env, camera_state, summary)?);
+    }
+    if entries.is_empty() {
+        return Ok(None);
     }
     entries.sort_by_key(|term| format!("{:?}", term));
 
-    Term::map_new(env)
+    let term = Term::map_new(env)
         .map_put("volume_id", camera_state.volume_id.clone())?
         .map_put("volume_root", camera_state.volume_root.clone())?
         .map_put("camera", camera_state.camera.clone())?
-        .map_put("generation", camera_state.generation)?
+        .map_put("generation", generation)?
         .map_put("applied_generation", camera_state.disk_generation)?
-        .map_put("entries", entries)
+        .map_put("entries", entries)?;
+    Ok(Some(term))
 }
 
 fn camera_delta_entry_term<'a>(
@@ -1488,6 +1567,15 @@ fn camera_delta_entry_term<'a>(
         .map_put("hour_key", summary.hour_key.clone())?
         .map_put("hour_path", summary.hour_path.clone())?
         .map_put("generation", summary.generation)?
+        .map_put("hidx_generation", summary.hidx_source_generation)?
+        .map_put(
+            "hidx_materialized_generation",
+            summary.hidx_materialized_generation,
+        )?
+        .map_put(
+            "hidx_status",
+            hidx_materialization_status_str(summary.hidx_status),
+        )?
         .map_put("queued_ms", now_ms())?;
 
     if status == "present" {
@@ -2210,15 +2298,51 @@ fn cidx_actual_stats<'a>(env: Env<'a>, state: &ActualIndexState, now: i64) -> Ni
     let deleted_hours = state.cameras.values().fold(0_u64, |acc, camera| {
         acc.saturating_add(camera.deleted_hours.len() as u64)
     });
+    let dirty_hours = state.cameras.values().fold(0_u64, |acc, camera| {
+        acc.saturating_add(
+            camera
+                .hours
+                .values()
+                .filter(|summary| summary.generation > camera.disk_generation)
+                .count() as u64,
+        )
+    });
+    let hidx_pending_hours = state.cameras.values().fold(0_u64, |acc, camera| {
+        acc.saturating_add(
+            camera
+                .hours
+                .values()
+                .filter(|summary| summary.hidx_status == HidxMaterializationStatus::Pending)
+                .count() as u64,
+        )
+    });
+    let hidx_materialized_hours = state.cameras.values().fold(0_u64, |acc, camera| {
+        acc.saturating_add(
+            camera
+                .hours
+                .values()
+                .filter(|summary| summary.hidx_status == HidxMaterializationStatus::Materialized)
+                .count() as u64,
+        )
+    });
+    let materializable_hours = state.cameras.values().fold(0_u64, |acc, camera| {
+        acc.saturating_add(
+            camera
+                .hours
+                .values()
+                .filter(|summary| summary_is_materializable(summary, camera.disk_generation))
+                .count() as u64,
+        )
+    });
     let dirty_cameras = state
         .cameras
         .values()
-        .filter(|camera| camera.dirty_cidx && camera.generation > camera.disk_generation)
+        .filter(|camera| camera_has_unapplied_cidx_changes(camera))
         .count() as u64;
     let oldest_dirty = state
         .cameras
         .values()
-        .filter(|camera| camera.dirty_cidx && camera.generation > camera.disk_generation)
+        .filter(|camera| camera_has_unapplied_cidx_changes(camera))
         .map(|camera| now.saturating_sub(camera.updated_ms))
         .max()
         .unwrap_or(0);
@@ -2227,8 +2351,11 @@ fn cidx_actual_stats<'a>(env: Env<'a>, state: &ActualIndexState, now: i64) -> Ni
         .map_put("running", true)?
         .map_put("cameras", state.cameras.len() as u64)?
         .map_put("hourSummaries", hour_summaries)?
-        .map_put("dirtyHours", hour_summaries)?
+        .map_put("dirtyHours", dirty_hours)?
         .map_put("deletedHours", deleted_hours)?
+        .map_put("hidxPendingHours", hidx_pending_hours)?
+        .map_put("hidxMaterializedHours", hidx_materialized_hours)?
+        .map_put("materializableHours", materializable_hours)?
         .map_put("dirtyCameras", dirty_cameras)?
         .map_put("oldestDirtyAgeMs", oldest_dirty)?
         .map_put("reads", state.cidx_actual_reads)
@@ -2270,20 +2397,22 @@ fn cidx_materializer_stats<'a>(
     let pending_cameras = state
         .cameras
         .values()
-        .filter(|camera| camera.dirty_cidx && camera.generation > camera.disk_generation)
+        .filter(|camera| camera_has_materializable_cidx_delta(camera))
         .count() as u64;
-    let pending_hours = state
-        .cameras
-        .values()
-        .filter(|camera| camera.dirty_cidx && camera.generation > camera.disk_generation)
-        .fold(0_u64, |acc, camera| {
-            acc.saturating_add(camera.hours.len() as u64)
-        });
+    let pending_hours = state.cameras.values().fold(0_u64, |acc, camera| {
+        acc.saturating_add(
+            camera
+                .hours
+                .values()
+                .filter(|summary| summary_is_materializable(summary, camera.disk_generation))
+                .count() as u64,
+        )
+    });
     let lag = state
         .cameras
         .values()
-        .filter(|camera| camera.dirty_cidx && camera.generation > camera.disk_generation)
-        .map(|camera| now.saturating_sub(camera.updated_ms))
+        .filter(|camera| camera_has_materializable_cidx_delta(camera))
+        .map(|camera| now.saturating_sub(oldest_camera_materializable_dirty_ms(camera)))
         .max()
         .unwrap_or(0);
 
@@ -2318,6 +2447,9 @@ fn flat_stats<'a>(env: Env<'a>, state: &ActualIndexState, now: i64) -> NifResult
     let mut dirty_hidx_hours = 0_u64;
     let mut dirty_cidx_cameras = 0_u64;
     let mut dirty_cidx_hours = 0_u64;
+    let mut hidx_pending_cidx_hours = 0_u64;
+    let mut hidx_materialized_cidx_hours = 0_u64;
+    let mut materializable_cidx_hours = 0_u64;
     let mut materialized_hidx_hours = 0_u64;
     let mut hidx_disk_generation_lag = 0_u64;
     let mut actual_camera_hour_entries = 0_u64;
@@ -2364,7 +2496,6 @@ fn flat_stats<'a>(env: Env<'a>, state: &ActualIndexState, now: i64) -> NifResult
         actual_camera_entries = actual_camera_entries.saturating_add(1);
         if camera.dirty_cidx {
             dirty_cidx_cameras = dirty_cidx_cameras.saturating_add(1);
-            dirty_cidx_hours = dirty_cidx_hours.saturating_add(camera.hours.len() as u64);
         }
         if camera.disk_generation >= camera.generation {
             materialized_cidx_cameras = materialized_cidx_cameras.saturating_add(1);
@@ -2384,6 +2515,20 @@ fn flat_stats<'a>(env: Env<'a>, state: &ActualIndexState, now: i64) -> NifResult
             actual_camera_segment_entries =
                 actual_camera_segment_entries.saturating_add(summary.count);
             actual_camera_bytes = actual_camera_bytes.saturating_add(summary.bytes);
+            if summary.generation > camera.disk_generation {
+                dirty_cidx_hours = dirty_cidx_hours.saturating_add(1);
+            }
+            match summary.hidx_status {
+                HidxMaterializationStatus::Pending => {
+                    hidx_pending_cidx_hours = hidx_pending_cidx_hours.saturating_add(1)
+                }
+                HidxMaterializationStatus::Materialized => {
+                    hidx_materialized_cidx_hours = hidx_materialized_cidx_hours.saturating_add(1)
+                }
+            }
+            if summary_is_materializable(summary, camera.disk_generation) {
+                materializable_cidx_hours = materializable_cidx_hours.saturating_add(1);
+            }
         }
     }
 
@@ -2399,6 +2544,9 @@ fn flat_stats<'a>(env: Env<'a>, state: &ActualIndexState, now: i64) -> NifResult
         .map_put("dirtyHidxHours", dirty_hidx_hours)?
         .map_put("dirtyCidxCameras", dirty_cidx_cameras)?
         .map_put("dirtyCidxHours", dirty_cidx_hours)?
+        .map_put("hidxPendingCidxHours", hidx_pending_cidx_hours)?
+        .map_put("hidxMaterializedCidxHours", hidx_materialized_cidx_hours)?
+        .map_put("materializableCidxHours", materializable_cidx_hours)?
         .map_put("materializedHidxHours", materialized_hidx_hours)?
         .map_put("hidxDiskGenerationLag", hidx_disk_generation_lag)?
         .map_put("actualCameraHourEntries", actual_camera_hour_entries)?
@@ -2427,8 +2575,42 @@ fn flat_stats<'a>(env: Env<'a>, state: &ActualIndexState, now: i64) -> NifResult
         .map_put("missingDeleteMarks", state.missing_delete_marks)
 }
 
-fn oldest_camera_dirty_ms(camera: &ActualCameraState) -> i64 {
-    camera.updated_ms
+fn oldest_camera_materializable_dirty_ms(camera: &ActualCameraState) -> i64 {
+    camera
+        .hours
+        .values()
+        .filter(|summary| summary_is_materializable(summary, camera.disk_generation))
+        .map(|summary| summary.updated_ms)
+        .min()
+        .unwrap_or(camera.updated_ms)
+}
+
+fn camera_has_materializable_cidx_delta(camera: &ActualCameraState) -> bool {
+    camera.dirty_cidx
+        && camera
+            .hours
+            .values()
+            .any(|summary| summary_is_materializable(summary, camera.disk_generation))
+}
+
+fn camera_has_unapplied_cidx_changes(camera: &ActualCameraState) -> bool {
+    camera
+        .hours
+        .values()
+        .any(|summary| summary.generation > camera.disk_generation)
+}
+
+fn summary_is_materializable(summary: &HourSummary, disk_generation: u64) -> bool {
+    summary.generation > disk_generation
+        && summary.hidx_status == HidxMaterializationStatus::Materialized
+        && summary.hidx_materialized_generation >= summary.hidx_source_generation
+}
+
+fn hidx_materialization_status_str(status: HidxMaterializationStatus) -> &'static str {
+    match status {
+        HidxMaterializationStatus::Pending => "hidx_pending",
+        HidxMaterializationStatus::Materialized => "hidx_materialized",
+    }
 }
 
 fn update_oldest_age(target: &mut Option<i64>, now_ms: i64, updated_ms: i64) {

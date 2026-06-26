@@ -34,6 +34,7 @@ defmodule SesameDvr.Storage.ActualIndexState do
       duration_ms(metadata),
       bytes(metadata),
       to_string(Keyword.get(opts, :loaded_from, :ingest)),
+      native_hidx_generation(metadata),
       Keyword.get(opts, :ttl_ms, @default_tail_ttl_ms)
     )
   end
@@ -252,6 +253,9 @@ defmodule SesameDvr.Storage.ActualIndexState do
         hour_key: string_value(entry, "hour_key"),
         hour_path: string_value(entry, "hour_path"),
         generation: int_value(entry, "generation"),
+        hidx_generation: int_value(entry, "hidx_generation"),
+        hidx_materialized_generation: int_value(entry, "hidx_materialized_generation"),
+        hidx_status: string_value(entry, "hidx_status"),
         queued_ms: int_value(entry, "queued_ms")
       }
       |> maybe_put_hour_index(normalize_hour_index(map_value(entry, "hour_index")))
@@ -259,6 +263,14 @@ defmodule SesameDvr.Storage.ActualIndexState do
   end
 
   defp normalize_cidx_entry(_entry), do: nil
+
+  defp native_hidx_generation(%{} = metadata) do
+    metadata
+    |> map_value(:native_hour_index)
+    |> int_value(:generation)
+  end
+
+  defp native_hidx_generation(_metadata), do: 0
 
   defp normalize_hour_index(%{} = index) do
     %{

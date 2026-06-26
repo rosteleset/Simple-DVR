@@ -6968,6 +6968,7 @@ fn nif_actual_index_segment_committed(
     duration_ms: i64,
     bytes: u64,
     loaded_from: String,
+    materialized_hidx_generation: u64,
     ttl_ms: i64,
 ) -> Atom {
     actual_index_state::segment_committed(
@@ -6983,6 +6984,7 @@ fn nif_actual_index_segment_committed(
         duration_ms,
         bytes,
         loaded_from,
+        materialized_hidx_generation,
         ttl_ms,
     );
     atoms::ok()
