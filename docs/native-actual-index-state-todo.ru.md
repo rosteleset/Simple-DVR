@@ -387,6 +387,13 @@ first-class native service-ами, как HIDX caches. Старый `CameraIndex
 остаться только как read/disk mirror compatibility слой без права быть
 источником retention freshness.
 
+`CameraIndex.load` / `CatalogReader` compatibility reads должны быть actual-first:
+сначала native `CIDX actual cache` для camera-level projection, затем native
+`HIDX actual cache` для hour-level segment list. Прямой BEAM disk read
+`CameraIndex` / `HourIndex` допустим только при явном internal/legacy opt-out
+(`actual_index_internal?` или `read_from_actual_index?: false`) для repair,
+migration и старых fixture/compatibility сценариев.
+
 ### VolumeIndex
 
 - `VolumeIndex`;
@@ -640,6 +647,10 @@ fallback. Repair - отдельный явный режим.
   через `HourIndex.load`. Нужно заменить это native delete-pending/tombstone
   journal recovery или явно оставить только offline compatibility режимом,
   недоступным planner/read hot path.
+- `CameraIndex.load` и `CatalogReader` переведены в actual-first compatibility
+  wrapper: CIDX actual для camera projection, HIDX actual для hour segments.
+  Следующий cleanup - удалить/изолировать оставшиеся callers, которым приходится
+  явно ставить `read_from_actual_index?: false`.
 - Текущий native HIDX materializer материализует только strict prefix delete:
   `deleted` segment-ы в начале hour. Non-prefix deletes нельзя silently
   материализовать prefix trim-ом. Любой non-prefix delete/whole-hour/current-hour
@@ -672,6 +683,9 @@ fallback. Repair - отдельный явный режим.
 - `.cidx` lag может быть большим, но не влияет на delete correctness.
 - Все freshness-sensitive обращения к HourIndex идут через native
   `HIDX actual cache` service.
+- Обычные `CameraIndex.load` / `CatalogReader` reads идут через native
+  `CIDX actual cache`; hour-level segment reads из этих paths идут через native
+  `HIDX actual cache`, а не через `HourIndex.load`.
 - `HourIndexCache.full` либо удален из retention/read hot path, либо является
   thin compatibility wrapper/disk mirror layer без права принимать freshness
   решения.

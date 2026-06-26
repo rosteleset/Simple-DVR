@@ -616,20 +616,27 @@ pub fn cidx_camera_snapshot_term<'a>(
             .map_put("source", "invalid");
     }
 
+    let now = now_ms();
+    let key = CameraKey {
+        volume_id: volume_id.clone(),
+        camera: camera.clone(),
+    };
+
+    {
+        let mut state = STATE.lock().unwrap();
+        state.cidx_actual_reads = state.cidx_actual_reads.saturating_add(1);
+        if let Some(camera_state) = state.cameras.get(&key) {
+            return cidx_camera_snapshot_from_state_term(env, camera_state);
+        }
+    }
+
     let loaded = if cidx_path.is_empty() {
         Ok(None)
     } else {
         cidx_load_snapshot(&cidx_path)
     };
 
-    let now = now_ms();
     let mut state = STATE.lock().unwrap();
-    state.cidx_actual_reads = state.cidx_actual_reads.saturating_add(1);
-    let key = CameraKey {
-        volume_id: volume_id.clone(),
-        camera: camera.clone(),
-    };
-
     match loaded {
         Ok(Some(snapshot)) => {
             let camera_state =

@@ -10,6 +10,7 @@ defmodule SesameDvr.Web.PreviewController do
   alias SesameDvr.Previews.MemoryCache
   alias SesameDvr.Profiling
   alias SesameDvr.DVR.Timestamps
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.PreviewCameraIndex
@@ -1048,7 +1049,10 @@ defmodule SesameDvr.Web.PreviewController do
     hour_path = ArchiveStorage.hour_path(volume, camera_name, hour_key)
     opts = [hour_index_writer_id: HourIndex.writer_id_for_volume(volume)]
 
-    HourIndex.load(hour_path, opts)
+    case ActualIndexState.hidx_hour_snapshot(volume, camera_name, hour_key, hour_path, opts) do
+      {:ok, %{hour_index: index}} when is_map(index) -> {:ok, index}
+      _other -> :error
+    end
   rescue
     _error -> :error
   catch

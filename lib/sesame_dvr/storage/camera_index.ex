@@ -9,6 +9,7 @@ defmodule SesameDvr.Storage.CameraIndex do
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CameraIndexCache
   alias SesameDvr.Storage.CameraIndexCidx
   alias SesameDvr.Storage.HourIndex
@@ -39,6 +40,13 @@ defmodule SesameDvr.Storage.CameraIndex do
   end
 
   def load(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
+    case load_actual_index_camera(volume, camera_name, opts) do
+      {:ok, index} -> {:ok, index}
+      :error -> load_legacy_camera_index(volume, camera_name, opts)
+    end
+  end
+
+  defp load_legacy_camera_index(%Volume{} = volume, camera_name, opts) when is_binary(camera_name) do
     note_actual_index_legacy_direct_read(opts)
 
     camera_path = ArchiveStorage.camera_path(volume, camera_name)
@@ -72,6 +80,62 @@ defmodule SesameDvr.Storage.CameraIndex do
         {:ok, index}
     end
   end
+
+  defp load_actual_index_camera(%Volume{} = volume, camera_name, opts) when is_binary(camera_name) do
+    if actual_index_camera_read_enabled?(opts) do
+      case ActualIndexState.cidx_camera_snapshot(volume, camera_name, opts) do
+        {:ok, %{status: :present} = snapshot} ->
+          {:ok, camera_index_from_actual_snapshot(volume, camera_name, snapshot, opts)}
+
+        _other ->
+          :error
+      end
+    else
+      :error
+    end
+  end
+
+  defp actual_index_camera_read_enabled?(opts) do
+    not Keyword.get(opts, :actual_index_internal?, false) and
+      Keyword.get(opts, :read_from_actual_index?, true) != false and
+      Keyword.get(opts, :legacy_camera_index_read?, false) != true
+  end
+
+  defp camera_index_from_actual_snapshot(%Volume{} = volume, camera_name, snapshot, opts) do
+    index_writer_id = writer_id(volume, opts)
+    hour_writer_id = hour_index_writer_id(volume, opts)
+
+    hours =
+      snapshot
+      |> Map.get(:hours, %{})
+      |> Enum.reduce(%{}, fn {hour_key, hour}, acc ->
+        case actual_snapshot_hour_placement(volume, hour_key, hour, index_writer_id, hour_writer_id) do
+          nil -> acc
+          placement -> Map.put(acc, hour_key, [placement])
+        end
+      end)
+
+    volume
+    |> empty_index(camera_name, index_writer_id)
+    |> Map.put(:generation, Map.get(snapshot, :generation))
+    |> Map.put(:disk_generation, Map.get(snapshot, :disk_generation))
+    |> Map.put(:dirty_cidx?, Map.get(snapshot, :dirty_cidx?))
+    |> put_camera_totals(hours)
+  end
+
+  defp actual_snapshot_hour_placement(
+         %Volume{} = volume,
+         hour_key,
+         %{hour_path: hour_path, hour_index: hour_index},
+         _index_writer_id,
+         hour_writer_id
+       )
+       when is_binary(hour_key) and is_binary(hour_path) and is_map(hour_index) do
+    hour_placement(volume, hour_key, hour_path, hour_index, nil, hour_writer_id)
+  end
+
+  defp actual_snapshot_hour_placement(_volume, _hour_key, _hour, _index_writer_id, _hour_writer_id),
+    do: nil
 
   def load_logical(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
     load(volume, camera_name, opts)
@@ -969,14 +1033,24 @@ defmodule SesameDvr.Storage.CameraIndex do
        ) do
     hour_path = ArchiveStorage.hour_path(volume, camera_name, hour_key)
 
-    case HourIndex.load(hour_path, opts) do
+    result =
+      if actual_index_hour_read_enabled?(opts) do
+        case ActualIndexState.hidx_hour_snapshot(volume, camera_name, hour_key, hour_path, opts) do
+          {:ok, %{hour_index: index}} when is_map(index) -> {:ok, index}
+          _other -> :error
+        end
+      else
+        HourIndex.load(hour_path, opts)
+      end
+
+    case result do
       {:ok, index} ->
         index
         |> index_segments()
         |> Enum.filter(&segment_intersects?(&1, from_unix, to_unix, segment_duration))
         |> Enum.map(&segment_entry(index, volume, &1))
 
-      :error ->
+      _other ->
         []
     end
   end
@@ -2107,24 +2181,34 @@ defmodule SesameDvr.Storage.CameraIndex do
         |> Keyword.put_new(:hour_index_writer_id, HourIndex.writer_id_for_volume(volume))
         |> Keyword.put_new(:hour_index_cache_volume_id, volume.id)
 
-      if Keyword.get(opts, :ensure_indexes, false) do
-        hour_key = Map.get(placement, :hour_key) || hour_path_to_key(hour_path, camera_name)
+      cond do
+        Keyword.get(opts, :ensure_indexes, false) ->
+          hour_key = Map.get(placement, :hour_key) || hour_path_to_key(hour_path, camera_name)
 
-        case HourIndex.ensure(camera_name, hour_key, full_path, opts) do
-          {:ok, index} -> {:ok, index}
-          :error -> :error
-        end
-      else
-        case HourIndexCache.get_or_load(
-               volume.id,
-               hour_path,
-               generation,
-               fn -> HourIndex.load(full_path, opts) end,
-               opts
-             ) do
-          {:ok, index} -> {:ok, index}
-          :error -> :error
-        end
+          case HourIndex.ensure(camera_name, hour_key, full_path, opts) do
+            {:ok, index} -> {:ok, index}
+            :error -> :error
+          end
+
+        not actual_index_hour_read_enabled?(opts) ->
+          case HourIndexCache.get_or_load(
+                 volume.id,
+                 hour_path,
+                 generation,
+                 fn -> HourIndex.load(full_path, opts) end,
+                 opts
+               ) do
+            {:ok, index} -> {:ok, index}
+            :error -> :error
+          end
+
+        true ->
+          hour_key = Map.get(placement, :hour_key) || hour_path_to_key(hour_path, camera_name)
+
+          case ActualIndexState.hidx_hour_snapshot(volume, camera_name, hour_key, full_path, opts) do
+            {:ok, %{hour_index: index}} when is_map(index) -> {:ok, index}
+            _other -> :error
+          end
       end
     else
       _other -> :error
@@ -2138,6 +2222,11 @@ defmodule SesameDvr.Storage.CameraIndex do
       ["segments", ^camera_name | parts] -> Path.join(parts)
       parts -> Path.join(parts)
     end
+  end
+
+  defp actual_index_hour_read_enabled?(opts) do
+    not Keyword.get(opts, :actual_index_internal?, false) and
+      Keyword.get(opts, :read_from_actual_index?, true) != false
   end
 
   defp index_segments(%{segments: segments}) when is_list(segments), do: segments

@@ -7,6 +7,7 @@ defmodule SesameDvr.Storage.CatalogReader do
   alias SesameDvr.EventLogStore
   alias SesameDvr.FallbackJournal
   alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.GlobalCatalog
   alias SesameDvr.Storage.HourIndex
@@ -466,17 +467,27 @@ defmodule SesameDvr.Storage.CatalogReader do
       |> Keyword.put_new(:hour_index_cache_volume_id, volume.id)
       |> Keyword.put_new(:hour_index_hidx_load_source, :catalog_reader_hour_load)
 
-    if Keyword.get(opts, :ensure_indexes, false) do
-      hour_key = hour_path_to_key(hour_path, camera_name)
-      HourIndex.ensure(camera_name, hour_key, full_path, opts)
-    else
-      HourIndexCache.get_or_load(
-        volume.id,
-        hour_path,
-        generation,
-        fn -> HourIndex.load(full_path, opts) end,
-        opts
-      )
+    cond do
+      Keyword.get(opts, :ensure_indexes, false) ->
+        hour_key = hour_path_to_key(hour_path, camera_name)
+        HourIndex.ensure(camera_name, hour_key, full_path, opts)
+
+      not actual_index_hour_read_enabled?(opts) ->
+        HourIndexCache.get_or_load(
+          volume.id,
+          hour_path,
+          generation,
+          fn -> HourIndex.load(full_path, opts) end,
+          opts
+        )
+
+      true ->
+        hour_key = Map.get(placement, :hour_key) || hour_path_to_key(hour_path, camera_name)
+
+        case ActualIndexState.hidx_hour_snapshot(volume, camera_name, hour_key, full_path, opts) do
+          {:ok, %{hour_index: index}} when is_map(index) -> {:ok, index}
+          _other -> :error
+        end
     end
   end
 
@@ -487,6 +498,11 @@ defmodule SesameDvr.Storage.CatalogReader do
       ["segments", ^camera_name | parts] -> Path.join(parts)
       parts -> Path.join(parts)
     end
+  end
+
+  defp actual_index_hour_read_enabled?(opts) do
+    not Keyword.get(opts, :actual_index_internal?, false) and
+      Keyword.get(opts, :read_from_actual_index?, true) != false
   end
 
   defp segment_entry(index, %Volume{} = volume, segment) do

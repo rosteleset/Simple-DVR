@@ -32,7 +32,8 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
 
     entries =
       CatalogReader.entries_in_range(config, "cam1", 1_778_342_399, 1_778_342_410,
-        status_snapshot: status_snapshot
+        status_snapshot: status_snapshot,
+        read_from_actual_index?: false
       )
 
     assert Enum.map(entries, & &1.volume_id) == ["dvr-a", "dvr-b"]
@@ -66,18 +67,25 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
            ]
 
     assert %{volume_id: "dvr-b", relative: "2026/05/09/17/1778346000000.fmp4"} =
-             CatalogReader.latest_entry(config, "cam1", status_snapshot: status_snapshot)
+             CatalogReader.latest_entry(config, "cam1",
+               status_snapshot: status_snapshot,
+               read_from_actual_index?: false
+             )
 
     assert %{volume_id: "dvr-b", unix: 1_778_346_000, unix_ms: 1_778_346_000_000} =
              CatalogReader.latest_summary_entry(config, "cam1", status_snapshot: status_snapshot)
 
-    assert %{
-             total_count: 3,
-             entries: [
-               %{relative: "2026/05/09/16/1778342404000.fmp4"},
-               %{relative: "2026/05/09/17/1778346000000.fmp4"}
-             ]
-           } = CatalogReader.live_entries(config, "cam1", 2, status_snapshot: status_snapshot)
+	    assert %{
+	             total_count: 3,
+	             entries: [
+	               %{relative: "2026/05/09/16/1778342404000.fmp4"},
+	               %{relative: "2026/05/09/17/1778346000000.fmp4"}
+	             ]
+	           } =
+	             CatalogReader.live_entries(config, "cam1", 2,
+	               status_snapshot: status_snapshot,
+	               read_from_actual_index?: false
+	             )
 
     on_exit(fn -> File.rm_rf(root) end)
   end
@@ -115,7 +123,8 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
 
     entries =
       CatalogReader.entries_in_range(config, "cam1", 1_778_342_000, 1_778_350_000,
-        status_snapshot: offline_snapshot
+        status_snapshot: offline_snapshot,
+        read_from_actual_index?: false
       )
 
     assert Enum.map(entries, & &1.volume_id) == ["dvr-a"]
@@ -158,7 +167,8 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
 
     assert [%{volume_id: "dvr-a", conflict: nil}] =
              CatalogReader.entries_in_range(config, "cam1", 1_778_342_399, 1_778_342_405,
-               log_conflicts: false
+               log_conflicts: false,
+               read_from_actual_index?: false
              )
              |> Enum.map(&Map.put_new(&1, :conflict, nil))
 
@@ -175,7 +185,8 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
              }
            ] =
              CatalogReader.entries_in_range(config, "cam1", 1_778_342_399, 1_778_342_405,
-               log_conflicts: false
+               log_conflicts: false,
+               read_from_actual_index?: false
              )
 
     assert Enum.map(equal_size_alternatives, & &1.size) == [4, 4]
@@ -194,7 +205,8 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
              }
            ] =
              CatalogReader.entries_in_range(config, "cam1", 1_778_342_399, 1_778_342_405,
-               log_conflicts: false
+               log_conflicts: false,
+               read_from_actual_index?: false
              )
 
     assert Enum.map(alternatives, & &1.size) == [4, 14]
@@ -224,7 +236,8 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
 
     assert [%{relative: "2026/05/09/16/1778342400000.fmp4", volume_id: "dvr-a"}] =
              CatalogReader.entries_in_range(config, "cam1", 1_778_342_399, 1_778_342_405,
-               status_snapshot: status_snapshot
+               status_snapshot: status_snapshot,
+               read_from_actual_index?: false
              )
 
     on_exit(fn -> File.rm_rf(root) end)
@@ -419,6 +432,7 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
              CatalogReader.entries_in_range(config, "cam1", 1_778_342_399, 1_778_342_405,
                status_snapshot: status_snapshot,
                direct_hour_index_lookup: true,
+               read_from_actual_index?: false,
                validate_loaded_placements: false,
                validate_loaded_segments: false
              )
@@ -463,6 +477,7 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
              CameraIndex.ranges(config, "cam1",
                status_snapshot: status_snapshot,
                rebuild_missing_camera_index: false,
+               read_from_actual_index?: false,
                validate_loaded_placements: false,
                validate_loaded_segments: false
              )
@@ -470,6 +485,7 @@ defmodule SesameDvr.Storage.CatalogReaderTest do
     assert [%{from: ^unix, duration: 4}] =
              CameraIndex.ranges(config, "cam1",
                status_snapshot: status_snapshot,
+               read_from_actual_index?: false,
                validate_loaded_placements: false,
                validate_loaded_segments: false
              )
