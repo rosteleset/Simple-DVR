@@ -505,36 +505,60 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   defp normalize_retention_plan(plan) when is_list(plan) do
     plan
-    |> Enum.map(&normalize_retention_plan_hour/1)
+    |> Enum.map(&normalize_retention_plan_task/1)
     |> Enum.reject(&is_nil/1)
   end
 
   defp normalize_retention_plan(_plan), do: []
 
-  defp normalize_retention_plan_hour(%{} = hour) do
-    hour_key = string_value(hour, "hourKey")
-    hour_path = string_value(hour, "hourPath")
+  defp normalize_retention_plan_task(%{} = task) do
+    type = retention_plan_task_type(string_value(task, "type"))
+    path = string_value(task, "path")
 
-    if hour_key == "" or hour_path == "" do
+    if is_nil(type) or path == "" do
       nil
     else
       %{
-        volume_id: string_value(hour, "volumeId"),
-        camera: string_value(hour, "camera"),
-        hour_key: hour_key,
-        hour_path: hour_path,
-        source: string_value(hour, "source"),
-        bytes: int_value(hour, "bytes"),
-        files: int_value(hour, "files"),
-        candidates:
-          hour
-          |> list_value("candidates")
-          |> normalize_candidates()
+        type: type,
+        path: path,
+        bytes: retention_plan_task_bytes(map_get(task, "bytes")),
+        metric: retention_plan_task_metric(string_value(task, "metric")),
+        volume_id: string_value(task, "volumeId"),
+        camera: string_value(task, "camera"),
+        hour_key: string_value(task, "hourKey"),
+        hour_path: string_value(task, "hourPath"),
+        source: retention_plan_task_source(string_value(task, "source")),
+        segment_id: string_value(task, "segmentId"),
+        actual_index_delete_task_id: string_value(task, "actualIndexDeleteTaskId"),
+        files_estimate: int_value(task, "filesEstimate"),
+        physical_bytes_estimate?: bool_value(task, "physicalBytesEstimate")
       }
+      |> Enum.reject(fn {_key, value} -> value in [nil, ""] end)
+      |> Map.new()
     end
   end
 
-  defp normalize_retention_plan_hour(_hour), do: nil
+  defp normalize_retention_plan_task(_task), do: nil
+
+  defp retention_plan_task_type("dir"), do: :dir
+  defp retention_plan_task_type("file"), do: :file
+  defp retention_plan_task_type("indexed_dir"), do: :indexed_dir
+  defp retention_plan_task_type(value) when value in [:dir, :file, :indexed_dir], do: value
+  defp retention_plan_task_type(_value), do: nil
+
+  defp retention_plan_task_metric("hour_dir"), do: :hour_dir
+  defp retention_plan_task_metric("file"), do: :file
+  defp retention_plan_task_metric(value) when value in [:hour_dir, :file], do: value
+  defp retention_plan_task_metric(_value), do: :file
+
+  defp retention_plan_task_source("actual_retention_plan"), do: :actual_retention_plan
+  defp retention_plan_task_source(value) when is_atom(value), do: value
+  defp retention_plan_task_source(_value), do: :actual_retention_plan
+
+  defp retention_plan_task_bytes("unknown"), do: :unknown
+  defp retention_plan_task_bytes(value) when is_integer(value) and value > 0, do: value
+  defp retention_plan_task_bytes(value) when is_binary(value), do: int_value(value, 0)
+  defp retention_plan_task_bytes(_value), do: :unknown
 
   defp normalize_cidx_delta(%{} = delta) do
     %{
@@ -880,15 +904,30 @@ defmodule SesameDvr.Storage.ActualIndexState do
   defp cidx_path(_volume, _camera, opts), do: to_string(Keyword.get(opts, :cidx_path, ""))
 
   defp retention_plan_request(%Volume{} = volume, camera, cutoff_ms, limit, opts) do
+    volume_id = volume_id(volume)
+
     %{
-      volume_id: volume_id(volume),
+      volume_id: volume_id,
       volume_root: volume_root(volume, opts),
       camera: camera,
       camera_path: camera_path(volume, camera, opts),
       cidx_path: cidx_path(volume, camera, opts),
       hidx_filename: hidx_filename(volume),
       cutoff_ms: cutoff_ms,
-      limit: normalize_limit(limit)
+      limit: normalize_limit(limit),
+      event_archive_enabled: Keyword.get(opts, :event_archive_enabled, false) == true,
+      event_archive_from_ms: normalize_non_negative_ms(Keyword.get(opts, :event_archive_from_ms)),
+      event_archive_max_duration_ms:
+        normalize_optional_limit_ms(Keyword.get(opts, :event_archive_max_duration_ms)),
+      event_archive_max_bytes:
+        normalize_optional_limit(Keyword.get(opts, :event_archive_max_bytes)),
+      event_archive_padding_ms:
+        normalize_non_negative_ms(Keyword.get(opts, :event_archive_padding_ms, 0)),
+      event_ranges: Keyword.get(opts, :event_ranges, []),
+      active_paths:
+        opts
+        |> Keyword.get(:active_paths_by_volume, %{})
+        |> Map.get(volume_id, [])
     }
   end
 
@@ -896,6 +935,15 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   defp normalize_limit(limit) when is_integer(limit) and limit > 0, do: limit
   defp normalize_limit(_limit), do: 512
+
+  defp normalize_non_negative_ms(value) when is_integer(value) and value >= 0, do: value
+  defp normalize_non_negative_ms(_value), do: 0
+
+  defp normalize_optional_limit_ms(value) when is_integer(value) and value >= 0, do: value
+  defp normalize_optional_limit_ms(_value), do: -1
+
+  defp normalize_optional_limit(value) when is_integer(value) and value >= 0, do: value
+  defp normalize_optional_limit(_value), do: -1
 
   defp segment_id(segment_path, metadata) do
     metadata

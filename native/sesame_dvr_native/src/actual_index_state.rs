@@ -290,17 +290,53 @@ pub struct RetentionPlanRequestTerm {
     hidx_filename: String,
     cutoff_ms: i64,
     limit: u64,
+    event_archive_enabled: bool,
+    event_archive_from_ms: i64,
+    event_archive_max_duration_ms: i64,
+    event_archive_max_bytes: i64,
+    event_archive_padding_ms: i64,
+    event_ranges: Vec<RetentionPlanEventRangeTerm>,
+    active_paths: Vec<String>,
 }
 
-pub(crate) struct RetentionPlanHour {
+#[derive(Clone, rustler::NifMap)]
+pub struct RetentionPlanEventRangeTerm {
+    hour_key: String,
+    from_ms: i64,
+    to_ms: i64,
+}
+
+#[derive(Clone)]
+struct RetentionPlanCandidateHour {
+    hour_key: String,
+    hour_path: String,
+    bytes: u64,
+    files: u64,
+    fully_expired: bool,
+}
+
+#[derive(Clone)]
+struct EventRange {
+    hour_key: String,
+    from_ms: i64,
+    to_ms: i64,
+}
+
+#[derive(Clone)]
+pub(crate) struct RetentionPlanTask {
+    task_type: &'static str,
+    path: String,
+    bytes: Option<u64>,
+    metric: &'static str,
     volume_id: String,
     camera: String,
     hour_key: String,
     hour_path: String,
     source: String,
-    bytes: u64,
-    files: u64,
-    candidates: Vec<RetentionCandidate>,
+    segment_id: Option<String>,
+    actual_index_delete_task_id: String,
+    files_estimate: Option<u64>,
+    physical_bytes_estimate: bool,
 }
 
 #[derive(Clone)]
@@ -607,7 +643,7 @@ pub fn retention_hour_candidates(
 pub fn retention_plan(
     requests: Vec<RetentionPlanRequestTerm>,
     ttl_config: ActualIndexTtlConfig,
-) -> Vec<RetentionPlanHour> {
+) -> Vec<RetentionPlanTask> {
     let now = now_ms();
     let mut planned = Vec::new();
 
@@ -618,6 +654,8 @@ pub fn retention_plan(
 
         ensure_cidx_camera_loaded_for_plan(&request, ttl_config, now);
         let candidate_hours = retention_plan_candidate_hours(&request, now);
+        let protected_ranges =
+            retention_plan_event_ranges(&request, &candidate_hours, ttl_config, now);
         let max = if request.limit == 0 {
             usize::MAX
         } else {
@@ -625,49 +663,44 @@ pub fn retention_plan(
         };
         let mut used = 0_usize;
 
-        for (hour_key, hour_path) in candidate_hours {
+        for candidate_hour in candidate_hours {
             if used >= max {
                 break;
             }
 
-            let Some(hour) =
-                ensure_hidx_hour_loaded_for_plan(&request, &hour_key, &hour_path, ttl_config, now)
-            else {
-                continue;
-            };
+            let ranges = protected_ranges
+                .get(&candidate_hour.hour_key)
+                .cloned()
+                .unwrap_or_default();
 
-            let key = HourKey {
-                volume_id: request.volume_id.clone(),
-                camera: request.camera.clone(),
-                hour_key: hour.hour_key.clone(),
-            };
-            let mut candidates = Vec::new();
-            append_retention_candidates(
-                &key,
-                &hour,
-                request.cutoff_ms,
-                max.saturating_sub(used),
-                &mut candidates,
-            );
-            if candidates.is_empty() {
+            if candidate_hour.fully_expired
+                && ranges.is_empty()
+                && !active_path_under_any(&request.active_paths, &candidate_hour.hour_path)
+                && hour_fast_dir_delete_allowed(&request, &candidate_hour.hour_key, now)
+            {
+                planned.push(retention_plan_dir_task(&request, &candidate_hour));
+                used = used.saturating_add(1);
                 continue;
             }
 
-            used = used.saturating_add(candidates.len());
-            let bytes = candidates
-                .iter()
-                .fold(0_u64, |acc, candidate| acc.saturating_add(candidate.bytes));
+            let Some(hour) = ensure_hidx_hour_loaded_for_plan(
+                &request,
+                &candidate_hour.hour_key,
+                &candidate_hour.hour_path,
+                ttl_config,
+                now,
+            ) else {
+                continue;
+            };
 
-            planned.push(RetentionPlanHour {
-                volume_id: request.volume_id.clone(),
-                camera: request.camera.clone(),
-                hour_key: hour.hour_key,
-                hour_path: hour.hour_path,
-                source: "actual_retention_plan".to_string(),
-                bytes,
-                files: candidates.len() as u64,
-                candidates,
-            });
+            let tasks =
+                retention_plan_segment_tasks(&request, &hour, &ranges, max.saturating_sub(used));
+            if tasks.is_empty() {
+                continue;
+            }
+
+            used = used.saturating_add(tasks.len());
+            planned.extend(tasks);
         }
     }
 
@@ -789,12 +822,12 @@ fn install_cidx_snapshot(
 fn retention_plan_candidate_hours(
     request: &RetentionPlanRequestTerm,
     now: i64,
-) -> Vec<(String, String)> {
+) -> Vec<RetentionPlanCandidateHour> {
     let camera_key = CameraKey {
         volume_id: request.volume_id.clone(),
         camera: request.camera.clone(),
     };
-    let mut by_hour = HashMap::<String, String>::new();
+    let mut by_hour = HashMap::<String, RetentionPlanCandidateHour>::new();
     let mut state = STATE.lock().unwrap();
     prune_state(&mut state, now);
     state.hidx_materializer_reads = state.hidx_materializer_reads.saturating_add(1);
@@ -805,9 +838,10 @@ fn retention_plan_candidate_hours(
                 continue;
             }
             if summary_needs_retention(summary, request.cutoff_ms) {
+                let hour_path = retention_plan_hour_path(request, hour_key, &summary.hour_path);
                 by_hour.insert(
                     hour_key.clone(),
-                    retention_plan_hour_path(request, hour_key, &summary.hour_path),
+                    retention_plan_candidate_from_summary(summary, hour_path, request.cutoff_ms),
                 );
             }
         }
@@ -822,18 +856,315 @@ fn retention_plan_candidate_hours(
             };
             if let Some(hour) = state.hours.get(&key) {
                 if hour_has_retention_candidates(hour, request.cutoff_ms) {
+                    let hour_path = retention_plan_hour_path(request, hour_key, &hour.hour_path);
                     by_hour.insert(
                         hour_key.clone(),
-                        retention_plan_hour_path(request, hour_key, &hour.hour_path),
+                        retention_plan_candidate_from_hour(hour, hour_path, request.cutoff_ms),
                     );
                 }
             }
         }
     }
 
-    let mut hours = by_hour.into_iter().collect::<Vec<_>>();
-    hours.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut hours = by_hour.into_values().collect::<Vec<_>>();
+    hours.sort_by(|left, right| left.hour_key.cmp(&right.hour_key));
     hours
+}
+
+fn retention_plan_candidate_from_summary(
+    summary: &HourSummary,
+    hour_path: String,
+    cutoff_ms: i64,
+) -> RetentionPlanCandidateHour {
+    RetentionPlanCandidateHour {
+        hour_key: summary.hour_key.clone(),
+        hour_path,
+        bytes: summary.bytes,
+        files: summary.count,
+        fully_expired: hour_fully_before_cutoff(&summary.hour_key, cutoff_ms),
+    }
+}
+
+fn retention_plan_candidate_from_hour(
+    hour: &ActualHourState,
+    hour_path: String,
+    cutoff_ms: i64,
+) -> RetentionPlanCandidateHour {
+    let summary = hour_summary(hour);
+    RetentionPlanCandidateHour {
+        hour_key: hour.hour_key.clone(),
+        hour_path,
+        bytes: summary.bytes,
+        files: summary.count,
+        fully_expired: hour_fully_before_cutoff(&hour.hour_key, cutoff_ms),
+    }
+}
+
+fn retention_plan_event_ranges(
+    request: &RetentionPlanRequestTerm,
+    candidate_hours: &[RetentionPlanCandidateHour],
+    ttl_config: ActualIndexTtlConfig,
+    now: i64,
+) -> HashMap<String, Vec<EventRange>> {
+    if !request.event_archive_enabled || request.event_ranges.is_empty() {
+        return HashMap::new();
+    }
+
+    let hour_paths = candidate_hours
+        .iter()
+        .map(|hour| (hour.hour_key.clone(), hour.hour_path.clone()))
+        .collect::<HashMap<_, _>>();
+    let candidate_keys = hour_paths.keys().cloned().collect::<HashSet<_>>();
+    let padding_ms = request.event_archive_padding_ms.max(0);
+    let from_ms = request.event_archive_from_ms.max(0);
+    let cutoff_ms = request.cutoff_ms;
+
+    let mut ranges = request
+        .event_ranges
+        .iter()
+        .filter(|range| candidate_keys.contains(&range.hour_key))
+        .filter_map(|range| {
+            let from_ms = range.from_ms.saturating_sub(padding_ms).max(from_ms);
+            let to_ms = range.to_ms.saturating_add(padding_ms).min(cutoff_ms);
+            if to_ms > from_ms {
+                Some(EventRange {
+                    hour_key: range.hour_key.clone(),
+                    from_ms,
+                    to_ms,
+                })
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+
+    ranges.sort_by(|left, right| {
+        right
+            .to_ms
+            .cmp(&left.to_ms)
+            .then_with(|| right.from_ms.cmp(&left.from_ms))
+            .then_with(|| left.hour_key.cmp(&right.hour_key))
+    });
+
+    let max_duration_ms = request.event_archive_max_duration_ms;
+    let max_bytes = request.event_archive_max_bytes;
+    let mut used_duration_ms = 0_i64;
+    let mut used_bytes = 0_i64;
+    let mut protected = HashMap::<String, Vec<EventRange>>::new();
+
+    for range in ranges {
+        let duration_ms = range.to_ms.saturating_sub(range.from_ms).max(0);
+        if duration_ms <= 0 {
+            continue;
+        }
+
+        if max_duration_ms >= 0 {
+            if used_duration_ms >= max_duration_ms
+                || used_duration_ms.saturating_add(duration_ms) > max_duration_ms
+            {
+                break;
+            }
+        }
+
+        let range_bytes = if max_bytes >= 0 {
+            let Some(hour_path) = hour_paths.get(&range.hour_key) else {
+                break;
+            };
+            let Some(hour) = ensure_hidx_hour_loaded_for_plan(
+                request,
+                &range.hour_key,
+                hour_path,
+                ttl_config,
+                now,
+            ) else {
+                break;
+            };
+            event_range_protected_bytes(&hour, &range) as i64
+        } else {
+            0
+        };
+
+        if max_bytes >= 0 {
+            if used_bytes >= max_bytes || used_bytes.saturating_add(range_bytes) > max_bytes {
+                break;
+            }
+            used_bytes = used_bytes.saturating_add(range_bytes);
+        }
+
+        if max_duration_ms >= 0 {
+            used_duration_ms = used_duration_ms.saturating_add(duration_ms);
+        }
+
+        protected
+            .entry(range.hour_key.clone())
+            .or_default()
+            .push(range);
+    }
+
+    protected
+}
+
+fn event_range_protected_bytes(hour: &ActualHourState, range: &EventRange) -> u64 {
+    hour.segments
+        .values()
+        .filter(|segment| {
+            segment.status == SegmentStatus::Present
+                && retention_plan_intersects(
+                    range.from_ms,
+                    range.to_ms,
+                    segment.unix_ms,
+                    segment.unix_ms.saturating_add(segment.duration_ms.max(1)),
+                )
+        })
+        .fold(0_u64, |acc, segment| acc.saturating_add(segment.bytes))
+}
+
+fn hour_fast_dir_delete_allowed(
+    request: &RetentionPlanRequestTerm,
+    hour_key: &str,
+    now: i64,
+) -> bool {
+    let key = HourKey {
+        volume_id: request.volume_id.clone(),
+        camera: request.camera.clone(),
+        hour_key: hour_key.to_string(),
+    };
+    let camera_key = CameraKey {
+        volume_id: request.volume_id.clone(),
+        camera: request.camera.clone(),
+    };
+    let state = STATE.lock().unwrap();
+
+    if state
+        .deleted_hour_tombstones
+        .get(&key)
+        .is_some_and(|expires| !is_expired(*expires, now))
+    {
+        return false;
+    }
+
+    if state
+        .cameras
+        .get(&camera_key)
+        .is_some_and(|camera| camera.deleted_hours.contains(hour_key))
+    {
+        return false;
+    }
+
+    match state.hours.get(&key) {
+        Some(hour) => hour.segments.values().all(|segment| {
+            segment.status != SegmentStatus::DeleteQueued
+                && segment.status != SegmentStatus::DeleteActive
+        }),
+        None => true,
+    }
+}
+
+fn retention_plan_segment_tasks(
+    request: &RetentionPlanRequestTerm,
+    hour: &ActualHourState,
+    protected_ranges: &[EventRange],
+    limit: usize,
+) -> Vec<RetentionPlanTask> {
+    let mut segments = hour
+        .segments
+        .values()
+        .filter(|segment| segment.status == SegmentStatus::Present)
+        .filter(|segment| segment.unix_ms < request.cutoff_ms)
+        .filter(|segment| !active_path_match(&request.active_paths, &segment.path))
+        .filter(|segment| {
+            !protected_ranges.iter().any(|range| {
+                retention_plan_intersects(
+                    range.from_ms,
+                    range.to_ms,
+                    segment.unix_ms,
+                    segment.unix_ms.saturating_add(segment.duration_ms.max(1)),
+                )
+            })
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+
+    segments.sort_by(|left, right| {
+        left.unix_ms
+            .cmp(&right.unix_ms)
+            .then_with(|| left.segment_id.cmp(&right.segment_id))
+    });
+
+    segments
+        .into_iter()
+        .take(limit)
+        .map(|segment| retention_plan_file_task(request, hour, segment))
+        .collect()
+}
+
+fn retention_plan_dir_task(
+    request: &RetentionPlanRequestTerm,
+    hour: &RetentionPlanCandidateHour,
+) -> RetentionPlanTask {
+    RetentionPlanTask {
+        task_type: "dir",
+        path: hour.hour_path.clone(),
+        bytes: if hour.bytes > 0 {
+            Some(hour.bytes)
+        } else {
+            None
+        },
+        metric: "hour_dir",
+        volume_id: request.volume_id.clone(),
+        camera: request.camera.clone(),
+        hour_key: hour.hour_key.clone(),
+        hour_path: hour.hour_path.clone(),
+        source: "actual_retention_plan".to_string(),
+        segment_id: None,
+        actual_index_delete_task_id: hour.hour_path.clone(),
+        files_estimate: if hour.files > 0 {
+            Some(hour.files)
+        } else {
+            None
+        },
+        physical_bytes_estimate: true,
+    }
+}
+
+fn retention_plan_file_task(
+    request: &RetentionPlanRequestTerm,
+    hour: &ActualHourState,
+    segment: SegmentRecord,
+) -> RetentionPlanTask {
+    RetentionPlanTask {
+        task_type: "file",
+        path: segment.path.clone(),
+        bytes: if segment.bytes > 0 {
+            Some(segment.bytes)
+        } else {
+            None
+        },
+        metric: "file",
+        volume_id: request.volume_id.clone(),
+        camera: request.camera.clone(),
+        hour_key: hour.hour_key.clone(),
+        hour_path: hour.hour_path.clone(),
+        source: "actual_retention_plan".to_string(),
+        segment_id: Some(segment.segment_id),
+        actual_index_delete_task_id: segment.path,
+        files_estimate: None,
+        physical_bytes_estimate: false,
+    }
+}
+
+fn active_path_under_any(active_paths: &[String], path: &str) -> bool {
+    active_paths.iter().any(|active_path| {
+        active_path == path || active_path.starts_with(&(path.to_string() + "/"))
+    })
+}
+
+fn active_path_match(active_paths: &[String], path: &str) -> bool {
+    active_paths.iter().any(|active_path| active_path == path)
+}
+
+fn retention_plan_intersects(left_from: i64, left_to: i64, right_from: i64, right_to: i64) -> bool {
+    left_from < right_to && left_to > right_from
 }
 
 fn ensure_hidx_hour_loaded_for_plan(
@@ -1965,25 +2296,35 @@ pub fn candidates_term<'a>(
     Ok(terms.encode(env))
 }
 
-pub fn retention_plan_term<'a>(env: Env<'a>, hours: Vec<RetentionPlanHour>) -> NifResult<Term<'a>> {
-    let terms = hours
+pub fn retention_plan_term<'a>(env: Env<'a>, tasks: Vec<RetentionPlanTask>) -> NifResult<Term<'a>> {
+    let terms = tasks
         .into_iter()
-        .map(|hour| {
-            let candidates = hour
-                .candidates
-                .iter()
-                .map(|candidate| candidate_term(env, candidate))
-                .collect::<NifResult<Vec<_>>>()?;
+        .map(|task| {
+            let mut term = Term::map_new(env)
+                .map_put("type", task.task_type)?
+                .map_put("path", task.path)?
+                .map_put("metric", task.metric)?
+                .map_put("volumeId", task.volume_id)?
+                .map_put("camera", task.camera)?
+                .map_put("hourKey", task.hour_key)?
+                .map_put("hourPath", task.hour_path)?
+                .map_put("source", task.source)?
+                .map_put("actualIndexDeleteTaskId", task.actual_index_delete_task_id)?
+                .map_put("physicalBytesEstimate", task.physical_bytes_estimate)?;
 
-            Term::map_new(env)
-                .map_put("volumeId", hour.volume_id)?
-                .map_put("camera", hour.camera)?
-                .map_put("hourKey", hour.hour_key)?
-                .map_put("hourPath", hour.hour_path)?
-                .map_put("source", hour.source)?
-                .map_put("bytes", hour.bytes)?
-                .map_put("files", hour.files)?
-                .map_put("candidates", candidates)
+            term = match task.bytes {
+                Some(bytes) => term.map_put("bytes", bytes)?,
+                None => term.map_put("bytes", "unknown")?,
+            };
+
+            if let Some(segment_id) = task.segment_id {
+                term = term.map_put("segmentId", segment_id)?;
+            }
+            if let Some(files_estimate) = task.files_estimate {
+                term = term.map_put("filesEstimate", files_estimate)?;
+            }
+
+            Ok(term)
         })
         .collect::<NifResult<Vec<_>>>()?;
 

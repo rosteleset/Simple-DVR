@@ -70,6 +70,10 @@ defmodule SesameDvr.Retention.Cleaner do
     workset_loaded_requested_hours: 31,
     workset_negative_cached: 32
   ]
+  @retention_catalog_cache_counter_count @retention_catalog_cache_counters
+                                         |> Keyword.values()
+                                         |> Enum.max()
+  @retention_catalog_cache_stats_key {__MODULE__, :retention_catalog_cache_stats}
   @default_retention_catalog_cache_ttl_ms 300_000
   @default_retention_catalog_camera_cache_ttl_ms 60 * 60 * 1_000
   @default_retention_catalog_cache_max_bytes 2 * 1024 * 1024 * 1024
@@ -92,6 +96,8 @@ defmodule SesameDvr.Retention.Cleaner do
     started_at_ms = System.monotonic_time(:millisecond)
 
     _ = opts
+    _ = @retention_catalog_cache_stats_key
+    _ = @retention_catalog_cache_counter_count
 
     %{
       enabled: false,
@@ -989,17 +995,18 @@ defmodule SesameDvr.Retention.Cleaner do
        ) do
     concurrency = retention_volume_cleanup_concurrency(length(storage_volumes))
 
-    {actual_plan_by_volume, actual_plan_report} =
+    {actual_tasks_by_volume, actual_plan_report} =
       retention_actual_plan_by_volume(
         storage_volumes,
         camera,
         now_ms,
         retention_ms,
         status_by_id,
+        active_paths_by_volume_camera,
         opts
       )
 
-    opts = Keyword.put(opts, :retention_actual_plan_by_volume, actual_plan_by_volume)
+    opts = Keyword.put(opts, :retention_actual_tasks_by_volume, actual_tasks_by_volume)
 
     results =
       if concurrency <= 1 do
@@ -1049,10 +1056,11 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp retention_actual_plan_by_volume(
          storage_volumes,
-         %Camera{name: camera_name},
+         %Camera{name: camera_name} = camera,
          now_ms,
          retention_ms,
          status_by_id,
+         active_paths_by_volume_camera,
          opts
        ) do
     volumes =
@@ -1065,24 +1073,32 @@ defmodule SesameDvr.Retention.Cleaner do
     else
       cutoff_ms = max(now_ms - retention_ms, 0)
       limit = retention_actual_plan_candidate_limit()
+
+      plan_opts =
+        retention_actual_plan_opts(
+          opts,
+          volumes,
+          camera,
+          now_ms,
+          retention_ms,
+          active_paths_by_volume_camera
+        )
+
       started_ms = System.monotonic_time(:millisecond)
 
-      plan = ActualIndexState.retention_plan(volumes, camera_name, cutoff_ms, limit, opts)
+      plan = ActualIndexState.retention_plan(volumes, camera_name, cutoff_ms, limit, plan_opts)
       elapsed_ms = max(System.monotonic_time(:millisecond) - started_ms, 0)
 
-      plan_by_volume =
+      tasks_by_volume =
         plan
-        |> Enum.flat_map(&retention_actual_plan_hour_dir/1)
-        |> Enum.group_by(fn {volume_id, _hour_dir} -> volume_id end, fn {_volume_id, hour_dir} ->
-          hour_dir
-        end)
+        |> Enum.group_by(&Map.get(&1, :volume_id))
 
       report =
         new_retention_report(:storage)
         |> Map.put(:actual_candidate_lookup_ms, elapsed_ms)
         |> Map.put(:actual_candidate_lookup_count, length(volumes))
 
-      {plan_by_volume, report}
+      {tasks_by_volume, report}
     end
   end
 
@@ -1092,9 +1108,74 @@ defmodule SesameDvr.Retention.Cleaner do
          _now_ms,
          _retention_ms,
          _status_by_id,
+         _active_paths_by_volume_camera,
          _opts
        ),
        do: {%{}, new_retention_report(:storage)}
+
+  defp retention_actual_plan_opts(
+         opts,
+         volumes,
+         %Camera{name: camera_name} = camera,
+         now_ms,
+         retention_ms,
+         active_paths_by_volume_camera
+       ) do
+    cutoff_ms = max(now_ms - retention_ms, 0)
+    policy = event_archive_retention_policy(camera, now_ms, retention_ms)
+
+    policy =
+      case Keyword.get(opts, :retention_actual_event_archive_policy) do
+        %{enabled?: _} = policy -> policy
+        _other -> policy
+      end
+
+    opts
+    |> Keyword.put(:event_archive_enabled, Map.get(policy, :enabled?, false))
+    |> Keyword.put(:event_archive_from_ms, Map.get(policy, :from_ms, 0))
+    |> Keyword.put(:event_archive_max_duration_ms, Map.get(policy, :max_duration_ms))
+    |> Keyword.put(:event_archive_max_bytes, Map.get(policy, :max_bytes))
+    |> Keyword.put(:event_archive_padding_ms, @event_archive_padding_ms)
+    |> Keyword.put(:event_ranges, retention_actual_event_ranges(camera_name, policy, cutoff_ms))
+    |> Keyword.put(
+      :active_paths_by_volume,
+      active_paths_by_volume(volumes, camera_name, active_paths_by_volume_camera)
+    )
+  end
+
+  defp retention_actual_event_ranges(camera_name, %{enabled?: true} = policy, cutoff_ms)
+       when is_binary(camera_name) and is_integer(cutoff_ms) do
+    from_ms = max(Map.get(policy, :from_ms, 0) - @event_archive_padding_ms, 0)
+    to_ms = cutoff_ms + @event_archive_padding_ms
+
+    camera_name
+    |> MotionEventRangeStore.ranges_by_hour(from_ms, to_ms)
+    |> Enum.flat_map(fn {hour_key, ranges} ->
+      ranges
+      |> normalize_event_archive_ranges()
+      |> Enum.map(fn range ->
+        %{
+          hour_key: to_string(hour_key),
+          from_ms: range.from_ms,
+          to_ms: range.to_ms
+        }
+      end)
+    end)
+  end
+
+  defp retention_actual_event_ranges(_camera_name, _policy, _cutoff_ms), do: []
+
+  defp active_paths_by_volume(volumes, camera_name, active_paths_by_volume_camera) do
+    Map.new(volumes, fn volume ->
+      paths =
+        active_paths_by_volume_camera
+        |> Map.get({volume.id, camera_name}, MapSet.new())
+        |> MapSet.to_list()
+        |> Enum.sort()
+
+      {volume.id, paths}
+    end)
+  end
 
   defp retention_actual_plan_candidate_limit do
     configured_positive_int(
@@ -1102,29 +1183,6 @@ defmodule SesameDvr.Retention.Cleaner do
       @default_max_expired_files_per_camera
     )
   end
-
-  defp retention_actual_plan_hour_dir(%{
-         volume_id: volume_id,
-         hour_key: hour_key,
-         hour_path: hour_path,
-         bytes: bytes,
-         files: files,
-         candidates: candidates
-       }) do
-    metadata =
-      %{
-        bytes: bytes,
-        files: files,
-        actual_candidates: candidates
-      }
-      |> drop_nil_map_values()
-
-    hour_key
-    |> retention_indexed_hour_dir(hour_path, metadata, :actual_retention_plan)
-    |> Enum.map(&{volume_id, &1})
-  end
-
-  defp retention_actual_plan_hour_dir(_hour), do: []
 
   defp attach_retention_actual_plan_report([], _report), do: []
 
@@ -1374,43 +1432,33 @@ defmodule SesameDvr.Retention.Cleaner do
 
     initial_result = new_cleanup_result(opts) |> put_cleanup_io_volume(volume)
 
-    {hour_dirs, initial_result} =
-      retention_planner_hour_dirs(
-        initial_result,
-        volume,
-        camera_name,
-        base_dir,
-        cutoff_ms,
-        opts
-      )
-
     result =
-      if hour_dirs != [] do
-        event_archive_policy =
-          event_archive_policy_with_ranges(event_archive_policy, hour_dirs, volume, camera_name)
+      case retention_actual_tasks_for_volume(opts, volume) do
+        tasks when is_list(tasks) ->
+          cleanup_storage_native_retention_tasks(volume, camera_name, tasks, initial_result)
 
-        Enum.reduce_while(hour_dirs, initial_result, fn hour_dir, result ->
-          result =
-            cleanup_storage_hour(
+        :fallback ->
+          {hour_dirs, initial_result} =
+            retention_planner_hour_dirs(
+              initial_result,
               volume,
               camera_name,
               base_dir,
-              hour_dir,
-              retention_ms,
-              now_ms,
-              result,
-              active_paths,
-              event_archive_policy
+              cutoff_ms,
+              opts
             )
 
-          if cleanup_budget_exhausted?(result) do
-            {:halt, result}
-          else
-            {:cont, result}
-          end
-        end)
-      else
-        initial_result
+          cleanup_storage_hour_dirs(
+            volume,
+            camera_name,
+            base_dir,
+            hour_dirs,
+            retention_ms,
+            now_ms,
+            initial_result,
+            active_paths,
+            event_archive_policy
+          )
       end
 
     result = refresh_storage_preview_indexes(volume, camera_name, result)
@@ -1421,6 +1469,186 @@ defmodule SesameDvr.Retention.Cleaner do
     end
 
     result
+  end
+
+  defp cleanup_storage_hour_dirs(
+         volume,
+         camera_name,
+         base_dir,
+         hour_dirs,
+         retention_ms,
+         now_ms,
+         initial_result,
+         active_paths,
+         event_archive_policy
+       ) do
+    if hour_dirs != [] do
+      event_archive_policy =
+        event_archive_policy_with_ranges(event_archive_policy, hour_dirs, volume, camera_name)
+
+      Enum.reduce_while(hour_dirs, initial_result, fn hour_dir, result ->
+        result =
+          cleanup_storage_hour(
+            volume,
+            camera_name,
+            base_dir,
+            hour_dir,
+            retention_ms,
+            now_ms,
+            result,
+            active_paths,
+            event_archive_policy
+          )
+
+        if cleanup_budget_exhausted?(result) do
+          {:halt, result}
+        else
+          {:cont, result}
+        end
+      end)
+    else
+      initial_result
+    end
+  end
+
+  defp retention_actual_tasks_for_volume(opts, volume) do
+    if Keyword.has_key?(opts, :retention_actual_tasks_by_volume) do
+      opts
+      |> Keyword.get(:retention_actual_tasks_by_volume, %{})
+      |> Map.get(volume_id(volume), [])
+    else
+      :fallback
+    end
+  end
+
+  defp cleanup_storage_native_retention_tasks(volume, _camera_name, tasks, result)
+       when is_list(tasks) do
+    result =
+      Enum.reduce_while(tasks, result, fn task, result ->
+        result = enqueue_native_retention_task(volume, task, result)
+
+        if cleanup_budget_exhausted?(result) do
+          {:halt, result}
+        else
+          {:cont, result}
+        end
+      end)
+
+    clear_preview_delete_context(result)
+  end
+
+  defp enqueue_native_retention_task(volume, %{type: :dir} = task, result) do
+    cond do
+      result.expired_dirs_left <= 0 ->
+        result
+
+      ActualDeleteState.delete_blocked?(task) ->
+        increment_result(result, :actual_delete_skips, 1)
+
+      take_retention_directory_delete_queue_budget(result) == :exhausted ->
+        increment_result(result, :directory_enqueue_limited, 1)
+
+      true ->
+        bytes = delete_queue_task_bytes(task)
+
+        result =
+          %{
+            result
+            | deleted?: true,
+              deleted_dir_count: result.deleted_dir_count + 1,
+              deleted_bytes: result.deleted_bytes + bytes,
+              expired_dirs_left: result.expired_dirs_left - 1
+          }
+          |> increment_result(:dir_rm_count, 1)
+          |> maybe_increment_unknown_native_dir(task)
+          |> maybe_put_pending_native_hour_key(task)
+
+        buffer_delete_queue_task(result, ensure_native_task_volume(task, volume))
+    end
+  end
+
+  defp enqueue_native_retention_task(volume, %{type: :file, path: path} = task, result)
+       when is_binary(path) do
+    cond do
+      result.expired_files_left <= 0 ->
+        result
+
+      ActualDeleteState.delete_blocked?(task) ->
+        increment_result(result, :actual_delete_skips, 1)
+
+      true ->
+        bytes = delete_queue_task_bytes(task)
+        hour_key = Map.get(task, :hour_key)
+        hour_path = Map.get(task, :hour_path)
+        segment_id = Map.get(task, :segment_id) || Path.basename(path)
+
+        result =
+          result
+          |> maybe_count_native_known_file_bytes(bytes)
+          |> Map.put(:deleted?, true)
+          |> Map.update!(:expired_files_left, &(&1 - 1))
+          |> Map.update!(:deleted_file_count, &(&1 + 1))
+          |> Map.update!(:deleted_bytes, &(&1 + bytes))
+          |> Map.update!(:deleted_segment_paths, &MapSet.put(&1, path))
+          |> increment_result(:file_rm_count, 1)
+          |> maybe_mark_native_changed_hour(hour_key)
+          |> buffer_delete_queue_task(ensure_native_task_volume(task, volume))
+
+        result =
+          if is_binary(hour_path) do
+            result = ensure_native_preview_delete_context(result, volume, hour_path)
+            delete_adjacent_previews(hour_path, segment_id, result)
+          else
+            result
+          end
+
+        result
+    end
+  end
+
+  defp enqueue_native_retention_task(_volume, _task, result), do: result
+
+  defp ensure_native_task_volume(task, %Volume{} = volume) do
+    Map.put_new(task, :volume_id, volume.id)
+  end
+
+  defp maybe_increment_unknown_native_dir(result, %{bytes: :unknown}) do
+    increment_result(result, :deleted_bytes_unknown_dirs, 1)
+  end
+
+  defp maybe_increment_unknown_native_dir(result, _task), do: result
+
+  defp maybe_put_pending_native_hour_key(result, %{hour_key: hour_key})
+       when is_binary(hour_key) do
+    Map.update!(result, :pending_hour_keys, &MapSet.put(&1, hour_key))
+  end
+
+  defp maybe_put_pending_native_hour_key(result, _task), do: result
+
+  defp maybe_count_native_known_file_bytes(result, bytes) when is_integer(bytes) and bytes > 0 do
+    increment_result(result, :file_stat_skipped_count, 1)
+  end
+
+  defp maybe_count_native_known_file_bytes(result, _bytes), do: result
+
+  defp maybe_mark_native_changed_hour(result, hour_key) when is_binary(hour_key) do
+    Map.update!(result, :changed_hour_keys, &MapSet.put(&1, hour_key))
+  end
+
+  defp maybe_mark_native_changed_hour(result, _hour_key), do: result
+
+  defp ensure_native_preview_delete_context(
+         %{preview_delete_context: %{hour_path: hour_path}} = result,
+         _volume,
+         hour_path
+       ) do
+    result
+  end
+
+  defp ensure_native_preview_delete_context(result, volume, hour_path) do
+    result
+    |> clear_preview_delete_context()
+    |> put_preview_delete_context(volume, hour_path)
   end
 
   defp refresh_storage_preview_indexes(_volume, _camera_name, %{deleted?: false} = result) do
