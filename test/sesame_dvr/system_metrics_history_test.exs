@@ -1146,6 +1146,30 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
            end)
   end
 
+  test "history json returns stale snapshot instead of busy while server is occupied" do
+    pid =
+      Process.whereis(SystemMetricsHistory) ||
+        start_supervised!({SystemMetricsHistory, interval_ms: 60_000})
+
+    :sys.suspend(pid)
+
+    on_exit(fn ->
+      if is_pid(pid) and Process.alive?(pid) do
+        :sys.resume(pid)
+      end
+    end)
+
+    decoded =
+      "1h"
+      |> SystemMetricsHistory.history_json(max_points: 120)
+      |> Jason.decode!()
+
+    assert decoded["status"] == "stale"
+    assert decoded["stale"] == true
+    refute decoded["error"] == "history_busy"
+    assert is_list(decoded["samples"])
+  end
+
   test "history json can return only requested metric groups" do
     pid =
       Process.whereis(SystemMetricsHistory) ||

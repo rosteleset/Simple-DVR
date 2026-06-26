@@ -232,15 +232,11 @@ defmodule SesameDvr.Web.SystemController do
       fields: parse_csv(conn.query_params["fields"] || conn.query_params["field"])
     ]
 
-    {status, json} =
-      case SystemMetricsHistory.history_json_result(conn.query_params["range"], opts) do
-        {:ok, json} -> {200, json}
-        {:error, _reason, json} -> {503, json}
-      end
+    {:ok, json} = SystemMetricsHistory.history_json_result(conn.query_params["range"], opts)
 
     conn
     |> put_resp_content_type("application/json")
-    |> send_resp(status, json)
+    |> send_resp(200, json)
   end
 
   def stream_bitrate_history(conn) do

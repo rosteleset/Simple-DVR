@@ -14,10 +14,14 @@ defmodule SesameDvr.SystemMetricsHistory do
   @proc_root "/proc"
   @sample_timeout_ms 10_000
   @call_timeout_ms 5_000
+  @snapshot_call_timeout_ms 100
   @file_rewrite_interval_ms :timer.hours(1)
   @default_history_json_max_points 2_400
   @min_history_json_max_points 100
   @max_history_json_max_points 20_000
+  @snapshot_table :sesame_dvr_system_metrics_history_snapshot
+  @json_cache_table :sesame_dvr_system_metrics_history_json_cache
+  @snapshot_key :snapshot
   @nginx_pid_cache_key {__MODULE__, :nginx_pid_cache}
   @nginx_pid_cache_ttl_ms 60_000
   @default_range "1h"
@@ -497,17 +501,37 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   def history_json(range \\ @default_range, opts \\ []) do
-    case history_json_result(range, opts) do
-      {:ok, json} -> json
-      {:error, _reason, json} -> json
-    end
+    {:ok, json} = history_json_result(range, opts)
+    json
   end
 
   def history_json_result(range \\ @default_range, opts \\ []) do
-    {:ok, GenServer.call(__MODULE__, {:history_json, range, opts}, @call_timeout_ms)}
+    snapshot =
+      case history_snapshot_result() do
+        {:ok, snapshot} ->
+          snapshot
+
+        {:stale, snapshot, reason} ->
+          mark_history_snapshot_stale(snapshot, reason)
+      end
+
+    {:ok, history_json_from_snapshot(snapshot, range, opts)}
+  rescue
+    error ->
+      {:ok,
+       history_json_from_snapshot(
+         mark_history_snapshot_stale(history_from_file_snapshot(), error),
+         range,
+         opts
+       )}
   catch
     :exit, reason ->
-      {:error, reason, Jason.encode!(history_unavailable_response(range, opts, reason))}
+      {:ok,
+       history_json_from_snapshot(
+         mark_history_snapshot_stale(history_from_file_snapshot(), reason),
+         range,
+         opts
+       )}
   end
 
   def record_now do
@@ -2024,6 +2048,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   @impl true
   def init(opts) do
     Process.flag(:fullsweep_after, 10)
+    ensure_history_tables()
 
     path = Keyword.get(opts, :path, SesameDvr.system_metrics_history_path())
 
@@ -2048,6 +2073,8 @@ defmodule SesameDvr.SystemMetricsHistory do
       last_rewrite_ms: System.monotonic_time(:millisecond)
     }
 
+    publish_history_snapshot(state)
+
     {:ok, schedule_sample(state, 1_000)}
   end
 
@@ -2055,6 +2082,10 @@ defmodule SesameDvr.SystemMetricsHistory do
   def handle_call({:history, range}, _from, state) do
     state = if state.samples == [], do: record_sample(state), else: state
     {:reply, response(state, range, max_points: false), state}
+  end
+
+  def handle_call(:history_snapshot, _from, state) do
+    {:reply, history_response_snapshot(state), state}
   end
 
   def handle_call({:history_json, range, opts}, _from, state) do
@@ -2077,6 +2108,92 @@ defmodule SesameDvr.SystemMetricsHistory do
   defp schedule_sample(state, delay_ms \\ nil) do
     Process.send_after(self(), :sample, delay_ms || state.interval_ms)
     state
+  end
+
+  defp ensure_history_tables do
+    ensure_history_table(@snapshot_table, [
+      :named_table,
+      :public,
+      :set,
+      {:read_concurrency, true}
+    ])
+
+    ensure_history_table(@json_cache_table, [
+      :named_table,
+      :public,
+      :set,
+      {:read_concurrency, true},
+      {:write_concurrency, true}
+    ])
+  end
+
+  defp ensure_history_table(table, opts) do
+    case :ets.whereis(table) do
+      :undefined ->
+        _ = :ets.new(table, opts)
+        :ok
+
+      _tid ->
+        :ok
+    end
+  rescue
+    ArgumentError -> :ok
+  end
+
+  defp history_snapshot_result do
+    {:ok, GenServer.call(__MODULE__, :history_snapshot, @snapshot_call_timeout_ms)}
+  catch
+    :exit, reason ->
+      case published_history_snapshot() do
+        {:ok, snapshot} -> {:stale, snapshot, reason}
+        :error -> {:stale, history_from_file_snapshot(), reason}
+      end
+  end
+
+  defp history_response_snapshot(state) do
+    %{
+      path: state.path,
+      interval_ms: state.interval_ms,
+      retention_ms: state.retention_ms,
+      samples: state.samples
+    }
+  end
+
+  defp publish_history_snapshot(state) do
+    case :ets.whereis(@snapshot_table) do
+      :undefined ->
+        :ok
+
+      _tid ->
+        :ets.insert(@snapshot_table, {@snapshot_key, history_response_snapshot(state)})
+        :ok
+    end
+  rescue
+    ArgumentError -> :ok
+  end
+
+  defp published_history_snapshot do
+    case :ets.whereis(@snapshot_table) do
+      :undefined ->
+        :error
+
+      _tid ->
+        case :ets.lookup(@snapshot_table, @snapshot_key) do
+          [{@snapshot_key, snapshot}] when is_map(snapshot) -> {:ok, snapshot}
+          _other -> :error
+        end
+    end
+  rescue
+    ArgumentError -> :error
+  end
+
+  defp clear_history_json_cache do
+    case :ets.whereis(@json_cache_table) do
+      :undefined -> :ok
+      _tid -> :ets.delete_all_objects(@json_cache_table)
+    end
+  rescue
+    ArgumentError -> :ok
   end
 
   defp record_sample(state) do
@@ -2116,6 +2233,8 @@ defmodule SesameDvr.SystemMetricsHistory do
       |> Map.put(:ingest_native_thread_cpu_sample, ingest_native_thread_cpu_sample)
       |> Map.put(:history_json_cache, %{})
 
+    publish_history_snapshot(state)
+    clear_history_json_cache()
     persist_sample(state, sample)
   rescue
     error ->
@@ -2287,6 +2406,57 @@ defmodule SesameDvr.SystemMetricsHistory do
     end
   end
 
+  defp history_json_from_snapshot(snapshot, range, opts) do
+    {range_id, _range_seconds} = normalize_range(range)
+    max_points = history_max_points(opts)
+    opts = Keyword.put(opts, :max_points, max_points)
+
+    if Map.get(snapshot, :stale) do
+      snapshot
+      |> response(range_id, opts)
+      |> mark_history_response_stale(snapshot)
+      |> Jason.encode!()
+    else
+      cache_key =
+        {range_id, latest_sample_key(Map.get(snapshot, :samples, [])), max_points,
+         history_selection_cache_key(opts)}
+
+      case lookup_history_json_cache(cache_key) do
+        {:ok, json} ->
+          json
+
+        :miss ->
+          json = Jason.encode!(response(snapshot, range_id, opts))
+          put_history_json_cache(cache_key, json)
+          json
+      end
+    end
+  end
+
+  defp lookup_history_json_cache(cache_key) do
+    case :ets.whereis(@json_cache_table) do
+      :undefined ->
+        :miss
+
+      _tid ->
+        case :ets.lookup(@json_cache_table, cache_key) do
+          [{^cache_key, json}] when is_binary(json) -> {:ok, json}
+          _other -> :miss
+        end
+    end
+  rescue
+    ArgumentError -> :miss
+  end
+
+  defp put_history_json_cache(cache_key, json) when is_binary(json) do
+    case :ets.whereis(@json_cache_table) do
+      :undefined -> :ok
+      _tid -> :ets.insert(@json_cache_table, {cache_key, json})
+    end
+  rescue
+    ArgumentError -> :ok
+  end
+
   defp history_from_file(range, opts) do
     path = Keyword.get(opts, :path, SesameDvr.system_metrics_history_path())
     retention_ms = SesameDvr.system_metrics_history_retention_ms()
@@ -2300,25 +2470,29 @@ defmodule SesameDvr.SystemMetricsHistory do
     |> response(range, opts)
   end
 
-  defp history_unavailable_response(range, opts, reason) do
-    {range_id, range_seconds} = normalize_range(range)
+  defp history_from_file_snapshot do
+    path = SesameDvr.system_metrics_history_path()
+    retention_ms = SesameDvr.system_metrics_history_retention_ms()
 
     %{
-      status: "unavailable",
-      error: "history_busy",
-      reason: inspect(reason),
-      collectedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
-      range: %{id: range_id, seconds: range_seconds},
-      ranges: ["1h", "6h", "24h", "7d"],
-      intervalMs: SesameDvr.system_metrics_history_interval_ms(),
-      retentionSeconds: div(SesameDvr.system_metrics_history_retention_ms(), 1_000),
-      groups: history_group_response(opts),
-      latest: nil,
-      sampleCount: 0,
-      returnedSampleCount: 0,
-      downsampled: false,
-      samples: []
+      path: path,
+      interval_ms: SesameDvr.system_metrics_history_interval_ms(),
+      retention_ms: retention_ms,
+      samples: path |> load_samples(retention_ms) |> Enum.reverse()
     }
+  end
+
+  defp mark_history_snapshot_stale(snapshot, reason) do
+    snapshot
+    |> Map.put(:stale, true)
+    |> Map.put(:staleReason, inspect(reason))
+  end
+
+  defp mark_history_response_stale(response, snapshot) do
+    response
+    |> Map.put(:status, "stale")
+    |> Map.put(:stale, true)
+    |> Map.put(:staleReason, Map.get(snapshot, :staleReason))
   end
 
   defp history_selection(opts) do
