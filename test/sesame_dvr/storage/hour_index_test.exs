@@ -2,6 +2,7 @@ defmodule SesameDvr.Storage.HourIndexTest do
   use ExUnit.Case, async: false
 
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.HourIndexHidx
   alias SesameDvr.Storage.RawFileIO
 
@@ -1465,6 +1466,68 @@ defmodule SesameDvr.Storage.HourIndexTest do
            ]
 
     on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "retention delete does not fill full HourIndex cache unless explicitly requested" do
+    HourIndexCache.clear()
+
+    root = tmp_dir()
+    camera = "cam-cache-delete"
+    hour_key = "2026/05/09/14"
+    hour_path = Path.join([root, "segments", camera | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+
+    first_ms = DateTime.to_unix(~U[2026-05-09 14:10:00Z], :millisecond)
+
+    segments =
+      0..1
+      |> Enum.map(fn index ->
+        unix_ms = first_ms + index * 4_000
+        filename = "#{unix_ms}.fmp4"
+        File.write!(Path.join(hour_path, filename), "segment-#{index}")
+        %{filename: filename, unix_ms: unix_ms, duration: 4.0, layout: :archive_fmp4, size: 9}
+      end)
+
+    opts = [
+      hour_index_writer_id: "hdd01",
+      load_writer_only: true,
+      segment_duration: 4,
+      cache_loaded_index: false,
+      fingerprint_dir_stat: false,
+      fingerprint_samples: false,
+      validate_loaded_segments: false
+    ]
+
+    assert {:ok, index} = HourIndex.upsert_segments(camera, hour_key, hour_path, segments, opts)
+    HourIndexCache.clear()
+    [first_segment | _rest] = segments
+
+    assert {:ok, updated} =
+             HourIndex.delete_segments_from_index(
+               camera,
+               hour_key,
+               hour_path,
+               index,
+               [first_segment.filename],
+               Keyword.put(opts, :hour_index_cache_volume_id, "hdd01")
+             )
+
+    parent = self()
+
+    loader = fn ->
+      send(parent, :full_cache_loader_called)
+      {:ok, %{generation: updated.generation, loaded_from: :loader}}
+    end
+
+    assert {:ok, %{loaded_from: :loader}} =
+             HourIndexCache.get_or_load("hdd01", hour_path, updated.generation, loader)
+
+    assert_receive :full_cache_loader_called
+
+    on_exit(fn ->
+      HourIndexCache.clear()
+      File.rm_rf(root)
+    end)
   end
 
   test "can skip fingerprint samples on hot upsert path" do

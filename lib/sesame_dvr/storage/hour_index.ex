@@ -553,15 +553,19 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp maybe_cache_loaded_index(hour_path, index, opts) do
-    cache_volume_id =
-      Keyword.get(opts, :hour_index_cache_volume_id) || Keyword.get(opts, :hour_index_writer_id)
+    if Keyword.get(opts, :cache_loaded_index, false) do
+      cache_volume_id =
+        Keyword.get(opts, :hour_index_cache_volume_id) || Keyword.get(opts, :hour_index_writer_id)
 
-    case cache_volume_id do
-      volume_id when is_binary(volume_id) and volume_id != "" ->
-        HourIndexCache.put_loaded(volume_id, hour_path, Map.get(index, :generation), index)
+      case cache_volume_id do
+        volume_id when is_binary(volume_id) and volume_id != "" ->
+          HourIndexCache.put_loaded(volume_id, hour_path, Map.get(index, :generation), index)
 
-      _other ->
-        :ok
+        _other ->
+          :ok
+      end
+    else
+      :ok
     end
   end
 
@@ -931,6 +935,17 @@ defmodule SesameDvr.Storage.HourIndex do
             {:unchanged, _segments} ->
               rebuild(camera, hour_key, hour_path, opts)
 
+            {:prefix, segments, deleted_segments} ->
+              persist_deleted_segments(
+                camera,
+                hour_key,
+                hour_path,
+                index,
+                segments,
+                opts,
+                {:prefix, deleted_segments}
+              )
+
             {delete_mode, segments} ->
               persist_deleted_segments(
                 camera,
@@ -970,6 +985,17 @@ defmodule SesameDvr.Storage.HourIndex do
         case delete_segments_from_existing(existing_segments, filenames) do
           {:unchanged, _segments} ->
             {:ok, index}
+
+          {:prefix, segments, deleted_segments} ->
+            persist_deleted_segments(
+              camera,
+              hour_key,
+              hour_path,
+              index,
+              segments,
+              opts,
+              {:prefix, deleted_segments}
+            )
 
           {delete_mode, segments} ->
             persist_deleted_segments(
@@ -1180,8 +1206,8 @@ defmodule SesameDvr.Storage.HourIndex do
 
   defp delete_segments_from_existing(existing_segments, filenames) do
     case prefix_delete_segments(existing_segments, filenames) do
-      {:prefix, segments} ->
-        {:prefix, segments}
+      {:prefix, segments, deleted_segments} ->
+        {:prefix, segments, deleted_segments}
 
       :not_prefix ->
         segments = Enum.reject(existing_segments, &MapSet.member?(filenames, &1.filename))
@@ -1213,7 +1239,7 @@ defmodule SesameDvr.Storage.HourIndex do
         :not_prefix
 
       true ->
-        {:prefix, remaining}
+        {:prefix, remaining, prefix}
     end
   end
 
@@ -1222,15 +1248,16 @@ defmodule SesameDvr.Storage.HourIndex do
     ranges = ranges_for_deleted_segments(index, hour_key, segments, segment_duration, delete_mode)
     now = System.system_time(:second)
     generation = generation_now()
-    segment_count = length(segments)
-    deleted_count = deleted_segment_count(index, segments)
+    deleted_count = deleted_segment_count(index, segments, delete_mode)
+    segment_count = segment_count_for_delete(index, segments, delete_mode, deleted_count)
+    persist_mode = persist_delete_mode(delete_mode)
 
     index =
       index
       |> Map.put(:version, @version)
       |> Map.put(:camera, camera)
       |> Map.put(:hour_key, hour_key)
-      |> Map.put(:layout, layout_for_segments(segments))
+      |> Map.put(:layout, layout_for_delete(index, segments, delete_mode, segment_count))
       |> Map.put(:generation, generation)
       |> Map.put_new(:created_at_unix, now)
       |> Map.put(:updated_at_unix, now)
@@ -1238,24 +1265,50 @@ defmodule SesameDvr.Storage.HourIndex do
         :folder_fingerprint,
         folder_fingerprint(hour_path, segments, opts, segment_count)
       )
-      |> Map.put(:summary, summary(segments, ranges))
+      |> Map.put(
+        :summary,
+        summary_for_delete(index, segments, ranges, delete_mode, segment_count)
+      )
       |> Map.put(:segments, segments)
 
     if read_only?(opts) do
       {:ok, index}
     else
-      with :ok <- persist_deleted_index(hour_path, index, deleted_count, delete_mode, opts) do
+      with :ok <- persist_deleted_index(hour_path, index, deleted_count, persist_mode, opts) do
         {:ok, index}
       end
     end
   end
 
-  defp deleted_segment_count(%{segments: existing_segments}, segments)
+  defp segment_count_for_delete(index, segments, {:prefix, _deleted_segments}, deleted_count)
+       when is_list(segments) and is_integer(deleted_count) do
+    case get_in(index, [:summary, :count]) do
+      count when is_integer(count) and count >= deleted_count ->
+        count - deleted_count
+
+      _other ->
+        length(segments)
+    end
+  end
+
+  defp segment_count_for_delete(_index, segments, _delete_mode, _deleted_count)
+       when is_list(segments),
+       do: length(segments)
+
+  defp deleted_segment_count(_index, _segments, {:prefix, deleted_segments})
+       when is_list(deleted_segments) do
+    length(deleted_segments)
+  end
+
+  defp deleted_segment_count(%{segments: existing_segments}, segments, _delete_mode)
        when is_list(existing_segments) and is_list(segments) do
     max(length(existing_segments) - length(segments), 0)
   end
 
-  defp deleted_segment_count(_index, _segments), do: 0
+  defp deleted_segment_count(_index, _segments, _delete_mode), do: 0
+
+  defp persist_delete_mode({:prefix, _deleted_segments}), do: :prefix
+  defp persist_delete_mode(delete_mode), do: delete_mode
 
   defp persist_deleted_index(hour_path, index, deleted_count, :prefix, opts) do
     hidx_path = hidx_path(hour_path, opts)
@@ -1273,7 +1326,13 @@ defmodule SesameDvr.Storage.HourIndex do
     save(hour_path, index, opts)
   end
 
-  defp ranges_for_deleted_segments(index, hour_key, segments, segment_duration, :prefix) do
+  defp ranges_for_deleted_segments(
+         index,
+         hour_key,
+         segments,
+         segment_duration,
+         {:prefix, _deleted}
+       ) do
     case trim_summary_ranges_for_prefix_delete(index, segments) do
       {:ok, ranges} -> ranges
       :error -> ranges_for_segments(hour_key, segments, segment_duration)
@@ -1282,6 +1341,50 @@ defmodule SesameDvr.Storage.HourIndex do
 
   defp ranges_for_deleted_segments(_index, hour_key, segments, segment_duration, _delete_mode) do
     ranges_for_segments(hour_key, segments, segment_duration)
+  end
+
+  defp layout_for_delete(_index, _segments, _delete_mode, 0), do: nil
+
+  defp layout_for_delete(index, segments, {:prefix, _deleted_segments}, _segment_count) do
+    case Map.get(index, :layout) do
+      nil -> layout_for_segments(segments)
+      :mixed -> layout_for_segments(segments)
+      layout -> layout
+    end
+  end
+
+  defp layout_for_delete(_index, segments, _delete_mode, _segment_count) do
+    layout_for_segments(segments)
+  end
+
+  defp summary_for_delete(_index, _segments, ranges, _delete_mode, 0) do
+    summary([], ranges)
+  end
+
+  defp summary_for_delete(index, segments, ranges, {:prefix, deleted_segments}, segment_count) do
+    existing_summary = Map.get(index, :summary, %{})
+
+    %{
+      count: segment_count,
+      from_unix_ms: first_segment_unix_ms(segments),
+      to_unix_ms: Map.get(existing_summary, :to_unix_ms) || last_segment_unix_ms(segments),
+      ranges: ranges,
+      bytes: prefix_delete_summary_bytes(existing_summary, segments, deleted_segments)
+    }
+  end
+
+  defp summary_for_delete(_index, segments, ranges, _delete_mode, _segment_count) do
+    summary(segments, ranges)
+  end
+
+  defp prefix_delete_summary_bytes(summary, segments, deleted_segments) do
+    case Map.get(summary, :bytes) do
+      bytes when is_integer(bytes) and bytes >= 0 ->
+        max(bytes - segments_bytes(deleted_segments), 0)
+
+      _other ->
+        segments_bytes(segments)
+    end
   end
 
   defp trim_summary_ranges_for_prefix_delete(_index, []), do: {:ok, []}

@@ -5148,7 +5148,7 @@ defmodule SesameDvr.Retention.Cleaner do
             )
 
           if result.expired_dirs_left < before_dirs_left do
-            HourIndexCache.drop(HourIndex.writer_id_for_volume(volume), hour_path)
+            HourIndexCache.drop(volume.id, hour_path)
           end
 
           if result.delete_mode == :sync and result.expired_dirs_left < before_dirs_left do
@@ -5959,13 +5959,6 @@ defmodule SesameDvr.Retention.Cleaner do
        when is_binary(camera_name) and is_binary(hour_key) and is_binary(hour_path) and
               is_map(hour_index) do
     writer_id = HourIndex.writer_id_for_volume(volume)
-
-    HourIndexCache.put_loaded(
-      volume.id,
-      hour_path,
-      Map.get(hour_index, :generation),
-      hour_index
-    )
 
     HourIndexCache.put_latest(
       volume.id,
