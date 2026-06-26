@@ -1367,9 +1367,6 @@
       recordingStatusCache,
       retention.timelapseSegmentsCache || {}
     );
-    const hourIndexCache = caches.hourIndex || {};
-    const cameraIndexCache = caches.cameraIndex || {};
-    const cameraIndexCidx = source.cameraIndexCidx || {};
     const traceRegistry =
       (debugSnapshot && debugSnapshot.debugTraceRegistry) || base.debugTraceRegistry || {};
 
@@ -1403,28 +1400,14 @@
         ["hidx write", lifecycleHidxWriteBrief(source.hourIndexHidx || {})],
         ["hidx read", lifecycleHidxReadBrief(source.hourIndexHidx || {})]
       ]),
-      hourCache: lifecycleCard("hour-cache", "HourIndexCache", "full + delta", [
-        ["payload", lifecycleValue(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.payloadEntries, "entries")],
-        ["delta", lifecycleValue(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.deltaEntries, "entries")],
-        ["pending cameras", formatCount(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.pendingCameras)],
-        ["oldest", formatMs(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.oldestMs)]
-      ], { compact: true }),
       cameraMat: lifecycleCard("camera-mat", "CameraIndexMaterializer", ".cidx materialization", [
         ["queue", lifecycleCameraMaterializerQueueBrief(cameraMaterializer)],
         ["workers", lifecycleMaterializerWorkersBrief(cameraMaterializer)],
         ["flush", lifecycleMaterializerFlushBrief(cameraMaterializer)],
         ["phases", lifecycleCameraMaterializerPhaseBrief(cameraMaterializer)],
-        ["native flusher", retentionCidxIntentFlusherText(cameraMaterializer.cidxIntentFlusher || {})],
         ["cidx batch", lifecycleCidxPatchBrief(source.cameraIndexCidx || {})],
         ["cidx read", lifecycleCidxReadBrief(source.cameraIndexCidx || {})]
       ]),
-      cameraCache: lifecycleCard("camera-cache", "CameraIndexCache", "layout/index/volumeDelta", [
-        ["layout", lifecycleCacheBrief({ ...(cameraIndexCidx.layoutCache || {}), ...(cameraIndexCache.layout || {}) })],
-        ["pending", lifecyclePendingCameraIndexBrief(hourIndexCache.delta || {}, cameraMaterializer)],
-        ["index", lifecycleCacheBrief(cameraIndexCache.index || {})],
-        ["paths", lifecycleCacheBrief(cameraIndexCache.paths || {})],
-        ["volumeDelta", lifecycleCacheBrief(cameraIndexCache.volumeDelta || {})]
-      ], { compact: true }),
       volumeMat: lifecycleCard("volume-mat", "VolumeIndexMaterializer", "volume index projection", [
         ["queue", retentionVolumeMaterializerText(volumeMaterializer)],
         ["flush", retentionIndexFlushText(volumeMaterializer)],
@@ -1481,30 +1464,19 @@
       ),
       lifecyclePipelineSplit(stages.hourIndex, [
         lifecycleBranch(
-          "live summary/delta handoff",
-          `${lifecycleValue(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.deltaEntries, "delta")} · oldest ${formatMs(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.oldestMs)}`,
-          stages.hourCache
-        ),
-        lifecycleBranch(
           "read API cache",
           `entries ${lifecycleCacheEntries(caches.recordingStatus || recordingStatusCache)} · hit ${lifecycleCacheHitRate(recordingStatusCache)}`,
           stages.statusCache
         )
       ]),
       lifecycleEdge(
-        "dirty {volume,camera}",
-        `${formatCount(catalogQueue.hourIndexLiveCache && catalogQueue.hourIndexLiveCache.pendingCameras)} cameras`
+        "CIDX actual materialization",
+        lifecycleCameraMaterializerQueueBrief(cameraMaterializer)
       ),
-      lifecyclePipelineSplit(stages.cameraMat, [
-        lifecycleBranch(
-          "patch/cache update",
-          lifecyclePendingCameraIndexBrief(hourIndexCache.delta || {}, cameraMaterializer),
-          stages.cameraCache
-        )
-      ]),
+      lifecyclePipelineStage(stages.cameraMat),
       lifecycleEdge(
-        "camera summary delta",
-        lifecycleCacheEntries(cameraIndexCache.volumeDelta || {})
+        "camera summary projection",
+        retentionVolumeMaterializerText(volumeMaterializer)
       ),
       lifecyclePipelineStage(stages.volumeMat),
       lifecycleEdge(
@@ -2068,36 +2040,6 @@
     ].filter(Boolean).join(" · ") || "-";
   }
 
-  function retentionCidxIntentFlusherText(flusher) {
-    if (!flusher || typeof flusher !== "object") return "-";
-    const avgFlushMs = cidxIntentFlusherAvgMs(flusher);
-    return [
-      flusher.running === false ? "not running" : "running",
-      flusher.activeFlushes != null
-        ? `active ${formatCount(flusher.activeFlushes)} / ${formatCount(flusher.maxActiveFlushes)}`
-        : null,
-      `${formatCount(flusher.flushes)} flushes`,
-      flusher.lastBatchSize != null
-        ? `batch ${formatCount(flusher.lastBatchSize)} / ${formatCount(flusher.maxBatchSize)}`
-        : null,
-      flusher.requests != null ? `requests ${formatCount(flusher.requests)}` : null,
-      flusher.receivedIntents != null ? `received ${formatCount(flusher.receivedIntents)}` : null,
-      flusher.replacedIntents != null ? `replaced ${formatCount(flusher.replacedIntents)}` : null,
-      flusher.writtenPatches != null ? `written ${formatCount(flusher.writtenPatches)}` : null,
-      avgFlushMs != null ? `avg ${formatMs(avgFlushMs)}` : null,
-      flusher.lastFlushMs != null ? `last ${formatMs(flusher.lastFlushMs)}` : null,
-      flusher.maxFlushMs != null ? `max ${formatMs(flusher.maxFlushMs)}` : null,
-      flusher.errors != null ? `${formatCount(flusher.errors)} errors` : null
-    ].filter(Boolean).join(" · ") || "-";
-  }
-
-  function cidxIntentFlusherAvgMs(flusher) {
-    const total = numberOrNull(flusher && flusher.flushMsTotal);
-    const count = numberOrNull(flusher && flusher.flushes);
-    if (total == null || count == null || count <= 0) return null;
-    return total / count;
-  }
-
   function lifecycleCacheBrief(cache) {
     if (!cache || typeof cache !== "object") return "-";
     if (cache.status) return cache.status;
@@ -2110,15 +2052,6 @@
       hits != null ? `${formatCount(hits)} hits` : null,
       misses != null ? `${formatCount(misses)} misses` : null,
       cache.expired != null ? `${formatCount(cache.expired)} expired` : null
-    ].filter((part) => part && part !== "-").join(" · ") || "-";
-  }
-
-  function lifecyclePendingCameraIndexBrief(cache, queue) {
-    return [
-      lifecycleCacheBrief(cache),
-      queue && queue.pending != null ? `${formatCount(queue.pending)} pending` : null,
-      queue && queue.pendingCameras != null ? `${formatCount(queue.pendingCameras)} cameras` : null,
-      queue && queue.oldestPendingAgeMs != null ? `oldest ${formatMs(queue.oldestPendingAgeMs)}` : null
     ].filter((part) => part && part !== "-").join(" · ") || "-";
   }
 
@@ -2235,10 +2168,7 @@
     setText(els.historyHourIndexHidxRewriteCurrent, formatOpsRate(latest.hourIndexHidxRewriteOpsPerSecond));
     setText(
       els.historyCameraIndexCidxPatchCurrent,
-      formatOpsRate(
-        latest.cameraIndexCidxNativeWrittenPatchesPerSecond ??
-          latest.cameraIndexCidxPatchOpsPerSecond
-      )
+      formatOpsRate(latest.cameraIndexCidxPatchOpsPerSecond)
     );
     setText(els.historyCameraIndexCidxRewriteCurrent, formatOpsRate(latest.cameraIndexCidxRewriteOpsPerSecond));
     setText(els.historyCameraIndexCidxLoadCurrent, formatOpsRate(latest.cameraIndexCidxLoadOpsPerSecond));
@@ -2256,7 +2186,7 @@
     setText(els.historyCatalogFlushPendingCurrent, formatCount(latest.writeQueueCatalogPending));
     setText(els.historyCatalogFlushQueuedCurrent, formatCount(latest.writeQueueCatalogQueuedPending));
     setText(els.historyCatalogFlushActiveCurrent, formatCount(latest.writeQueueCatalogActiveFlushPending));
-    setText(els.historyCatalogFlushNativeCidxCurrent, formatCount(latest.cameraIndexCidxNativePendingGroups));
+    setText(els.historyCatalogFlushNativeCidxCurrent, "");
     setText(els.historyIndexMaterializationTotalCurrent, formatMaterializationLag(latest.indexMaterializationLagTotalMs));
     setText(els.historyIndexMaterializationHourCurrent, formatMaterializationLag(latest.indexMaterializationLagHourMs));
     setText(els.historyIndexMaterializationCameraCurrent, formatMaterializationLag(latest.indexMaterializationLagCameraMs));
@@ -2542,7 +2472,6 @@
             previousSnapshot
           )
         ],
-        ["HourIndex live cache", writeQueueHourIndexLiveCacheText(writeQueue.catalogQueue)],
         ["Failures", writeQueueFailuresText(writeQueue)]
       ],
       cardOptions
@@ -2600,7 +2529,6 @@
         ["Camera materializer", retentionCameraMaterializerText(cameraMaterializer)],
         ["Camera materializer flush", retentionIndexFlushText(cameraMaterializer)],
         ["Camera materializer phases", retentionCameraMaterializerPhaseText(cameraMaterializer)],
-        ["CIDX flusher", retentionCidxIntentFlusherText(cameraMaterializer.cidxIntentFlusher || {})],
         ["HourIndex hidx", hourIndexHidxText(hourIndexHidx)],
         ["CameraIndex cidx", cameraIndexCidxText(cameraIndexCidx)],
         ["Volume materializer", retentionVolumeMaterializerText(volumeMaterializer)],
@@ -4722,125 +4650,6 @@
     ].filter(Boolean).join(" ");
   }
 
-  function indexWriterCacheText(cache, previousCache, snapshot, previousSnapshot) {
-    if (!cache) return "-";
-    if (cache.enabled === false || cache.status === "disabled") return "disabled";
-
-    const seconds = elapsedSeconds(snapshot, previousSnapshot);
-    const memoryBytes = numberOrNull(cache.memoryBytes);
-    const entries = numberOrNull(cache.entries);
-    const hits = numberOrNull(cache.hits);
-    const misses = numberOrNull(cache.misses);
-    const puts = numberOrNull(cache.puts);
-    const invalidations = numberOrNull(cache.invalidations);
-    const lookups = sumNumbers([hits, misses]);
-    const putRate = cacheCounterRate(cache.puts, previousCache && previousCache.puts, seconds);
-    const invalidationRate = cacheCounterRate(
-      cache.invalidations,
-      previousCache && previousCache.invalidations,
-      seconds
-    );
-
-    return [
-      memoryBytes != null ? formatBytes(memoryBytes) : null,
-      entries != null ? `${formatCount(entries)} entries` : null,
-      hitRateText(hits, lookups),
-      hits != null ? `${formatCount(hits)} hits` : null,
-      misses != null ? `${formatCount(misses)} misses` : null,
-      puts != null ? `${formatCount(puts)} puts` : null,
-      invalidations != null ? `${formatCount(invalidations)} invalidations` : null,
-      putRate != null ? `put ${formatOpsRate(putRate)}` : null,
-      invalidationRate != null ? `invalidate ${formatOpsRate(invalidationRate)}` : null
-    ].filter(Boolean).join(" · ") || "-";
-  }
-
-  function cameraIndexLayoutCacheText(
-    layoutCache,
-    previousLayoutCache,
-    cidxCache,
-    previousCidxCache,
-    snapshot,
-    previousSnapshot
-  ) {
-    const merged = {
-      ...(cidxCache || {}),
-      ...(layoutCache || {})
-    };
-    const previousMerged = {
-      ...(previousCidxCache || {}),
-      ...(previousLayoutCache || {})
-    };
-    const text = indexWriterCacheText(merged, previousMerged, snapshot, previousSnapshot);
-    const hasLayoutStats =
-      numberOrNull(layoutCache && layoutCache.entries) != null ||
-      numberOrNull(layoutCache && layoutCache.memoryBytes) != null;
-    const hasCidxCounters =
-      numberOrNull(cidxCache && cidxCache.hits) != null ||
-      numberOrNull(cidxCache && cidxCache.misses) != null ||
-      numberOrNull(cidxCache && cidxCache.puts) != null ||
-      numberOrNull(cidxCache && cidxCache.invalidations) != null;
-
-    return [
-      text,
-      hasLayoutStats ? "storage CameraIndexCache" : null,
-      hasCidxCounters ? "counters CIDX" : null
-    ].filter((part) => part && part !== "-").join(" · ") || "-";
-  }
-
-  function cameraIndexPendingMaterializationText(
-    pendingCache,
-    previousPendingCache,
-    queue,
-    previousQueue,
-    snapshot,
-    previousSnapshot
-  ) {
-    if (!queue) return "-";
-    if (queue.running === false) return "not running";
-
-    const seconds = elapsedSeconds(snapshot, previousSnapshot);
-    const pendingCacheText = cacheStatsText(
-      pendingCache || {},
-      previousPendingCache || {},
-      snapshot,
-      previousSnapshot
-    );
-    const materializedRate = cacheCounterRate(
-      queue.materializedCameras,
-      previousQueue && previousQueue.materializedCameras,
-      seconds
-    );
-    const hoursRate = cacheCounterRate(
-      queue.upsertedHours,
-      previousQueue && previousQueue.upsertedHours,
-      seconds
-    );
-
-    return [
-      pendingCacheText && pendingCacheText !== "-" ? `cache ${pendingCacheText}` : null,
-      `${formatCount(queue.pending)} pending`,
-      `${formatCount(queue.pendingCameras)} cameras`,
-      queue.pendingUpserts != null ? `upserts ${formatCount(queue.pendingUpserts)}` : null,
-      queue.pendingDeletes != null ? `deletes ${formatCount(queue.pendingDeletes)}` : null,
-      queue.deltaHourSnapshots != null ? `snapshots ${formatCount(queue.deltaHourSnapshots)}` : null,
-      queue.missingHourSummaries != null ? `missing summaries ${formatCount(queue.missingHourSummaries)}` : null,
-      queue.activeWorkers != null && queue.maxWorkers != null
-        ? `workers ${formatCount(queue.activeWorkers)} / ${formatCount(queue.maxWorkers)}`
-        : null,
-      queue.oldestPendingAgeMs != null ? `oldest ${formatMs(queue.oldestPendingAgeMs)}` : null,
-      queue.lastLagMs != null ? `lag ${formatMs(queue.lastLagMs)}` : null,
-      queue.lastSliceSize != null && queue.maxCamerasPerSlice != null
-        ? `slice ${formatCount(queue.lastSliceSize)} / ${formatCount(queue.maxCamerasPerSlice)}`
-        : null,
-      queue.lastSliceRemaining != null ? `remaining ${formatCount(queue.lastSliceRemaining)}` : null,
-      `${formatCount(queue.materializedCameras)} materialized`,
-      materializedRate != null ? `materialize ${formatOpsRate(materializedRate)}` : null,
-      `${formatCount(queue.upsertedHours)} hours`,
-      hoursRate != null ? `hours ${formatOpsRate(hoursRate)}` : null,
-      `${formatCount(queue.failures)} failures`
-    ].filter(Boolean).join(" · ") || "-";
-  }
-
   function recordingStatusCacheText(cache) {
     if (!cache) return "-";
     if (cache.running === false) return "not running";
@@ -4947,10 +4756,6 @@
     const buckets = catalog.buckets || {};
     const previousBuckets = previousCatalog.buckets || {};
     const actualIndexState = caches.actualIndexState || {};
-    const hourIndex = caches.hourIndex || {};
-    const previousHourIndex = (previousCaches && previousCaches.hourIndex) || {};
-    const cameraIndex = caches.cameraIndex || {};
-    const previousCameraIndex = (previousCaches && previousCaches.cameraIndex) || {};
     const previewIndex = caches.previewIndex || {};
     const previousPreviewIndex = (previousCaches && previousCaches.previewIndex) || {};
     const segmentIndex = caches.segmentIndex || {};
@@ -4962,17 +4767,6 @@
     const previousMotionTimeline = (previousCaches && previousCaches.motionTimeline) || {};
     const timelineDirect = caches.timelineDirect || {};
     const previousTimelineDirect = (previousCaches && previousCaches.timelineDirect) || {};
-    const hourIndexHidx = (snapshot && snapshot.hourIndexHidx) || {};
-    const previousHourIndexHidx = (previousSnapshot && previousSnapshot.hourIndexHidx) || {};
-    const cameraIndexCidx = (snapshot && snapshot.cameraIndexCidx) || {};
-    const previousCameraIndexCidx = (previousSnapshot && previousSnapshot.cameraIndexCidx) || {};
-    const cameraMaterializer =
-      (snapshot && snapshot.retention && snapshot.retention.cameraIndexMaterializer) || {};
-    const previousCameraMaterializer =
-      (previousSnapshot &&
-        previousSnapshot.retention &&
-        previousSnapshot.retention.cameraIndexMaterializer) ||
-      {};
     const writeQueue = (snapshot && snapshot.writeQueue) || {};
     const catalogQueue = writeQueue.catalogQueue || {};
     const deleteQueue = (snapshot && snapshot.retention && snapshot.retention.deleteQueue) || {};
@@ -5017,62 +4811,8 @@
       ["HIDX materializer", actualIndexHidxMaterializerText(actualIndexState, deleteQueue)],
       ["CIDX actual cache", actualIndexCidxActualText(actualIndexState)],
       ["CIDX disk mirror cache", actualIndexCidxDiskMirrorText(actualIndexState)],
-      ["CIDX materializer", actualIndexCidxMaterializerText(actualIndexState, cameraMaterializer)],
-      ["Legacy direct index access", actualIndexLegacyText(actualIndexState)],
-      ["CIDX dirty journal", cidxDirtyJournalCacheText(cameraMaterializer)],
+      ["CIDX materializer", actualIndexCidxMaterializerText(actualIndexState)],
       ["Delete pending journal", deletePendingJournalCacheText(deleteQueue.deletePendingJournal || {})],
-      [
-        "Disk mirror HIDX / Full HourIndex cache",
-        cacheStatsText(hourIndex.full || {}, previousHourIndex.full || {}, snapshot, previousSnapshot)
-      ],
-      [
-        "HIDX header writer cache",
-        indexWriterCacheText(
-          hourIndexHidx.headerCache || {},
-          previousHourIndexHidx.headerCache || {},
-          snapshot,
-          previousSnapshot
-        )
-      ],
-      [
-        "Disk mirror CIDX layout",
-        cameraIndexLayoutCacheText(
-          cameraIndex.layout || {},
-          previousCameraIndex.layout || {},
-          cameraIndexCidx.layoutCache || {},
-          previousCameraIndexCidx.layoutCache || {},
-          snapshot,
-          previousSnapshot
-        )
-      ],
-      [
-        "CameraIndex pending/materialization",
-        cameraIndexPendingMaterializationText(
-          hourIndex.delta || {},
-          previousHourIndex.delta || {},
-          cameraMaterializer,
-          previousCameraMaterializer,
-          snapshot,
-          previousSnapshot
-        )
-      ],
-      [
-        "Disk mirror CIDX index",
-        cacheStatsText(cameraIndex.index || {}, previousCameraIndex.index || {}, snapshot, previousSnapshot)
-      ],
-      [
-        "Disk mirror CIDX paths",
-        cacheStatsText(cameraIndex.paths || {}, previousCameraIndex.paths || {}, snapshot, previousSnapshot)
-      ],
-      [
-        "CameraIndex volumeDelta",
-        cacheStatsText(
-          cameraIndex.volumeDelta || {},
-          previousCameraIndex.volumeDelta || {},
-          snapshot,
-          previousSnapshot
-        )
-      ],
       ["Preview index cache", previewIndexCacheText(previewIndex, previousPreviewIndex, snapshot, previousSnapshot)],
       [
         "Preview index paths",
@@ -5155,33 +4895,6 @@
       ["Slow workset loads", retentionCatalogSlowWorksetLoadsText(catalog)],
       ["Catalog prune", retentionCatalogCachePruneText(catalog)]
     ];
-  }
-
-  function actualHourStateHeadCacheText(catalogQueue) {
-    if (!catalogQueue || typeof catalogQueue !== "object") return "-";
-    const liveCache = catalogQueue.hourIndexLiveCache || {};
-    return [
-      catalogQueue.hourIndexCachePayloadEntries != null
-        ? `payload ${formatCount(catalogQueue.hourIndexCachePayloadEntries)} entries`
-        : null,
-      catalogQueue.hourIndexCacheDeltaEntries != null
-        ? `delta ${formatCount(catalogQueue.hourIndexCacheDeltaEntries)} entries`
-        : null,
-      catalogQueue.hourIndexCacheDeltaPendingCameras != null
-        ? `pending ${formatCount(catalogQueue.hourIndexCacheDeltaPendingCameras)} cameras`
-        : null,
-      catalogQueue.hourIndexCacheDeltaPendingHours != null
-        ? `${formatCount(catalogQueue.hourIndexCacheDeltaPendingHours)} hours`
-        : null,
-      catalogQueue.hourIndexCacheOldestPendingAgeMs != null
-        ? `oldest ${formatDurationMsShort(catalogQueue.hourIndexCacheOldestPendingAgeMs)}`
-        : null,
-      liveCache.payloadEntries != null ? `payload ${formatCount(liveCache.payloadEntries)} entries` : null,
-      liveCache.deltaEntries != null ? `delta ${formatCount(liveCache.deltaEntries)} entries` : null,
-      liveCache.pendingCameras != null ? `pending ${formatCount(liveCache.pendingCameras)} cameras` : null,
-      liveCache.pendingHours != null ? `${formatCount(liveCache.pendingHours)} hours` : null,
-      liveCache.oldestMs != null ? `oldest ${formatDurationMsShort(liveCache.oldestMs)}` : null
-    ].filter(Boolean).join(" · ") || "not populated yet";
   }
 
   function actualIndexHidxActualText(actual) {
@@ -5269,8 +4982,7 @@
     ].filter(Boolean).join(" · ") || "-";
   }
 
-  function actualIndexCidxMaterializerText(actual, cameraMaterializer) {
-    const materializer = cameraMaterializer || {};
+  function actualIndexCidxMaterializerText(actual) {
     if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
     const cidx = actual.cidxMaterializer || {};
     return [
@@ -5278,21 +4990,7 @@
       `${formatCount(cidx.pendingHours || 0)} pending hours`,
       `${formatCount(cidx.reads || 0)} reads`,
       `${formatCount(cidx.acks || 0)} acks`,
-      cidx.lagMs != null ? `native lag ${formatDurationMsShort(cidx.lagMs)}` : null,
-      materializer.pending != null ? `${formatCount(materializer.pending)} materializer pending` : null,
-      materializer.lagMs != null ? `lag ${formatDurationMsShort(materializer.lagMs)}` : null
-    ].filter(Boolean).join(" · ") || "-";
-  }
-
-  function actualIndexLegacyText(actual) {
-    if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
-    const legacy = actual.legacy || {};
-    return [
-      `${formatCount(legacy.directHourIndexReads || 0)} HourIndex reads`,
-      `${formatCount(legacy.directHourIndexWrites || 0)} HourIndex writes`,
-      `${formatCount(legacy.directCameraIndexReads || 0)} CameraIndex reads`,
-      `${formatCount(legacy.directCameraIndexWrites || 0)} CameraIndex writes`,
-      `${formatCount(legacy.filesystemFallbacks || 0)} filesystem fallbacks`
+      cidx.lagMs != null ? `lag ${formatDurationMsShort(cidx.lagMs)}` : null
     ].filter(Boolean).join(" · ") || "-";
   }
 
@@ -5321,53 +5019,6 @@
       actual.oldestActualChangeAgeMs != null
         ? `oldest actual ${formatDurationMsShort(actual.oldestActualChangeAgeMs)}`
         : null
-    ].filter(Boolean).join(" · ") || "-";
-  }
-
-  function actualCameraStateCacheText(queue, cameraMaterializer) {
-    const actual = (queue && queue.actualDeleteState) || {};
-    const materializer = cameraMaterializer || {};
-    const hasActual = Object.keys(actual).length > 0;
-    const hasMaterializer = Object.keys(materializer).length > 0;
-    if (!hasActual && !hasMaterializer) return "not populated yet";
-
-    return [
-      hasActual ? `${formatCount(actual.actualCameraEntries)} cameras` : null,
-      hasActual ? `${formatCount(actual.dirtyCidxHours)} dirty cidx hours` : null,
-      materializer.pending != null ? `${formatCount(materializer.pending)} pending` : null,
-      materializer.pendingCameras != null ? `${formatCount(materializer.pendingCameras)} pending cameras` : null,
-      materializer.pendingUpserts != null ? `${formatCount(materializer.pendingUpserts)} upserts` : null,
-      materializer.pendingDeletes != null ? `${formatCount(materializer.pendingDeletes)} deletes` : null,
-      materializer.deltaHourSnapshots != null ? `${formatCount(materializer.deltaHourSnapshots)} snapshots` : null,
-      materializer.missingHourSummaries != null
-        ? `${formatCount(materializer.missingHourSummaries)} missing summaries`
-        : null,
-      materializer.lastLagMs != null ? `lag ${formatDurationMsShort(materializer.lastLagMs)}` : null,
-      materializer.oldestPendingAgeMs != null
-        ? `oldest ${formatDurationMsShort(materializer.oldestPendingAgeMs)}`
-        : null,
-      materializer.materializedCameras != null
-        ? `${formatCount(materializer.materializedCameras)} materialized`
-        : null,
-      materializer.upsertedHours != null ? `${formatCount(materializer.upsertedHours)} hours` : null,
-      materializer.failures != null ? `${formatCount(materializer.failures)} failures` : null
-    ].filter(Boolean).join(" · ") || "-";
-  }
-
-  function cidxDirtyJournalCacheText(cameraMaterializer) {
-    const materializer = cameraMaterializer || {};
-    const flusher = materializer.cidxIntentFlusher || {};
-    if (Object.keys(materializer).length === 0 && Object.keys(flusher).length === 0) {
-      return "not populated yet";
-    }
-
-    return [
-      materializer.pending != null ? `${formatCount(materializer.pending)} dirty hours pending` : null,
-      materializer.pendingCameras != null ? `${formatCount(materializer.pendingCameras)} cameras` : null,
-      materializer.pendingUpserts != null ? `${formatCount(materializer.pendingUpserts)} upserts` : null,
-      materializer.pendingDeletes != null ? `${formatCount(materializer.pendingDeletes)} deletes` : null,
-      materializer.deltaHourSnapshots != null ? `${formatCount(materializer.deltaHourSnapshots)} snapshots` : null,
-      Object.keys(flusher).length > 0 ? retentionCidxIntentFlusherText(flusher) : null
     ].filter(Boolean).join(" · ") || "-";
   }
 
@@ -5747,17 +5398,6 @@
     return [
       queue.cacheUpdatedCameras != null ? `${formatCount(queue.cacheUpdatedCameras)} camera updates` : null,
       queue.cacheUpdatedHours != null ? `${formatCount(queue.cacheUpdatedHours)} hour updates` : null
-    ].filter(Boolean).join(" · ") || "-";
-  }
-
-  function writeQueueHourIndexLiveCacheText(queue) {
-    if (!queue) return "-";
-    return [
-      queue.hourIndexCachePayloadEntries != null ? `payload ${formatCount(queue.hourIndexCachePayloadEntries)} entries` : null,
-      queue.hourIndexCacheDeltaEntries != null ? `delta ${formatCount(queue.hourIndexCacheDeltaEntries)} entries` : null,
-      queue.hourIndexCacheDeltaPendingCameras != null ? `pending ${formatCount(queue.hourIndexCacheDeltaPendingCameras)} cameras` : null,
-      queue.hourIndexCacheDeltaPendingHours != null ? `${formatCount(queue.hourIndexCacheDeltaPendingHours)} hours` : null,
-      queue.hourIndexCacheOldestPendingAgeMs != null ? `oldest ${formatMs(queue.hourIndexCacheOldestPendingAgeMs)}` : null
     ].filter(Boolean).join(" · ") || "-";
   }
 
@@ -6384,8 +6024,6 @@
       { key: "writeQueueCatalogPending", label: "Catalog pending", color: "#8b949e", format: formatCount },
       { key: "writeQueueCatalogQueuedPending", label: "Queued pending", color: "#5b84ff", format: formatCount },
       { key: "writeQueueIndexPending", label: "Index pending", color: "#7c5cff", format: formatCount },
-      { key: "cameraIndexCidxNativePendingGroups", label: "Native CIDX groups", color: "#2aa876", format: formatCount },
-      { key: "cameraIndexCidxNativePendingHours", label: "Native CIDX hours", color: "#b96500", format: formatCount, dash: [5, 4] },
       { key: "writeQueueCatalogActiveFlushPending", label: "Active flush", color: "#2aa876", format: formatCount, dash: [6, 4] }
     ];
   }
@@ -6760,29 +6398,10 @@
   function historyCameraIndexCidxSeries() {
     return [
       {
-        key: "cameraIndexCidxNativeWrittenPatchesPerSecond",
-        label: "written patches",
+        key: "cameraIndexCidxPatchOpsPerSecond",
+        avgKey: "cameraIndexCidxPatchAvgMs",
+        label: "patch",
         color: "#2aa876",
-        format: formatOpsRate
-      },
-      {
-        key: "cameraIndexCidxNativeReceivedIntentsPerSecond",
-        label: "received intents",
-        color: "#b96500",
-        format: formatOpsRate
-      },
-      {
-        key: "cameraIndexCidxNativeReplacedIntentsPerSecond",
-        label: "coalesced intents",
-        color: "#a475ff",
-        format: formatOpsRate,
-        dash: [5, 4]
-      },
-      {
-        key: "cameraIndexCidxNativeFlushesPerSecond",
-        avgKey: "cameraIndexCidxNativeAvgFlushMs",
-        label: "native batches",
-        color: "#5b84ff",
         format: formatOpsRate
       },
       {
@@ -6805,13 +6424,6 @@
         color: "#d6534a",
         format: formatOpsRate,
         dash: [5, 4]
-      },
-      {
-        key: "cameraIndexCidxNativeErrorsPerSecond",
-        label: "native errors",
-        color: "#1f2937",
-        format: formatOpsRate,
-        dash: [2, 4]
       }
     ];
   }
@@ -7051,12 +6663,7 @@
       `catalog ${formatCount(row.writeQueueCatalogPending)} pending`,
       `queued ${formatCount(row.writeQueueCatalogQueuedPending)}`,
       `active flush ${formatCount(row.writeQueueCatalogActiveFlushPending)}`,
-      `index ${formatCount(row.writeQueueIndexPending)} pending`,
-      `native cidx ${formatCount(row.cameraIndexCidxNativePendingGroups)} groups`,
-      `native hours ${formatCount(row.cameraIndexCidxNativePendingHours)}`,
-      row.cameraIndexCidxNativeOldestAgeMs != null
-        ? `native oldest ${formatMaterializationLag(row.cameraIndexCidxNativeOldestAgeMs)}`
-        : null
+      `index ${formatCount(row.writeQueueIndexPending)} pending`
     ].filter(Boolean).join(" · ");
   }
 
