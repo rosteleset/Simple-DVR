@@ -1853,6 +1853,23 @@ struct CidxTableEntry {
     bytes: u64,
 }
 
+pub(crate) struct CidxSnapshot {
+    pub generation: u64,
+    pub hours: u64,
+    pub bytes: u64,
+    pub entries: Vec<CidxSnapshotEntry>,
+}
+
+#[derive(Clone)]
+pub(crate) struct CidxSnapshotEntry {
+    pub hour_key: String,
+    pub generation: u64,
+    pub from_unix_ms: Option<i64>,
+    pub to_unix_ms: Option<i64>,
+    pub segment_count: u64,
+    pub bytes: u64,
+}
+
 struct CidxBlock {
     epoch_hour: i64,
     generation: u64,
@@ -3463,6 +3480,57 @@ fn cidx_read_header(path: &str) -> std::io::Result<CidxHeader> {
         .filter_map(|offset| cidx_decode_header_slot(&body[*offset..*offset + CIDX_HEADER_SIZE]))
         .max_by_key(|header| header.generation)
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid cidx"))
+}
+
+pub(crate) fn cidx_load_snapshot(path: &str) -> Result<Option<CidxSnapshot>, String> {
+    let header = match cidx_read_header(path) {
+        Ok(header) => header,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cidx_read_failed:{error}")),
+    };
+
+    let mut entries = header
+        .table
+        .iter()
+        .filter(|entry| entry.state == CIDX_STATE_PRESENT && entry.epoch_hour >= 0)
+        .filter_map(cidx_snapshot_entry)
+        .collect::<Vec<_>>();
+    entries.sort_by(|left, right| left.hour_key.cmp(&right.hour_key));
+
+    let bytes = entries
+        .iter()
+        .fold(0_u64, |acc, entry| acc.saturating_add(entry.bytes));
+
+    Ok(Some(CidxSnapshot {
+        generation: header.generation,
+        hours: entries.len() as u64,
+        bytes,
+        entries,
+    }))
+}
+
+fn cidx_snapshot_entry(entry: &CidxTableEntry) -> Option<CidxSnapshotEntry> {
+    Some(CidxSnapshotEntry {
+        hour_key: cidx_hour_key_for_epoch_hour(entry.epoch_hour)?,
+        generation: entry.hour_generation,
+        from_unix_ms: cidx_present_i64(entry.from_unix_ms),
+        to_unix_ms: cidx_present_i64(entry.to_unix_ms),
+        segment_count: entry.segment_count as u64,
+        bytes: entry.bytes,
+    })
+}
+
+fn cidx_hour_key_for_epoch_hour(epoch_hour: i64) -> Option<String> {
+    let seconds = epoch_hour.checked_mul(3_600)?;
+    let datetime = time::OffsetDateTime::from_unix_timestamp(seconds).ok()?;
+    let month: u8 = datetime.month().into();
+    Some(format!(
+        "{:04}/{:02}/{:02}/{:02}",
+        datetime.year(),
+        month,
+        datetime.day(),
+        datetime.hour()
+    ))
 }
 
 fn cidx_read_header_or_create(path: &str) -> std::io::Result<CidxHeader> {
@@ -7099,6 +7167,25 @@ fn nif_actual_index_cidx_deltas<'a>(
     keys: Vec<(String, String)>,
 ) -> NifResult<Term<'a>> {
     actual_index_state::cidx_deltas_term(env, keys)
+}
+
+#[rustler::nif]
+fn nif_actual_index_cidx_camera_snapshot<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    camera: String,
+    volume_root: String,
+    camera_path: String,
+    cidx_path: String,
+) -> NifResult<Term<'a>> {
+    actual_index_state::cidx_camera_snapshot_term(
+        env,
+        volume_id,
+        camera,
+        volume_root,
+        camera_path,
+        cidx_path,
+    )
 }
 
 #[rustler::nif]

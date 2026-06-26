@@ -20,7 +20,6 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.ActualIndexState
-  alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CatalogRepairQueue
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
@@ -4051,14 +4050,19 @@ defmodule SesameDvr.Retention.Cleaner do
        ) do
     started_at = System.monotonic_time(:millisecond)
 
-    case CameraIndex.load_logical(volume, camera_name, validate_loaded_placements: false) do
-      {:ok, %{hours: hours}} when is_map(hours) ->
+    case ActualIndexState.cidx_camera_snapshot(volume, camera_name) do
+      {:ok, %{hours: snapshot_hours}} when is_map(snapshot_hours) ->
         note_retention_catalog_cache_load(:ok, started_at)
-        hours = Map.drop(hours, MapSet.to_list(deleted_hour_keys))
 
-        if retention_catalog_valid_hours_generation?(hours) do
-          :ok
-        else
+        {hours, missing_generation_count} =
+          retention_catalog_cidx_actual_snapshot_hours(
+            volume,
+            camera_name,
+            snapshot_hours,
+            deleted_hour_keys
+          )
+
+        if missing_generation_count > 0 or not retention_catalog_valid_hours_generation?(hours) do
           increment_retention_catalog_cache_counter(:workset_missing_generation_rejected)
         end
 
@@ -4069,6 +4073,39 @@ defmodule SesameDvr.Retention.Cleaner do
         nil
     end
   end
+
+  defp retention_catalog_cidx_actual_snapshot_hours(
+         volume,
+         camera_name,
+         snapshot_hours,
+         deleted_hour_keys
+       )
+       when is_map(snapshot_hours) do
+    snapshot_hours
+    |> Map.drop(MapSet.to_list(deleted_hour_keys))
+    |> Enum.reduce({%{}, 0}, fn {hour_key, entry}, {hours, missing_count} ->
+      case retention_catalog_cache_placement_from_hour_state(
+             volume,
+             camera_name,
+             hour_key,
+             entry
+           ) do
+        {:ok, placement} ->
+          {Map.put(hours, hour_key, [placement]), missing_count}
+
+        _missing ->
+          {hours, missing_count + 1}
+      end
+    end)
+  end
+
+  defp retention_catalog_cidx_actual_snapshot_hours(
+         _volume,
+         _camera_name,
+         _snapshot_hours,
+         _deleted_hour_keys
+       ),
+       do: {%{}, 0}
 
   defp retention_catalog_cleanup_needed?(
          _catalog,
@@ -4338,8 +4375,8 @@ defmodule SesameDvr.Retention.Cleaner do
       {:summary, summary} when is_map(summary) ->
         # VolumeIndex is only a coarse upper-level summary. It can decide that a
         # lower level must be checked, but it must not synthesize delete work on
-        # its own. Exact candidates come from CameraIndex plus changed HourIndex
-        # summaries cached from recent retention mutations.
+        # its own. Exact candidates come from native CIDX/HIDX actual state plus
+        # changed HourIndex summaries cached from recent retention mutations.
         if retention_catalog_summary_needs_cleanup?(summary, cutoff_ms) do
           cond do
             event_archive_policy_enabled?(event_archive_policy) ->
@@ -4544,11 +4581,20 @@ defmodule SesameDvr.Retention.Cleaner do
        ) do
     overlay_hours = Map.new(overlay_hour_keys, &{&1, true})
 
-    case CameraIndex.retention_candidate_hours(volume, camera_name, cutoff_ms,
-           load_writer_only: true,
-           validate_loaded_placements: false
-         ) do
-      {:ok, hours} when is_map(hours) ->
+    case ActualIndexState.cidx_camera_snapshot(volume, camera_name) do
+      {:ok, %{hours: snapshot_hours}} when is_map(snapshot_hours) ->
+        {hours, missing_generation_count} =
+          retention_catalog_cidx_actual_snapshot_hours(
+            volume,
+            camera_name,
+            snapshot_hours,
+            deleted_hour_keys
+          )
+
+        if missing_generation_count > 0 do
+          increment_retention_catalog_cache_counter(:workset_missing_generation_rejected)
+        end
+
         {:ok,
          hours
          |> retention_catalog_candidate_hour_dirs(
@@ -4560,7 +4606,7 @@ defmodule SesameDvr.Retention.Cleaner do
          )
          |> uniq_retention_hour_dirs()}
 
-      :error ->
+      _missing ->
         enqueue_catalog_repair(volume, camera_name, :missing_retention_catalog_camera)
         :error
     end

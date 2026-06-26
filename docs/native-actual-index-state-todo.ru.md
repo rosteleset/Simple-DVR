@@ -224,9 +224,10 @@ materializer не имеет права брать их в disk materialization,
 
 1. Retention planner смотрит `ActualHourState`, а не `.cidx`.
 2. Planner выбирает только segment-ы со статусом `present`.
-3. Перед enqueue в `DeleteQueue` engine атомарно переводит выбранные segment-ы в
-   `delete_queued`.
-4. `DeleteQueue` получает задачи.
+3. Planner формирует задачи на удаление и передает их в `DeleteQueue`.
+4. Только после acceptance в `DeleteQueue` native actual-state engine переводит
+   выбранные segment-ы в `delete_queued`. Если задача не принята лимитами
+   очереди, `HIDX actual cache` не должен получать ложный `delete_queued`.
 5. При старте worker-а segment может перейти в `delete_active`.
 6. После физического удаления:
    - segment становится `deleted`;
@@ -249,8 +250,8 @@ DeleteQueue, даже если `.hidx` и `.cidx` еще не материали
 Если actual state показывает, что час полностью истек и внутри нет защищенных
 event/archive ranges:
 
-- если есть `present` сегменты, planner может поставить их как batch/dir delete,
-  предварительно переведя их в `delete_queued`;
+- если есть `present` сегменты, planner может поставить их как batch/dir delete;
+  переход в `delete_queued` делает `DeleteQueue` только после acceptance;
 - если после удаления по actual state час пуст, можно удалить hour dir целиком;
 - orphan/unindexed remainder внутри hour dir удаляется вместе с директорией;
 - отсутствие директории считается успешным физическим состоянием, но не должно
@@ -624,25 +625,28 @@ fallback. Repair - отдельный явный режим.
 
 ## Open questions
 
-- Текущая ветка добавляет native `HIDX actual` lookup и native HIDX prefix
-  materializer из actual state, но для полного соответствия модели еще нужен
-  native `cidx_camera_snapshot` / CIDX disk-mirror loader. До этого
-  `Retention.Cleaner.load_retention_catalog_camera_workset/7` может оставаться
-  только временным compatibility bootstrap через `CameraIndex.load_logical`; это
-  прямой bypass CIDX actual и должен быть удален следующим шагом.
-- `Ingest.ArchiveTargetBroker` live-buffer archive prune еще читает legacy
-  `CameraIndex.load` и мутирует текущий hour через legacy `HourIndex.load` /
-  `delete_segments_from_index` / `rebuild`. Для полного запрета bypass нужен
-  native CIDX camera snapshot плюс native HIDX current-hour prune/repair API,
-  либо перевод live-buffer archive prune через `DeleteQueue` + `ActualIndexState`.
+- Текущая ветка добавляет native `cidx_camera_snapshot` / CIDX disk-mirror
+  loader, и `Retention.Cleaner.load_retention_catalog_camera_workset/7` должен
+  использовать только native CIDX actual projection. Возврат к
+  `CameraIndex.load_logical` в этом пути запрещен: это прямой bypass CIDX actual.
+- `Ingest.ArchiveTargetBroker` live-buffer archive prune переведен на native
+  CIDX camera snapshot и native HIDX current-hour snapshot; legacy
+  `CameraIndex.load`, `HourIndex.load`, `delete_segments_from_index` и `rebuild`
+  не должны возвращаться в этот path. Оставшийся вопрос: direct physical delete
+  в этом ingest path должен стать полноценной `DeleteQueue` задачей или
+  отдельным native live-buffer prune worker-ом, чтобы owner статусов был единым
+  и для live-buffer сценария.
 - `Retention.TombstoneCleanup` на startup еще читает старые tombstone `.hidx`
   через `HourIndex.load`. Нужно заменить это native delete-pending/tombstone
   journal recovery или явно оставить только offline compatibility режимом,
   недоступным planner/read hot path.
 - Текущий native HIDX materializer материализует только strict prefix delete:
   `deleted` segment-ы в начале hour. Non-prefix deletes нельзя silently
-  материализовать prefix trim-ом; нужен отдельный native rewrite /
-  deleted-filenames policy или явный repair режим.
+  материализовать prefix trim-ом. Любой non-prefix delete/whole-hour/current-hour
+  prune должен идти через native HIDX rewrite/patch policy, который учитывает
+  структуру `.hidx`/`.cidx` файлов и может менять только header/links/table
+  entries, когда это безопасно. Legacy BEAM `HourIndex.delete_segments_from_index`
+  не должен оставаться normal materialization path.
 - `CameraIndexMaterializer` уже читает dirty state из native CIDX actual, но
   сам worker остается BEAM scheduler shell вокруг native `.cidx` patcher. Нужно
   решить, достаточно ли этого как "native materialization", или переносить весь

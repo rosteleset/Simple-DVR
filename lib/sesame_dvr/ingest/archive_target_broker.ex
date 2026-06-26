@@ -19,10 +19,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Retention.DeleteQueue
-  alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Storage.ArchiveStorage
-  alias SesameDvr.Storage.CameraIndex
-  alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
   alias SesameDvr.Timelapse.Metrics, as: TimelapseMetrics
@@ -789,15 +787,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   defp maybe_prune_live_buffer_archive(%{config: config} = context, %Camera{} = camera, target) do
     case live_buffer_segment_limit(config, camera) do
       limit when is_integer(limit) and limit > 0 ->
-        case prune_live_buffer_archive(context, camera.name, target, limit) do
-          :ok ->
-            :ok
-
-          {:error, reason} ->
-            Logger.warning(
-              "Archive target broker failed to prune live buffer camera=#{camera.name} reason=#{inspect(reason)}"
-            )
-        end
+        prune_live_buffer_archive(context, camera.name, target, limit)
 
       _other ->
         :ok
@@ -814,25 +804,22 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
        ) do
     volumes_by_id
     |> Map.values()
-    |> Enum.reduce_while(:ok, fn volume, :ok ->
-      case prune_live_buffer_volume(volume, camera_name, keep_target, limit) do
-        :ok ->
-          {:cont, :ok}
-
-        {:error, _reason} = error ->
-          {:halt, error}
-      end
+    |> Enum.each(fn volume ->
+      prune_live_buffer_volume(volume, camera_name, keep_target, limit)
     end)
+
+    :ok
   end
 
   defp prune_live_buffer_volume(%Volume{} = volume, camera_name, keep_target, limit) do
-    case CameraIndex.load(volume, camera_name) do
-      {:ok, %{hours: camera_hours}} ->
+    case ActualIndexState.cidx_camera_snapshot(volume, camera_name) do
+      {:ok, %{hours: snapshot_hours}} when is_map(snapshot_hours) ->
+        camera_hours = live_buffer_camera_hours(volume, snapshot_hours)
         result = prune_live_buffer_hours(volume, camera_name, camera_hours, keep_target, limit)
 
         finish_live_buffer_prune(volume, camera_name, result)
 
-      :error when volume.id == keep_target.volume_id ->
+      _missing when volume.id == keep_target.volume_id ->
         result = prune_live_buffer_current_target_hour(volume, camera_name, keep_target, limit)
         finish_live_buffer_prune(volume, camera_name, result)
 
@@ -860,12 +847,39 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     )
   end
 
-  defp finish_live_buffer_prune(volume, camera_name, result) do
-    with :ok <- apply_live_buffer_prune_catalog_changes(volume, camera_name, result) do
-      notify_live_buffer_pruned(camera_name, result)
-      :ok
+  defp finish_live_buffer_prune(_volume, camera_name, result) do
+    notify_live_buffer_pruned(camera_name, result)
+    :ok
+  end
+
+  defp live_buffer_camera_hours(%Volume{} = volume, snapshot_hours) when is_map(snapshot_hours) do
+    Enum.reduce(snapshot_hours, %{}, fn {hour_key, entry}, acc ->
+      case live_buffer_snapshot_hour_path(volume, Map.get(entry, :hour_path)) do
+        hour_path when is_binary(hour_path) and hour_path not in ["", "."] ->
+          placement = %{
+            hour_path: hour_path,
+            hour_index: Map.get(entry, :hour_index)
+          }
+
+          Map.put(acc, hour_key, [placement])
+
+        _invalid ->
+          acc
+      end
+    end)
+  end
+
+  defp live_buffer_camera_hours(_volume, _snapshot_hours), do: %{}
+
+  defp live_buffer_snapshot_hour_path(%Volume{root: root}, hour_path) when is_binary(hour_path) do
+    if Path.type(hour_path) == :absolute do
+      Path.relative_to(hour_path, root)
+    else
+      hour_path
     end
   end
+
+  defp live_buffer_snapshot_hour_path(_volume, _hour_path), do: ""
 
   defp prune_live_buffer_hours(volume, camera_name, camera_hours, keep_target, limit)
        when is_map(camera_hours) do
@@ -892,7 +906,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     %{
       deleted_hour_keys: MapSet.new(),
       deleted_segment_paths: MapSet.new(),
-      hour_updates: [],
       io_volume_key: {:volume, id}
     }
   end
@@ -901,7 +914,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     %{
       deleted_hour_keys: MapSet.new(),
       deleted_segment_paths: MapSet.new(),
-      hour_updates: [],
       io_volume_key: nil
     }
   end
@@ -921,14 +933,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       if same_path?(hour_path, keep_target.hour_path) do
         keep_filename = Path.basename(keep_target.segment_path)
 
-        opts = [
-          fingerprint_samples: false,
-          hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
-          hour_index_hidx_load_source: :archive_target_broker_live_buffer_prune_load
-        ]
-
-        case HourIndex.load(hour_path, opts) do
-          {:ok, %{segments: segments} = hour_index} when is_list(segments) ->
+        case ActualIndexState.hidx_hour_snapshot(volume, camera_name, hour_key, hour_path) do
+          {:ok, %{hour_index: %{segments: segments}}} when is_list(segments) ->
             keep_filenames = live_buffer_keep_filenames(segments, keep_filename, limit)
 
             deleted_filenames =
@@ -939,66 +945,18 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
             if deleted_filenames == [] do
               result
             else
-              result = delete_live_buffer_segments(hour_path, deleted_filenames, result)
-
-              case HourIndex.delete_segments_from_index(
-                     camera_name,
-                     hour_key,
-                     hour_path,
-                     hour_index,
-                     deleted_filenames,
-                     opts
-                   ) do
-                {:ok, updated_index} ->
-                  put_live_buffer_hour_update(
-                    result,
-                    volume.id,
-                    camera_name,
-                    hour_key,
-                    hour_path,
-                    updated_index,
-                    opts
-                  )
-
-                _error ->
-                  result
-              end
+              delete_live_buffer_segments(
+                volume,
+                camera_name,
+                hour_key,
+                hour_path,
+                deleted_filenames,
+                result
+              )
             end
 
           _other ->
-            keep_filenames =
-              hour_path
-              |> safe_ls()
-              |> live_buffer_keep_filenames_from_dir(keep_filename, limit)
-
-            deleted_filenames =
-              hour_path
-              |> safe_ls()
-              |> Enum.filter(
-                &(String.ends_with?(&1, ".fmp4") and not MapSet.member?(keep_filenames, &1))
-              )
-
-            if deleted_filenames == [] do
-              result
-            else
-              result = delete_live_buffer_segments(hour_path, deleted_filenames, result)
-
-              case HourIndex.rebuild(camera_name, hour_key, hour_path, opts) do
-                {:ok, updated_index} ->
-                  put_live_buffer_hour_update(
-                    result,
-                    volume.id,
-                    camera_name,
-                    hour_key,
-                    hour_path,
-                    updated_index,
-                    opts
-                  )
-
-                _error ->
-                  result
-              end
-            end
+            result
         end
       else
         delete_live_buffer_hour(volume, camera_name, hour_key, [placement], keep_target, result)
@@ -1019,16 +977,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     |> MapSet.put(keep_filename)
   end
 
-  defp live_buffer_keep_filenames_from_dir(filenames, keep_filename, limit) do
-    filenames
-    |> Enum.filter(&(is_binary(&1) and String.ends_with?(&1, ".fmp4")))
-    |> Enum.sort()
-    |> Enum.take(-limit)
-    |> MapSet.new()
-    |> MapSet.put(keep_filename)
-  end
-
-  defp delete_live_buffer_hour(volume, _camera_name, hour_key, placements, keep_target, result) do
+  defp delete_live_buffer_hour(volume, camera_name, hour_key, placements, keep_target, result) do
     Enum.reduce(placements, result, fn placement, result ->
       hour_path = placement_hour_path(volume, placement)
 
@@ -1051,6 +1000,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
                ) do
             :ok ->
               record_deleted_bytes(bytes)
+              mark_live_buffer_hour_deleted(volume, camera_name, hour_key)
               prune_empty_parent_dirs(hour_path, Path.join([volume.root, "segments"]), result)
 
               result
@@ -1084,30 +1034,96 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end
   end
 
-  defp delete_live_buffer_segments(hour_path, filenames, result) do
+  defp delete_live_buffer_segments(volume, camera_name, hour_key, hour_path, filenames, result) do
     Enum.reduce(filenames, result, fn filename, result ->
       segment_path = Path.join(hour_path, filename)
-      result = delete_live_buffer_file(segment_path, result)
+      result = delete_live_buffer_file(volume, camera_name, hour_key, segment_path, result)
       delete_live_buffer_adjacent_previews(hour_path, filename, result)
       result
     end)
   end
 
-  defp delete_live_buffer_file(path, result) do
+  defp delete_live_buffer_file(volume, camera_name, hour_key, path, result) do
     bytes = regular_file_bytes(path)
+    delete_task_id = path
+    segment_id = Path.basename(path)
+
+    mark_live_buffer_segment_delete_queued(
+      volume,
+      camera_name,
+      hour_key,
+      segment_id,
+      delete_task_id
+    )
 
     case RawFileIO.rm(path, live_buffer_delete_io_opts(:delete_file, path, result)) do
       :ok ->
+        mark_live_buffer_segment_delete_done(delete_task_id)
         record_deleted_bytes(bytes)
         Map.update!(result, :deleted_segment_paths, &MapSet.put(&1, path))
 
       {:error, :enoent} ->
+        mark_live_buffer_segment_delete_done(delete_task_id)
         result
 
       {:error, _reason} ->
+        mark_live_buffer_segment_delete_failed(delete_task_id)
         result
     end
   end
+
+  defp mark_live_buffer_segment_delete_queued(
+         %Volume{id: volume_id},
+         camera_name,
+         hour_key,
+         segment_id,
+         delete_task_id
+       )
+       when is_binary(volume_id) and is_binary(camera_name) and is_binary(hour_key) and
+              is_binary(segment_id) and is_binary(delete_task_id) do
+    _queued =
+      ActualIndexState.mark_delete_queued(
+        volume_id,
+        camera_name,
+        hour_key,
+        [segment_id],
+        delete_task_id
+      )
+
+    _active = ActualIndexState.mark_delete_active(delete_task_id)
+    :ok
+  end
+
+  defp mark_live_buffer_segment_delete_queued(
+         _volume,
+         _camera_name,
+         _hour_key,
+         _segment_id,
+         _delete_task_id
+       ),
+       do: :ok
+
+  defp mark_live_buffer_segment_delete_done(delete_task_id) when is_binary(delete_task_id) do
+    _done = ActualIndexState.mark_delete_done(delete_task_id)
+    :ok
+  end
+
+  defp mark_live_buffer_segment_delete_done(_delete_task_id), do: :ok
+
+  defp mark_live_buffer_segment_delete_failed(delete_task_id) when is_binary(delete_task_id) do
+    _failed = ActualIndexState.mark_delete_failed(delete_task_id)
+    :ok
+  end
+
+  defp mark_live_buffer_segment_delete_failed(_delete_task_id), do: :ok
+
+  defp mark_live_buffer_hour_deleted(%Volume{id: volume_id}, camera_name, hour_key)
+       when is_binary(volume_id) and is_binary(camera_name) and is_binary(hour_key) do
+    _deleted = ActualIndexState.mark_hour_deleted(volume_id, camera_name, hour_key)
+    :ok
+  end
+
+  defp mark_live_buffer_hour_deleted(_volume, _camera_name, _hour_key), do: :ok
 
   defp delete_live_buffer_adjacent_previews(hour_path, filename, result) do
     basename = Path.basename(filename, Path.extname(filename))
@@ -1131,46 +1147,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       {:error, :enoent} -> :ok
       {:error, _reason} -> :ok
     end
-  end
-
-  defp put_live_buffer_hour_update(
-         result,
-         _volume_id,
-         camera_name,
-         hour_key,
-         hour_path,
-         hour_index,
-         _opts
-       ) do
-    update = %{
-      camera: camera_name,
-      hour_key: hour_key,
-      hour_path: hour_path,
-      hour_index: Map.take(hour_index, [:generation, :folder_fingerprint, :summary]),
-      skip_volume_index?: true
-    }
-
-    Map.update!(result, :hour_updates, &[update | &1])
-  end
-
-  defp apply_live_buffer_prune_catalog_changes(volume, camera_name, result) do
-    deleted_hour_keys =
-      result.deleted_hour_keys
-      |> MapSet.to_list()
-      |> Enum.sort()
-
-    hour_updates = Enum.reverse(result.hour_updates)
-
-    deletes_by_camera =
-      if deleted_hour_keys == [], do: %{}, else: %{camera_name => deleted_hour_keys}
-
-    IndexMutationQueue.enqueue([
-      %{
-        volume: volume,
-        deletes_by_camera: deletes_by_camera,
-        upserts: hour_updates
-      }
-    ])
   end
 
   defp notify_live_buffer_pruned(camera_name, result) do
@@ -1201,7 +1177,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   defp safe_under_root?(path, root) do
     path = Path.expand(path)
     root = Path.expand(root)
-    path == root or String.starts_with?(path, root <> "/")
+    path != root and String.starts_with?(path, root <> "/")
   end
 
   defp safe_ls(path) do

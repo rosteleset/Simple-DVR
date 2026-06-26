@@ -11,8 +11,8 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Onvif.MotionEventRangeStore
   alias SesameDvr.Retention.DeleteQueue
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.ArchiveStorage
-  alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.RawFileIO
 
   @day_ms 24 * 60 * 60 * 1_000
@@ -615,15 +615,12 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
     end
   end
 
-  defp catalog_hour_bytes(%Volume{} = volume, camera_name, cutoff_ms)
+  defp catalog_hour_bytes(%Volume{} = volume, camera_name, _cutoff_ms)
        when is_binary(camera_name) do
-    case CameraIndex.retention_candidate_hours(volume, camera_name, cutoff_ms,
-           load_writer_only: true,
-           validate_loaded_placements: false
-         ) do
-      {:ok, hours} when is_map(hours) ->
-        Map.new(hours, fn {hour_key, placements} ->
-          {hour_key, placements_bytes(placements)}
+    case ActualIndexState.cidx_camera_snapshot(volume, camera_name) do
+      {:ok, %{hours: hours}} when is_map(hours) ->
+        Map.new(hours, fn {hour_key, hour} ->
+          {hour_key, actual_snapshot_hour_bytes(hour)}
         end)
         |> Enum.reject(fn {_hour_key, bytes} -> bytes == :unknown end)
         |> Map.new()
@@ -637,18 +634,11 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
     :exit, _reason -> %{}
   end
 
-  defp placements_bytes(placements) do
-    placements
-    |> List.wrap()
-    |> Enum.find_value(:unknown, &placement_bytes/1)
-  end
+  defp actual_snapshot_hour_bytes(%{hour_index: %{summary: %{bytes: bytes}}})
+       when is_integer(bytes) and bytes > 0,
+       do: bytes
 
-  defp placement_bytes(%{bytes: bytes}) when is_integer(bytes) and bytes > 0, do: bytes
-
-  defp placement_bytes(%{summary: %{bytes: bytes}}) when is_integer(bytes) and bytes > 0,
-    do: bytes
-
-  defp placement_bytes(_placement), do: nil
+  defp actual_snapshot_hour_bytes(_hour), do: :unknown
 
   defp truthy?(value) when value in [true, 1, "1", "true", "TRUE", "yes", "YES"], do: true
   defp truthy?(_value), do: false

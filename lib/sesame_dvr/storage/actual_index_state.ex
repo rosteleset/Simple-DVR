@@ -1,7 +1,11 @@
 defmodule SesameDvr.Storage.ActualIndexState do
   @moduledoc false
 
+  alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Native.FFmpegIngest
+  alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.CameraIndex
+  alias SesameDvr.Storage.CameraIndexCidx
   alias SesameDvr.Storage.HourIndex
 
   @default_tail_ttl_ms 2 * 60 * 60 * 1_000
@@ -144,6 +148,21 @@ defmodule SesameDvr.Storage.ActualIndexState do
     |> Enum.reject(&(&1.entries == []))
   end
 
+  def cidx_camera_snapshot(volume, camera, opts \\ [])
+
+  def cidx_camera_snapshot(%Volume{} = volume, camera, opts) when is_binary(camera) do
+    FFmpegIngest.actual_index_cidx_camera_snapshot(
+      volume_id(volume),
+      camera,
+      volume_root(volume, opts),
+      camera_path(volume, camera, opts),
+      cidx_path(volume, camera, opts)
+    )
+    |> normalize_cidx_snapshot()
+  end
+
+  def cidx_camera_snapshot(_volume, _camera, _opts), do: :not_found
+
   def cidx_ack_delta(volume_id, camera, generation, _opts \\ []) do
     case FFmpegIngest.actual_index_cidx_ack_delta(volume_id, camera, generation) do
       true -> :ok
@@ -238,6 +257,59 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   defp normalize_cidx_delta(_delta),
     do: %{volume_id: nil, camera: nil, generation: 0, applied_generation: 0, entries: []}
+
+  defp normalize_cidx_snapshot(%{} = snapshot) do
+    case string_value(snapshot, "status") do
+      "present" ->
+        {:ok,
+         %{
+           status: :present,
+           source: string_value(snapshot, "source"),
+           volume_id: string_value(snapshot, "volumeId"),
+           volume_root: string_value(snapshot, "volumeRoot"),
+           camera: string_value(snapshot, "camera"),
+           generation: int_value(snapshot, "generation"),
+           disk_generation: int_value(snapshot, "diskGeneration"),
+           dirty_cidx?: bool_value(snapshot, "dirtyCidx"),
+           hours: normalize_cidx_snapshot_hours(map_value(snapshot, "hours"))
+         }}
+
+      _other ->
+        :not_found
+    end
+  end
+
+  defp normalize_cidx_snapshot(_snapshot), do: :not_found
+
+  defp normalize_cidx_snapshot_hours(%{} = hours) do
+    hours
+    |> Enum.map(fn {hour_key, hour} ->
+      {to_string(hour_key), normalize_cidx_snapshot_hour(hour)}
+    end)
+    |> Enum.reject(fn {_hour_key, hour} -> is_nil(hour) end)
+    |> Map.new()
+  end
+
+  defp normalize_cidx_snapshot_hours(_hours), do: %{}
+
+  defp normalize_cidx_snapshot_hour(%{} = hour) do
+    case normalize_hour_index(map_value(hour, "hourIndex")) do
+      nil ->
+        nil
+
+      hour_index ->
+        %{
+          hour_path: string_value(hour, "hourPath"),
+          generation: int_value(hour, "generation"),
+          hidx_generation: int_value(hour, "hidxGeneration"),
+          hidx_materialized_generation: int_value(hour, "hidxMaterializedGeneration"),
+          hidx_status: string_value(hour, "hidxStatus"),
+          hour_index: hour_index
+        }
+    end
+  end
+
+  defp normalize_cidx_snapshot_hour(_hour), do: nil
 
   defp normalize_cidx_entry(%{} = entry) do
     state =
@@ -372,6 +444,29 @@ defmodule SesameDvr.Storage.ActualIndexState do
   end
 
   defp hidx_path_for_volume(_volume, _hour_path), do: ""
+
+  defp camera_path(%Volume{} = volume, camera, opts) do
+    case Keyword.get(opts, :camera_path) do
+      path when is_binary(path) -> path
+      _missing -> ArchiveStorage.camera_path(volume, camera)
+    end
+  end
+
+  defp camera_path(_volume, _camera, opts), do: to_string(Keyword.get(opts, :camera_path, ""))
+
+  defp cidx_path(%Volume{} = volume, camera, opts) do
+    case Keyword.get(opts, :cidx_path) do
+      path when is_binary(path) ->
+        path
+
+      _missing ->
+        volume
+        |> CameraIndex.path(camera, writer_id: HourIndex.writer_id_for_volume(volume))
+        |> CameraIndexCidx.path_for_term_path()
+    end
+  end
+
+  defp cidx_path(_volume, _camera, opts), do: to_string(Keyword.get(opts, :cidx_path, ""))
 
   defp segment_id(segment_path, metadata) do
     metadata

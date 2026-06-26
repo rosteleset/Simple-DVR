@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::{cidx_load_snapshot, CidxSnapshotEntry};
+
 const HIDX_SUPERBLOCK_SIZE: usize = 4096;
 const HIDX_RECORDS_OFFSET: usize = HIDX_SUPERBLOCK_SIZE * 2;
 const HIDX_COVERAGE_SECONDS: usize = 3600;
@@ -598,6 +600,95 @@ pub fn cidx_deltas_term<'a>(env: Env<'a>, keys: Vec<(String, String)>) -> NifRes
     }
 
     Ok(deltas.encode(env))
+}
+
+pub fn cidx_camera_snapshot_term<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    camera: String,
+    volume_root: String,
+    camera_path: String,
+    cidx_path: String,
+) -> NifResult<Term<'a>> {
+    if volume_id.is_empty() || camera.is_empty() {
+        return Term::map_new(env)
+            .map_put("status", "not_found")?
+            .map_put("source", "invalid");
+    }
+
+    let loaded = if cidx_path.is_empty() {
+        Ok(None)
+    } else {
+        cidx_load_snapshot(&cidx_path)
+    };
+
+    let now = now_ms();
+    let mut state = STATE.lock().unwrap();
+    state.cidx_actual_reads = state.cidx_actual_reads.saturating_add(1);
+    let key = CameraKey {
+        volume_id: volume_id.clone(),
+        camera: camera.clone(),
+    };
+
+    match loaded {
+        Ok(Some(snapshot)) => {
+            let camera_state =
+                state
+                    .cameras
+                    .entry(key.clone())
+                    .or_insert_with(|| ActualCameraState {
+                        volume_id: volume_id.clone(),
+                        camera: camera.clone(),
+                        volume_root: volume_root.clone(),
+                        hours: HashMap::new(),
+                        deleted_hours: HashSet::new(),
+                        generation: snapshot.generation,
+                        dirty_cidx: false,
+                        disk_generation: snapshot.generation,
+                        last_materialized_at_ms: now,
+                        updated_ms: now,
+                    });
+
+            camera_state.volume_root = volume_root.clone();
+            camera_state.disk_generation = camera_state.disk_generation.max(snapshot.generation);
+            camera_state.last_materialized_at_ms = now;
+            if camera_state.generation == 0 {
+                camera_state.generation = snapshot.generation;
+            }
+
+            for entry in &snapshot.entries {
+                camera_state
+                    .hours
+                    .entry(entry.hour_key.clone())
+                    .or_insert_with(|| {
+                        cidx_disk_hour_summary(entry, &camera_path, snapshot.generation, now)
+                    });
+            }
+
+            camera_state.dirty_cidx = camera_has_unapplied_cidx_changes(camera_state);
+            state.cidx_disk_mirror.insert(
+                key,
+                CidxDiskMirrorState {
+                    volume_id: volume_id.clone(),
+                    camera: camera.clone(),
+                    generation: snapshot.generation,
+                    hours: snapshot.hours,
+                    bytes: snapshot.bytes,
+                    materialized_at_ms: now,
+                },
+            );
+        }
+        Ok(None) => {}
+        Err(_reason) => {}
+    }
+
+    let Some(camera_state) = state.cameras.get(&CameraKey { volume_id, camera }) else {
+        return Term::map_new(env)
+            .map_put("status", "not_found")?
+            .map_put("source", "cidx_actual");
+    };
+
+    cidx_camera_snapshot_from_state_term(env, camera_state)
 }
 
 pub fn cidx_ack_delta(volume_id: String, camera: String, generation: u64) -> bool {
@@ -1502,6 +1593,44 @@ fn deleted_hour_summary(
     }
 }
 
+fn cidx_disk_hour_summary(
+    entry: &CidxSnapshotEntry,
+    camera_path: &str,
+    cidx_generation: u64,
+    now_ms: i64,
+) -> HourSummary {
+    HourSummary {
+        hour_key: entry.hour_key.clone(),
+        hour_path: join_path(camera_path, &entry.hour_key),
+        generation: cidx_generation,
+        hidx_source_generation: entry.generation,
+        hidx_materialized_generation: entry.generation,
+        hidx_status: HidxMaterializationStatus::Materialized,
+        updated_ms: now_ms,
+        count: entry.segment_count,
+        from_unix_ms: entry.from_unix_ms,
+        to_unix_ms: entry.to_unix_ms,
+        bytes: entry.bytes,
+        ranges: cidx_snapshot_ranges(entry),
+    }
+}
+
+fn cidx_snapshot_ranges(entry: &CidxSnapshotEntry) -> Vec<RangeRecord> {
+    let Some(from_ms) = entry.from_unix_ms else {
+        return Vec::new();
+    };
+    let Some(to_ms) = entry.to_unix_ms else {
+        return Vec::new();
+    };
+    if to_ms < from_ms {
+        return Vec::new();
+    }
+
+    let from = from_ms.div_euclid(1_000);
+    let duration = ((to_ms.saturating_sub(from_ms).max(1) + 999) / 1_000).max(1);
+    vec![RangeRecord { from, duration }]
+}
+
 fn ranges_for_segments(segments: &[&SegmentRecord]) -> Vec<RangeRecord> {
     let mut ranges: Vec<RangeRecord> = Vec::new();
     for segment in segments {
@@ -1588,6 +1717,60 @@ fn camera_delta_entry_term<'a>(
     }
 }
 
+fn cidx_camera_snapshot_from_state_term<'a>(
+    env: Env<'a>,
+    camera_state: &ActualCameraState,
+) -> NifResult<Term<'a>> {
+    let mut hours = Term::map_new(env);
+    let mut summaries = camera_state.hours.values().collect::<Vec<_>>();
+    summaries.sort_by(|left, right| left.hour_key.cmp(&right.hour_key));
+
+    for summary in summaries {
+        if summary.count == 0 || camera_state.deleted_hours.contains(&summary.hour_key) {
+            continue;
+        }
+        hours = hours.map_put(
+            summary.hour_key.clone(),
+            cidx_camera_snapshot_hour_term(env, camera_state, summary)?,
+        )?;
+    }
+
+    Term::map_new(env)
+        .map_put("status", "present")?
+        .map_put("source", "cidx_actual")?
+        .map_put("volumeId", camera_state.volume_id.clone())?
+        .map_put("volumeRoot", camera_state.volume_root.clone())?
+        .map_put("camera", camera_state.camera.clone())?
+        .map_put("generation", camera_state.generation)?
+        .map_put("diskGeneration", camera_state.disk_generation)?
+        .map_put("dirtyCidx", camera_state.dirty_cidx)?
+        .map_put("hours", hours)
+}
+
+fn cidx_camera_snapshot_hour_term<'a>(
+    env: Env<'a>,
+    camera_state: &ActualCameraState,
+    summary: &HourSummary,
+) -> NifResult<Term<'a>> {
+    Term::map_new(env)
+        .map_put("hourKey", summary.hour_key.clone())?
+        .map_put("hourPath", summary.hour_path.clone())?
+        .map_put("generation", summary.generation)?
+        .map_put("hidxGeneration", summary.hidx_source_generation)?
+        .map_put(
+            "hidxMaterializedGeneration",
+            summary.hidx_materialized_generation,
+        )?
+        .map_put(
+            "hidxStatus",
+            hidx_materialization_status_str(summary.hidx_status),
+        )?
+        .map_put(
+            "hourIndex",
+            hour_summary_index_term(env, &camera_state.camera, summary)?,
+        )
+}
+
 fn hour_index_term<'a>(env: Env<'a>, hour: &ActualHourState) -> NifResult<Term<'a>> {
     let summary = hour_summary(hour);
     let mut segments = hour
@@ -1620,7 +1803,7 @@ fn hour_summary_index_term<'a>(
         .map_put("hour_key", summary.hour_key.clone())?
         .map_put("hour_path", summary.hour_path.clone())?
         .map_put("layout", "archive_fmp4")?
-        .map_put("generation", summary.generation)?
+        .map_put("generation", summary.hidx_source_generation)?
         .map_put("summary", summary_term(env, summary)?)
 }
 
