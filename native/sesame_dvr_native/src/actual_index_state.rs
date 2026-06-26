@@ -111,6 +111,26 @@ struct RangeRecord {
     duration: i64,
 }
 
+#[derive(Clone, rustler::NifMap)]
+pub struct CidxRestoreEntryTerm {
+    state: String,
+    volume_id: String,
+    volume_root: String,
+    camera: String,
+    hour_key: String,
+    hour_path: String,
+    generation: u64,
+    hidx_generation: u64,
+    hidx_materialized_generation: u64,
+    hidx_status: String,
+    queued_ms: i64,
+    count: u64,
+    from_unix_ms: i64,
+    to_unix_ms: i64,
+    bytes: u64,
+    ranges: Vec<(i64, i64)>,
+}
+
 #[derive(Clone)]
 struct ActualCameraState {
     volume_id: String,
@@ -641,6 +661,92 @@ pub fn cidx_deltas_term<'a>(env: Env<'a>, keys: Vec<(String, String)>) -> NifRes
     }
 
     Ok(deltas.encode(env))
+}
+
+pub fn cidx_restore_entries(entries: Vec<CidxRestoreEntryTerm>) -> u64 {
+    let mut restored = 0_u64;
+    let now = now_ms();
+    let mut state = STATE.lock().unwrap();
+
+    for entry in entries {
+        if !valid_cidx_restore_entry(&entry) {
+            continue;
+        }
+
+        let camera_key = CameraKey {
+            volume_id: entry.volume_id.clone(),
+            camera: entry.camera.clone(),
+        };
+
+        let camera_state = state
+            .cameras
+            .entry(camera_key)
+            .or_insert_with(|| ActualCameraState {
+                volume_id: entry.volume_id.clone(),
+                camera: entry.camera.clone(),
+                volume_root: entry.volume_root.clone(),
+                hours: HashMap::new(),
+                deleted_hours: HashSet::new(),
+                generation: 0,
+                dirty_cidx: false,
+                disk_generation: 0,
+                last_materialized_at_ms: 0,
+                updated_ms: now,
+            });
+
+        let existing_generation = camera_state
+            .hours
+            .get(&entry.hour_key)
+            .map(|summary| summary.generation)
+            .unwrap_or(0);
+
+        if existing_generation > entry.generation {
+            continue;
+        }
+
+        let summary = HourSummary {
+            hour_key: entry.hour_key.clone(),
+            hour_path: entry.hour_path.clone(),
+            generation: entry.generation,
+            hidx_source_generation: entry.hidx_generation,
+            hidx_materialized_generation: entry.hidx_materialized_generation,
+            hidx_status: restore_hidx_status(&entry),
+            updated_ms: if entry.queued_ms > 0 {
+                entry.queued_ms
+            } else {
+                now
+            },
+            count: if entry.state == "deleted" {
+                0
+            } else {
+                entry.count
+            },
+            from_unix_ms: restore_optional_ms(entry.from_unix_ms),
+            to_unix_ms: restore_optional_ms(entry.to_unix_ms),
+            bytes: if entry.state == "deleted" {
+                0
+            } else {
+                entry.bytes
+            },
+            ranges: restore_ranges(&entry.ranges),
+        };
+
+        camera_state.volume_root = entry.volume_root;
+        camera_state.generation = camera_state.generation.max(entry.generation);
+        camera_state.updated_ms = now;
+
+        if entry.state == "deleted" || summary.count == 0 {
+            camera_state.deleted_hours.insert(summary.hour_key.clone());
+        } else {
+            camera_state.deleted_hours.remove(&summary.hour_key);
+        }
+
+        camera_state.hours.insert(summary.hour_key.clone(), summary);
+        camera_state.dirty_cidx = camera_has_unapplied_cidx_changes(camera_state);
+        restored = restored.saturating_add(1);
+    }
+
+    restored
 }
 
 pub fn cidx_camera_snapshot_term<'a>(
@@ -2923,6 +3029,47 @@ fn summary_is_materializable(summary: &HourSummary, disk_generation: u64) -> boo
     summary.generation > disk_generation
         && summary.hidx_status == HidxMaterializationStatus::Materialized
         && summary.hidx_materialized_generation >= summary.hidx_source_generation
+}
+
+fn valid_cidx_restore_entry(entry: &CidxRestoreEntryTerm) -> bool {
+    !entry.volume_id.is_empty()
+        && !entry.camera.is_empty()
+        && !entry.hour_key.is_empty()
+        && (entry.state == "present" || entry.state == "deleted")
+}
+
+fn restore_hidx_status(entry: &CidxRestoreEntryTerm) -> HidxMaterializationStatus {
+    if entry.hidx_status == "hidx_pending"
+        || entry.hidx_materialized_generation < entry.hidx_generation
+    {
+        HidxMaterializationStatus::Pending
+    } else {
+        HidxMaterializationStatus::Materialized
+    }
+}
+
+fn restore_optional_ms(value: i64) -> Option<i64> {
+    if value >= 0 {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn restore_ranges(ranges: &[(i64, i64)]) -> Vec<RangeRecord> {
+    ranges
+        .iter()
+        .filter_map(|(from, duration)| {
+            if *duration > 0 {
+                Some(RangeRecord {
+                    from: *from,
+                    duration: *duration,
+                })
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 fn deleted_hour_hidx_pending(camera: &ActualCameraState, summary: &HourSummary) -> bool {

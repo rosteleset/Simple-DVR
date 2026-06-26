@@ -281,6 +281,14 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> []
   end
 
+  def actual_index_cidx_restore_entries(entries) when is_list(entries) do
+    nif_actual_index_cidx_restore_entries(entries)
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
   def actual_index_cidx_camera_snapshot(volume_id, camera, volume_root, camera_path, cidx_path) do
     case nif_actual_index_cidx_camera_snapshot(
            to_string(volume_id || ""),
@@ -1963,6 +1971,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_actual_index_cidx_deltas(_keys),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_cidx_restore_entries(_entries),
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_actual_index_cidx_camera_snapshot(

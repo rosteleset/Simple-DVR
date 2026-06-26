@@ -6,9 +6,11 @@ defmodule SesameDvr.Storage.ActualIndexState do
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexCidx
+  alias SesameDvr.Storage.CameraIndexDirtyJournal
   alias SesameDvr.Storage.HourIndex
 
   @default_tail_ttl_ms 2 * 60 * 60 * 1_000
+  @nil_int -1
 
   def stats, do: FFmpegIngest.actual_index_state_stats()
 
@@ -25,22 +27,26 @@ defmodule SesameDvr.Storage.ActualIndexState do
   def segment_committed(volume, camera, hour_key, hour_path, segment_path, metadata, opts)
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
              is_binary(segment_path) do
-    FFmpegIngest.actual_index_segment_committed(
-      volume_id(volume),
-      camera,
-      hour_key,
-      volume_root(volume, opts),
-      hour_path,
-      hidx_path(volume, hour_path, opts),
-      segment_id(segment_path, metadata),
-      segment_path,
-      unix_ms(metadata),
-      duration_ms(metadata),
-      bytes(metadata),
-      to_string(Keyword.get(opts, :loaded_from, :ingest)),
-      native_hidx_generation(metadata),
-      Keyword.get(opts, :ttl_ms, @default_tail_ttl_ms)
-    )
+    result =
+      FFmpegIngest.actual_index_segment_committed(
+        volume_id(volume),
+        camera,
+        hour_key,
+        volume_root(volume, opts),
+        hour_path,
+        hidx_path(volume, hour_path, opts),
+        segment_id(segment_path, metadata),
+        segment_path,
+        unix_ms(metadata),
+        duration_ms(metadata),
+        bytes(metadata),
+        to_string(Keyword.get(opts, :loaded_from, :ingest)),
+        native_hidx_generation(metadata),
+        Keyword.get(opts, :ttl_ms, @default_tail_ttl_ms)
+      )
+
+    persist_cidx_actual_journal(volume_id(volume), camera, opts)
+    result
   end
 
   def segment_committed(
@@ -60,16 +66,20 @@ defmodule SesameDvr.Storage.ActualIndexState do
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) do
     volume_id = volume_id(volume)
 
-    FFmpegIngest.actual_index_hidx_hour_snapshot(
-      volume_id,
-      camera,
-      hour_key,
-      volume_root(volume, opts),
-      hour_path,
-      hidx_path(volume, hour_path, opts),
-      Keyword.get(opts, :ttl_ms, @default_tail_ttl_ms)
-    )
-    |> normalize_hidx_snapshot()
+    result =
+      FFmpegIngest.actual_index_hidx_hour_snapshot(
+        volume_id,
+        camera,
+        hour_key,
+        volume_root(volume, opts),
+        hour_path,
+        hidx_path(volume, hour_path, opts),
+        Keyword.get(opts, :ttl_ms, @default_tail_ttl_ms)
+      )
+      |> normalize_hidx_snapshot()
+
+    persist_cidx_actual_journal(volume_id, camera, opts)
+    result
   end
 
   def hidx_hour_snapshot(_volume, _camera, _hour_key, _hour_path, _opts), do: :not_found
@@ -110,13 +120,17 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   def mark_delete_queued(volume_id, camera, hour_key, segment_ids, delete_task_id)
       when is_binary(volume_id) and is_binary(camera) and is_binary(hour_key) do
-    FFmpegIngest.actual_index_mark_delete_queued(
-      volume_id,
-      camera,
-      hour_key,
-      segment_ids,
-      delete_task_id
-    )
+    result =
+      FFmpegIngest.actual_index_mark_delete_queued(
+        volume_id,
+        camera,
+        hour_key,
+        segment_ids,
+        delete_task_id
+      )
+
+    persist_cidx_actual_journal(volume_id, camera, [])
+    result
   end
 
   def mark_delete_queued(_volume_id, _camera, _hour_key, _segment_ids, _delete_task_id), do: 0
@@ -130,8 +144,11 @@ defmodule SesameDvr.Storage.ActualIndexState do
   def mark_delete_failed(delete_task_id),
     do: FFmpegIngest.actual_index_mark_delete_failed(delete_task_id)
 
-  def mark_hour_deleted(volume_id, camera, hour_key),
-    do: FFmpegIngest.actual_index_mark_hour_deleted(volume_id, camera, hour_key)
+  def mark_hour_deleted(volume_id, camera, hour_key) do
+    result = FFmpegIngest.actual_index_mark_hour_deleted(volume_id, camera, hour_key)
+    persist_cidx_actual_journal(volume_id, camera, [])
+    result
+  end
 
   def cidx_pending_keys(_opts \\ []), do: FFmpegIngest.actual_index_cidx_pending_keys()
 
@@ -172,8 +189,32 @@ defmodule SesameDvr.Storage.ActualIndexState do
     end
   end
 
-  def hidx_ack_materialized(volume_id, camera, hour_key, generation),
-    do: FFmpegIngest.actual_index_hidx_ack_materialized(volume_id, camera, hour_key, generation)
+  def hidx_ack_materialized(volume_id, camera, hour_key, generation) do
+    result =
+      FFmpegIngest.actual_index_hidx_ack_materialized(volume_id, camera, hour_key, generation)
+
+    persist_cidx_actual_journal(volume_id, camera, [])
+    result
+  end
+
+  def restore_cidx_actual_entries(entries, opts \\ [])
+
+  def restore_cidx_actual_entries(entries, _opts) when is_list(entries) do
+    payload = Enum.flat_map(entries, &restore_cidx_actual_entry/1)
+
+    if payload == [] do
+      {:ok, 0}
+    else
+      case FFmpegIngest.actual_index_cidx_restore_entries(payload) do
+        restored when is_integer(restored) -> {:ok, restored}
+        :unavailable -> :unavailable
+        {:error, _reason} = error -> error
+        other -> {:error, {:unexpected_result, other}}
+      end
+    end
+  end
+
+  def restore_cidx_actual_entries(_entries, _opts), do: {:ok, 0}
 
   def hidx_materialize_pending(limit \\ 128) do
     FFmpegIngest.actual_index_hidx_materialize_pending(limit)
@@ -341,6 +382,113 @@ defmodule SesameDvr.Storage.ActualIndexState do
   end
 
   defp normalize_cidx_entry(_entry), do: nil
+
+  defp persist_cidx_actual_journal(volume_id, camera, opts)
+       when is_binary(volume_id) and volume_id != "" and is_binary(camera) and camera != "" do
+    [{volume_id, camera}]
+    |> cidx_deltas(opts)
+    |> Enum.flat_map(&Map.get(&1, :entries, []))
+    |> Enum.each(&CameraIndexDirtyJournal.put_entry(&1, opts))
+
+    :ok
+  end
+
+  defp persist_cidx_actual_journal(_volume_id, _camera, _opts), do: :ok
+
+  defp restore_cidx_actual_entry(%{} = entry) do
+    with state when state in [:present, :deleted] <- Map.get(entry, :state),
+         volume_id when is_binary(volume_id) and volume_id != "" <- Map.get(entry, :volume_id),
+         volume_root when is_binary(volume_root) <- Map.get(entry, :volume_root),
+         camera when is_binary(camera) and camera != "" <- Map.get(entry, :camera),
+         hour_key when is_binary(hour_key) and hour_key != "" <- Map.get(entry, :hour_key),
+         hour_path when is_binary(hour_path) <- Map.get(entry, :hour_path),
+         generation when is_integer(generation) <- Map.get(entry, :generation) do
+      hour_index = Map.get(entry, :hour_index)
+      summary = normalize_restore_summary(hour_index)
+      hidx_generation = restore_hidx_generation(entry, hour_index, generation)
+      hidx_materialized_generation = restore_hidx_materialized_generation(entry, hidx_generation)
+
+      [
+        %{
+          state: Atom.to_string(state),
+          volume_id: volume_id,
+          volume_root: volume_root,
+          camera: camera,
+          hour_key: hour_key,
+          hour_path: hour_path,
+          generation: max(generation, 0),
+          hidx_generation: hidx_generation,
+          hidx_materialized_generation: hidx_materialized_generation,
+          hidx_status: restore_hidx_status(entry, hidx_generation, hidx_materialized_generation),
+          queued_ms: int_value(Map.get(entry, :queued_ms), 0),
+          count: if(state == :deleted, do: 0, else: int_value(Map.get(summary, :count), 0)),
+          from_unix_ms: nullable_restore_ms(Map.get(summary, :from_unix_ms)),
+          to_unix_ms: nullable_restore_ms(Map.get(summary, :to_unix_ms)),
+          bytes: if(state == :deleted, do: 0, else: int_value(Map.get(summary, :bytes), 0)),
+          ranges: restore_ranges(Map.get(summary, :ranges))
+        }
+      ]
+    else
+      _invalid -> []
+    end
+  end
+
+  defp restore_cidx_actual_entry(_entry), do: []
+
+  defp normalize_restore_summary(%{} = hour_index), do: map_value(hour_index, :summary)
+  defp normalize_restore_summary(_hour_index), do: %{}
+
+  defp restore_hidx_generation(entry, hour_index, generation) do
+    entry
+    |> Map.get(:hidx_generation)
+    |> case do
+      value when is_integer(value) and value >= 0 ->
+        value
+
+      _missing ->
+        case hour_index_generation(hour_index) do
+          value when is_integer(value) and value >= 0 -> value
+          _other -> max(generation, 0)
+        end
+    end
+  end
+
+  defp hour_index_generation(%{} = hour_index), do: map_value(hour_index, :generation)
+  defp hour_index_generation(_hour_index), do: nil
+
+  defp restore_hidx_materialized_generation(entry, hidx_generation) do
+    case Map.get(entry, :hidx_materialized_generation) do
+      value when is_integer(value) and value >= 0 -> value
+      _missing -> hidx_generation
+    end
+  end
+
+  defp restore_hidx_status(entry, hidx_generation, hidx_materialized_generation) do
+    case Map.get(entry, :hidx_status) do
+      "hidx_pending" -> "hidx_pending"
+      "hidx_materialized" -> "hidx_materialized"
+      _missing when hidx_materialized_generation < hidx_generation -> "hidx_pending"
+      _other -> "hidx_materialized"
+    end
+  end
+
+  defp nullable_restore_ms(value) when is_integer(value) and value > 0, do: value
+  defp nullable_restore_ms(_value), do: @nil_int
+
+  defp restore_ranges(ranges) when is_list(ranges) do
+    Enum.flat_map(ranges, fn
+      %{from: from, duration: duration} when is_integer(from) and is_integer(duration) ->
+        [{from, max(duration, 0)}]
+
+      %{"from" => from, "duration" => duration} when is_integer(from) and is_integer(duration) ->
+        [{from, max(duration, 0)}]
+
+      _range ->
+        []
+    end)
+  end
+
+  defp restore_ranges(_ranges), do: []
 
   defp native_hidx_generation(%{} = metadata) do
     metadata

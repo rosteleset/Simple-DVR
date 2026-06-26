@@ -2,6 +2,7 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
   use ExUnit.Case, async: false
 
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CameraIndexDirtyJournal
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
@@ -913,6 +914,101 @@ defmodule SesameDvr.Storage.HourIndexCacheTest do
     assert entry.hour_path == hour_path
     assert get_in(entry, [:hour_index, :summary, :count]) == 1
     assert get_in(entry, [:hour_index, :segments]) == nil
+
+    File.rm_rf!(root)
+  end
+
+  test "dirty journal replays native camera delta into CIDX actual state" do
+    root = tmp_dir()
+    on_exit(fn -> File.rm_rf(root) end)
+
+    unique = System.unique_integer([:positive])
+    volume = %Volume{id: "dvr-actual-#{unique}", root: root}
+    camera = "cam-actual-#{unique}"
+    hour_key = "2026/06/06/13"
+    {hour_path, hour_index} = persisted_hour_index(volume, camera, hour_key)
+
+    assert :ok =
+             HourIndexCache.put_latest(volume.id, hour_path, hour_index,
+               io_volume: volume,
+               camera: camera,
+               hour_key: hour_key
+             )
+
+    assert %{generation: generation, entries: [%{hour_key: ^hour_key}]} =
+             HourIndexCache.camera_delta(volume.id, camera)
+
+    HourIndexCache.clear()
+
+    assert %{pendingCameras: 1, pendingHours: 1} =
+             CameraIndexDirtyJournal.replay_volume(volume, native_cidx_materializer: true)
+
+    assert [] = HourIndexCache.camera_delta_keys()
+
+    assert [
+             %{
+               volume_id: volume_id,
+               camera: ^camera,
+               generation: ^generation,
+               entries: [entry]
+             }
+           ] = ActualIndexState.cidx_deltas([{volume.id, camera}])
+
+    assert volume_id == volume.id
+    assert entry.state == :present
+    assert entry.hour_key == hour_key
+    assert entry.hour_path == hour_path
+    assert entry.generation == generation
+    assert entry.hidx_status == "hidx_materialized"
+    assert get_in(entry, [:hour_index, :summary, :count]) == 1
+    assert get_in(entry, [:hour_index, :segments]) == nil
+
+    File.rm_rf!(root)
+  end
+
+  test "dirty journal replays native deleted hour into CIDX actual state" do
+    root = tmp_dir()
+    on_exit(fn -> File.rm_rf(root) end)
+
+    unique = System.unique_integer([:positive])
+    volume = %Volume{id: "dvr-actual-delete-#{unique}", root: root}
+    camera = "cam-actual-delete-#{unique}"
+    hour_key = "2026/06/06/14"
+    hour_path = Path.join([root, "segments", camera | String.split(hour_key, "/")])
+
+    assert :ok =
+             HourIndexCache.mark_latest_deleted(volume.id, hour_path,
+               io_volume: volume,
+               camera: camera,
+               hour_key: hour_key
+             )
+
+    assert %{generation: generation, entries: [%{state: :deleted, hour_key: ^hour_key}]} =
+             HourIndexCache.camera_delta(volume.id, camera)
+
+    HourIndexCache.clear()
+
+    assert %{pendingCameras: 1, pendingHours: 1} =
+             CameraIndexDirtyJournal.replay_volume(volume, native_cidx_materializer: true)
+
+    assert [] = HourIndexCache.camera_delta_keys()
+
+    assert [
+             %{
+               volume_id: volume_id,
+               camera: ^camera,
+               generation: ^generation,
+               entries: [entry]
+             }
+           ] = ActualIndexState.cidx_deltas([{volume.id, camera}])
+
+    assert volume_id == volume.id
+    assert entry.state == :deleted
+    assert entry.hour_key == hour_key
+    assert entry.hour_path == hour_path
+    assert entry.generation == generation
+    assert entry.hidx_status == "hidx_materialized"
+    assert get_in(entry, [:hour_index, :summary, :count]) == 0
 
     File.rm_rf!(root)
   end

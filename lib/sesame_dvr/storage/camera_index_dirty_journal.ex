@@ -6,6 +6,7 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
   import Bitwise, only: [band: 2]
 
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.CameraIndexCidx
   alias SesameDvr.Storage.HourIndex
@@ -847,27 +848,44 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
   defp restore_native_camera_delta(entries, opts) when is_list(entries) do
     if native_cidx_materializer_enabled?(opts) do
-      case CameraIndexCidx.native_intent_stats() do
-        {:ok, _stats} ->
-          fallback_entries =
-            Enum.reduce(entries, [], fn entry, acc ->
-              case CameraIndexCidx.enqueue_native_intent(entry) do
-                :ok -> acc
-                _unavailable -> [entry | acc]
-              end
-            end)
-
-          if fallback_entries == [] do
-            :ok
-          else
-            {:fallback, Enum.reverse(fallback_entries)}
-          end
-
-        _unavailable ->
-          {:fallback, entries}
-      end
+      restore_native_actual_camera_delta(entries)
     else
       {:fallback, entries}
+    end
+  end
+
+  defp restore_native_actual_camera_delta(entries) do
+    case ActualIndexState.restore_cidx_actual_entries(entries) do
+      {:ok, restored} when restored > 0 ->
+        :ok
+
+      {:ok, _restored} ->
+        {:fallback, entries}
+
+      _unavailable ->
+        restore_native_intent_camera_delta(entries)
+    end
+  end
+
+  defp restore_native_intent_camera_delta(entries) do
+    case CameraIndexCidx.native_intent_stats() do
+      {:ok, _stats} ->
+        fallback_entries =
+          Enum.reduce(entries, [], fn entry, acc ->
+            case CameraIndexCidx.enqueue_native_intent(entry) do
+              :ok -> acc
+              _unavailable -> [entry | acc]
+            end
+          end)
+
+        if fallback_entries == [] do
+          :ok
+        else
+          {:fallback, Enum.reverse(fallback_entries)}
+        end
+
+      _unavailable ->
+        {:fallback, entries}
     end
   end
 

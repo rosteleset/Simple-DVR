@@ -6592,6 +6592,12 @@ fn record_direct_output_write_duration(stats: &IngestStats, duration_ns: u64) {
 
 struct FfmpegLogStreamScope;
 
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
+type FfmpegVaList = ffi::va_list;
+
+#[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
+type FfmpegVaList = *mut ffi::__va_list_tag;
+
 impl FfmpegLogStreamScope {
     fn new(stream_name: &str) -> Self {
         FFMPEG_LOG_STREAM_NAME.with(|slot| {
@@ -6614,7 +6620,7 @@ unsafe extern "C" fn sesame_ffmpeg_log_callback(
     avcl: *mut libc::c_void,
     level: libc::c_int,
     fmt: *const libc::c_char,
-    vl: *mut ffi::__va_list_tag,
+    vl: FfmpegVaList,
 ) {
     if level > ffi::av_log_get_level() {
         return;
@@ -7167,6 +7173,13 @@ fn nif_actual_index_cidx_deltas<'a>(
     keys: Vec<(String, String)>,
 ) -> NifResult<Term<'a>> {
     actual_index_state::cidx_deltas_term(env, keys)
+}
+
+#[rustler::nif]
+fn nif_actual_index_cidx_restore_entries(
+    entries: Vec<actual_index_state::CidxRestoreEntryTerm>,
+) -> u64 {
+    actual_index_state::cidx_restore_entries(entries)
 }
 
 #[rustler::nif]
