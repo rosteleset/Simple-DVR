@@ -455,7 +455,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   @sample_key_atoms @sample_keys
                     |> Enum.map(fn key -> {key, String.to_atom(key)} end)
                     |> Map.new()
-  @deprecated_sample_keys ~w[
+  @deprecated_sample_key_strings ~w[
     cameraIndexCidxNativeActiveFlushes
     cameraIndexCidxNativeAvgFlushMs
     cameraIndexCidxNativeErrors
@@ -478,7 +478,9 @@ defmodule SesameDvr.SystemMetricsHistory do
     cameraIndexCidxNativeRequestsPerSecond
     cameraIndexCidxNativeWrittenPatches
     cameraIndexCidxNativeWrittenPatchesPerSecond
-  ]a
+  ]
+  @deprecated_sample_keys @deprecated_sample_key_strings ++
+                            Enum.map(@deprecated_sample_key_strings, &String.to_atom/1)
   @base_history_keys MapSet.new(["collectedAt", "unixMs"])
 
   def start_link(opts) do
