@@ -431,11 +431,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
         {:error, :camera_index_missing}
 
       save_recovered_camera_index?(opts) ->
-        case CameraIndex.rebuild(volume, camera_name, opts) do
-          {:ok, camera_index} -> {:ok, camera_index, "rebuild"}
-          {:error, _reason} = error -> error
-          :error -> {:error, :camera_index_rebuild_failed}
-        end
+        {:error, :legacy_camera_index_disk_mirror_write_disabled}
 
       true ->
         {:ok, CameraIndex.build(volume, camera_name, opts), "rebuild"}

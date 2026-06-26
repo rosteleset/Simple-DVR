@@ -171,9 +171,6 @@ defmodule SesameDvr.Boot do
 
   defp migrate_legacy_storage_catalog(volume) do
     case LegacyGlobalCatalogMigration.migrate_volume(volume, compression_level: 0) do
-      {:ok, _report} ->
-        :ok
-
       :ok ->
         :ok
 

@@ -30,7 +30,6 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CatalogJobStore
   alias SesameDvr.Storage.CatalogReader
-  alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Streams.BulkJobStore
@@ -706,8 +705,7 @@ defmodule SesameDvr.Streams do
     config
     |> Config.storage_volumes()
     |> Enum.map(fn volume ->
-      with :ok <- CameraIndex.delete_camera(volume, camera_name),
-           :ok <- VolumeIndex.delete_camera(volume, camera_name) do
+      with :ok <- VolumeIndex.delete_camera(volume, camera_name) do
         nil
       else
         {:error, reason} -> %{volumeId: volume.id, reason: inspect(reason)}

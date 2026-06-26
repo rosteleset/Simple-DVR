@@ -271,7 +271,6 @@ defmodule SesameDvr.BeamProfiler do
         String.contains?(text, "SesameDvr.Ingest.ArchiveIndexQueue") or
         String.contains?(text, "SesameDvr.Ingest.ArchiveCatalogQueue") or
         String.contains?(text, "SesameDvr.Ingest.ArchiveTargetBroker") or
-        String.contains?(text, "SesameDvr.Storage.ArchiveIndexWriter") or
         String.contains?(text, "SesameDvr.Storage.CameraIndex") or
         String.contains?(text, "SesameDvr.Storage.HourIndex") or
         String.contains?(text, "SesameDvr.Storage.VolumeIndex") or
