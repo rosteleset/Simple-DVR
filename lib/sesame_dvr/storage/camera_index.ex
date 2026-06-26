@@ -39,6 +39,8 @@ defmodule SesameDvr.Storage.CameraIndex do
   end
 
   def load(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
+    note_actual_index_legacy_direct_read(opts)
+
     camera_path = ArchiveStorage.camera_path(volume, camera_name)
 
     camera_path
@@ -77,6 +79,8 @@ defmodule SesameDvr.Storage.CameraIndex do
 
   def load_hours(%Volume{} = volume, camera_name, hour_keys, opts \\ [])
       when is_binary(camera_name) do
+    note_actual_index_legacy_direct_read(opts)
+
     hour_keys =
       hour_keys
       |> hour_key_set()
@@ -534,6 +538,8 @@ defmodule SesameDvr.Storage.CameraIndex do
         opts \\ []
       )
       when is_binary(camera_name) and is_list(updates) do
+    note_actual_index_legacy_direct_write(opts)
+
     deleted_hour_keys = hour_key_set(deleted_hour_keys)
 
     updates =
@@ -3197,4 +3203,24 @@ defmodule SesameDvr.Storage.CameraIndex do
   defp put_non_nil(map, key, value) when is_map(map), do: Map.put(map, key, value)
 
   defp drop_nil_values(map), do: Map.reject(map, fn {_key, value} -> is_nil(value) end)
+
+  defp note_actual_index_legacy_direct_read(opts) do
+    unless Keyword.get(opts, :actual_index_internal?, false) do
+      SesameDvr.Storage.ActualIndexState.note_legacy_camera_read()
+    end
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp note_actual_index_legacy_direct_write(opts) do
+    unless Keyword.get(opts, :actual_index_internal?, false) do
+      SesameDvr.Storage.ActualIndexState.note_legacy_camera_write()
+    end
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
+  end
 end

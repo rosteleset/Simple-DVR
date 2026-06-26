@@ -11,7 +11,6 @@ defmodule SesameDvr.Ingest.FileContract do
   alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
-  alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeManager
 
@@ -336,7 +335,6 @@ defmodule SesameDvr.Ingest.FileContract do
        ) do
     opts = index_opts(registrations)
     segment_duration = Keyword.get(opts, :segment_duration, 4)
-    segment_metadata = Enum.map(registrations, & &1.segment_metadata)
 
     index_opts =
       opts
@@ -355,18 +353,11 @@ defmodule SesameDvr.Ingest.FileContract do
       |> Keyword.put_new(:validate_loaded_placements, false)
       |> Keyword.put_new(:validate_loaded_segments, false)
 
+    mark_actual_segments_committed(registrations)
+
     with {:ok, hour_index} <-
-           native_or_upsert_hour_index(target, segment_metadata, registrations, index_opts) do
-      mark_actual_segments_committed(registrations)
-
+           native_or_actual_hour_index(target, registrations, index_opts) do
       index_opts = maybe_put_native_cidx_already_enqueued(index_opts, hour_index)
-
-      HourIndexCache.put_latest(
-        volume.id,
-        target.hour_path,
-        hour_index,
-        index_opts
-      )
 
       {:ok, %{target: target, hour_index: catalog_hour_index(hour_index), opts: index_opts}}
     else
@@ -375,22 +366,32 @@ defmodule SesameDvr.Ingest.FileContract do
     end
   end
 
-  defp native_or_upsert_hour_index(target, segment_metadata, registrations, index_opts) do
+  defp native_or_actual_hour_index(target, registrations, index_opts) do
     case native_hour_index_for_registrations(registrations, target) do
       {:ok, hour_index} ->
         HourIndex.invalidate_writer_cache(target.hour_path, index_opts)
         {:ok, hour_index}
 
       :fallback ->
-        HourIndex.upsert_segments(
-          target.camera,
-          target.hour_key,
-          target.hour_path,
-          Enum.map(segment_metadata, &Map.delete(&1, :native_hour_index)),
-          index_opts
-        )
+        actual_hour_index_from_state(target)
     end
   end
+
+  defp actual_hour_index_from_state(%{
+         volume: %Volume{} = volume,
+         camera: camera,
+         hour_key: hour_key,
+         hour_path: hour_path
+       })
+       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) do
+    case ActualIndexState.hidx_hour_snapshot(volume, camera, hour_key, hour_path) do
+      {:ok, %{hour_index: hour_index}} when is_map(hour_index) -> {:ok, hour_index}
+      {:deleted, _info} -> {:error, :actual_hour_deleted}
+      _other -> {:error, :native_actual_hour_index_missing}
+    end
+  end
+
+  defp actual_hour_index_from_state(_target), do: {:error, :native_actual_hour_index_missing}
 
   defp mark_actual_segments_committed(registrations) when is_list(registrations) do
     Enum.each(registrations, fn
@@ -401,7 +402,7 @@ defmodule SesameDvr.Ingest.FileContract do
           |> Map.put_new(:duration, Map.get(target, :duration))
 
         ActualIndexState.segment_committed(
-          volume.id,
+          volume,
           target.camera,
           target.hour_key,
           target.hour_path,

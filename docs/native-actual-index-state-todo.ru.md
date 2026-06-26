@@ -39,7 +39,17 @@
 
 ## Базовая модель
 
-В системе должны существовать два класса состояния для `hidx` и `cidx`.
+В системе должны существовать два класса состояния для каждого индекса:
+actual state и disk mirror state. Практически это четыре first-class cache/service:
+
+| Индекс | Actual cache/service | Disk mirror cache |
+| --- | --- | --- |
+| `hidx` | native `HIDX actual cache` | native `HIDX disk mirror cache` |
+| `cidx` | native `CIDX actual cache` | native `CIDX disk mirror cache` |
+
+`HIDX actual cache` и `CIDX actual cache` должны быть native-сервисами. BEAM
+модули могут иметь только тонкие wrappers/compatibility API, но не должны
+дублировать actual state в своих ETS/process caches.
 
 ### 1. Actual state
 
@@ -68,6 +78,38 @@ Actual state должен учитывать не только факт суще
 - сравнение actual vs materialized lag.
 
 Disk mirror state не должен быть источником свежести для retention planner.
+Он является только копией последнего известного состояния индекса на диске и
+input-ом для materializer diff.
+
+## Контракт чтения HourIndex
+
+Все модули, которым нужен `HourIndex`, должны обращаться через native
+`HIDX actual cache` service. Внешние BEAM-модули не должны сами выбирать между
+`HourIndex.load`, `HourIndexCache`, `.hidx` и filesystem fallback.
+
+Внутренний порядок lookup внутри `HIDX actual cache`:
+
+1. `HIDX actual cache`.
+   - Если час найден, возвращается актуальный snapshot/projection со статусами
+     segment-ов, если caller их запросил.
+   - Если найден deleted-hour tombstone, возвращается `deleted` / `not_found`.
+     После tombstone нельзя читать disk mirror или `.hidx`, чтобы не воскресить
+     удаленный час до материализации удаления на диск.
+2. `HIDX disk mirror cache`.
+   - Если там есть копия часа, она используется как индексный source.
+3. `.hidx` файл на диске.
+   - Загружать файл можно только если часа нет ни в actual cache, ни в disk
+     mirror cache, и нет tombstone.
+   - Успешная загрузка из `.hidx` обновляет `HIDX disk mirror cache` и при
+     необходимости инициализирует actual snapshot.
+4. Если часа нет в `HIDX actual cache`, `HIDX disk mirror cache` и `.hidx`
+   файле, результат - `not_found`.
+
+Обычный HourIndex lookup, retention planner и materializer не должны сканировать
+filesystem для восстановления отсутствующих segments. Если segment-а нет в
+индексах, обычный путь считает, что его нет. Cleanup orphan/unindexed файлов
+может существовать только как отдельная repair/cleanup процедура, не как
+fallback чтения HourIndex.
 
 ## Segment lifecycle state
 
@@ -109,21 +151,23 @@ Materializer `*.hidx` не должен материализовать segment �
 - `disk_generation`;
 - `last_materialized_at_ms`;
 - `loaded_from` (`:ingest`, `:hidx`, `:repair`, `:startup_warmup`, etc.);
-- TTL/expiration deadline для head/tail cache.
+- TTL/expiration deadline для actual cache entry;
+- deleted-hour tombstone с коротким TTL.
 
-Head cache:
+`ActualHourState` не делится на отдельные head/tail caches. Это единый native
+`HIDX actual cache`: любой модуль может upsert-нуть свежий segment, изменить
+статус segment-а, пометить segment/hour удаленным или записать tombstone.
 
-- держим текущий час головы;
-- после смены часа прошлый час можно вытеснять, когда он больше не
-  модифицируется и все materializer-и приняли его summary.
+TTL/eviction policy может учитывать разные рабочие сценарии:
 
-Tail cache:
-
-- держим часы около retention cut-off;
-- дополнительно держим часы, в которых есть pending/active/delete_failed
-  сегменты;
-- TTL должен быть привязан к cut-off/hour boundary + grace, а не быть просто
-  большим глобальным TTL.
+- свежие часы головы обычно вытесняются после смены часа, когда materializer
+  принял их состояние;
+- часы около retention cut-off держатся, пока planner/DeleteQueue/materializer
+  работают с их segment status;
+- часы с `delete_queued`, `delete_active` или `delete_failed` segment-ами нельзя
+  вытеснять до завершения lifecycle или durable recovery;
+- deleted-hour tombstone хранится коротко как предохранитель от повторного
+  чтения `.hidx` с диска и воскрешения удаленного часа до materialization.
 
 ## ActualCameraState
 
@@ -224,25 +268,29 @@ Whole-hour delete не должен требовать перечитывани�
 segment_committed(volume_id, camera, hour_key, hour_path, segment_record)
 segment_commit_reverted(volume_id, camera, hour_key, segment_id)
 
-retention_candidates(volume_id, camera, cutoff_ms, limit, policy)
+hidx_hour_snapshot(volume_id, camera, hour_key, projection)
+hidx_hour_statuses(volume_id, camera, hour_key)
+hidx_retention_candidates(volume_id, camera, cutoff_ms, limit, policy)
 mark_delete_queued(volume_id, camera, hour_key, segment_ids, delete_task_id)
 mark_delete_active(delete_task_id)
 mark_delete_done(delete_task_id, deleted_paths)
 mark_delete_failed(delete_task_id, reason)
+mark_hour_deleted(volume_id, camera, hour_key, reason)
 
-hour_snapshot(volume_id, camera, hour_key, freshness: actual | disk)
-camera_snapshot(volume_id, camera, freshness: actual | disk)
-volume_snapshot(volume_id, freshness: actual | disk)
+cidx_camera_snapshot(volume_id, camera, projection)
+volume_snapshot(volume_id, projection)
 
 materialize_hidx(volume_id, camera, hour_key, budget)
 materialize_cidx(volume_id, camera, budget)
 materialize_volume_index(volume_id, budget)
 
-recover_from_disk(volume_id, camera, hour_key)
+hidx_load_index_file(volume_id, camera, hour_key)
 recover_delete_pending_journal()
 ```
 
 BEAM wrappers должны быть тонкими и не дублировать состояние.
+`hidx_load_index_file` - это внутренний индексный fallback native service-а,
+а не разрешение caller-ам сканировать filesystem.
 
 ## Затронутые модули
 
@@ -273,6 +321,13 @@ native actual-state engine.
 Старый full `HourIndexCache` должен либо исчезнуть, либо стать disk mirror/read
 cache без участия в retention freshness.
 
+Все существующие вызовы `HourIndex.load`, `HourIndexCache.get_or_load`,
+`HourIndex.delete_segments_from_index` и прямые `.hidx` reads/writes в
+freshness-sensitive paths должны быть перенаправлены в native `HIDX actual cache`
+/ `HIDX disk mirror cache` service. Если compatibility function остается в BEAM,
+она должна быть thin wrapper-ом вокруг native service и иметь счетчик legacy
+direct-read/direct-write usage.
+
 ### CIDX
 
 - `CameraIndex`;
@@ -283,6 +338,11 @@ cache без участия в retention freshness.
 
 `CameraIndexMaterializer` должен читать dirty state из native actual-state
 engine/journal, а не из нескольких BEAM overlay caches.
+
+`CIDX actual cache` и `CIDX disk mirror cache` должны быть такими же
+first-class native service-ами, как HIDX caches. Старый `CameraIndexCache` может
+остаться только как read/disk mirror compatibility слой без права быть
+источником retention freshness.
 
 ### VolumeIndex
 
@@ -304,6 +364,11 @@ retention freshness.
 Planner должен перестать читать `.cidx` как source of truth для свежего хвоста.
 `.cidx` допустим только как cold-start/disk-mirror bootstrap.
 
+Planner также не должен напрямую читать `HourIndex.load`, `HourIndexCache`,
+`.hidx` или filesystem. Все hour-level решения должны идти через native
+`HIDX actual cache` service, который сам применяет порядок:
+actual cache -> tombstone guard -> disk mirror cache -> `.hidx` file -> not_found.
+
 ### Read/status/playback
 
 - `StatusController`;
@@ -312,8 +377,8 @@ Planner должен перестать читать `.cidx` как source of tr
 - timelapse/status consumers;
 - admin Dashboard diagnostics.
 
-Для головы и хвоста read path должен уметь брать actual state, чтобы не
-показывать противоречивые ranges во время задержки materializer-а.
+Read path должен брать actual state через native services, чтобы не показывать
+противоречивые ranges во время задержки materializer-а.
 
 ### Repair/rebuild
 
@@ -324,6 +389,9 @@ Planner должен перестать читать `.cidx` как source of tr
 
 Repair должен уметь заполнить actual state из диска, затем материализовать
 `*.hidx` / `*.cidx`.
+
+Обычный read/planner path не должен использовать repair как скрытый filesystem
+fallback. Repair - отдельный явный режим.
 
 ## Rollout plan
 
@@ -378,6 +446,8 @@ Repair должен уметь заполнить actual state из диска, 
 ### Phase 5. HIDX materialization из actual state
 
 - HIDX materializer берет dirty hours из native state.
+- HIDX materializer делает diff между `HIDX actual cache` и
+  `HIDX disk mirror cache`.
 - Prefix trim/append/header patch выполняются native-side.
 - BEAM `HourIndex.delete_segments_from_index` уходит из retention hot path.
 - Full `HourIndexCache` больше не является обязательным для retention.
@@ -392,8 +462,8 @@ Repair должен уметь заполнить actual state из диска, 
 
 ### Phase 7. Перевести read/status на actual overlay
 
-- `recording_status.json` и timeline ranges берут disk/cidx base + actual
-  head/tail overlay.
+- `recording_status.json` и timeline ranges берут snapshots через native HIDX/CIDX
+  services.
 - Для watched cameras можно кешировать merged ranges, но dirty должен быть
   точечным или TTL-only, без вечной пересборки неиспользуемых камер.
 
@@ -403,7 +473,8 @@ Repair должен уметь заполнить actual state из диска, 
 
 - удалить retention negative/workset layers, которые дублируют actual state;
 - убрать `.cidx` fallback из freshness-sensitive retention path;
-- оставить `.cidx`/`.hidx` disk readers только для bootstrap/repair/read fallback;
+- оставить `.cidx`/`.hidx` disk readers только внутри native disk mirror/index
+  file fallback; filesystem fallback в обычном HourIndex lookup запрещен;
 - удалить устаревшие runtime settings, которые управляли старым cache maze.
 
 ### Phase 9. Full rollout
@@ -431,21 +502,31 @@ Repair должен уметь заполнить actual state из диска, 
 
 Добавить отдельный раздел `Actual index state`:
 
-- actual hour entries;
-- actual camera entries;
-- head entries;
-- tail entries;
-- delete queued segments;
-- delete active segments;
-- deleted-not-materialized segments;
-- dirty hidx hours;
-- dirty cidx cameras/hours;
+- `HIDX actual cache`: hours, deleted-hour tombstones, segments, present
+  segments, delete queued segments, delete active segments, deleted segments,
+  delete failed segments, dirty hours, oldest dirty age;
+- `HIDX disk mirror cache`: loaded hours, loaded segments, bytes, generations,
+  disk mirror hits/misses, `.hidx` file loads, not found;
+- `HIDX materializer`: pending dirty hours, diffs, writes, skipped queued/active
+  deletes, empty-hour deletes, failures, lag;
+- `CIDX actual cache`: cameras, hour summaries, dirty hours, deleted hours,
+  dirty cameras, oldest dirty age;
+- `CIDX disk mirror cache`: loaded cameras, loaded hours, bytes, generations,
+  disk mirror hits/misses, `.cidx` file loads, not found;
+- `CIDX materializer`: pending cameras/hours, coalesced updates, writes,
+  failures, lag;
+- `CIDX dirty journal`: pending, persisted, acked, oldest pending;
+- `Delete pending journal`: pending, active, done, failed, recovered;
 - oldest actual change age;
 - oldest hidx dirty age;
 - oldest cidx dirty age;
 - duplicate planner skips;
 - stale disk mirror skips;
-- crash-recovered pending deletes.
+- crash-recovered pending deletes;
+- usage by module: retention planner reads, catalog reads, history/status reads,
+  materializer reads;
+- legacy direct reads/writes: direct `HourIndex.load`, direct `HourIndexCache`,
+  direct filesystem fallback. Эти счетчики должны стремиться к нулю.
 
 Для диагностики нужны раздельные графики:
 
@@ -491,6 +572,29 @@ Repair должен уметь заполнить actual state из диска, 
 
 ## Open questions
 
+- Текущая ветка добавляет native `HIDX actual` lookup и native HIDX prefix
+  materializer из actual state, но для полного соответствия модели еще нужен
+  native `cidx_camera_snapshot` / CIDX disk-mirror loader. До этого
+  `Retention.Cleaner.load_retention_catalog_camera_workset/7` может оставаться
+  только временным compatibility bootstrap через `CameraIndex.load_logical`; это
+  прямой bypass CIDX actual и должен быть удален следующим шагом.
+- `Ingest.ArchiveTargetBroker` live-buffer archive prune еще читает legacy
+  `CameraIndex.load` и мутирует текущий hour через legacy `HourIndex.load` /
+  `delete_segments_from_index` / `rebuild`. Для полного запрета bypass нужен
+  native CIDX camera snapshot плюс native HIDX current-hour prune/repair API,
+  либо перевод live-buffer archive prune через `DeleteQueue` + `ActualIndexState`.
+- `Retention.TombstoneCleanup` на startup еще читает старые tombstone `.hidx`
+  через `HourIndex.load`. Нужно заменить это native delete-pending/tombstone
+  journal recovery или явно оставить только offline compatibility режимом,
+  недоступным planner/read hot path.
+- Текущий native HIDX materializer материализует только strict prefix delete:
+  `deleted` segment-ы в начале hour. Non-prefix deletes нельзя silently
+  материализовать prefix trim-ом; нужен отдельный native rewrite /
+  deleted-filenames policy или явный repair режим.
+- `CameraIndexMaterializer` уже читает dirty state из native CIDX actual, но
+  сам worker остается BEAM scheduler shell вокруг native `.cidx` patcher. Нужно
+  решить, достаточно ли этого как "native materialization", или переносить весь
+  drain loop в native service.
 - Нужен ли strict режим "не удалять из `.hidx` до physical delete", или можно
   оставить optimistic logical delete для части сценариев?
 - Какой durable формат использовать для delete pending journal?
@@ -510,6 +614,14 @@ Repair должен уметь заполнить actual state из диска, 
 - `missing-dir index enqueued` не растет циклически при пустой DeleteQueue.
 - На границе часа нет 5-10 минутного окна, где planner не видит новый хвост.
 - `.cidx` lag может быть большим, но не влияет на delete correctness.
-- `HourIndexCache.full` либо удален из retention hot path, либо имеет понятный
-  hit-rate и ограниченную роль disk mirror cache.
-- Dashboard показывает actual vs disk materialized lag по hidx/cidx.
+- Все freshness-sensitive обращения к HourIndex идут через native
+  `HIDX actual cache` service.
+- `HourIndexCache.full` либо удален из retention/read hot path, либо является
+  thin compatibility wrapper/disk mirror layer без права принимать freshness
+  решения.
+- Обычный HourIndex lookup не сканирует filesystem при отсутствии записи в
+  actual cache, disk mirror cache и `.hidx` файле.
+- Dashboard показывает четыре cache/service: `HIDX actual cache`,
+  `HIDX disk mirror cache`, `CIDX actual cache`, `CIDX disk mirror cache`.
+- Dashboard показывает actual vs disk materialized lag по hidx/cidx и legacy
+  direct-read/direct-write counters.

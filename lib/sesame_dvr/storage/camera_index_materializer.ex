@@ -9,9 +9,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Debug.TraceRegistry
-  alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.RuntimeEnv
-  alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexActualStateCache
   alias SesameDvr.Storage.CameraIndexCidx
@@ -19,7 +17,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   alias SesameDvr.Storage.CameraIndexDurableStateCache
   alias SesameDvr.Storage.CameraIndexIntentFlusher
   alias SesameDvr.Storage.HourIndex
-  alias SesameDvr.Storage.HourIndexCache
 
   @idle_delay_ms 5_000
   @retry_delay_ms 5_000
@@ -35,11 +32,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
   end
 
-  def enqueue(changes) do
-    changes
-    |> normalize_changes()
-    |> cache_compat_changes()
-  end
+  def enqueue(_changes), do: :ok
 
   def enqueue_deferred(changes), do: enqueue(changes)
 
@@ -232,8 +225,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   @impl true
-  def handle_call({:enqueue, changes}, _from, state) when is_list(changes) do
-    {:reply, cache_compat_changes(changes), state}
+  def handle_call({:enqueue, _changes}, _from, state) do
+    {:reply, :ok, state}
   end
 
   def handle_call(:flush, _from, state) do
@@ -291,8 +284,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   @impl true
-  def handle_cast({:enqueue, changes}, state) when is_list(changes) do
-    _ = cache_compat_changes(changes)
+  def handle_cast({:enqueue, _changes}, state) do
     {:noreply, state}
   end
 
@@ -1134,9 +1126,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
         {:error, reason, stats} ->
           {error || {:error, reason}, merge_apply_stats(acc, stats)}
-
-        {:error, reason} ->
-          {error || {:error, reason}, acc}
       end
     end)
     |> case do
@@ -1158,74 +1147,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     |> Enum.map(&Enum.reverse/1)
     |> Enum.reject(&(&1 == []))
   end
-
-  defp apply_delta(%Config{} = config, %{volume_id: volume_id, camera: camera} = delta)
-       when is_binary(volume_id) and is_binary(camera) do
-    volume = delta_volume(delta) || Config.storage_volume(config, volume_id)
-
-    cond do
-      delta.entries == [] ->
-        {:ok, empty_apply_stats()}
-
-      not match?(%Volume{}, volume) ->
-        :ok = CameraIndexActualStateCache.ack_delta(volume_id, camera, delta.generation)
-        {:ok, empty_apply_stats()}
-
-      true ->
-        started_ms = monotonic_ms()
-
-        trace_camera_delta(delta, :camera_materializer_started, %{
-          generation: delta.generation,
-          entries: length(delta.entries)
-        })
-
-        case do_apply_delta(volume, camera, delta) do
-          {:ok, stats} ->
-            apply_ms = elapsed_ms(started_ms)
-
-            stats =
-              stats
-              |> Map.update(:camera_index_apply_ms_samples, [apply_ms], fn samples ->
-                [apply_ms | List.wrap(samples)]
-              end)
-              |> Map.put(:camera_index_apply_last_ms, apply_ms)
-              |> then(&maybe_enqueue_volume_delta(volume, camera, delta, &1))
-
-            :ok = CameraIndexActualStateCache.ack_delta(volume_id, camera, delta.generation)
-
-            trace_camera_delta(delta, :camera_materializer_applied, %{
-              generation: delta.generation,
-              applyMs: apply_ms,
-              upsertedHours: Map.get(stats, :upserted_hours, 0),
-              addedHours: Map.get(stats, :added_hours, 0),
-              updatedHours: Map.get(stats, :updated_hours, 0),
-              deletedHours: Map.get(stats, :deleted_hours, 0),
-              cameraIndexFlushes: Map.get(stats, :camera_index_flushes, 0),
-              enqueuedVolumeCameras: Map.get(stats, :enqueued_volume_cameras, 0)
-            })
-
-            {:ok, stats}
-
-          {:error, _reason} = error ->
-            trace_camera_delta(delta, :camera_materializer_failed, %{
-              generation: delta.generation,
-              reason: inspect(error)
-            })
-
-            error
-
-          :error ->
-            trace_camera_delta(delta, :camera_materializer_failed, %{
-              generation: delta.generation,
-              reason: "camera_index_materializer_failed"
-            })
-
-            {:error, :camera_index_materializer_failed}
-        end
-    end
-  end
-
-  defp apply_delta(_config, _delta), do: {:ok, empty_apply_stats()}
 
   defp apply_delta_batch(%Config{} = config, deltas) when is_list(deltas) do
     {pending, immediate_error, immediate_stats} =
@@ -1249,23 +1170,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
         {nil, empty_apply_stats()}
       else
         pending
-        |> Enum.map(& &1.camera_index_request)
-        # CameraIndexActualStateCache already coalesces materializer deltas by
-        # {volume,camera}. Sending this through CameraIndexIntentFlusher adds a
-        # second normalize/group/expand pass and an extra GenServer/Task hop on
-        # the hot path without replacing any intents in normal materializer
-        # slices.
-        |> CameraIndex.apply_hour_changes_fast_batch_with_stats()
-        |> Enum.zip(pending)
-        |> Enum.reduce({nil, empty_apply_stats()}, fn {result, request}, {error, stats} ->
-          case finish_delta_application(request, result) do
-            {:ok, delta_stats} ->
-              {error, merge_apply_stats(stats, delta_stats)}
-
-            {:error, reason} ->
-              {error || {:error, reason}, stats}
-          end
-        end)
+        |> apply_cidx_patch_requests()
       end
 
     stats = merge_apply_stats(immediate_stats, apply_stats)
@@ -1276,8 +1181,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       reason -> {:error, reason, stats}
     end
   end
-
-  defp apply_delta_batch(%Config{} = config, delta), do: apply_delta(config, delta)
 
   defp prepare_delta_application(
          %Config{} = config,
@@ -1333,12 +1236,18 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
                delta: delta,
                started_ms: started_ms,
                change_stats: change_stats,
-               camera_index_request: %{
-                 volume: volume,
+               cidx_patch_request: %{
+                 path:
+                   volume
+                   |> CameraIndex.path(camera, camera_index_opts(volume))
+                   |> CameraIndexCidx.path_for_term_path(),
+                 volume_id: volume.id,
                  camera: camera,
+                 writer_id: HourIndex.writer_id_for_volume(volume),
                  deleted_hour_keys: delete_hours,
                  updates: upserts,
-                 opts: camera_index_opts(volume)
+                 opts: camera_index_opts(volume),
+                 trusted_updates?: true
                }
              }}
           end
@@ -1356,16 +1265,41 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
   defp prepare_delta_application(_config, _delta), do: {:ok, empty_apply_stats()}
 
+  defp apply_cidx_patch_requests(pending) when is_list(pending) do
+    requests = Enum.map(pending, & &1.cidx_patch_request)
+
+    case CameraIndexCidx.patch_hour_changes_batch(requests) do
+      {:ok, results} when is_list(results) ->
+        results
+        |> Enum.zip(pending)
+        |> Enum.reduce({nil, empty_apply_stats()}, fn {result, request}, {error, stats} ->
+          case finish_delta_application(request, result) do
+            {:ok, delta_stats} ->
+              {error, merge_apply_stats(stats, delta_stats)}
+
+            {:error, reason} ->
+              {error || {:error, reason}, stats}
+          end
+        end)
+
+      {:error, reason} ->
+        {{:error, reason}, empty_apply_stats()}
+
+      _other ->
+        {{:error, :camera_index_cidx_patch_failed}, empty_apply_stats()}
+    end
+  end
+
   defp finish_delta_application(
          %{volume: volume, camera: camera, delta: delta, started_ms: started_ms} = request,
-         {:ok, camera_index, stats}
+         {:ok, %{index: camera_index} = result}
        ) do
     apply_ms = elapsed_ms(started_ms)
-    camera_summary = Map.get(stats, :camera_summary) || CameraIndex.summary(camera_index)
+    camera_summary = Map.get(result, :summary) || Map.get(camera_index, :summary) || %{}
 
     stats =
       request.change_stats
-      |> merge_apply_stats(stats)
+      |> merge_apply_stats(cidx_patch_stats(result))
       |> Map.put(:camera_summary, camera_summary)
       |> Map.put(:materialized_cameras, 1)
       |> Map.put(:enqueued_volume_cameras, 0)
@@ -1407,6 +1341,23 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     })
 
     {:error, :camera_index_materializer_failed}
+  end
+
+  defp cidx_patch_stats(result) when is_map(result) do
+    %{
+      camera_index_flushes: 1,
+      upserted_hours: Map.get(result, :upserted_hours, 0),
+      added_hours: Map.get(result, :added_hours, 0),
+      updated_hours: Map.get(result, :updated_hours, 0),
+      deleted_hours: Map.get(result, :deleted_hours, 0),
+      camera_index_load_last_ms: Map.get(result, :read_ms, 0),
+      camera_index_build_last_ms: 0,
+      camera_index_encode_last_ms: Map.get(result, :encode_ms, 0),
+      camera_index_write_last_ms: Map.get(result, :write_ms, 0),
+      camera_index_write_bytes: Map.get(result, :bytes, 0),
+      camera_index_rename_last_ms: 0,
+      camera_index_cache_last_ms: 0
+    }
   end
 
   defp delta_volume(%{volume_id: volume_id, entries: entries}) when is_binary(volume_id) do
@@ -1510,43 +1461,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
 
   defp delta_skip_volume_index?(_delta), do: false
 
-  defp do_apply_delta(%Volume{} = volume, camera, delta) do
-    with {:ok, upserts, delete_hours, change_stats} <-
-           current_hour_changes(volume, camera, delta.entries) do
-      action_count = length(upserts) + MapSet.size(delete_hours)
-
-      if action_count == 0 do
-        {:ok,
-         change_stats
-         |> Map.put(:materialized_cameras, 1)}
-      else
-        case CameraIndex.apply_hour_changes_fast_with_stats(
-               volume,
-               camera,
-               delete_hours,
-               upserts,
-               camera_index_opts(volume)
-             ) do
-          {:ok, camera_index, stats} ->
-            camera_summary = Map.get(stats, :camera_summary) || CameraIndex.summary(camera_index)
-
-            {:ok,
-             change_stats
-             |> merge_apply_stats(stats)
-             |> Map.put(:camera_summary, camera_summary)
-             |> Map.put(:materialized_cameras, 1)
-             |> Map.put(:enqueued_volume_cameras, 0)}
-
-          {:error, _reason} = error ->
-            error
-
-          :error ->
-            {:error, :camera_index_apply_failed}
-        end
-      end
-    end
-  end
-
   defp current_hour_changes(%Volume{} = volume, camera, entries) when is_list(entries) do
     Enum.reduce_while(entries, {:ok, [], MapSet.new(), empty_apply_stats()}, fn entry,
                                                                                 {:ok, upserts,
@@ -1629,18 +1543,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       compression_level: 0,
       clear_reader_cache: false,
       trusted_single_camera_updates?: true
-    ]
-  end
-
-  defp hour_index_summary_opts(%Volume{} = volume) do
-    [
-      hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
-      io_lane: :camera_index_materializer,
-      io_volume: volume,
-      load_writer_only: false,
-      validate_loaded_segments: false,
-      fingerprint_dir_stat: false,
-      fingerprint_samples: false
     ]
   end
 
@@ -1825,85 +1727,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     index = max(div(count * percent + 99, 100) - 1, 0)
     Enum.at(sorted, min(index, count - 1), 0)
   end
-
-  defp normalize_changes(changes) when is_list(changes),
-    do: Enum.flat_map(changes, &normalize_change/1)
-
-  defp normalize_changes(change), do: normalize_change(change)
-
-  defp normalize_change(%{volume: %Volume{} = volume, camera: camera} = change)
-       when is_binary(camera) do
-    [
-      %{
-        volume: volume,
-        camera: camera,
-        upserts: normalize_upserts(Map.get(change, :upserts, []), camera),
-        delete_hours: MapSet.new(List.wrap(Map.get(change, :delete_hours, [])))
-      }
-    ]
-  end
-
-  defp normalize_change(_change), do: []
-
-  defp normalize_upserts(upserts, camera) do
-    upserts
-    |> List.wrap()
-    |> Enum.flat_map(fn
-      %{hour_key: hour_key, hour_path: hour_path} = upsert
-      when is_binary(hour_key) and is_binary(hour_path) ->
-        [
-          %{
-            camera: Map.get(upsert, :camera, camera),
-            hour_key: hour_key,
-            hour_path: hour_path,
-            hour_index: Map.get(upsert, :hour_index)
-          }
-        ]
-
-      _other ->
-        []
-    end)
-  end
-
-  defp cache_compat_changes(changes) when is_list(changes) do
-    Enum.each(changes, &cache_compat_change/1)
-    :ok
-  end
-
-  defp cache_compat_change(%{volume: %Volume{} = volume, camera: camera} = change)
-       when is_binary(camera) do
-    opts = hour_index_summary_opts(volume)
-
-    Enum.each(Map.get(change, :upserts, []), fn upsert ->
-      opts =
-        Keyword.merge(opts, camera: Map.get(upsert, :camera, camera), hour_key: upsert.hour_key)
-
-      if is_map(upsert.hour_index) do
-        hour_index =
-          upsert.hour_index
-          |> Map.put_new(:camera, Map.get(upsert, :camera, camera))
-          |> Map.put_new(:hour_key, upsert.hour_key)
-          |> Map.put_new(:hour_path, upsert.hour_path)
-
-        HourIndexCache.put_latest(volume.id, upsert.hour_path, hour_index, opts)
-      end
-    end)
-
-    Enum.each(MapSet.to_list(Map.get(change, :delete_hours, MapSet.new())), fn hour_key ->
-      with {:ok, hour_path} <-
-             volume
-             |> ArchiveStorage.camera_path(camera)
-             |> StorageLayout.hour_path_for_key(hour_key) do
-        HourIndexCache.mark_latest_deleted(
-          volume.id,
-          hour_path,
-          Keyword.merge(opts, camera: camera, hour_key: hour_key)
-        )
-      end
-    end)
-  end
-
-  defp cache_compat_change(_change), do: :ok
 
   defp materializer_slice([], _limit), do: {[], 0, {0, 0, 0}}
 

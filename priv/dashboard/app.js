@@ -5012,10 +5012,13 @@
           { entries: catalog.knownCameraEntries, memoryBytes: catalog.memoryBytes }
         )
       ],
-      ["ActualHourState head cache", actualHourStateHeadCacheText(catalogQueue)],
-      ["ActualHourState native state", actualIndexStateHourText(actualIndexState)],
-      ["ActualHourState tail/delete cache", actualIndexStateDeleteText(actualIndexState, deleteQueue)],
-      ["ActualCameraState native state", actualIndexStateCameraText(actualIndexState, cameraMaterializer)],
+      ["HIDX actual cache", actualIndexHidxActualText(actualIndexState)],
+      ["HIDX disk mirror cache", actualIndexHidxDiskMirrorText(actualIndexState)],
+      ["HIDX materializer", actualIndexHidxMaterializerText(actualIndexState, deleteQueue)],
+      ["CIDX actual cache", actualIndexCidxActualText(actualIndexState)],
+      ["CIDX disk mirror cache", actualIndexCidxDiskMirrorText(actualIndexState)],
+      ["CIDX materializer", actualIndexCidxMaterializerText(actualIndexState, cameraMaterializer)],
+      ["Legacy direct index access", actualIndexLegacyText(actualIndexState)],
       ["CIDX dirty journal", cidxDirtyJournalCacheText(cameraMaterializer)],
       ["Delete pending journal", deletePendingJournalCacheText(deleteQueue.deletePendingJournal || {})],
       [
@@ -5181,27 +5184,53 @@
     ].filter(Boolean).join(" · ") || "not populated yet";
   }
 
-  function actualIndexStateHourText(actual) {
+  function actualIndexHidxActualText(actual) {
     if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
+    const hidx = actual.hidxActual || {};
     return [
-      `${formatCount(actual.actualHourEntries)} hours`,
-      `${formatCount(actual.segmentEntries)} segments`,
-      `${formatCount(actual.presentSegments)} present`,
-      `${formatCount(actual.dirtyHidxHours)} dirty hidx`,
+      `${formatCount(hidx.hours ?? actual.actualHourEntries)} hours`,
+      `${formatCount(hidx.deletedHourTombstones || 0)} tombstones`,
+      `${formatCount(hidx.segments ?? actual.segmentEntries)} segments`,
+      `${formatCount(hidx.presentSegments ?? actual.presentSegments)} present`,
+      `${formatCount(hidx.deleteQueuedSegments ?? actual.deleteQueuedSegments)} queued`,
+      `${formatCount(hidx.deleteActiveSegments ?? actual.deleteActiveSegments)} active`,
+      `${formatCount(hidx.deletedSegments ?? actual.deletedSegments)} deleted`,
+      `${formatCount(hidx.deleteFailedSegments ?? actual.deleteFailedSegments)} failed`,
+      `${formatCount(hidx.dirtyHours ?? actual.dirtyHidxHours)} dirty`,
       `${formatCount(actual.committedSegments)} committed`,
-      actual.oldestActualChangeAgeMs != null
-        ? `oldest ${formatDurationMsShort(actual.oldestActualChangeAgeMs)}`
+      hidx.oldestDirtyAgeMs != null
+        ? `oldest dirty ${formatDurationMsShort(hidx.oldestDirtyAgeMs)}`
         : null
     ].filter(Boolean).join(" · ") || "-";
   }
 
-  function actualIndexStateDeleteText(actual, queue) {
+  function actualIndexHidxDiskMirrorText(actual) {
     if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
+    const mirror = actual.hidxDiskMirror || {};
     return [
-      `${formatCount(actual.deleteQueuedSegments)} queued`,
-      `${formatCount(actual.deleteActiveSegments)} active`,
-      `${formatCount(actual.deletedSegments)} deleted`,
-      `${formatCount(actual.deleteFailedSegments)} failed`,
+      `${formatCount(mirror.loadedHours || 0)} loaded hours`,
+      `${formatCount(mirror.loadedSegments || 0)} loaded segments`,
+      formatBytesCompact(mirror.bytes || 0),
+      `${formatCount(mirror.hits || 0)} hits`,
+      `${formatCount(mirror.misses || 0)} misses`,
+      `${formatCount(mirror.fileLoads || 0)} .hidx loads`,
+      `${formatCount(mirror.fileLoadFailures || 0)} failures`,
+      mirror.oldestLoadedAgeMs != null ? `oldest ${formatDurationMsShort(mirror.oldestLoadedAgeMs)}` : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function actualIndexHidxMaterializerText(actual, queue) {
+    if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
+    const mat = actual.hidxMaterializer || {};
+    return [
+      `${formatCount(mat.pendingDirtyHours || 0)} pending dirty`,
+      `${formatCount(mat.reads || 0)} reads`,
+      `${formatCount(mat.acks || 0)} acks`,
+      `${formatCount(mat.writes || 0)} writes`,
+      `${formatCount(mat.skippedNonPrefix || 0)} skipped non-prefix`,
+      `${formatCount(mat.skippedMissingSeq || 0)} skipped missing seq`,
+      mat.lagMs != null ? `lag ${formatDurationMsShort(mat.lagMs)}` : null,
+      `${formatCount(mat.failures || 0)} failures`,
       `${formatCount(actual.deleteQueuedTransitions)} queued transitions`,
       `${formatCount(actual.deleteDoneTransitions)} done transitions`,
       `${formatCount(actual.missingDeleteMarks)} missing marks`,
@@ -5210,15 +5239,57 @@
     ].filter(Boolean).join(" · ") || "-";
   }
 
-  function actualIndexStateCameraText(actual, cameraMaterializer) {
+  function actualIndexCidxActualText(actual) {
+    if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
+    const cidx = actual.cidxActual || {};
+    return [
+      `${formatCount(cidx.cameras ?? actual.actualCameraEntries)} cameras`,
+      `${formatCount(cidx.hourSummaries ?? actual.actualCameraHourEntries)} hour summaries`,
+      `${formatCount(cidx.deletedHours || 0)} deleted hours`,
+      `${formatCount(cidx.dirtyCameras ?? actual.dirtyCidxCameras)} dirty cameras`,
+      `${formatCount(cidx.dirtyHours ?? actual.dirtyCidxHours)} dirty hours`,
+      cidx.oldestDirtyAgeMs != null ? `oldest dirty ${formatDurationMsShort(cidx.oldestDirtyAgeMs)}` : null,
+      `${formatCount(cidx.reads || 0)} reads`
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function actualIndexCidxDiskMirrorText(actual) {
+    if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
+    const mirror = actual.cidxDiskMirror || {};
+    return [
+      `${formatCount(mirror.loadedCameras || 0)} loaded cameras`,
+      `${formatCount(mirror.loadedHours || 0)} loaded hours`,
+      formatBytesCompact(mirror.bytes || 0),
+      mirror.oldestMaterializedAgeMs != null
+        ? `oldest materialized ${formatDurationMsShort(mirror.oldestMaterializedAgeMs)}`
+        : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function actualIndexCidxMaterializerText(actual, cameraMaterializer) {
     const materializer = cameraMaterializer || {};
     if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
+    const cidx = actual.cidxMaterializer || {};
     return [
-      `${formatCount(actual.actualCameraEntries)} cameras`,
-      `${formatCount(actual.dirtyCidxCameras)} dirty cidx cameras`,
-      `${formatCount(actual.dirtyCidxHours)} dirty cidx hours`,
+      `${formatCount(cidx.pendingCameras || 0)} pending cameras`,
+      `${formatCount(cidx.pendingHours || 0)} pending hours`,
+      `${formatCount(cidx.reads || 0)} reads`,
+      `${formatCount(cidx.acks || 0)} acks`,
+      cidx.lagMs != null ? `native lag ${formatDurationMsShort(cidx.lagMs)}` : null,
       materializer.pending != null ? `${formatCount(materializer.pending)} materializer pending` : null,
       materializer.lagMs != null ? `lag ${formatDurationMsShort(materializer.lagMs)}` : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function actualIndexLegacyText(actual) {
+    if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
+    const legacy = actual.legacy || {};
+    return [
+      `${formatCount(legacy.directHourIndexReads || 0)} HourIndex reads`,
+      `${formatCount(legacy.directHourIndexWrites || 0)} HourIndex writes`,
+      `${formatCount(legacy.directCameraIndexReads || 0)} CameraIndex reads`,
+      `${formatCount(legacy.directCameraIndexWrites || 0)} CameraIndex writes`,
+      `${formatCount(legacy.filesystemFallbacks || 0)} filesystem fallbacks`
     ].filter(Boolean).join(" · ") || "-";
   }
 

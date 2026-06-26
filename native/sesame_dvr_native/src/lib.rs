@@ -6959,7 +6959,9 @@ fn nif_actual_index_segment_committed(
     volume_id: String,
     camera: String,
     hour_key: String,
+    volume_root: String,
     hour_path: String,
+    hidx_path: String,
     segment_id: String,
     path: String,
     unix_ms: i64,
@@ -6972,7 +6974,9 @@ fn nif_actual_index_segment_committed(
         volume_id,
         camera,
         hour_key,
+        volume_root,
         hour_path,
+        hidx_path,
         segment_id,
         path,
         unix_ms,
@@ -6982,6 +6986,29 @@ fn nif_actual_index_segment_committed(
         ttl_ms,
     );
     atoms::ok()
+}
+
+#[rustler::nif]
+fn nif_actual_index_hidx_hour_snapshot<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    volume_root: String,
+    hour_path: String,
+    hidx_path: String,
+    ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    actual_index_state::hidx_hour_snapshot_term(
+        env,
+        volume_id,
+        camera,
+        hour_key,
+        volume_root,
+        hour_path,
+        hidx_path,
+        ttl_ms,
+    )
 }
 
 #[rustler::nif]
@@ -7044,6 +7071,58 @@ fn nif_actual_index_mark_delete_done(delete_task_id: String) -> u64 {
 #[rustler::nif]
 fn nif_actual_index_mark_delete_failed(delete_task_id: String) -> u64 {
     actual_index_state::mark_delete_failed(delete_task_id)
+}
+
+#[rustler::nif]
+fn nif_actual_index_mark_hour_deleted(volume_id: String, camera: String, hour_key: String) -> bool {
+    actual_index_state::mark_hour_deleted(volume_id, camera, hour_key)
+}
+
+#[rustler::nif]
+fn nif_actual_index_cidx_pending_keys<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    actual_index_state::cidx_pending_keys_term(env)
+}
+
+#[rustler::nif]
+fn nif_actual_index_cidx_pending_key_age_stats<'a>(
+    env: Env<'a>,
+    keys: Vec<(String, String)>,
+) -> NifResult<Term<'a>> {
+    actual_index_state::cidx_pending_key_age_stats_term(env, keys)
+}
+
+#[rustler::nif]
+fn nif_actual_index_cidx_deltas<'a>(
+    env: Env<'a>,
+    keys: Vec<(String, String)>,
+) -> NifResult<Term<'a>> {
+    actual_index_state::cidx_deltas_term(env, keys)
+}
+
+#[rustler::nif]
+fn nif_actual_index_cidx_ack_delta(volume_id: String, camera: String, generation: u64) -> bool {
+    actual_index_state::cidx_ack_delta(volume_id, camera, generation)
+}
+
+#[rustler::nif]
+fn nif_actual_index_hidx_ack_materialized(
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    generation: u64,
+) -> bool {
+    actual_index_state::hidx_ack_materialized(volume_id, camera, hour_key, generation)
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_actual_index_hidx_materialize_pending<'a>(env: Env<'a>, limit: u64) -> NifResult<Term<'a>> {
+    actual_index_state::hidx_materialize_pending_term(env, limit)
+}
+
+#[rustler::nif]
+fn nif_actual_index_note_legacy_direct_usage(kind: String) -> Atom {
+    actual_index_state::note_legacy_direct_usage(kind);
+    atoms::ok()
 }
 
 #[rustler::nif(schedule = "DirtyIo")]

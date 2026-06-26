@@ -3934,65 +3934,19 @@ defmodule SesameDvr.Retention.Cleaner do
         hour_keys
       )
 
-    # Keep this order strict. A regression once moved direct HourIndex/.hidx
-    # lookup before CameraIndex.load_hours/3; on cold or expired workset cache
-    # that made each planner slice read hundreds of hidx files before using the
-    # compact CameraIndex path. Planner archive phase jumped from a few seconds
-    # to tens of seconds for 20 cameras. HIDX is only a fallback for hours that
-    # actual state and CameraIndex both cannot answer.
-    camera_index_hour_keys =
-      Enum.reject(hour_keys, fn hour_key ->
-        Map.has_key?(loaded_from_actual_state, hour_key) or
-          MapSet.member?(actual_state_hour_keys, hour_key) or
-          MapSet.member?(deleted_hour_keys, hour_key)
-      end)
-
-    {status, loaded_from_camera_index} =
-      if camera_index_hour_keys == [] do
-        {:ok, %{}}
-      else
-        case CameraIndex.load_hours(volume, camera_name, camera_index_hour_keys,
-               load_writer_only: true,
-               validate_loaded_placements: false
-             ) do
-          {:ok, hours} when is_map(hours) ->
-            {:ok, Map.drop(hours, MapSet.to_list(deleted_hour_keys))}
-
-          _other ->
-            {:error, %{}}
-        end
-      end
-
-    missing_hour_keys =
-      Enum.reject(camera_index_hour_keys, fn hour_key ->
-        Map.has_key?(loaded_from_camera_index, hour_key) or
-          MapSet.member?(deleted_hour_keys, hour_key)
-      end)
-
-    loaded_from_hidx =
-      load_retention_catalog_camera_workset_hidx_hour_keys(
-        volume,
-        camera_name,
-        deleted_hour_keys,
-        missing_hour_keys
-      )
-
-    loaded_hours =
-      loaded_from_camera_index
-      |> Map.merge(loaded_from_hidx)
-      |> Map.merge(loaded_from_actual_state)
+    loaded_hours = loaded_from_actual_state
 
     cond do
       map_size(loaded_hours) > 0 ->
         note_retention_catalog_cache_load(:ok, started_at)
         loaded_hours
 
-      status == :ok or MapSet.size(actual_state_hour_keys) > 0 ->
+      MapSet.size(actual_state_hour_keys) > 0 ->
         note_retention_catalog_cache_load(:ok, started_at)
         %{}
 
       true ->
-        note_retention_catalog_cache_load(:error, started_at)
+        note_retention_catalog_cache_load(:ok, started_at)
         %{}
     end
   end
@@ -4009,8 +3963,13 @@ defmodule SesameDvr.Retention.Cleaner do
           {loaded, MapSet.put(handled, hour_key)}
 
         true ->
-          case HourIndexCache.hour_state(volume.id, camera_name, hour_key) do
-            {:present, entry} ->
+          case ActualIndexState.hidx_hour_snapshot(
+                 volume,
+                 camera_name,
+                 hour_key,
+                 ArchiveStorage.hour_path(volume, camera_name, hour_key)
+               ) do
+            {:ok, %{status: :present} = entry} ->
               case retention_catalog_cache_placement_from_hour_state(
                      volume,
                      camera_name,
@@ -4027,8 +3986,11 @@ defmodule SesameDvr.Retention.Cleaner do
             {:deleted, _entry} ->
               {loaded, MapSet.put(handled, hour_key)}
 
+            :not_found ->
+              {loaded, MapSet.put(handled, hour_key)}
+
             _missing ->
-              {loaded, handled}
+              {loaded, MapSet.put(handled, hour_key)}
           end
       end
     end)
@@ -4068,77 +4030,6 @@ defmodule SesameDvr.Retention.Cleaner do
          _entry
        ),
        do: :missing_generation
-
-  defp load_retention_catalog_camera_workset_hidx_hour_keys(
-         _volume,
-         _camera_name,
-         _deleted_hour_keys,
-         []
-       ),
-       do: %{}
-
-  defp load_retention_catalog_camera_workset_hidx_hour_keys(
-         volume,
-         camera_name,
-         deleted_hour_keys,
-         hour_keys
-       ) do
-    hour_keys
-    |> Enum.reject(&MapSet.member?(deleted_hour_keys, &1))
-    |> Enum.reduce(%{}, fn hour_key, acc ->
-      case load_retention_catalog_camera_workset_hidx_hour(
-             volume,
-             camera_name,
-             hour_key
-           ) do
-        {:ok, placement} -> Map.put(acc, hour_key, [placement])
-        :error -> acc
-      end
-    end)
-  end
-
-  defp load_retention_catalog_camera_workset_hidx_hour(volume, camera_name, hour_key)
-       when is_binary(camera_name) and is_binary(hour_key) do
-    hour_path = ArchiveStorage.hour_path(volume, camera_name, hour_key)
-
-    loader = fn ->
-      HourIndex.load(hour_path,
-        hour_index_paths: retention_hour_index_paths(volume, camera_name, hour_path, %{}),
-        hour_index_hidx_load_source: :retention_catalog_requested_hidx_hour_load,
-        hour_index_cache_volume_id: volume.id,
-        hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
-        load_writer_only: true,
-        validate_loaded_segments: false,
-        fingerprint_dir_stat: false,
-        fingerprint_samples: false
-      )
-    end
-
-    case HourIndexCache.get_or_load(
-           volume.id,
-           hour_path,
-           nil,
-           loader,
-           cache_latest_without_generation?: true
-         ) do
-      {:ok, hour_index} when is_map(hour_index) ->
-        case retention_catalog_cache_placement(volume, %{
-               camera: camera_name,
-               hour_key: hour_key,
-               hour_path: hour_path,
-               hour_index: retention_catalog_hour_index(hour_index)
-             }) do
-          {:ok, placement} -> {:ok, placement}
-          _missing -> :error
-        end
-
-      _other ->
-        :error
-    end
-  end
-
-  defp load_retention_catalog_camera_workset_hidx_hour(_volume, _camera_name, _hour_key),
-    do: :error
 
   defp retention_catalog_requested_hour_keys(opts, deleted_hour_keys) do
     opts
@@ -5224,48 +5115,30 @@ defmodule SesameDvr.Retention.Cleaner do
          now_ms,
          result,
          active_paths,
-         hour_metadata,
-         hour_source,
+         _hour_metadata,
+         _hour_source,
          event_archive_policy
        ) do
     before_hour_changed? = MapSet.member?(result.changed_hour_keys, hour_key)
     before_deleted_segment_paths = result.deleted_segment_paths
 
-    case cleanup_storage_actual_hour_segments(
-           volume,
-           camera_name,
-           base_dir,
-           hour_key,
-           hour_path,
-           retention_ms,
-           now_ms,
-           result,
-           active_paths,
-           event_archive_policy,
-           before_hour_changed?,
-           before_deleted_segment_paths
-         ) do
-      {:ok, result} ->
-        result
+    {:ok, result} =
+      cleanup_storage_actual_hour_segments(
+        volume,
+        camera_name,
+        base_dir,
+        hour_key,
+        hour_path,
+        retention_ms,
+        now_ms,
+        result,
+        active_paths,
+        event_archive_policy,
+        before_hour_changed?,
+        before_deleted_segment_paths
+      )
 
-      :missing ->
-        cleanup_storage_hour_segments_from_disk_index(
-          volume,
-          camera_name,
-          base_dir,
-          hour_key,
-          hour_path,
-          retention_ms,
-          now_ms,
-          result,
-          active_paths,
-          hour_metadata,
-          hour_source,
-          event_archive_policy,
-          before_hour_changed?,
-          before_deleted_segment_paths
-        )
-    end
+    result
   end
 
   defp cleanup_storage_actual_hour_segments(
@@ -5286,20 +5159,20 @@ defmodule SesameDvr.Retention.Cleaner do
       result.expired_files_left <= 0 ->
         {:ok, result}
 
-      not ActualIndexState.hour_known?(volume.id, camera_name, hour_key) ->
-        :missing
-
       true ->
-        cutoff_ms = max(now_ms - retention_ms, 0)
+        case ActualIndexState.hidx_hour_snapshot(volume, camera_name, hour_key, hour_path) do
+          {:ok, %{status: :present}} ->
+            cutoff_ms = max(now_ms - retention_ms, 0)
 
-        case ActualIndexState.retention_hour_candidates(
-               volume.id,
-               camera_name,
-               hour_key,
-               cutoff_ms,
-               result.expired_files_left
-             ) do
-          candidates when is_list(candidates) ->
+            candidates =
+              ActualIndexState.retention_hour_candidates(
+                volume.id,
+                camera_name,
+                hour_key,
+                cutoff_ms,
+                result.expired_files_left
+              )
+
             result =
               delete_actual_hour_candidates(
                 volume,
@@ -5319,8 +5192,14 @@ defmodule SesameDvr.Retention.Cleaner do
 
             {:ok, result}
 
+          {:deleted, _snapshot} ->
+            {:ok, result}
+
+          :not_found ->
+            {:ok, result}
+
           _unavailable ->
-            :missing
+            {:ok, result}
         end
     end
   end
@@ -5396,140 +5275,6 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp cleanup_storage_hour_segments_from_disk_index(
-         volume,
-         camera_name,
-         base_dir,
-         hour_key,
-         hour_path,
-         retention_ms,
-         now_ms,
-         result,
-         active_paths,
-         hour_metadata,
-         hour_source,
-         event_archive_policy,
-         before_hour_changed?,
-         before_deleted_segment_paths
-       ) do
-    {hour_segments_result, result} =
-      timed_cleanup_result(result, :hour_index_load_ms, :hour_index_load_count, fn ->
-        retention_hour_segments(
-          volume,
-          camera_name,
-          hour_path,
-          hour_metadata,
-          hour_source,
-          retention_ms,
-          active_paths
-        )
-      end)
-
-    result = put_preview_delete_context(result, volume, hour_path)
-
-    {result, index_update_mode} =
-      case hour_segments_result do
-        {:ok, %{segments: segments} = hour_index} ->
-          event_ranges =
-            event_archive_ranges_for_hour(event_archive_policy, hour_path)
-
-          result =
-            Enum.reduce_while(segments, result, fn segment, result ->
-              case cleanup_storage_index_segment(
-                     volume.id,
-                     camera_name,
-                     hour_key,
-                     hour_path,
-                     segment,
-                     retention_ms,
-                     now_ms,
-                     result,
-                     active_paths,
-                     event_archive_policy,
-                     event_ranges
-                   ) do
-                {:cont, result} -> {:cont, result}
-                {:halt, result} -> {:halt, result}
-              end
-            end)
-
-          {result, {:indexed, hour_index}}
-
-        _error ->
-          event_ranges = event_archive_ranges_for_hour(event_archive_policy, hour_path)
-
-          result =
-            hour_path
-            |> safe_ls()
-            |> Enum.reduce_while(result, fn file_name, result ->
-              case cleanup_storage_segment(
-                     volume.id,
-                     camera_name,
-                     hour_key,
-                     hour_path,
-                     file_name,
-                     nil,
-                     nil,
-                     nil,
-                     retention_ms,
-                     now_ms,
-                     result,
-                     active_paths,
-                     event_archive_policy,
-                     event_ranges
-                   ) do
-                {:cont, result} -> {:cont, result}
-                {:halt, result} -> {:halt, result}
-              end
-            end)
-
-          {result, :rebuild}
-      end
-
-    result = clear_preview_delete_context(result)
-
-    if MapSet.member?(result.changed_hour_keys, hour_key) and not before_hour_changed? do
-      deleted_filenames =
-        result.deleted_segment_paths
-        |> MapSet.difference(before_deleted_segment_paths)
-        |> Enum.map(&Path.basename/1)
-
-      {index_result, result} =
-        timed_cleanup_result(result, :hour_index_update_ms, :hour_index_update_count, fn ->
-          retention_hour_index_after_delete(
-            volume,
-            camera_name,
-            hour_key,
-            hour_path,
-            index_update_mode,
-            deleted_filenames,
-            result.index_flush_mode
-          )
-        end)
-
-      result =
-        put_changed_hour_index(
-          result,
-          volume,
-          camera_name,
-          hour_key,
-          hour_path,
-          index_result,
-          deleted_filenames
-        )
-
-      if result.delete_mode == :sync do
-        remove_empty_dir(Path.join(hour_path, ".previews"), result)
-        remove_empty_dir(hour_path, result)
-        prune_empty_parent_dirs(hour_path, base_dir, result)
-      end
-
-      result
-    else
-      result
-    end
-  end
-
   defp active_write_paths_by_volume_camera(status_snapshot) do
     status_snapshot.volumes
     |> Enum.flat_map(fn volume ->
@@ -5557,197 +5302,6 @@ defmodule SesameDvr.Retention.Cleaner do
     Enum.any?(active_paths, fn active_path ->
       active_path == root or String.starts_with?(active_path, root <> "/")
     end)
-  end
-
-  defp retention_hour_index_segments(volume, camera_name, hour_path, metadata, hour_source) do
-    # Retention cleanup is already walking known hour directories. Loading an
-    # existing hour index is enough here; HourIndex.ensure/3 would rescan the
-    # whole folder, and default HourIndex.load/2 validates every indexed segment
-    # with filesystem metadata calls. Loading exact index files also avoids
-    # wildcard directory scans in hour folders that contain hundreds of segment
-    # files. Retention deliberately trusts the index and lets best-effort
-    # delete/orphan cleanup handle stale physical files after crashes.
-    loader = fn ->
-      HourIndex.load(hour_path,
-        hour_index_paths: retention_hour_index_paths(volume, camera_name, hour_path, metadata),
-        hour_index_hidx_load_source:
-          retention_hour_index_segments_load_source(hour_source, metadata),
-        hour_index_cache_volume_id: volume.id,
-        hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
-        validate_loaded_segments: false,
-        fingerprint_dir_stat: false,
-        fingerprint_samples: false
-      )
-    end
-
-    cache_opts = retention_hour_index_cache_opts(hour_source)
-
-    HourIndexCache.get_or_load(
-      volume.id,
-      hour_path,
-      Map.get(metadata, :generation),
-      loader,
-      cache_opts
-    )
-  end
-
-  defp retention_hour_index_cache_opts(:catalog_hours) do
-    [prefer_latest_on_generation_miss?: true]
-  end
-
-  defp retention_hour_index_cache_opts(:cutoff_synthetic) do
-    [prefer_latest_on_generation_miss?: true]
-  end
-
-  defp retention_hour_index_cache_opts(_hour_source), do: []
-
-  defp retention_hour_index_segments_load_source(:catalog_hours, metadata) do
-    if is_integer(Map.get(metadata, :generation)) do
-      :retention_hour_index_segments_catalog_hours
-    else
-      :retention_hour_index_segments_catalog_hours_no_generation
-    end
-  end
-
-  defp retention_hour_index_segments_load_source(:catalog_layout_path, _metadata),
-    do: :retention_hour_index_segments_catalog_layout_path
-
-  defp retention_hour_index_segments_load_source(:catalog_storage_layout, _metadata),
-    do: :retention_hour_index_segments_catalog_storage_layout
-
-  defp retention_hour_index_segments_load_source(:cutoff_synthetic, _metadata),
-    do: :retention_hour_index_segments_cutoff_synthetic
-
-  defp retention_hour_index_segments_load_source(:filesystem_fallback, _metadata),
-    do: :retention_hour_index_segments_filesystem_fallback
-
-  defp retention_hour_index_segments_load_source(_source, metadata) do
-    if is_integer(Map.get(metadata, :generation)) do
-      :retention_hour_index_segments_load_with_generation
-    else
-      :retention_hour_index_segments_load_without_generation
-    end
-  end
-
-  defp retention_hour_segments(
-         volume,
-         camera_name,
-         hour_path,
-         metadata,
-         hour_source,
-         _retention_ms,
-         _active_paths
-       ) do
-    retention_hour_index_segments(volume, camera_name, hour_path, metadata, hour_source)
-  end
-
-  defp retention_hour_index_paths(volume, camera_name, hour_path, metadata) do
-    placement_paths =
-      metadata
-      |> Map.get(:index_file)
-      |> safe_hour_index_filename()
-      |> case do
-        nil -> []
-        filename -> [Path.join(hour_path, filename)]
-      end
-
-    writer_paths = [
-      HourIndex.path(hour_path, hour_index_writer_id: HourIndex.writer_id_for_volume(volume)),
-      HourIndex.path(hour_path),
-      HourIndex.path(hour_path,
-        hour_index_writer_id: IndexMutationQueue.retention_writer_id_for(volume, camera_name)
-      )
-    ]
-
-    Enum.uniq(placement_paths ++ writer_paths)
-  end
-
-  defp safe_hour_index_filename(filename) when is_binary(filename) do
-    if Path.basename(filename) == filename, do: filename, else: nil
-  end
-
-  defp safe_hour_index_filename(_filename), do: nil
-
-  defp retention_hour_index_after_delete(
-         volume,
-         camera_name,
-         hour_key,
-         hour_path,
-         {:indexed, hour_index},
-         deleted_filenames,
-         :async
-       ) do
-    HourIndex.delete_segments_from_index(
-      camera_name,
-      hour_key,
-      hour_path,
-      hour_index,
-      deleted_filenames,
-      fingerprint_dir_stat: false,
-      fingerprint_samples: false,
-      hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
-      hour_index_cache_volume_id: volume.id,
-      retention_prefix_summary_only: true,
-      validate_loaded_segments: false
-    )
-  end
-
-  defp retention_hour_index_after_delete(
-         volume,
-         camera_name,
-         hour_key,
-         hour_path,
-         :rebuild,
-         _deleted_filenames,
-         :async
-       ) do
-    HourIndex.rebuild(
-      camera_name,
-      hour_key,
-      hour_path,
-      fingerprint_dir_stat: false,
-      fingerprint_samples: false,
-      hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
-      hour_index_cache_volume_id: volume.id,
-      validate_loaded_segments: false
-    )
-  end
-
-  defp retention_hour_index_after_delete(
-         volume,
-         camera_name,
-         hour_key,
-         hour_path,
-         {:indexed, hour_index},
-         deleted_filenames,
-         _mode
-       ) do
-    HourIndex.delete_segments_from_index(
-      camera_name,
-      hour_key,
-      hour_path,
-      hour_index,
-      deleted_filenames,
-      fingerprint_samples: false,
-      hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
-      hour_index_cache_volume_id: volume.id
-    )
-  end
-
-  defp retention_hour_index_after_delete(
-         volume,
-         camera_name,
-         hour_key,
-         hour_path,
-         :rebuild,
-         _deleted_filenames,
-         _mode
-       ) do
-    HourIndex.rebuild(camera_name, hour_key, hour_path,
-      fingerprint_samples: false,
-      hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
-      hour_index_cache_volume_id: volume.id
-    )
   end
 
   defp cleanup_storage_actual_index_segment(
@@ -5853,81 +5407,6 @@ defmodule SesameDvr.Retention.Cleaner do
     Map.get(candidate, key) || Map.get(candidate, to_string(key))
   end
 
-  defp cleanup_storage_index_segment(
-         volume_id,
-         camera_name,
-         hour_key,
-         hour_path,
-         segment,
-         retention_ms,
-         now_ms,
-         result,
-         active_paths,
-         event_archive_policy,
-         event_ranges
-       )
-       when is_map(segment) do
-    segment_unix_ms =
-      case Map.get(segment, :unix_ms) do
-        unix_ms when is_integer(unix_ms) ->
-          unix_ms
-
-        _other ->
-          case Map.get(segment, :unix) do
-            unix when is_integer(unix) -> unix * 1_000
-            _other -> nil
-          end
-      end
-
-    cleanup_storage_segment(
-      volume_id,
-      camera_name,
-      hour_key,
-      hour_path,
-      Map.get(segment, :filename),
-      segment_unix_ms,
-      Map.get(segment, :size),
-      retention_segment_duration_ms(segment),
-      retention_ms,
-      now_ms,
-      result,
-      active_paths,
-      event_archive_policy,
-      event_ranges
-    )
-  end
-
-  defp cleanup_storage_index_segment(
-         volume_id,
-         camera_name,
-         hour_key,
-         hour_path,
-         file_name,
-         retention_ms,
-         now_ms,
-         result,
-         active_paths,
-         event_archive_policy,
-         event_ranges
-       ) do
-    cleanup_storage_segment(
-      volume_id,
-      camera_name,
-      hour_key,
-      hour_path,
-      file_name,
-      nil,
-      nil,
-      nil,
-      retention_ms,
-      now_ms,
-      result,
-      active_paths,
-      event_archive_policy,
-      event_ranges
-    )
-  end
-
   defp cleanup_storage_segment(
          _volume_id,
          _camera_name,
@@ -5981,11 +5460,15 @@ defmodule SesameDvr.Retention.Cleaner do
             deleted_count_before = MapSet.size(result.deleted_segment_paths)
 
             result =
-              delete_expired_file(segment_path, result, segment_size,
+              delete_expired_file(
+                segment_path,
+                result,
+                segment_size,
                 volume_id: volume_id,
                 camera: camera_name,
                 hour_key: hour_key,
-                hour_path: hour_path
+                hour_path: hour_path,
+                segment_id: file_name
               )
 
             result = delete_adjacent_previews(hour_path, file_name, result)
@@ -6030,13 +5513,6 @@ defmodule SesameDvr.Retention.Cleaner do
         error
     end
   end
-
-  defp retention_segment_duration_ms(%{duration: duration})
-       when is_number(duration) and duration > 0 do
-    retention_configured_segment_duration_ms(duration)
-  end
-
-  defp retention_segment_duration_ms(_segment), do: nil
 
   defp retention_configured_segment_duration_ms(duration)
        when is_number(duration) and duration > 0 do
@@ -6252,43 +5728,6 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp put_changed_hour_index(
          result,
-         volume,
-         camera_name,
-         hour_key,
-         hour_path,
-         {:ok, hour_index},
-         _deleted_filenames
-       )
-       when is_map(hour_index) do
-    update = %{
-      camera: camera_name,
-      hour_key: hour_key,
-      hour_path: hour_path,
-      hour_index: retention_catalog_hour_index(hour_index)
-    }
-
-    cache_retention_changed_hour_index(volume, camera_name, hour_key, hour_path, hour_index)
-
-    key = {volume.id, camera_name, hour_key, hour_path}
-    Map.update!(result, :changed_hour_indexes, &Map.put(&1, key, update))
-  end
-
-  defp put_changed_hour_index(
-         result,
-         _volume,
-         _camera_name,
-         _hour_key,
-         _hour_path,
-         {:error, reason},
-         _deleted_filenames
-       ) do
-    result
-    |> increment_result(:index_write_errors, 1)
-    |> increment_result(:edquot_errors, if(edquot_reason?(reason), do: 1, else: 0))
-  end
-
-  defp put_changed_hour_index(
-         result,
          _volume,
          _camera_name,
          _hour_key,
@@ -6298,31 +5737,6 @@ defmodule SesameDvr.Retention.Cleaner do
        ) do
     result
   end
-
-  defp cache_retention_changed_hour_index(volume, camera_name, hour_key, hour_path, hour_index)
-       when is_binary(camera_name) and is_binary(hour_key) and is_binary(hour_path) and
-              is_map(hour_index) do
-    writer_id = HourIndex.writer_id_for_volume(volume)
-
-    HourIndexCache.put_latest(
-      volume.id,
-      hour_path,
-      hour_index,
-      camera: camera_name,
-      hour_key: hour_key,
-      hour_index_writer_id: writer_id,
-      io_volume: volume
-    )
-  end
-
-  defp cache_retention_changed_hour_index(
-         _volume,
-         _camera_name,
-         _hour_key,
-         _hour_path,
-         _hour_index
-       ),
-       do: :ok
 
   defp retention_catalog_hour_index(hour_index) when is_map(hour_index) do
     Map.take(hour_index, [:generation, :folder_fingerprint, :summary])
@@ -6482,57 +5896,15 @@ defmodule SesameDvr.Retention.Cleaner do
   defp retention_catalog_change_key(%{id: id, root: root}), do: {id, root}
 
   defp load_or_rebuild_hour_index(volume, camera_name, hour_key, hour_path) do
-    opts = [
-      hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
-      hour_index_hidx_load_source: :retention_catalog_hour_update_load
-    ]
-
-    case HourIndex.load(hour_path, opts) do
-      {:ok, index} -> {:ok, index}
-      :error -> HourIndex.rebuild(camera_name, hour_key, hour_path, opts)
+    case ActualIndexState.hidx_hour_snapshot(volume, camera_name, hour_key, hour_path) do
+      {:ok, %{hour_index: index}} when is_map(index) -> {:ok, index}
+      _other -> :error
     end
   end
 
   defp mark_retention_pending(volume, camera_name, now_ms, retention_ms, opts) do
-    if retention_index_flush_mode(opts) == :async do
-      :ok
-    else
-      mark_retention_pending_sync(volume, camera_name, now_ms, retention_ms)
-    end
-  end
-
-  defp mark_retention_pending_sync(volume, camera_name, now_ms, retention_ms) do
-    cutoff_ms = now_ms - retention_ms
-
-    with {:ok, camera_index} <- CameraIndex.load(volume, camera_name),
-         hours when is_map(hours) <- Map.get(camera_index, :hours) do
-      updated_hours =
-        Map.new(hours, fn {hour_key, placements} ->
-          placements =
-            Enum.map(placements, fn placement ->
-              if catalog_hour_needs_retention?(hour_key, [placement], cutoff_ms) do
-                Map.put(placement, :retention_pending, true)
-              else
-                placement
-              end
-            end)
-
-          {hour_key, placements}
-        end)
-
-      updated_index = Map.put(camera_index, :hours, updated_hours)
-
-      with {:ok, saved_index} <-
-             CameraIndex.save(volume, camera_name, updated_index,
-               clear_reader_cache: false,
-               compression_level: 0
-             ) do
-        _ =
-          VolumeIndex.upsert_cameras(volume, %{camera_name => saved_index}, compression_level: 0)
-      end
-    else
-      _other -> :ok
-    end
+    _ = {volume, camera_name, now_ms, retention_ms, opts}
+    :ok
   end
 
   defp retention_catalog(volume, camera_ttl_ms) do
@@ -7373,11 +6745,8 @@ defmodule SesameDvr.Retention.Cleaner do
         known_bytes_estimate?(bytes_estimate) ->
           bytes_estimate
 
-        result.delete_mode == :async ->
-          :unknown
-
         true ->
-          estimated_archive_hour_bytes(hour_path)
+          :unknown
       end
 
     result =
@@ -7716,6 +7085,7 @@ defmodule SesameDvr.Retention.Cleaner do
     |> maybe_put_delete_queue_task_camera(Keyword.get(opts, :camera))
     |> maybe_put_delete_queue_task_hour_key(Keyword.get(opts, :hour_key))
     |> maybe_put_delete_queue_task_hour_path(Keyword.get(opts, :hour_path))
+    |> maybe_put_delete_queue_task_segment_id(Keyword.get(opts, :segment_id))
   end
 
   defp put_delete_queue_task_actual_metadata(task, _opts), do: task
@@ -7739,6 +7109,11 @@ defmodule SesameDvr.Retention.Cleaner do
     do: Map.put(task, :hour_path, hour_path)
 
   defp maybe_put_delete_queue_task_hour_path(task, _hour_path), do: task
+
+  defp maybe_put_delete_queue_task_segment_id(task, segment_id) when is_binary(segment_id),
+    do: Map.put(task, :segment_id, segment_id)
+
+  defp maybe_put_delete_queue_task_segment_id(task, _segment_id), do: task
 
   defp maybe_put_delete_queue_task_source(task, source) when is_atom(source),
     do: Map.put(task, :source, source)
@@ -7787,23 +7162,6 @@ defmodule SesameDvr.Retention.Cleaner do
       {:ok, %{type: :regular, size: size}} when is_integer(size) and size > 0 -> size
       {:ok, %{size: size}} when is_integer(size) and size > 0 -> size
       _other -> 0
-    end
-  end
-
-  defp estimated_archive_hour_bytes(hour_path) do
-    case HourIndex.load(hour_path,
-           hour_index_hidx_load_source: :retention_estimated_hour_bytes_load
-         ) do
-      {:ok, %{segments: segments}} when is_list(segments) ->
-        Enum.reduce(segments, 0, fn segment, acc ->
-          case Map.get(segment, :size) do
-            size when is_integer(size) and size > 0 -> acc + size
-            _other -> acc
-          end
-        end)
-
-      _other ->
-        :unknown
     end
   end
 

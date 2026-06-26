@@ -1,9 +1,31 @@
 use once_cell::sync::Lazy;
 use rustler::{Encoder, Env, NifResult, Term};
 use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+const HIDX_SUPERBLOCK_SIZE: usize = 4096;
+const HIDX_RECORDS_OFFSET: usize = HIDX_SUPERBLOCK_SIZE * 2;
+const HIDX_COVERAGE_SECONDS: usize = 3600;
+const HIDX_COVERAGE_BITMAP_BYTES: usize = HIDX_COVERAGE_SECONDS / 8;
+const HIDX_SUPERBLOCK_BODY_BYTES: usize = 16 + 2 + 2 + 8 * 11 + 4 + 2 + HIDX_COVERAGE_BITMAP_BYTES;
+const HIDX_SUPERBLOCK_MAGIC: &[u8; 16] = b"SESAME_HIDX_SB1\0";
+const HIDX_FRAME_MAGIC: &[u8; 4] = b"HIDX";
+const HIDX_VERSION: u16 = 1;
+const HIDX_METADATA_RECORD: u16 = 1;
+const HIDX_SEGMENT_APPEND_RECORD: u16 = 2;
+const HIDX_METADATA_VERSION_V1: u16 = 1;
+const HIDX_METADATA_VERSION_V2: u16 = 2;
+const HIDX_METADATA_VERSION_V3: u16 = 3;
+const HIDX_METADATA_VERSION_V4: u16 = 4;
+const HIDX_SEGMENT_VERSION: u16 = 1;
+const HIDX_NIL_I64: i64 = -1;
+const HIDX_HEADER_FLAG_HAS_DELETED_FILENAMES: u32 = 0x01;
+const HIDX_FLAG_HAS_DURATION: u32 = 0x02;
+const HIDX_TOMBSTONE_TTL_MS: i64 = 10 * 60 * 1000;
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 struct HourKey {
@@ -25,6 +47,7 @@ struct SegmentRecord {
     unix_ms: i64,
     duration_ms: i64,
     bytes: u64,
+    hidx_seq: u64,
     status: SegmentStatus,
     delete_task_id: Option<String>,
     updated_ms: i64,
@@ -39,11 +62,14 @@ enum SegmentStatus {
     DeleteFailed,
 }
 
+#[derive(Clone)]
 struct ActualHourState {
     volume_id: String,
     camera: String,
     hour_key: String,
+    volume_root: String,
     hour_path: String,
+    hidx_path: String,
     segments: HashMap<String, SegmentRecord>,
     generation: u64,
     dirty_hidx: bool,
@@ -63,12 +89,20 @@ struct HourSummary {
     from_unix_ms: Option<i64>,
     to_unix_ms: Option<i64>,
     bytes: u64,
-    dirty_hidx: bool,
+    ranges: Vec<RangeRecord>,
 }
 
+#[derive(Clone)]
+struct RangeRecord {
+    from: i64,
+    duration: i64,
+}
+
+#[derive(Clone)]
 struct ActualCameraState {
     volume_id: String,
     camera: String,
+    volume_root: String,
     hours: HashMap<String, HourSummary>,
     deleted_hours: HashSet<String>,
     generation: u64,
@@ -78,10 +112,39 @@ struct ActualCameraState {
     updated_ms: i64,
 }
 
+#[derive(Clone)]
+#[allow(dead_code)]
+struct HidxDiskMirrorState {
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    hour_path: String,
+    hidx_path: String,
+    generation: u64,
+    segments: u64,
+    bytes: u64,
+    loaded_at_ms: i64,
+    updated_ms: i64,
+}
+
+#[derive(Clone)]
+#[allow(dead_code)]
+struct CidxDiskMirrorState {
+    volume_id: String,
+    camera: String,
+    generation: u64,
+    hours: u64,
+    bytes: u64,
+    materialized_at_ms: i64,
+}
+
 #[derive(Default)]
 struct ActualIndexState {
     hours: HashMap<HourKey, ActualHourState>,
     cameras: HashMap<CameraKey, ActualCameraState>,
+    hidx_disk_mirror: HashMap<HourKey, HidxDiskMirrorState>,
+    cidx_disk_mirror: HashMap<CameraKey, CidxDiskMirrorState>,
+    deleted_hour_tombstones: HashMap<HourKey, i64>,
     committed_segments: u64,
     delete_queued_segments: u64,
     delete_active_segments: u64,
@@ -89,6 +152,27 @@ struct ActualIndexState {
     delete_failed_segments: u64,
     duplicate_delete_skips: u64,
     missing_delete_marks: u64,
+    hidx_actual_hits: u64,
+    hidx_actual_misses: u64,
+    hidx_tombstone_hits: u64,
+    hidx_disk_mirror_hits: u64,
+    hidx_disk_mirror_misses: u64,
+    hidx_file_loads: u64,
+    hidx_file_load_failures: u64,
+    hidx_not_found: u64,
+    hidx_materializer_reads: u64,
+    hidx_materializer_acks: u64,
+    hidx_materializer_writes: u64,
+    hidx_materializer_failures: u64,
+    hidx_materializer_skipped_non_prefix: u64,
+    hidx_materializer_skipped_missing_seq: u64,
+    cidx_actual_reads: u64,
+    cidx_materializer_reads: u64,
+    cidx_materializer_acks: u64,
+    legacy_direct_reads: u64,
+    legacy_direct_writes: u64,
+    legacy_camera_reads: u64,
+    legacy_camera_writes: u64,
 }
 
 pub struct RetentionCandidate {
@@ -103,6 +187,75 @@ pub struct RetentionCandidate {
     pub bytes: u64,
 }
 
+#[derive(Clone)]
+struct HidxHeader {
+    slot: u16,
+    generation: u64,
+    committed_offset: u64,
+    record_count: u64,
+    live_count: u64,
+    deleted_through_seq: u64,
+    created_at_unix: i64,
+    updated_at_unix: i64,
+    from_unix_ms: Option<i64>,
+    to_unix_ms: Option<i64>,
+    latest_segment_unix_ms: Option<i64>,
+    bytes_total: u64,
+    flags: u32,
+    layout: u16,
+    coverage_bitmap: [u8; HIDX_COVERAGE_BITMAP_BYTES],
+}
+
+#[allow(dead_code)]
+struct LoadedHidxMetadata {
+    camera: String,
+    hour_key: String,
+    created_at_unix: i64,
+    layout: u16,
+    deleted_filenames: HashSet<String>,
+}
+
+struct LoadedHidxSegment {
+    seq: u64,
+    filename: String,
+    unix_ms: i64,
+    duration_ms: i64,
+    bytes: u64,
+}
+
+#[allow(dead_code)]
+struct LoadedHidxHour {
+    header: HidxHeader,
+    metadata: LoadedHidxMetadata,
+    segments: Vec<LoadedHidxSegment>,
+}
+
+#[derive(Clone)]
+struct HidxMaterializeJob {
+    key: HourKey,
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    hour_path: String,
+    hidx_path: String,
+    generation: u64,
+    deleted_count: u64,
+    live_count: u64,
+    bytes_total: u64,
+    from_unix_ms: Option<i64>,
+    to_unix_ms: Option<i64>,
+    latest_segment_unix_ms: Option<i64>,
+    coverage_bitmap: [u8; HIDX_COVERAGE_BITMAP_BYTES],
+}
+
+struct HidxMaterializeResult {
+    attempted: u64,
+    written: u64,
+    skipped: u64,
+    failed: u64,
+    errors: Vec<String>,
+}
+
 static STATE: Lazy<Mutex<ActualIndexState>> = Lazy::new(|| Mutex::new(ActualIndexState::default()));
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 
@@ -110,7 +263,9 @@ pub fn segment_committed(
     volume_id: String,
     camera: String,
     hour_key: String,
+    volume_root: String,
     hour_path: String,
+    hidx_path: String,
     segment_id: String,
     path: String,
     unix_ms: i64,
@@ -132,6 +287,7 @@ pub fn segment_committed(
     };
 
     let mut state = STATE.lock().unwrap();
+    state.deleted_hour_tombstones.remove(&hour_key_struct);
     let summary = {
         let hour = state
             .hours
@@ -140,7 +296,9 @@ pub fn segment_committed(
                 volume_id: volume_id.clone(),
                 camera: camera.clone(),
                 hour_key: hour_key.clone(),
+                volume_root: volume_root.clone(),
                 hour_path: hour_path.clone(),
+                hidx_path: hidx_path.clone(),
                 segments: HashMap::new(),
                 generation,
                 dirty_hidx: false,
@@ -151,7 +309,9 @@ pub fn segment_committed(
                 updated_ms: now_ms,
             });
 
+        hour.volume_root = volume_root.clone();
         hour.hour_path = hour_path.clone();
+        hour.hidx_path = hidx_path.clone();
         hour.loaded_from = loaded_from;
         hour.generation = generation;
         hour.dirty_hidx = true;
@@ -165,6 +325,7 @@ pub fn segment_committed(
                 unix_ms,
                 duration_ms,
                 bytes,
+                hidx_seq: 0,
                 status: SegmentStatus::Present,
                 delete_task_id: None,
                 updated_ms: now_ms,
@@ -173,8 +334,30 @@ pub fn segment_committed(
 
         hour_summary(hour)
     };
-    put_camera_summary(&mut state, volume_id, camera, summary, now_ms);
+    put_camera_summary(&mut state, volume_id, camera, volume_root, summary, now_ms);
     state.committed_segments = state.committed_segments.saturating_add(1);
+}
+
+pub fn hidx_hour_snapshot_term<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    volume_root: String,
+    hour_path: String,
+    hidx_path: String,
+    ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    let snapshot = hidx_hour_snapshot(
+        volume_id,
+        camera,
+        hour_key,
+        volume_root,
+        hour_path,
+        hidx_path,
+        ttl_ms,
+    );
+    snapshot_term(env, snapshot)
 }
 
 pub fn retention_candidates(
@@ -183,7 +366,8 @@ pub fn retention_candidates(
     cutoff_ms: i64,
     limit: u64,
 ) -> Vec<RetentionCandidate> {
-    let state = STATE.lock().unwrap();
+    let mut state = STATE.lock().unwrap();
+    state.hidx_materializer_reads = state.hidx_materializer_reads.saturating_add(1);
     let mut candidates = Vec::new();
     let max = if limit == 0 {
         usize::MAX
@@ -196,29 +380,9 @@ pub fn retention_candidates(
             continue;
         }
 
-        let mut segments = hour.segments.values().collect::<Vec<_>>();
-        segments.sort_by(|left, right| {
-            (left.unix_ms, &left.segment_id).cmp(&(right.unix_ms, &right.segment_id))
-        });
-
-        for segment in segments {
-            if candidates.len() >= max {
-                return candidates;
-            }
-
-            if segment.status == SegmentStatus::Present && segment.unix_ms < cutoff_ms {
-                candidates.push(RetentionCandidate {
-                    volume_id: key.volume_id.clone(),
-                    camera: key.camera.clone(),
-                    hour_key: key.hour_key.clone(),
-                    hour_path: hour.hour_path.clone(),
-                    segment_id: segment.segment_id.clone(),
-                    path: segment.path.clone(),
-                    unix_ms: segment.unix_ms,
-                    duration_ms: segment.duration_ms,
-                    bytes: segment.bytes,
-                });
-            }
+        append_retention_candidates(key, hour, cutoff_ms, max, &mut candidates);
+        if candidates.len() >= max {
+            return candidates;
         }
     }
 
@@ -232,11 +396,12 @@ pub fn retention_hour_candidates(
     cutoff_ms: i64,
     limit: u64,
 ) -> Vec<RetentionCandidate> {
-    let state = STATE.lock().unwrap();
+    let mut state = STATE.lock().unwrap();
+    state.hidx_materializer_reads = state.hidx_materializer_reads.saturating_add(1);
     let key = HourKey {
-        volume_id: volume_id.clone(),
-        camera: camera.clone(),
-        hour_key: hour_key.clone(),
+        volume_id,
+        camera,
+        hour_key,
     };
     let Some(hour) = state.hours.get(&key) else {
         return Vec::new();
@@ -246,27 +411,9 @@ pub fn retention_hour_candidates(
     } else {
         limit as usize
     };
-    let mut segments = hour.segments.values().collect::<Vec<_>>();
-    segments.sort_by(|left, right| {
-        (left.unix_ms, &left.segment_id).cmp(&(right.unix_ms, &right.segment_id))
-    });
-
-    segments
-        .into_iter()
-        .filter(|segment| segment.status == SegmentStatus::Present && segment.unix_ms < cutoff_ms)
-        .take(max)
-        .map(|segment| RetentionCandidate {
-            volume_id: volume_id.clone(),
-            camera: camera.clone(),
-            hour_key: hour_key.clone(),
-            hour_path: hour.hour_path.clone(),
-            segment_id: segment.segment_id.clone(),
-            path: segment.path.clone(),
-            unix_ms: segment.unix_ms,
-            duration_ms: segment.duration_ms,
-            bytes: segment.bytes,
-        })
-        .collect()
+    let mut candidates = Vec::new();
+    append_retention_candidates(&key, hour, cutoff_ms, max, &mut candidates);
+    candidates
 }
 
 pub fn hour_known(volume_id: String, camera: String, hour_key: String) -> bool {
@@ -307,159 +454,492 @@ pub fn mark_delete_failed(delete_task_id: String) -> u64 {
     mark_segments_by_task(delete_task_id, SegmentStatus::DeleteFailed)
 }
 
-pub fn stats_term<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
-    let state = STATE.lock().unwrap();
-    let mut actual_hour_entries = 0_u64;
-    let mut actual_camera_entries = 0_u64;
-    let mut segment_entries = 0_u64;
-    let mut present = 0_u64;
-    let mut delete_queued = 0_u64;
-    let mut delete_active = 0_u64;
-    let mut deleted = 0_u64;
-    let mut delete_failed = 0_u64;
-    let mut dirty_hidx_hours = 0_u64;
-    let mut dirty_cidx_cameras = 0_u64;
-    let mut dirty_cidx_hours = 0_u64;
-    let mut materialized_hidx_hours = 0_u64;
-    let mut tagged_actual_hours = 0_u64;
-    let mut hidx_disk_generation_lag = 0_u64;
-    let mut actual_camera_hour_entries = 0_u64;
-    let mut actual_camera_segment_entries = 0_u64;
-    let mut actual_camera_bytes = 0_u64;
-    let mut dirty_hidx_camera_hours = 0_u64;
-    let mut camera_summary_paths = 0_u64;
-    let mut camera_summary_ranges = 0_u64;
-    let mut max_camera_summary_generation = 0_u64;
-    let mut materialized_cidx_cameras = 0_u64;
-    let mut tagged_actual_cameras = 0_u64;
-    let mut cidx_disk_generation_lag = 0_u64;
-    let mut oldest_actual_change_age_ms: Option<i64> = None;
-    let mut oldest_hidx_materialized_age_ms: Option<i64> = None;
-    let mut oldest_cidx_materialized_age_ms: Option<i64> = None;
-    let now = now_ms();
-
-    for hour in state.hours.values() {
-        actual_hour_entries = actual_hour_entries.saturating_add(1);
-        segment_entries = segment_entries.saturating_add(hour.segments.len() as u64);
-        if !hour.volume_id.is_empty() && !hour.camera.is_empty() {
-            tagged_actual_hours = tagged_actual_hours.saturating_add(1);
-        }
-
-        if hour.dirty_hidx {
-            dirty_hidx_hours = dirty_hidx_hours.saturating_add(1);
-        }
-
-        if hour.disk_generation >= hour.generation {
-            materialized_hidx_hours = materialized_hidx_hours.saturating_add(1);
-        } else {
-            hidx_disk_generation_lag =
-                hidx_disk_generation_lag.saturating_add(hour.generation - hour.disk_generation);
-        }
-        update_oldest_age(
-            &mut oldest_hidx_materialized_age_ms,
-            now,
-            hour.last_materialized_at_ms,
-        );
-        update_oldest_age(&mut oldest_actual_change_age_ms, now, hour.updated_ms);
-
-        for segment in hour.segments.values() {
-            match segment.status {
-                SegmentStatus::Present => present = present.saturating_add(1),
-                SegmentStatus::DeleteQueued => delete_queued = delete_queued.saturating_add(1),
-                SegmentStatus::DeleteActive => delete_active = delete_active.saturating_add(1),
-                SegmentStatus::Deleted => deleted = deleted.saturating_add(1),
-                SegmentStatus::DeleteFailed => delete_failed = delete_failed.saturating_add(1),
-            }
-            update_oldest_age(&mut oldest_actual_change_age_ms, now, segment.updated_ms);
-        }
+pub fn mark_hour_deleted(volume_id: String, camera: String, hour_key: String) -> bool {
+    if volume_id.is_empty() || camera.is_empty() || hour_key.is_empty() {
+        return false;
     }
 
-    for camera in state.cameras.values() {
-        actual_camera_entries = actual_camera_entries.saturating_add(1);
-        if !camera.volume_id.is_empty() && !camera.camera.is_empty() {
-            tagged_actual_cameras = tagged_actual_cameras.saturating_add(1);
+    let key = HourKey {
+        volume_id: volume_id.clone(),
+        camera: camera.clone(),
+        hour_key: hour_key.clone(),
+    };
+    let now = now_ms();
+    let mut state = STATE.lock().unwrap();
+    state.hours.remove(&key);
+    state.hidx_disk_mirror.remove(&key);
+    state
+        .deleted_hour_tombstones
+        .insert(key.clone(), now.saturating_add(HIDX_TOMBSTONE_TTL_MS));
+
+    let camera_key = CameraKey { volume_id, camera };
+    if let Some(camera_state) = state.cameras.get_mut(&camera_key) {
+        camera_state.hours.remove(&hour_key);
+        camera_state.deleted_hours.insert(hour_key);
+        camera_state.generation = next_generation();
+        camera_state.dirty_cidx = true;
+        camera_state.updated_ms = now;
+    }
+    true
+}
+
+pub fn cidx_pending_keys_term<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    let mut state = STATE.lock().unwrap();
+    state.cidx_materializer_reads = state.cidx_materializer_reads.saturating_add(1);
+    let mut keys = state
+        .cameras
+        .values()
+        .filter(|camera| camera.dirty_cidx && camera.generation > camera.disk_generation)
+        .map(|camera| {
+            (
+                oldest_camera_dirty_ms(camera),
+                camera.volume_id.clone(),
+                camera.camera.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    keys.sort();
+    let keys = keys
+        .into_iter()
+        .map(|(_age, volume_id, camera)| (volume_id, camera))
+        .collect::<Vec<_>>();
+    Ok(keys.encode(env))
+}
+
+pub fn cidx_pending_key_age_stats_term<'a>(
+    env: Env<'a>,
+    keys: Vec<(String, String)>,
+) -> NifResult<Term<'a>> {
+    let state = STATE.lock().unwrap();
+    let now = now_ms();
+    let mut count = 0_u64;
+    let mut oldest = 0_i64;
+    let mut newest: Option<i64> = None;
+    let mut total = 0_i64;
+
+    for (volume_id, camera) in keys {
+        let key = CameraKey { volume_id, camera };
+        let Some(camera_state) = state.cameras.get(&key) else {
+            continue;
+        };
+        if !camera_state.dirty_cidx || camera_state.generation <= camera_state.disk_generation {
+            continue;
         }
-        if camera.dirty_cidx {
-            dirty_cidx_cameras = dirty_cidx_cameras.saturating_add(1);
-            dirty_cidx_hours = dirty_cidx_hours.saturating_add(camera.hours.len() as u64);
+        let age = now.saturating_sub(oldest_camera_dirty_ms(camera_state));
+        count = count.saturating_add(1);
+        oldest = oldest.max(age);
+        newest = Some(newest.map(|current| current.min(age)).unwrap_or(age));
+        total = total.saturating_add(age);
+    }
+
+    let avg = if count == 0 { 0 } else { total / count as i64 };
+    Term::map_new(env)
+        .map_put("count", count)?
+        .map_put("oldest_age_ms", oldest)?
+        .map_put("newest_age_ms", newest.unwrap_or(0))?
+        .map_put("age_ms_total", total)?
+        .map_put("avg_age_ms", avg)
+}
+
+pub fn cidx_deltas_term<'a>(env: Env<'a>, keys: Vec<(String, String)>) -> NifResult<Term<'a>> {
+    let mut state = STATE.lock().unwrap();
+    state.cidx_actual_reads = state.cidx_actual_reads.saturating_add(keys.len() as u64);
+    let mut deltas = Vec::new();
+
+    for (volume_id, camera) in keys {
+        let key = CameraKey {
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
+        };
+        let Some(camera_state) = state.cameras.get(&key) else {
+            continue;
+        };
+        if !camera_state.dirty_cidx || camera_state.generation <= camera_state.disk_generation {
+            continue;
         }
-        if camera.disk_generation >= camera.generation {
-            materialized_cidx_cameras = materialized_cidx_cameras.saturating_add(1);
-        } else {
-            cidx_disk_generation_lag =
-                cidx_disk_generation_lag.saturating_add(camera.generation - camera.disk_generation);
+        deltas.push(camera_delta_term(env, camera_state)?);
+    }
+
+    Ok(deltas.encode(env))
+}
+
+pub fn cidx_ack_delta(volume_id: String, camera: String, generation: u64) -> bool {
+    let key = CameraKey {
+        volume_id: volume_id.clone(),
+        camera: camera.clone(),
+    };
+    let now = now_ms();
+    let mut state = STATE.lock().unwrap();
+    let Some(camera_state) = state.cameras.get_mut(&key) else {
+        return false;
+    };
+
+    camera_state.disk_generation = camera_state.disk_generation.max(generation);
+    camera_state.last_materialized_at_ms = now;
+    if camera_state.disk_generation >= camera_state.generation {
+        camera_state.dirty_cidx = false;
+    }
+
+    let bytes = camera_state
+        .hours
+        .values()
+        .fold(0_u64, |acc, summary| acc.saturating_add(summary.bytes));
+    let mirror = CidxDiskMirrorState {
+        volume_id,
+        camera,
+        generation: camera_state.disk_generation,
+        hours: camera_state.hours.len() as u64,
+        bytes,
+        materialized_at_ms: now,
+    };
+    state.cidx_disk_mirror.insert(key, mirror);
+    state.cidx_materializer_acks = state.cidx_materializer_acks.saturating_add(1);
+    true
+}
+
+pub fn hidx_ack_materialized(
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    generation: u64,
+) -> bool {
+    let key = HourKey {
+        volume_id: volume_id.clone(),
+        camera: camera.clone(),
+        hour_key: hour_key.clone(),
+    };
+    let now = now_ms();
+    let mut state = STATE.lock().unwrap();
+    let Some((hour_path, hidx_path, disk_generation, summary)) =
+        state.hours.get_mut(&key).map(|hour| {
+            hour.disk_generation = hour.disk_generation.max(generation);
+            hour.last_materialized_at_ms = now;
+            if hour.disk_generation >= hour.generation {
+                hour.dirty_hidx = false;
+            }
+            (
+                hour.hour_path.clone(),
+                hour.hidx_path.clone(),
+                hour.disk_generation,
+                hour_summary(hour),
+            )
+        })
+    else {
+        return false;
+    };
+    state.hidx_disk_mirror.insert(
+        key,
+        HidxDiskMirrorState {
+            volume_id,
+            camera,
+            hour_key,
+            hour_path,
+            hidx_path,
+            generation: disk_generation,
+            segments: summary.count,
+            bytes: summary.bytes,
+            loaded_at_ms: now,
+            updated_ms: now,
+        },
+    );
+    state.hidx_materializer_acks = state.hidx_materializer_acks.saturating_add(1);
+    true
+}
+
+pub fn hidx_materialize_pending_term<'a>(env: Env<'a>, limit: u64) -> NifResult<Term<'a>> {
+    let limit = if limit == 0 {
+        usize::MAX
+    } else {
+        limit as usize
+    };
+
+    let jobs = {
+        let mut state = STATE.lock().unwrap();
+        state.hidx_materializer_reads = state.hidx_materializer_reads.saturating_add(1);
+
+        let mut jobs = Vec::new();
+        let mut skipped_non_prefix = 0_u64;
+        let mut skipped_missing_seq = 0_u64;
+        let mut failures = 0_u64;
+
+        for (key, hour) in state
+            .hours
+            .iter()
+            .filter(|(_key, hour)| hour.dirty_hidx && hour.generation > hour.disk_generation)
+            .take(limit)
+        {
+            match hidx_materialize_job(key, hour) {
+                Ok(Some(job)) => jobs.push(job),
+                Ok(None) => skipped_non_prefix = skipped_non_prefix.saturating_add(1),
+                Err(reason) if reason == "hidx_materialize_missing_seq" => {
+                    skipped_missing_seq = skipped_missing_seq.saturating_add(1)
+                }
+                Err(_reason) => failures = failures.saturating_add(1),
+            }
         }
 
-        update_oldest_age(
-            &mut oldest_cidx_materialized_age_ms,
-            now,
-            camera.last_materialized_at_ms,
-        );
-        update_oldest_age(&mut oldest_actual_change_age_ms, now, camera.updated_ms);
+        state.hidx_materializer_skipped_non_prefix = state
+            .hidx_materializer_skipped_non_prefix
+            .saturating_add(skipped_non_prefix);
+        state.hidx_materializer_skipped_missing_seq = state
+            .hidx_materializer_skipped_missing_seq
+            .saturating_add(skipped_missing_seq);
+        state.hidx_materializer_failures =
+            state.hidx_materializer_failures.saturating_add(failures);
 
-        for summary in camera.hours.values() {
-            actual_camera_hour_entries = actual_camera_hour_entries.saturating_add(1);
-            actual_camera_segment_entries =
-                actual_camera_segment_entries.saturating_add(summary.count);
-            actual_camera_bytes = actual_camera_bytes.saturating_add(summary.bytes);
-            max_camera_summary_generation = max_camera_summary_generation.max(summary.generation);
-            if summary.dirty_hidx {
-                dirty_hidx_camera_hours = dirty_hidx_camera_hours.saturating_add(1);
+        jobs
+    };
+
+    let mut result = HidxMaterializeResult {
+        attempted: jobs.len() as u64,
+        written: 0,
+        skipped: 0,
+        failed: 0,
+        errors: Vec::new(),
+    };
+
+    for job in jobs {
+        match materialize_hidx_prefix_trim(&job) {
+            Ok(header) => {
+                result.written = result.written.saturating_add(1);
+                mark_hidx_materialized_job(job, header);
             }
-            if !summary.hour_path.is_empty() {
-                camera_summary_paths = camera_summary_paths.saturating_add(1);
-            }
-            if summary.from_unix_ms.is_some() || summary.to_unix_ms.is_some() {
-                camera_summary_ranges = camera_summary_ranges.saturating_add(1);
+            Err(reason) => {
+                result.failed = result.failed.saturating_add(1);
+                if result.errors.len() < 16 {
+                    result
+                        .errors
+                        .push(format!("{}:{}:{}", job.camera, job.hour_key, reason));
+                }
+                let mut state = STATE.lock().unwrap();
+                state.hidx_materializer_failures =
+                    state.hidx_materializer_failures.saturating_add(1);
             }
         }
     }
 
     Term::map_new(env)
-        .map_put("running", true)?
-        .map_put("actualHourEntries", actual_hour_entries)?
-        .map_put("actualCameraEntries", actual_camera_entries)?
-        .map_put("segmentEntries", segment_entries)?
-        .map_put("presentSegments", present)?
-        .map_put("deleteQueuedSegments", delete_queued)?
-        .map_put("deleteActiveSegments", delete_active)?
-        .map_put("deletedSegments", deleted)?
-        .map_put("deleteFailedSegments", delete_failed)?
-        .map_put("dirtyHidxHours", dirty_hidx_hours)?
-        .map_put("dirtyCidxCameras", dirty_cidx_cameras)?
-        .map_put("dirtyCidxHours", dirty_cidx_hours)?
-        .map_put("materializedHidxHours", materialized_hidx_hours)?
-        .map_put("taggedActualHours", tagged_actual_hours)?
-        .map_put("hidxDiskGenerationLag", hidx_disk_generation_lag)?
-        .map_put("actualCameraHourEntries", actual_camera_hour_entries)?
-        .map_put("actualCameraSegmentEntries", actual_camera_segment_entries)?
-        .map_put("actualCameraBytes", actual_camera_bytes)?
-        .map_put("dirtyHidxCameraHours", dirty_hidx_camera_hours)?
-        .map_put("cameraSummaryPaths", camera_summary_paths)?
-        .map_put("cameraSummaryRanges", camera_summary_ranges)?
-        .map_put("maxCameraSummaryGeneration", max_camera_summary_generation)?
-        .map_put("materializedCidxCameras", materialized_cidx_cameras)?
-        .map_put("taggedActualCameras", tagged_actual_cameras)?
-        .map_put("cidxDiskGenerationLag", cidx_disk_generation_lag)?
-        .map_put(
-            "oldestActualChangeAgeMs",
-            oldest_actual_change_age_ms.unwrap_or(0),
-        )?
-        .map_put(
-            "oldestHidxMaterializedAgeMs",
-            oldest_hidx_materialized_age_ms.unwrap_or(0),
-        )?
-        .map_put(
-            "oldestCidxMaterializedAgeMs",
-            oldest_cidx_materialized_age_ms.unwrap_or(0),
-        )?
-        .map_put("committedSegments", state.committed_segments)?
-        .map_put("deleteQueuedTransitions", state.delete_queued_segments)?
-        .map_put("deleteActiveTransitions", state.delete_active_segments)?
-        .map_put("deleteDoneTransitions", state.delete_done_segments)?
-        .map_put("deleteFailedTransitions", state.delete_failed_segments)?
-        .map_put("duplicatePlannerSkips", state.duplicate_delete_skips)?
-        .map_put("missingDeleteMarks", state.missing_delete_marks)
+        .map_put("attempted", result.attempted)?
+        .map_put("written", result.written)?
+        .map_put("skipped", result.skipped)?
+        .map_put("failed", result.failed)?
+        .map_put("errors", result.errors)
+}
+
+pub fn note_legacy_direct_usage(kind: String) {
+    let mut state = STATE.lock().unwrap();
+    match kind.as_str() {
+        "camera_read" => state.legacy_camera_reads = state.legacy_camera_reads.saturating_add(1),
+        "camera_write" => state.legacy_camera_writes = state.legacy_camera_writes.saturating_add(1),
+        "write" => state.legacy_direct_writes = state.legacy_direct_writes.saturating_add(1),
+        _ => state.legacy_direct_reads = state.legacy_direct_reads.saturating_add(1),
+    }
+}
+
+fn hidx_materialize_job(
+    key: &HourKey,
+    hour: &ActualHourState,
+) -> Result<Option<HidxMaterializeJob>, String> {
+    if hour.hidx_path.is_empty() {
+        return Err("hidx_materialize_missing_path".to_string());
+    }
+
+    let mut segments = hour.segments.values().collect::<Vec<_>>();
+    segments.sort_by(|left, right| {
+        (left.hidx_seq, left.unix_ms, &left.segment_id).cmp(&(
+            right.hidx_seq,
+            right.unix_ms,
+            &right.segment_id,
+        ))
+    });
+
+    if segments.iter().any(|segment| segment.hidx_seq == 0) {
+        return Err("hidx_materialize_missing_seq".to_string());
+    }
+
+    let deleted_count = segments
+        .iter()
+        .take_while(|segment| segment.status == SegmentStatus::Deleted)
+        .count();
+
+    if deleted_count == 0 {
+        return Ok(None);
+    }
+
+    let materialized_segments = segments[deleted_count..].to_vec();
+    let coverage_bitmap =
+        hidx_coverage_bitmap_for_segments(&hour.hour_key, &materialized_segments)?;
+
+    Ok(Some(HidxMaterializeJob {
+        key: key.clone(),
+        volume_id: hour.volume_id.clone(),
+        camera: hour.camera.clone(),
+        hour_key: hour.hour_key.clone(),
+        hour_path: hour.hour_path.clone(),
+        hidx_path: hour.hidx_path.clone(),
+        generation: hour.generation,
+        deleted_count: deleted_count as u64,
+        live_count: materialized_segments.len() as u64,
+        bytes_total: materialized_segments
+            .iter()
+            .fold(0_u64, |acc, segment| acc.saturating_add(segment.bytes)),
+        from_unix_ms: materialized_segments.first().map(|segment| segment.unix_ms),
+        to_unix_ms: materialized_segments.last().map(|segment| segment.unix_ms),
+        latest_segment_unix_ms: materialized_segments.last().map(|segment| segment.unix_ms),
+        coverage_bitmap,
+    }))
+}
+
+fn materialize_hidx_prefix_trim(job: &HidxMaterializeJob) -> Result<HidxHeader, String> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&job.hidx_path)
+        .map_err(|error| format!("hidx_materialize_open_failed:{error}"))?;
+
+    let mut header_body = vec![0_u8; HIDX_RECORDS_OFFSET];
+    read_all_at(&file, &mut header_body, 0)
+        .map_err(|error| format!("hidx_materialize_read_header_failed:{error}"))?;
+    let previous =
+        decode_hidx_header_pair(&header_body).ok_or("hidx_materialize_invalid_header")?;
+
+    if (previous.flags & HIDX_HEADER_FLAG_HAS_DELETED_FILENAMES) != 0 {
+        return Err("hidx_materialize_deleted_filenames_present".to_string());
+    }
+    if job.deleted_count == 0 {
+        return Err("hidx_materialize_no_prefix".to_string());
+    }
+    if job.deleted_count > previous.live_count {
+        return Err("hidx_materialize_deleted_count_overflow".to_string());
+    }
+
+    let expected_live = previous.live_count.saturating_sub(job.deleted_count);
+    if job.live_count != expected_live {
+        return Err("hidx_materialize_live_count_mismatch".to_string());
+    }
+
+    let deleted_through_seq = hidx_prefix_trim_deleted_through_seq(&previous, job.deleted_count)?;
+    let now_unix = now_ms() / 1_000;
+    let header = HidxHeader {
+        slot: hidx_next_slot(previous.slot),
+        generation: job
+            .generation
+            .max(previous.generation.saturating_add(1))
+            .max(next_generation()),
+        committed_offset: previous.committed_offset,
+        record_count: previous.record_count,
+        live_count: job.live_count,
+        deleted_through_seq,
+        created_at_unix: previous.created_at_unix,
+        updated_at_unix: now_unix,
+        from_unix_ms: job.from_unix_ms,
+        to_unix_ms: job.to_unix_ms,
+        latest_segment_unix_ms: job.latest_segment_unix_ms,
+        bytes_total: job.bytes_total,
+        flags: previous.flags,
+        layout: previous.layout,
+        coverage_bitmap: job.coverage_bitmap,
+    };
+    let superblock = encode_hidx_superblock(&header)?;
+    write_all_at(&file, &superblock, hidx_superblock_offset(header.slot))
+        .map_err(|error| format!("hidx_materialize_patch_failed:{error}"))?;
+    Ok(header)
+}
+
+fn mark_hidx_materialized_job(job: HidxMaterializeJob, header: HidxHeader) {
+    let now = now_ms();
+    let mut state = STATE.lock().unwrap();
+
+    let Some((volume_root, remaining_segments, summary)) =
+        state.hours.get_mut(&job.key).map(|hour| {
+            let mut ordered = hour.segments.values().cloned().collect::<Vec<_>>();
+            ordered.sort_by(|left, right| {
+                (left.hidx_seq, left.unix_ms, &left.segment_id).cmp(&(
+                    right.hidx_seq,
+                    right.unix_ms,
+                    &right.segment_id,
+                ))
+            });
+
+            let remove_ids = ordered
+                .iter()
+                .take(job.deleted_count as usize)
+                .filter(|segment| segment.status == SegmentStatus::Deleted)
+                .map(|segment| segment.segment_id.clone())
+                .collect::<Vec<_>>();
+            for segment_id in remove_ids {
+                hour.segments.remove(&segment_id);
+            }
+
+            hour.generation = hour.generation.max(header.generation);
+            hour.disk_generation = header.generation;
+            hour.last_materialized_at_ms = now;
+            hour.dirty_hidx = hour
+                .segments
+                .values()
+                .any(|segment| segment.status == SegmentStatus::Deleted && segment.hidx_seq > 0);
+            hour.updated_ms = now;
+
+            (
+                hour.volume_root.clone(),
+                hour.segments.len() as u64,
+                hour_summary(hour),
+            )
+        })
+    else {
+        return;
+    };
+
+    state.hidx_disk_mirror.insert(
+        job.key,
+        HidxDiskMirrorState {
+            volume_id: job.volume_id.clone(),
+            camera: job.camera.clone(),
+            hour_key: job.hour_key.clone(),
+            hour_path: job.hour_path,
+            hidx_path: job.hidx_path,
+            generation: header.generation,
+            segments: remaining_segments,
+            bytes: job.bytes_total,
+            loaded_at_ms: now,
+            updated_ms: now,
+        },
+    );
+
+    put_camera_summary(
+        &mut state,
+        job.volume_id,
+        job.camera,
+        volume_root,
+        summary,
+        now,
+    );
+    state.hidx_materializer_writes = state.hidx_materializer_writes.saturating_add(1);
+    state.hidx_materializer_acks = state.hidx_materializer_acks.saturating_add(1);
+}
+
+pub fn stats_term<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    let mut state = STATE.lock().unwrap();
+    prune_tombstones(&mut state, now_ms());
+    let now = now_ms();
+
+    let hidx_actual = hidx_actual_stats(env, &state, now)?;
+    let hidx_disk = hidx_disk_mirror_stats(env, &state, now)?;
+    let hidx_materializer = hidx_materializer_stats(env, &state, now)?;
+    let cidx_actual = cidx_actual_stats(env, &state, now)?;
+    let cidx_disk = cidx_disk_mirror_stats(env, &state, now)?;
+    let cidx_materializer = cidx_materializer_stats(env, &state, now)?;
+    let legacy = legacy_stats(env, &state)?;
+
+    let flat = flat_stats(env, &state, now)?;
+    flat.map_put("running", true)?
+        .map_put("hidxActual", hidx_actual)?
+        .map_put("hidxDiskMirror", hidx_disk)?
+        .map_put("hidxMaterializer", hidx_materializer)?
+        .map_put("cidxActual", cidx_actual)?
+        .map_put("cidxDiskMirror", cidx_disk)?
+        .map_put("cidxMaterializer", cidx_materializer)?
+        .map_put("legacy", legacy)
 }
 
 pub fn candidates_term<'a>(
@@ -483,6 +963,275 @@ pub fn candidates_term<'a>(
         .collect::<NifResult<Vec<_>>>()?;
 
     Ok(terms.encode(env))
+}
+
+fn hidx_hour_snapshot(
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    volume_root: String,
+    hour_path: String,
+    hidx_path: String,
+    ttl_ms: i64,
+) -> Snapshot {
+    let key = HourKey {
+        volume_id: volume_id.clone(),
+        camera: camera.clone(),
+        hour_key: hour_key.clone(),
+    };
+    let now = now_ms();
+
+    {
+        let mut state = STATE.lock().unwrap();
+        prune_tombstones(&mut state, now);
+
+        if state
+            .deleted_hour_tombstones
+            .get(&key)
+            .is_some_and(|expires| *expires > now)
+        {
+            state.hidx_tombstone_hits = state.hidx_tombstone_hits.saturating_add(1);
+            return Snapshot::Deleted {
+                volume_id,
+                camera,
+                hour_key,
+                source: "tombstone".to_string(),
+            };
+        }
+
+        if let Some(hour) = state.hours.get(&key).cloned() {
+            state.hidx_actual_hits = state.hidx_actual_hits.saturating_add(1);
+            return Snapshot::Present {
+                source: "hidx_actual".to_string(),
+                hour,
+            };
+        }
+
+        if state.hidx_disk_mirror.contains_key(&key) {
+            state.hidx_disk_mirror_hits = state.hidx_disk_mirror_hits.saturating_add(1);
+        } else {
+            state.hidx_disk_mirror_misses = state.hidx_disk_mirror_misses.saturating_add(1);
+        }
+    }
+
+    if hidx_path.is_empty() {
+        let mut state = STATE.lock().unwrap();
+        state.hidx_actual_misses = state.hidx_actual_misses.saturating_add(1);
+        state.hidx_not_found = state.hidx_not_found.saturating_add(1);
+        return Snapshot::NotFound {
+            volume_id,
+            camera,
+            hour_key,
+            source: "not_found".to_string(),
+        };
+    }
+
+    match load_hidx_hour_from_file(&hidx_path) {
+        Ok(Some(loaded)) => {
+            let mut state = STATE.lock().unwrap();
+            let hour = install_loaded_hidx_hour(
+                &mut state,
+                key,
+                volume_id,
+                camera,
+                hour_key,
+                volume_root,
+                hour_path,
+                hidx_path,
+                loaded,
+                ttl_ms,
+                now,
+            );
+            state.hidx_file_loads = state.hidx_file_loads.saturating_add(1);
+            Snapshot::Present {
+                source: "hidx_file".to_string(),
+                hour,
+            }
+        }
+        Ok(None) => {
+            let mut state = STATE.lock().unwrap();
+            state.hidx_actual_misses = state.hidx_actual_misses.saturating_add(1);
+            state.hidx_not_found = state.hidx_not_found.saturating_add(1);
+            Snapshot::NotFound {
+                volume_id,
+                camera,
+                hour_key,
+                source: "hidx_file_not_found".to_string(),
+            }
+        }
+        Err(_reason) => {
+            let mut state = STATE.lock().unwrap();
+            state.hidx_file_load_failures = state.hidx_file_load_failures.saturating_add(1);
+            state.hidx_actual_misses = state.hidx_actual_misses.saturating_add(1);
+            Snapshot::NotFound {
+                volume_id,
+                camera,
+                hour_key,
+                source: "hidx_file_error".to_string(),
+            }
+        }
+    }
+}
+
+enum Snapshot {
+    Present {
+        source: String,
+        hour: ActualHourState,
+    },
+    Deleted {
+        volume_id: String,
+        camera: String,
+        hour_key: String,
+        source: String,
+    },
+    NotFound {
+        volume_id: String,
+        camera: String,
+        hour_key: String,
+        source: String,
+    },
+}
+
+fn snapshot_term<'a>(env: Env<'a>, snapshot: Snapshot) -> NifResult<Term<'a>> {
+    match snapshot {
+        Snapshot::Present { source, hour } => Term::map_new(env)
+            .map_put("status", "present")?
+            .map_put("source", source)?
+            .map_put("volumeId", hour.volume_id.clone())?
+            .map_put("camera", hour.camera.clone())?
+            .map_put("hourKey", hour.hour_key.clone())?
+            .map_put("hourPath", hour.hour_path.clone())?
+            .map_put("hidxPath", hour.hidx_path.clone())?
+            .map_put("generation", hour.generation)?
+            .map_put("diskGeneration", hour.disk_generation)?
+            .map_put("dirtyHidx", hour.dirty_hidx)?
+            .map_put("hourIndex", hour_index_term(env, &hour)?),
+        Snapshot::Deleted {
+            volume_id,
+            camera,
+            hour_key,
+            source,
+        } => Term::map_new(env)
+            .map_put("status", "deleted")?
+            .map_put("source", source)?
+            .map_put("volumeId", volume_id)?
+            .map_put("camera", camera)?
+            .map_put("hourKey", hour_key),
+        Snapshot::NotFound {
+            volume_id,
+            camera,
+            hour_key,
+            source,
+        } => Term::map_new(env)
+            .map_put("status", "not_found")?
+            .map_put("source", source)?
+            .map_put("volumeId", volume_id)?
+            .map_put("camera", camera)?
+            .map_put("hourKey", hour_key),
+    }
+}
+
+fn install_loaded_hidx_hour(
+    state: &mut ActualIndexState,
+    key: HourKey,
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    volume_root: String,
+    hour_path: String,
+    hidx_path: String,
+    loaded: LoadedHidxHour,
+    ttl_ms: i64,
+    now: i64,
+) -> ActualHourState {
+    let mut segments = HashMap::new();
+    for segment in loaded.segments {
+        let segment_id = segment.filename.clone();
+        segments.insert(
+            segment_id.clone(),
+            SegmentRecord {
+                segment_id: segment_id.clone(),
+                path: join_path(&hour_path, &segment.filename),
+                unix_ms: segment.unix_ms,
+                duration_ms: segment.duration_ms,
+                bytes: segment.bytes,
+                hidx_seq: segment.seq,
+                status: SegmentStatus::Present,
+                delete_task_id: None,
+                updated_ms: now,
+            },
+        );
+    }
+
+    let hour = ActualHourState {
+        volume_id: volume_id.clone(),
+        camera: camera.clone(),
+        hour_key: hour_key.clone(),
+        volume_root: volume_root.clone(),
+        hour_path: hour_path.clone(),
+        hidx_path: hidx_path.clone(),
+        segments,
+        generation: loaded.header.generation,
+        dirty_hidx: false,
+        disk_generation: loaded.header.generation,
+        last_materialized_at_ms: now,
+        loaded_from: "hidx_file".to_string(),
+        expires_at_ms: expires_at(now, ttl_ms),
+        updated_ms: now,
+    };
+
+    let summary = hour_summary(&hour);
+    state.hidx_disk_mirror.insert(
+        key.clone(),
+        HidxDiskMirrorState {
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
+            hour_key: hour_key.clone(),
+            hour_path,
+            hidx_path,
+            generation: loaded.header.generation,
+            segments: summary.count,
+            bytes: summary.bytes,
+            loaded_at_ms: now,
+            updated_ms: now,
+        },
+    );
+    put_camera_summary(state, volume_id, camera, volume_root, summary, now);
+    state.hours.insert(key, hour.clone());
+    hour
+}
+
+fn append_retention_candidates(
+    key: &HourKey,
+    hour: &ActualHourState,
+    cutoff_ms: i64,
+    max: usize,
+    candidates: &mut Vec<RetentionCandidate>,
+) {
+    let mut segments = hour.segments.values().collect::<Vec<_>>();
+    segments.sort_by(|left, right| {
+        (left.unix_ms, &left.segment_id).cmp(&(right.unix_ms, &right.segment_id))
+    });
+
+    for segment in segments {
+        if candidates.len() >= max {
+            return;
+        }
+
+        if segment.status == SegmentStatus::Present && segment.unix_ms < cutoff_ms {
+            candidates.push(RetentionCandidate {
+                volume_id: key.volume_id.clone(),
+                camera: key.camera.clone(),
+                hour_key: key.hour_key.clone(),
+                hour_path: hour.hour_path.clone(),
+                segment_id: segment.segment_id.clone(),
+                path: segment.path.clone(),
+                unix_ms: segment.unix_ms,
+                duration_ms: segment.duration_ms,
+                bytes: segment.bytes,
+            });
+        }
+    }
 }
 
 fn mark_segments(
@@ -524,19 +1273,21 @@ fn mark_segments(
             }
         }
 
-        hour.generation = generation;
-        hour.updated_ms = now;
         if marked > 0 {
-            hour.dirty_hidx = true;
+            hour.generation = generation;
+            hour.updated_ms = now;
+            if matches!(status, SegmentStatus::Deleted) {
+                hour.dirty_hidx = true;
+            }
         }
-        Some(hour_summary(hour))
+        Some((hour.volume_root.clone(), hour_summary(hour)))
     } else {
         missing = missing.saturating_add(segment_ids.len() as u64);
         None
     };
 
-    if let Some(summary) = summary {
-        put_camera_summary(&mut state, volume_id, camera, summary, now);
+    if let Some((volume_root, summary)) = summary {
+        put_camera_summary(&mut state, volume_id, camera, volume_root, summary, now);
     }
 
     match status {
@@ -584,19 +1335,20 @@ fn mark_segments_by_task(delete_task_id: String, status: SegmentStatus) -> u64 {
         if hour_changed {
             hour.generation = next_generation();
             hour.updated_ms = now;
-            if status == SegmentStatus::Deleted {
+            if matches!(status, SegmentStatus::Deleted) {
                 hour.dirty_hidx = true;
             }
             changed.push((
                 key.volume_id.clone(),
                 key.camera.clone(),
+                hour.volume_root.clone(),
                 hour_summary(hour),
             ));
         }
     }
 
-    for (volume_id, camera, summary) in changed {
-        put_camera_summary(&mut state, volume_id, camera, summary, now);
+    for (volume_id, camera, volume_root, summary) in changed {
+        put_camera_summary(&mut state, volume_id, camera, volume_root, summary, now);
     }
 
     match status {
@@ -618,6 +1370,7 @@ fn put_camera_summary(
     state: &mut ActualIndexState,
     volume_id: String,
     camera: String,
+    volume_root: String,
     summary: HourSummary,
     now_ms: i64,
 ) {
@@ -631,6 +1384,7 @@ fn put_camera_summary(
         .or_insert_with(|| ActualCameraState {
             volume_id,
             camera,
+            volume_root: volume_root.clone(),
             hours: HashMap::new(),
             deleted_hours: HashSet::new(),
             generation: 0,
@@ -640,6 +1394,7 @@ fn put_camera_summary(
             updated_ms: now_ms,
         });
 
+    camera_state.volume_root = volume_root;
     camera_state.generation = next_generation();
     camera_state.dirty_cidx = true;
     camera_state.updated_ms = now_ms;
@@ -673,8 +1428,1007 @@ fn hour_summary(hour: &ActualHourState) -> HourSummary {
         bytes: present
             .iter()
             .fold(0_u64, |acc, segment| acc.saturating_add(segment.bytes)),
-        dirty_hidx: hour.dirty_hidx,
+        ranges: ranges_for_segments(&present),
     }
+}
+
+fn ranges_for_segments(segments: &[&SegmentRecord]) -> Vec<RangeRecord> {
+    let mut ranges: Vec<RangeRecord> = Vec::new();
+    for segment in segments {
+        let from = segment.unix_ms.div_euclid(1_000);
+        let duration = ((segment.duration_ms.max(1) + 999) / 1_000).max(1);
+        let to = from.saturating_add(duration);
+
+        match ranges.last_mut() {
+            Some(last) if last.from.saturating_add(last.duration).saturating_add(1) >= from => {
+                let last_to = last.from.saturating_add(last.duration);
+                last.duration = last_to.max(to).saturating_sub(last.from);
+            }
+            _ => ranges.push(RangeRecord { from, duration }),
+        }
+    }
+    ranges
+}
+
+fn camera_delta_term<'a>(env: Env<'a>, camera_state: &ActualCameraState) -> NifResult<Term<'a>> {
+    let mut entries = Vec::new();
+    for summary in camera_state.hours.values() {
+        if summary.generation <= camera_state.disk_generation {
+            continue;
+        }
+        entries.push(camera_delta_entry_term(env, camera_state, summary)?);
+    }
+    entries.sort_by_key(|term| format!("{:?}", term));
+
+    Term::map_new(env)
+        .map_put("volume_id", camera_state.volume_id.clone())?
+        .map_put("volume_root", camera_state.volume_root.clone())?
+        .map_put("camera", camera_state.camera.clone())?
+        .map_put("generation", camera_state.generation)?
+        .map_put("applied_generation", camera_state.disk_generation)?
+        .map_put("entries", entries)
+}
+
+fn camera_delta_entry_term<'a>(
+    env: Env<'a>,
+    camera_state: &ActualCameraState,
+    summary: &HourSummary,
+) -> NifResult<Term<'a>> {
+    let status = if summary.count == 0 || camera_state.deleted_hours.contains(&summary.hour_key) {
+        "deleted"
+    } else {
+        "present"
+    };
+    let term = Term::map_new(env)
+        .map_put("state", status)?
+        .map_put("volume_id", camera_state.volume_id.clone())?
+        .map_put("volume_root", camera_state.volume_root.clone())?
+        .map_put("skip_volume_index?", false)?
+        .map_put("camera", camera_state.camera.clone())?
+        .map_put("hour_key", summary.hour_key.clone())?
+        .map_put("hour_path", summary.hour_path.clone())?
+        .map_put("generation", summary.generation)?
+        .map_put("queued_ms", now_ms())?;
+
+    if status == "present" {
+        term.map_put(
+            "hour_index",
+            hour_summary_index_term(env, &camera_state.camera, summary)?,
+        )
+    } else {
+        Ok(term)
+    }
+}
+
+fn hour_index_term<'a>(env: Env<'a>, hour: &ActualHourState) -> NifResult<Term<'a>> {
+    let summary = hour_summary(hour);
+    let mut segments = hour
+        .segments
+        .values()
+        .filter(|segment| segment.status == SegmentStatus::Present)
+        .collect::<Vec<_>>();
+    segments.sort_by(|left, right| {
+        (left.unix_ms, &left.segment_id).cmp(&(right.unix_ms, &right.segment_id))
+    });
+    let segment_terms = segments
+        .iter()
+        .map(|segment| segment_term(env, segment))
+        .collect::<NifResult<Vec<_>>>()?;
+
+    hour_summary_index_term(env, &hour.camera, &summary)?
+        .map_put("segments", segment_terms)?
+        .map_put("hidx_path", hour.hidx_path.clone())?
+        .map_put("loaded_from", hour.loaded_from.clone())
+}
+
+fn hour_summary_index_term<'a>(
+    env: Env<'a>,
+    camera: &str,
+    summary: &HourSummary,
+) -> NifResult<Term<'a>> {
+    Term::map_new(env)
+        .map_put("version", 1)?
+        .map_put("camera", camera.to_string())?
+        .map_put("hour_key", summary.hour_key.clone())?
+        .map_put("hour_path", summary.hour_path.clone())?
+        .map_put("layout", "archive_fmp4")?
+        .map_put("generation", summary.generation)?
+        .map_put("summary", summary_term(env, summary)?)
+}
+
+fn summary_term<'a>(env: Env<'a>, summary: &HourSummary) -> NifResult<Term<'a>> {
+    let ranges = summary
+        .ranges
+        .iter()
+        .map(|range| {
+            Term::map_new(env)
+                .map_put("from", range.from)?
+                .map_put("duration", range.duration)
+        })
+        .collect::<NifResult<Vec<_>>>()?;
+
+    Term::map_new(env)
+        .map_put("count", summary.count)?
+        .map_put("from_unix_ms", summary.from_unix_ms.unwrap_or(0))?
+        .map_put("to_unix_ms", summary.to_unix_ms.unwrap_or(0))?
+        .map_put("ranges", ranges)?
+        .map_put("bytes", summary.bytes)
+}
+
+fn segment_term<'a>(env: Env<'a>, segment: &SegmentRecord) -> NifResult<Term<'a>> {
+    Term::map_new(env)
+        .map_put("filename", segment.segment_id.clone())?
+        .map_put("unix", segment.unix_ms.div_euclid(1_000))?
+        .map_put("unix_ms", segment.unix_ms)?
+        .map_put("duration", segment.duration_ms as f64 / 1_000.0)?
+        .map_put("duration_exact", true)?
+        .map_put("size", segment.bytes)?
+        .map_put("layout", "archive_fmp4")?
+        .map_put("status", segment_status_str(segment.status))?
+        .map_put("hidxSeq", segment.hidx_seq)
+}
+
+fn load_hidx_hour_from_file(path: &str) -> Result<Option<LoadedHidxHour>, String> {
+    let body = match fs::read(path) {
+        Ok(body) => body,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("hidx_read_failed:{error}")),
+    };
+    if body.len() < HIDX_RECORDS_OFFSET {
+        return Err("hidx_short_file".to_string());
+    }
+    let header =
+        decode_hidx_header_pair(&body[..HIDX_RECORDS_OFFSET]).ok_or("hidx_invalid_header")?;
+    let committed = header.committed_offset as usize;
+    if committed < HIDX_RECORDS_OFFSET || committed > body.len() {
+        return Err("hidx_invalid_committed_offset".to_string());
+    }
+    let records = decode_hidx_records(&body[HIDX_RECORDS_OFFSET..committed])?;
+    records_to_loaded_hour(header, records).map(Some)
+}
+
+enum DecodedRecord {
+    Metadata(LoadedHidxMetadata),
+    Segment(LoadedHidxSegment),
+    Skip,
+}
+
+struct RawHidxRecord<'a> {
+    record_type: u16,
+    version: u16,
+    seq: u64,
+    payload: &'a [u8],
+}
+
+fn decode_hidx_records(body: &[u8]) -> Result<Vec<RawHidxRecord<'_>>, String> {
+    let mut offset = 0_usize;
+    let mut records = Vec::new();
+    while offset < body.len() {
+        if body.len().saturating_sub(offset) < 24 {
+            return Err("hidx_short_frame".to_string());
+        }
+        if &body[offset..offset + 4] != HIDX_FRAME_MAGIC {
+            return Err("hidx_bad_frame_magic".to_string());
+        }
+        let record_type = read_u16_be(body, offset + 4).ok_or("hidx_bad_record_type")?;
+        let version = read_u16_be(body, offset + 6).ok_or("hidx_bad_record_version")?;
+        let seq = read_u64_be(body, offset + 8).ok_or("hidx_bad_seq")?;
+        let payload_len = read_u32_be(body, offset + 16).ok_or("hidx_bad_payload_len")? as usize;
+        let crc = read_u32_be(body, offset + 20).ok_or("hidx_bad_crc")?;
+        let payload_start = offset + 24;
+        let payload_end = payload_start.saturating_add(payload_len);
+        if payload_end > body.len() {
+            return Err("hidx_short_payload".to_string());
+        }
+        let payload = &body[payload_start..payload_end];
+        if crc32fast::hash(payload) != crc {
+            return Err("hidx_crc_mismatch".to_string());
+        }
+        records.push(RawHidxRecord {
+            record_type,
+            version,
+            seq,
+            payload,
+        });
+        offset = payload_end;
+    }
+    Ok(records)
+}
+
+fn records_to_loaded_hour(
+    header: HidxHeader,
+    records: Vec<RawHidxRecord<'_>>,
+) -> Result<LoadedHidxHour, String> {
+    let mut metadata = None;
+    let mut segments = Vec::new();
+
+    for record in records {
+        match decode_record(&record)? {
+            DecodedRecord::Metadata(value) => metadata = Some(value),
+            DecodedRecord::Segment(segment) => segments.push(segment),
+            DecodedRecord::Skip => {}
+        }
+    }
+
+    let metadata = metadata.ok_or_else(|| "hidx_missing_metadata".to_string())?;
+    let deleted = &metadata.deleted_filenames;
+    let segments = segments
+        .into_iter()
+        .filter(|segment| segment.seq > header.deleted_through_seq)
+        .filter(|segment| !deleted.contains(&segment.filename))
+        .collect::<Vec<_>>();
+
+    Ok(LoadedHidxHour {
+        header,
+        metadata,
+        segments,
+    })
+}
+
+fn decode_record(record: &RawHidxRecord<'_>) -> Result<DecodedRecord, String> {
+    match (record.record_type, record.version) {
+        (HIDX_METADATA_RECORD, HIDX_METADATA_VERSION_V1)
+        | (HIDX_METADATA_RECORD, HIDX_METADATA_VERSION_V2)
+        | (HIDX_METADATA_RECORD, HIDX_METADATA_VERSION_V3)
+        | (HIDX_METADATA_RECORD, HIDX_METADATA_VERSION_V4) => {
+            decode_metadata(record.version, record.payload).map(DecodedRecord::Metadata)
+        }
+        (HIDX_SEGMENT_APPEND_RECORD, HIDX_SEGMENT_VERSION) => {
+            decode_segment(record.seq, record.payload).map(DecodedRecord::Segment)
+        }
+        _ => Ok(DecodedRecord::Skip),
+    }
+}
+
+fn decode_metadata(version: u16, payload: &[u8]) -> Result<LoadedHidxMetadata, String> {
+    if payload.len() < 10 {
+        return Err("hidx_metadata_short".to_string());
+    }
+    let created_at_unix = read_i64_be(payload, 0).ok_or("hidx_metadata_created")?;
+    let layout = read_u16_be(payload, 8).ok_or("hidx_metadata_layout")?;
+    let mut rest = &payload[10..];
+    let (camera, tail) = take_sized_string(rest)?;
+    rest = tail;
+    let (hour_key, tail) = take_sized_string(rest)?;
+    rest = tail;
+    let tail = skip_fingerprint(rest)?;
+
+    let (deleted_filenames, tail) = if version == HIDX_METADATA_VERSION_V1 {
+        (HashSet::new(), tail)
+    } else {
+        decode_deleted_filenames(tail)?
+    };
+
+    let tail = if version == HIDX_METADATA_VERSION_V3 {
+        skip_event_ranges(tail)?
+    } else {
+        tail
+    };
+
+    if !tail.is_empty() {
+        return Err("hidx_metadata_tail".to_string());
+    }
+
+    Ok(LoadedHidxMetadata {
+        camera,
+        hour_key,
+        created_at_unix,
+        layout,
+        deleted_filenames,
+    })
+}
+
+fn decode_segment(seq: u64, payload: &[u8]) -> Result<LoadedHidxSegment, String> {
+    if payload.len() < 78 {
+        return Err("hidx_segment_short".to_string());
+    }
+    let unix_ms = read_i64_be(payload, 0).ok_or("hidx_segment_unix_ms")?;
+    let duration_us = read_i64_be(payload, 16).ok_or("hidx_segment_duration")?;
+    let bytes = read_u64_be(payload, 24).ok_or("hidx_segment_size")?;
+    let flags = read_u32_be(payload, 34).ok_or("hidx_segment_flags")?;
+    let rest = &payload[78..];
+    let (filename, tail) = take_sized_string(rest)?;
+    let (_init_signature, tail) = take_sized_string(tail)?;
+    if !tail.is_empty() {
+        return Err("hidx_segment_tail".to_string());
+    }
+    let duration_ms = if (flags & HIDX_FLAG_HAS_DURATION) != 0 && duration_us > 0 {
+        (duration_us / 1_000).max(1)
+    } else {
+        0
+    };
+    Ok(LoadedHidxSegment {
+        seq,
+        filename,
+        unix_ms,
+        duration_ms,
+        bytes,
+    })
+}
+
+fn decode_hidx_header_pair(body: &[u8]) -> Option<HidxHeader> {
+    if body.len() < HIDX_RECORDS_OFFSET {
+        return None;
+    }
+
+    let first = decode_hidx_superblock(&body[0..HIDX_SUPERBLOCK_SIZE]);
+    let second = decode_hidx_superblock(&body[HIDX_SUPERBLOCK_SIZE..HIDX_SUPERBLOCK_SIZE * 2]);
+
+    [first, second]
+        .into_iter()
+        .flatten()
+        .max_by_key(|header| header.generation)
+}
+
+fn decode_hidx_superblock(block: &[u8]) -> Option<HidxHeader> {
+    if block.len() < HIDX_SUPERBLOCK_SIZE || &block[0..16] != HIDX_SUPERBLOCK_MAGIC {
+        return None;
+    }
+
+    let body = &block[..HIDX_SUPERBLOCK_BODY_BYTES];
+    let crc = read_u32_be(block, HIDX_SUPERBLOCK_BODY_BYTES)?;
+    if crc32fast::hash(body) != crc {
+        return None;
+    }
+
+    let mut offset = 16;
+    let version = read_u16_be(block, offset)?;
+    offset += 2;
+    if version != HIDX_VERSION {
+        return None;
+    }
+    let slot = read_u16_be(block, offset)?;
+    offset += 2;
+    if slot > 1 {
+        return None;
+    }
+    let generation = read_u64_be(block, offset)?;
+    offset += 8;
+    let committed_offset = read_u64_be(block, offset)?;
+    offset += 8;
+    let record_count = read_u64_be(block, offset)?;
+    offset += 8;
+    let live_count = read_u64_be(block, offset)?;
+    offset += 8;
+    let deleted_through_seq = read_u64_be(block, offset)?;
+    offset += 8;
+    let created_at_unix = read_i64_be(block, offset)?;
+    offset += 8;
+    let updated_at_unix = read_i64_be(block, offset)?;
+    offset += 8;
+    let from_unix_ms = nullable_i64(read_i64_be(block, offset)?);
+    offset += 8;
+    let to_unix_ms = nullable_i64(read_i64_be(block, offset)?);
+    offset += 8;
+    let latest_segment_unix_ms = nullable_i64(read_i64_be(block, offset)?);
+    offset += 8;
+    let bytes_total = read_u64_be(block, offset)?;
+    offset += 8;
+    let flags = read_u32_be(block, offset)?;
+    offset += 4;
+    let layout = read_u16_be(block, offset)?;
+    offset += 2;
+    let mut coverage_bitmap = [0_u8; HIDX_COVERAGE_BITMAP_BYTES];
+    coverage_bitmap.copy_from_slice(block.get(offset..offset + HIDX_COVERAGE_BITMAP_BYTES)?);
+
+    Some(HidxHeader {
+        slot,
+        generation,
+        committed_offset,
+        record_count,
+        live_count,
+        deleted_through_seq,
+        created_at_unix,
+        updated_at_unix,
+        from_unix_ms,
+        to_unix_ms,
+        latest_segment_unix_ms,
+        bytes_total,
+        flags,
+        layout,
+        coverage_bitmap,
+    })
+}
+
+fn skip_fingerprint(payload: &[u8]) -> Result<&[u8], String> {
+    match payload.first().copied() {
+        Some(0) => Ok(&payload[1..]),
+        Some(1) if payload.len() >= 24 => Ok(&payload[24..]),
+        _ => Err("hidx_bad_fingerprint".to_string()),
+    }
+}
+
+fn decode_deleted_filenames(payload: &[u8]) -> Result<(HashSet<String>, &[u8]), String> {
+    let count = read_u32_be(payload, 0).ok_or("hidx_deleted_count")? as usize;
+    let mut rest = &payload[4..];
+    let mut filenames = HashSet::new();
+    for _ in 0..count {
+        let (filename, tail) = take_sized_string(rest)?;
+        filenames.insert(filename);
+        rest = tail;
+    }
+    Ok((filenames, rest))
+}
+
+fn skip_event_ranges(payload: &[u8]) -> Result<&[u8], String> {
+    let size = read_u32_be(payload, 0).ok_or("hidx_event_range_size")? as usize;
+    if payload.len() < 4 + size {
+        return Err("hidx_event_ranges_short".to_string());
+    }
+    Ok(&payload[4 + size..])
+}
+
+fn take_sized_string(payload: &[u8]) -> Result<(String, &[u8]), String> {
+    let size = read_u16_be(payload, 0).ok_or("hidx_sized_string_len")? as usize;
+    if payload.len() < 2 + size {
+        return Err("hidx_sized_string_short".to_string());
+    }
+    let value = String::from_utf8_lossy(&payload[2..2 + size]).to_string();
+    Ok((value, &payload[2 + size..]))
+}
+
+fn read_u16_be(body: &[u8], offset: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(
+        body.get(offset..offset + 2)?.try_into().ok()?,
+    ))
+}
+
+fn read_u32_be(body: &[u8], offset: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(
+        body.get(offset..offset + 4)?.try_into().ok()?,
+    ))
+}
+
+fn read_u64_be(body: &[u8], offset: usize) -> Option<u64> {
+    Some(u64::from_be_bytes(
+        body.get(offset..offset + 8)?.try_into().ok()?,
+    ))
+}
+
+fn read_i64_be(body: &[u8], offset: usize) -> Option<i64> {
+    Some(i64::from_be_bytes(
+        body.get(offset..offset + 8)?.try_into().ok()?,
+    ))
+}
+
+fn nullable_i64(value: i64) -> Option<i64> {
+    if value == HIDX_NIL_I64 {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+fn hidx_optional_i64(value: Option<i64>) -> i64 {
+    value.unwrap_or(HIDX_NIL_I64)
+}
+
+fn hidx_next_slot(slot: u16) -> u16 {
+    if slot == 0 {
+        1
+    } else {
+        0
+    }
+}
+
+fn hidx_superblock_offset(slot: u16) -> u64 {
+    (slot as u64).saturating_mul(HIDX_SUPERBLOCK_SIZE as u64)
+}
+
+fn hidx_prefix_trim_deleted_through_seq(
+    previous: &HidxHeader,
+    deleted_count: u64,
+) -> Result<u64, String> {
+    let first_live_seq = hidx_first_live_seq(previous)
+        .ok_or_else(|| "hidx_prefix_trim_no_live_segments".to_string())?;
+
+    if deleted_count > previous.live_count {
+        return Err("hidx_prefix_trim_deleted_count_overflow".to_string());
+    }
+
+    Ok(first_live_seq
+        .saturating_add(deleted_count)
+        .saturating_sub(1))
+}
+
+fn hidx_first_live_seq(header: &HidxHeader) -> Option<u64> {
+    if header.live_count == 0 {
+        None
+    } else if header.deleted_through_seq > 0 {
+        Some(header.deleted_through_seq.saturating_add(1))
+    } else {
+        Some(2)
+    }
+}
+
+fn encode_hidx_superblock(header: &HidxHeader) -> Result<Vec<u8>, String> {
+    let mut body = Vec::with_capacity(HIDX_SUPERBLOCK_BODY_BYTES);
+    body.extend_from_slice(HIDX_SUPERBLOCK_MAGIC);
+    push_u16_be(&mut body, HIDX_VERSION);
+    push_u16_be(&mut body, header.slot);
+    push_u64_be(&mut body, header.generation);
+    push_u64_be(&mut body, header.committed_offset);
+    push_u64_be(&mut body, header.record_count);
+    push_u64_be(&mut body, header.live_count);
+    push_u64_be(&mut body, header.deleted_through_seq);
+    push_i64_be(&mut body, header.created_at_unix);
+    push_i64_be(&mut body, header.updated_at_unix);
+    push_i64_be(&mut body, hidx_optional_i64(header.from_unix_ms));
+    push_i64_be(&mut body, hidx_optional_i64(header.to_unix_ms));
+    push_i64_be(&mut body, hidx_optional_i64(header.latest_segment_unix_ms));
+    push_u64_be(&mut body, header.bytes_total);
+    push_u32_be(&mut body, header.flags);
+    push_u16_be(&mut body, header.layout);
+    body.extend_from_slice(&header.coverage_bitmap);
+
+    if body.len() != HIDX_SUPERBLOCK_BODY_BYTES {
+        return Err("hidx_superblock_body_size_mismatch".to_string());
+    }
+
+    let crc = crc32fast::hash(&body);
+    push_u32_be(&mut body, crc);
+    body.resize(HIDX_SUPERBLOCK_SIZE, 0);
+    Ok(body)
+}
+
+fn hidx_coverage_bitmap_for_segments(
+    hour_key: &str,
+    segments: &[&SegmentRecord],
+) -> Result<[u8; HIDX_COVERAGE_BITMAP_BYTES], String> {
+    let hour_start_unix = hidx_hour_start_unix(hour_key)?;
+    let mut bitmap = [0_u8; HIDX_COVERAGE_BITMAP_BYTES];
+
+    for segment in segments {
+        let duration_seconds = (segment.duration_ms.max(1) as f64) / 1_000.0;
+        let start_second = ((segment.unix_ms as f64 / 1_000.0) - hour_start_unix as f64).floor();
+        let end_second =
+            ((segment.unix_ms as f64 / 1_000.0) + duration_seconds - hour_start_unix as f64).ceil();
+        let start_second = (start_second as i64).clamp(0, HIDX_COVERAGE_SECONDS as i64) as usize;
+        let end_second = (end_second as i64).clamp(0, HIDX_COVERAGE_SECONDS as i64) as usize;
+
+        if end_second > start_second {
+            for second in start_second..end_second {
+                hidx_set_coverage_bit(&mut bitmap, second);
+            }
+        }
+    }
+
+    Ok(bitmap)
+}
+
+fn hidx_hour_start_unix(hour_key: &str) -> Result<i64, String> {
+    let parts = hour_key.split('/').collect::<Vec<_>>();
+    if parts.len() != 4 {
+        return Err("hidx_bad_hour_key".to_string());
+    }
+
+    let year = parts[0]
+        .parse::<i32>()
+        .map_err(|_| "hidx_bad_year".to_string())?;
+    let month = parts[1]
+        .parse::<u8>()
+        .map_err(|_| "hidx_bad_month".to_string())?;
+    let day = parts[2]
+        .parse::<u8>()
+        .map_err(|_| "hidx_bad_day".to_string())?;
+    let hour = parts[3]
+        .parse::<u8>()
+        .map_err(|_| "hidx_bad_hour".to_string())?;
+    let month = time::Month::try_from(month).map_err(|_| "hidx_bad_month".to_string())?;
+    let date = time::Date::from_calendar_date(year, month, day)
+        .map_err(|_| "hidx_bad_date".to_string())?;
+    let hour_time = time::Time::from_hms(hour, 0, 0).map_err(|_| "hidx_bad_time".to_string())?;
+    Ok(time::PrimitiveDateTime::new(date, hour_time)
+        .assume_utc()
+        .unix_timestamp())
+}
+
+fn hidx_set_coverage_bit(bitmap: &mut [u8; HIDX_COVERAGE_BITMAP_BYTES], second: usize) {
+    if second >= HIDX_COVERAGE_SECONDS {
+        return;
+    }
+    let byte_index = second / 8;
+    let bit = 7 - (second % 8);
+    bitmap[byte_index] |= 1_u8 << bit;
+}
+
+fn read_all_at(file: &fs::File, mut buf: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+    while !buf.is_empty() {
+        match file.read_at(buf, offset)? {
+            0 => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "short read",
+                ))
+            }
+            n => {
+                offset = offset.saturating_add(n as u64);
+                let tmp = buf;
+                buf = &mut tmp[n..];
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_all_at(file: &fs::File, mut buf: &[u8], mut offset: u64) -> std::io::Result<()> {
+    while !buf.is_empty() {
+        match file.write_at(buf, offset)? {
+            0 => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "short write",
+                ))
+            }
+            n => {
+                offset = offset.saturating_add(n as u64);
+                buf = &buf[n..];
+            }
+        }
+    }
+    Ok(())
+}
+
+fn push_u16_be(out: &mut Vec<u8>, value: u16) {
+    out.extend_from_slice(&value.to_be_bytes());
+}
+
+fn push_u32_be(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_be_bytes());
+}
+
+fn push_u64_be(out: &mut Vec<u8>, value: u64) {
+    out.extend_from_slice(&value.to_be_bytes());
+}
+
+fn push_i64_be(out: &mut Vec<u8>, value: i64) {
+    out.extend_from_slice(&value.to_be_bytes());
+}
+
+fn hidx_actual_stats<'a>(env: Env<'a>, state: &ActualIndexState, now: i64) -> NifResult<Term<'a>> {
+    let mut segments = 0_u64;
+    let mut present = 0_u64;
+    let mut queued = 0_u64;
+    let mut active = 0_u64;
+    let mut deleted = 0_u64;
+    let mut failed = 0_u64;
+    let mut dirty = 0_u64;
+    let mut oldest_dirty = 0_i64;
+
+    for hour in state.hours.values() {
+        if hour.dirty_hidx {
+            dirty = dirty.saturating_add(1);
+            oldest_dirty = oldest_dirty.max(now.saturating_sub(hour.updated_ms));
+        }
+        for segment in hour.segments.values() {
+            segments = segments.saturating_add(1);
+            match segment.status {
+                SegmentStatus::Present => present = present.saturating_add(1),
+                SegmentStatus::DeleteQueued => queued = queued.saturating_add(1),
+                SegmentStatus::DeleteActive => active = active.saturating_add(1),
+                SegmentStatus::Deleted => deleted = deleted.saturating_add(1),
+                SegmentStatus::DeleteFailed => failed = failed.saturating_add(1),
+            }
+        }
+    }
+
+    Term::map_new(env)
+        .map_put("running", true)?
+        .map_put("hours", state.hours.len() as u64)?
+        .map_put(
+            "deletedHourTombstones",
+            state.deleted_hour_tombstones.len() as u64,
+        )?
+        .map_put("segments", segments)?
+        .map_put("presentSegments", present)?
+        .map_put("deleteQueuedSegments", queued)?
+        .map_put("deleteActiveSegments", active)?
+        .map_put("deletedSegments", deleted)?
+        .map_put("deleteFailedSegments", failed)?
+        .map_put("dirtyHours", dirty)?
+        .map_put("oldestDirtyAgeMs", oldest_dirty)?
+        .map_put("hits", state.hidx_actual_hits)?
+        .map_put("misses", state.hidx_actual_misses)?
+        .map_put("tombstoneHits", state.hidx_tombstone_hits)?
+        .map_put("notFound", state.hidx_not_found)
+}
+
+fn hidx_disk_mirror_stats<'a>(
+    env: Env<'a>,
+    state: &ActualIndexState,
+    now: i64,
+) -> NifResult<Term<'a>> {
+    let segments = state
+        .hidx_disk_mirror
+        .values()
+        .fold(0_u64, |acc, entry| acc.saturating_add(entry.segments));
+    let bytes = state
+        .hidx_disk_mirror
+        .values()
+        .fold(0_u64, |acc, entry| acc.saturating_add(entry.bytes));
+    let oldest_loaded = state
+        .hidx_disk_mirror
+        .values()
+        .filter_map(|entry| {
+            if entry.loaded_at_ms > 0 {
+                Some(now.saturating_sub(entry.loaded_at_ms))
+            } else {
+                None
+            }
+        })
+        .max()
+        .unwrap_or(0);
+
+    Term::map_new(env)
+        .map_put("running", true)?
+        .map_put("loadedHours", state.hidx_disk_mirror.len() as u64)?
+        .map_put("loadedSegments", segments)?
+        .map_put("bytes", bytes)?
+        .map_put("hits", state.hidx_disk_mirror_hits)?
+        .map_put("misses", state.hidx_disk_mirror_misses)?
+        .map_put("fileLoads", state.hidx_file_loads)?
+        .map_put("fileLoadFailures", state.hidx_file_load_failures)?
+        .map_put("oldestLoadedAgeMs", oldest_loaded)
+}
+
+fn hidx_materializer_stats<'a>(
+    env: Env<'a>,
+    state: &ActualIndexState,
+    now: i64,
+) -> NifResult<Term<'a>> {
+    let pending = state.hours.values().filter(|hour| hour.dirty_hidx).count() as u64;
+    let lag = state
+        .hours
+        .values()
+        .filter(|hour| hour.dirty_hidx)
+        .map(|hour| now.saturating_sub(hour.updated_ms))
+        .max()
+        .unwrap_or(0);
+
+    Term::map_new(env)
+        .map_put("running", true)?
+        .map_put("pendingDirtyHours", pending)?
+        .map_put("reads", state.hidx_materializer_reads)?
+        .map_put("acks", state.hidx_materializer_acks)?
+        .map_put("writes", state.hidx_materializer_writes)?
+        .map_put(
+            "skippedNonPrefix",
+            state.hidx_materializer_skipped_non_prefix,
+        )?
+        .map_put(
+            "skippedMissingSeq",
+            state.hidx_materializer_skipped_missing_seq,
+        )?
+        .map_put("lagMs", lag)?
+        .map_put("failures", state.hidx_materializer_failures)
+}
+
+fn cidx_actual_stats<'a>(env: Env<'a>, state: &ActualIndexState, now: i64) -> NifResult<Term<'a>> {
+    let hour_summaries = state.cameras.values().fold(0_u64, |acc, camera| {
+        acc.saturating_add(camera.hours.len() as u64)
+    });
+    let deleted_hours = state.cameras.values().fold(0_u64, |acc, camera| {
+        acc.saturating_add(camera.deleted_hours.len() as u64)
+    });
+    let dirty_cameras = state
+        .cameras
+        .values()
+        .filter(|camera| camera.dirty_cidx && camera.generation > camera.disk_generation)
+        .count() as u64;
+    let oldest_dirty = state
+        .cameras
+        .values()
+        .filter(|camera| camera.dirty_cidx && camera.generation > camera.disk_generation)
+        .map(|camera| now.saturating_sub(camera.updated_ms))
+        .max()
+        .unwrap_or(0);
+
+    Term::map_new(env)
+        .map_put("running", true)?
+        .map_put("cameras", state.cameras.len() as u64)?
+        .map_put("hourSummaries", hour_summaries)?
+        .map_put("dirtyHours", hour_summaries)?
+        .map_put("deletedHours", deleted_hours)?
+        .map_put("dirtyCameras", dirty_cameras)?
+        .map_put("oldestDirtyAgeMs", oldest_dirty)?
+        .map_put("reads", state.cidx_actual_reads)
+}
+
+fn cidx_disk_mirror_stats<'a>(
+    env: Env<'a>,
+    state: &ActualIndexState,
+    now: i64,
+) -> NifResult<Term<'a>> {
+    let hours = state
+        .cidx_disk_mirror
+        .values()
+        .fold(0_u64, |acc, mirror| acc.saturating_add(mirror.hours));
+    let bytes = state
+        .cidx_disk_mirror
+        .values()
+        .fold(0_u64, |acc, mirror| acc.saturating_add(mirror.bytes));
+    let lag = state
+        .cidx_disk_mirror
+        .values()
+        .map(|mirror| now.saturating_sub(mirror.materialized_at_ms))
+        .max()
+        .unwrap_or(0);
+
+    Term::map_new(env)
+        .map_put("running", true)?
+        .map_put("loadedCameras", state.cidx_disk_mirror.len() as u64)?
+        .map_put("loadedHours", hours)?
+        .map_put("bytes", bytes)?
+        .map_put("oldestMaterializedAgeMs", lag)
+}
+
+fn cidx_materializer_stats<'a>(
+    env: Env<'a>,
+    state: &ActualIndexState,
+    now: i64,
+) -> NifResult<Term<'a>> {
+    let pending_cameras = state
+        .cameras
+        .values()
+        .filter(|camera| camera.dirty_cidx && camera.generation > camera.disk_generation)
+        .count() as u64;
+    let pending_hours = state
+        .cameras
+        .values()
+        .filter(|camera| camera.dirty_cidx && camera.generation > camera.disk_generation)
+        .fold(0_u64, |acc, camera| {
+            acc.saturating_add(camera.hours.len() as u64)
+        });
+    let lag = state
+        .cameras
+        .values()
+        .filter(|camera| camera.dirty_cidx && camera.generation > camera.disk_generation)
+        .map(|camera| now.saturating_sub(camera.updated_ms))
+        .max()
+        .unwrap_or(0);
+
+    Term::map_new(env)
+        .map_put("running", true)?
+        .map_put("pendingCameras", pending_cameras)?
+        .map_put("pendingHours", pending_hours)?
+        .map_put("reads", state.cidx_materializer_reads)?
+        .map_put("acks", state.cidx_materializer_acks)?
+        .map_put("lagMs", lag)?
+        .map_put("failures", 0)
+}
+
+fn legacy_stats<'a>(env: Env<'a>, state: &ActualIndexState) -> NifResult<Term<'a>> {
+    Term::map_new(env)
+        .map_put("directHourIndexReads", state.legacy_direct_reads)?
+        .map_put("directHourIndexWrites", state.legacy_direct_writes)?
+        .map_put("directCameraIndexReads", state.legacy_camera_reads)?
+        .map_put("directCameraIndexWrites", state.legacy_camera_writes)?
+        .map_put("filesystemFallbacks", 0)
+}
+
+fn flat_stats<'a>(env: Env<'a>, state: &ActualIndexState, now: i64) -> NifResult<Term<'a>> {
+    let mut actual_hour_entries = 0_u64;
+    let mut actual_camera_entries = 0_u64;
+    let mut segment_entries = 0_u64;
+    let mut present = 0_u64;
+    let mut delete_queued = 0_u64;
+    let mut delete_active = 0_u64;
+    let mut deleted = 0_u64;
+    let mut delete_failed = 0_u64;
+    let mut dirty_hidx_hours = 0_u64;
+    let mut dirty_cidx_cameras = 0_u64;
+    let mut dirty_cidx_hours = 0_u64;
+    let mut materialized_hidx_hours = 0_u64;
+    let mut hidx_disk_generation_lag = 0_u64;
+    let mut actual_camera_hour_entries = 0_u64;
+    let mut actual_camera_segment_entries = 0_u64;
+    let mut actual_camera_bytes = 0_u64;
+    let mut materialized_cidx_cameras = 0_u64;
+    let mut cidx_disk_generation_lag = 0_u64;
+    let mut oldest_actual_change_age_ms: Option<i64> = None;
+    let mut oldest_hidx_materialized_age_ms: Option<i64> = None;
+    let mut oldest_cidx_materialized_age_ms: Option<i64> = None;
+
+    for hour in state.hours.values() {
+        actual_hour_entries = actual_hour_entries.saturating_add(1);
+        segment_entries = segment_entries.saturating_add(hour.segments.len() as u64);
+        if hour.dirty_hidx {
+            dirty_hidx_hours = dirty_hidx_hours.saturating_add(1);
+        }
+        if hour.disk_generation >= hour.generation {
+            materialized_hidx_hours = materialized_hidx_hours.saturating_add(1);
+        } else {
+            hidx_disk_generation_lag =
+                hidx_disk_generation_lag.saturating_add(hour.generation - hour.disk_generation);
+        }
+        update_oldest_age(
+            &mut oldest_hidx_materialized_age_ms,
+            now,
+            hour.last_materialized_at_ms,
+        );
+        update_oldest_age(&mut oldest_actual_change_age_ms, now, hour.updated_ms);
+
+        for segment in hour.segments.values() {
+            match segment.status {
+                SegmentStatus::Present => present = present.saturating_add(1),
+                SegmentStatus::DeleteQueued => delete_queued = delete_queued.saturating_add(1),
+                SegmentStatus::DeleteActive => delete_active = delete_active.saturating_add(1),
+                SegmentStatus::Deleted => deleted = deleted.saturating_add(1),
+                SegmentStatus::DeleteFailed => delete_failed = delete_failed.saturating_add(1),
+            }
+            update_oldest_age(&mut oldest_actual_change_age_ms, now, segment.updated_ms);
+        }
+    }
+
+    for camera in state.cameras.values() {
+        actual_camera_entries = actual_camera_entries.saturating_add(1);
+        if camera.dirty_cidx {
+            dirty_cidx_cameras = dirty_cidx_cameras.saturating_add(1);
+            dirty_cidx_hours = dirty_cidx_hours.saturating_add(camera.hours.len() as u64);
+        }
+        if camera.disk_generation >= camera.generation {
+            materialized_cidx_cameras = materialized_cidx_cameras.saturating_add(1);
+        } else {
+            cidx_disk_generation_lag =
+                cidx_disk_generation_lag.saturating_add(camera.generation - camera.disk_generation);
+        }
+        update_oldest_age(
+            &mut oldest_cidx_materialized_age_ms,
+            now,
+            camera.last_materialized_at_ms,
+        );
+        update_oldest_age(&mut oldest_actual_change_age_ms, now, camera.updated_ms);
+
+        for summary in camera.hours.values() {
+            actual_camera_hour_entries = actual_camera_hour_entries.saturating_add(1);
+            actual_camera_segment_entries =
+                actual_camera_segment_entries.saturating_add(summary.count);
+            actual_camera_bytes = actual_camera_bytes.saturating_add(summary.bytes);
+        }
+    }
+
+    Term::map_new(env)
+        .map_put("actualHourEntries", actual_hour_entries)?
+        .map_put("actualCameraEntries", actual_camera_entries)?
+        .map_put("segmentEntries", segment_entries)?
+        .map_put("presentSegments", present)?
+        .map_put("deleteQueuedSegments", delete_queued)?
+        .map_put("deleteActiveSegments", delete_active)?
+        .map_put("deletedSegments", deleted)?
+        .map_put("deleteFailedSegments", delete_failed)?
+        .map_put("dirtyHidxHours", dirty_hidx_hours)?
+        .map_put("dirtyCidxCameras", dirty_cidx_cameras)?
+        .map_put("dirtyCidxHours", dirty_cidx_hours)?
+        .map_put("materializedHidxHours", materialized_hidx_hours)?
+        .map_put("hidxDiskGenerationLag", hidx_disk_generation_lag)?
+        .map_put("actualCameraHourEntries", actual_camera_hour_entries)?
+        .map_put("actualCameraSegmentEntries", actual_camera_segment_entries)?
+        .map_put("actualCameraBytes", actual_camera_bytes)?
+        .map_put("materializedCidxCameras", materialized_cidx_cameras)?
+        .map_put("cidxDiskGenerationLag", cidx_disk_generation_lag)?
+        .map_put(
+            "oldestActualChangeAgeMs",
+            oldest_actual_change_age_ms.unwrap_or(0),
+        )?
+        .map_put(
+            "oldestHidxMaterializedAgeMs",
+            oldest_hidx_materialized_age_ms.unwrap_or(0),
+        )?
+        .map_put(
+            "oldestCidxMaterializedAgeMs",
+            oldest_cidx_materialized_age_ms.unwrap_or(0),
+        )?
+        .map_put("committedSegments", state.committed_segments)?
+        .map_put("deleteQueuedTransitions", state.delete_queued_segments)?
+        .map_put("deleteActiveTransitions", state.delete_active_segments)?
+        .map_put("deleteDoneTransitions", state.delete_done_segments)?
+        .map_put("deleteFailedTransitions", state.delete_failed_segments)?
+        .map_put("duplicatePlannerSkips", state.duplicate_delete_skips)?
+        .map_put("missingDeleteMarks", state.missing_delete_marks)
+}
+
+fn oldest_camera_dirty_ms(camera: &ActualCameraState) -> i64 {
+    camera.updated_ms
 }
 
 fn update_oldest_age(target: &mut Option<i64>, now_ms: i64, updated_ms: i64) {
@@ -689,6 +2443,12 @@ fn update_oldest_age(target: &mut Option<i64>, now_ms: i64, updated_ms: i64) {
     }
 }
 
+fn prune_tombstones(state: &mut ActualIndexState, now: i64) {
+    state
+        .deleted_hour_tombstones
+        .retain(|_key, expires_ms| *expires_ms > now);
+}
+
 fn expires_at(now_ms: i64, ttl_ms: i64) -> i64 {
     if ttl_ms > 0 {
         now_ms.saturating_add(ttl_ms)
@@ -698,7 +2458,9 @@ fn expires_at(now_ms: i64, ttl_ms: i64) -> i64 {
 }
 
 fn next_generation() -> u64 {
-    GENERATION.fetch_add(1, Ordering::Relaxed)
+    (now_ms().max(0) as u64)
+        .saturating_mul(1_000_000)
+        .saturating_add(GENERATION.fetch_add(1, Ordering::Relaxed))
 }
 
 fn now_ms() -> i64 {
@@ -706,4 +2468,24 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
         .unwrap_or(0)
+}
+
+fn join_path(left: &str, right: &str) -> String {
+    if left.is_empty() {
+        right.to_string()
+    } else if left.ends_with('/') {
+        format!("{left}{right}")
+    } else {
+        format!("{left}/{right}")
+    }
+}
+
+fn segment_status_str(status: SegmentStatus) -> &'static str {
+    match status {
+        SegmentStatus::Present => "present",
+        SegmentStatus::DeleteQueued => "delete_queued",
+        SegmentStatus::DeleteActive => "delete_active",
+        SegmentStatus::Deleted => "deleted",
+        SegmentStatus::DeleteFailed => "delete_failed",
+    }
 }

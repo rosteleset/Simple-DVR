@@ -13,6 +13,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   alias SesameDvr.Retention.ActualDeleteState
   alias SesameDvr.Retention.DeletePendingJournal
   alias SesameDvr.Retention.IndexMutationQueue
+  alias SesameDvr.Storage.ActualIndexMaterializer
   alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.RawFileIO
 
@@ -1365,6 +1366,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
     :ok = ActualDeleteState.mark_delete_done(task_or_tasks)
     :ok = mark_actual_index_delete_done(task_or_tasks)
     DeletePendingJournal.put_done(task_or_tasks, state.volume_roots)
+    ActualIndexMaterializer.trigger()
   end
 
   defp mark_delete_failed(task_or_tasks, reason, state) do
@@ -1405,6 +1407,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
       task
       |> actual_index_delete_task_id()
       |> maybe_mark_actual_index_delete_done()
+
+      maybe_mark_actual_index_hour_deleted(task)
     end)
   end
 
@@ -1436,6 +1440,20 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp maybe_mark_actual_index_delete_failed(_delete_task_id), do: :ok
+
+  defp maybe_mark_actual_index_hour_deleted(%{type: type} = task)
+       when type in [:dir, :indexed_dir] do
+    with volume_id when is_binary(volume_id) <- task_volume_id(task),
+         camera when is_binary(camera) <- task_camera_name(task),
+         hour_key when is_binary(hour_key) <- task_hour_key(task) do
+      _marked = ActualIndexState.mark_hour_deleted(volume_id, camera, hour_key)
+      :ok
+    else
+      _missing -> :ok
+    end
+  end
+
+  defp maybe_mark_actual_index_hour_deleted(_task), do: :ok
 
   defp actual_index_delete_task(%{type: :file, path: path} = task) when is_binary(path) do
     with volume_id when is_binary(volume_id) <- task_volume_id(task),

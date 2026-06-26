@@ -6,13 +6,10 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
   require Logger
 
   alias SesameDvr.Config.Storage.Volume
-  alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.FallbackJournal
   alias SesameDvr.Retention.Cleaner
   alias SesameDvr.RuntimeEnv
-  alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
-  alias SesameDvr.Storage.HourIndexCache
 
   @flush_delay_ms 30_000
   @force_flush_ms 60_000
@@ -471,24 +468,9 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     do: do_apply_mutation(mutation, state)
 
   defp do_apply_mutation(%{volume: %Volume{} = volume} = mutation, _state) do
-    # Retention now materializes the primary HourIndex before enqueueing the
-    # feedback. This queue only hands the resulting logical hour state to the
-    # in-memory cache/materializer pipeline; it must not create extra tombstone
-    # shard files for the normal .hidx path.
-    hour_opts = [
-      hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
-      compression_level: 0,
-      fingerprint_dir_stat: false,
-      fingerprint_samples: false,
-      io_lane: :retention_index,
-      io_volume: volume,
-      validate_loaded_segments: false
-    ]
-
-    with :ok <- cache_latest_hour_states(volume, mutation.upserts, hour_opts),
-         :ok <-
-           cache_deleted_hour_states(volume, mutation.camera, mutation.delete_hours, hour_opts),
-         :ok <-
+    # Native HIDX/CIDX actual state is authoritative for freshness. This queue
+    # only preserves retention catalog side effects for deleted hours.
+    with :ok <-
            cache_retention_catalog_deleted_hours(
              volume,
              mutation.camera,
@@ -497,7 +479,7 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
       {:ok,
        %{
          applied_mutations: 1,
-         camera_materializer_enqueues: 1,
+         camera_materializer_enqueues: 0,
          upserted_hours: length(mutation.upserts),
          added_hours: 0,
          updated_hours: 0,
@@ -544,65 +526,11 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
     |> Map.update!(:deleted_hours, &(&1 + Map.get(diagnostics, :deleted_hours, 0)))
   end
 
-  defp cache_latest_hour_states(%Volume{id: volume_id}, upserts, opts) when is_list(upserts) do
-    Enum.each(upserts, fn
-      %{camera: camera, hour_key: hour_key, hour_path: hour_path, hour_index: hour_index} = update
-      when is_binary(volume_id) and is_binary(hour_path) and is_map(hour_index) ->
-        hour_index =
-          hour_index
-          |> Map.put_new(:camera, camera)
-          |> Map.put_new(:hour_key, hour_key)
-          |> Map.put_new(:hour_path, hour_path)
-
-        HourIndexCache.put_latest(
-          volume_id,
-          hour_path,
-          hour_index,
-          cache_update_opts(opts, update)
-        )
-
-      _other ->
-        :ok
-    end)
-
-    :ok
-  end
-
-  defp cache_deleted_hour_states(%Volume{} = volume, camera, hour_keys, opts)
-       when is_binary(camera) do
-    camera_path = ArchiveStorage.camera_path(volume, camera)
-
-    hour_keys
-    |> MapSet.to_list()
-    |> Enum.each(fn hour_key ->
-      case hour_path_for_deleted_key(camera_path, hour_key) do
-        {:ok, hour_path} ->
-          HourIndexCache.mark_latest_deleted(
-            volume.id,
-            hour_path,
-            Keyword.merge(opts, camera: camera, hour_key: hour_key)
-          )
-
-        _error ->
-          :ok
-      end
-    end)
-
-    :ok
-  end
-
-  defp cache_deleted_hour_states(_volume, _camera, _hour_keys, _opts), do: :ok
-
   defp cache_retention_catalog_deleted_hours(%Volume{} = volume, camera, hour_keys) do
     Cleaner.record_retention_catalog_deleted_hours(volume, camera, hour_keys)
   end
 
   defp cache_retention_catalog_deleted_hours(_volume, _camera, _hour_keys), do: :ok
-
-  defp cache_update_opts(opts, %{skip_volume_index?: true}),
-    do: Keyword.put(opts, :skip_volume_index, true)
-
-  defp cache_update_opts(opts, _update), do: opts
 
   defp apply_runtime_updates(state, updates) do
     state =
@@ -626,13 +554,6 @@ defmodule SesameDvr.Retention.IndexMutationQueue do
         cancel_timer(state)
     end
   end
-
-  defp hour_path_for_deleted_key(camera_path, hour_key)
-       when is_binary(camera_path) and is_binary(hour_key) do
-    StorageLayout.hour_path_for_key(camera_path, hour_key)
-  end
-
-  defp hour_path_for_deleted_key(_camera_path, _hour_key), do: :error
 
   defp retention_writer_id(volume, shard_index) do
     "#{HourIndex.writer_id_for_volume(volume)}-retention-shard-#{shard_index}"

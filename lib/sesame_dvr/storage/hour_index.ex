@@ -60,6 +60,8 @@ defmodule SesameDvr.Storage.HourIndex do
   def writer_id_for_volume(volume), do: IndexNaming.writer_id_for_volume(volume)
 
   def load(hour_path, opts \\ []) when is_binary(hour_path) do
+    note_actual_index_legacy_direct_read(opts)
+
     if Keyword.get(opts, :load_writer_only, false) do
       # Writer-only load is the segment-close hot path for one concrete writer
       # id. The unchecked candidate list intentionally contains both the modern
@@ -909,6 +911,8 @@ defmodule SesameDvr.Storage.HourIndex do
 
   def rebuild(camera, hour_key, hour_path, opts \\ [])
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) do
+    note_actual_index_legacy_direct_write(opts)
+
     opts = Keyword.put_new(opts, :hour_index_hidx_rewrite_reason, :rebuild)
     index = build_index(camera, hour_key, hour_path, opts)
 
@@ -967,6 +971,8 @@ defmodule SesameDvr.Storage.HourIndex do
   def delete_segments_from_index(camera, hour_key, hour_path, index, filenames, opts \\ [])
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
              is_map(index) and is_list(filenames) do
+    note_actual_index_legacy_direct_write(opts)
+
     filenames =
       filenames
       |> Enum.filter(&is_binary/1)
@@ -1020,6 +1026,8 @@ defmodule SesameDvr.Storage.HourIndex do
   def upsert_segments(camera, hour_key, hour_path, segment_attrs_list, opts \\ [])
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
              is_list(segment_attrs_list) do
+    note_actual_index_legacy_direct_write(opts)
+
     with {:ok, segments_to_upsert} <-
            normalize_segment_attrs_list(hour_key, hour_path, segment_attrs_list) do
       if segments_to_upsert == [] do
@@ -2226,5 +2234,25 @@ defmodule SesameDvr.Storage.HourIndex do
 
   defp drop_nil_values(map) do
     Map.reject(map, fn {_key, value} -> is_nil(value) end)
+  end
+
+  defp note_actual_index_legacy_direct_read(opts) do
+    unless Keyword.get(opts, :actual_index_internal?, false) do
+      SesameDvr.Storage.ActualIndexState.note_legacy_direct_read()
+    end
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp note_actual_index_legacy_direct_write(opts) do
+    unless Keyword.get(opts, :actual_index_internal?, false) do
+      SesameDvr.Storage.ActualIndexState.note_legacy_direct_write()
+    end
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
   end
 end

@@ -84,7 +84,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
         volume_id,
         camera,
         hour_key,
+        volume_root,
         hour_path,
+        hidx_path,
         segment_id,
         path,
         unix_ms,
@@ -97,7 +99,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
            to_string(volume_id || ""),
            to_string(camera || ""),
            to_string(hour_key || ""),
+           to_string(volume_root || ""),
            to_string(hour_path || ""),
+           to_string(hidx_path || ""),
            to_string(segment_id || ""),
            to_string(path || ""),
            normalize_int(unix_ms, 0),
@@ -107,6 +111,34 @@ defmodule SesameDvr.Native.FFmpegIngest do
            normalize_int(ttl_ms, 0)
          ) do
       :ok -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def actual_index_hidx_hour_snapshot(
+        volume_id,
+        camera,
+        hour_key,
+        volume_root,
+        hour_path,
+        hidx_path,
+        ttl_ms \\ 0
+      ) do
+    case nif_actual_index_hidx_hour_snapshot(
+           to_string(volume_id || ""),
+           to_string(camera || ""),
+           to_string(hour_key || ""),
+           to_string(volume_root || ""),
+           to_string(hour_path || ""),
+           to_string(hidx_path || ""),
+           normalize_int(ttl_ms, 0)
+         ) do
+      %{} = snapshot -> snapshot
       {:error, reason} -> {:error, reason}
       other -> {:error, {:unexpected_result, other}}
     end
@@ -199,6 +231,96 @@ defmodule SesameDvr.Native.FFmpegIngest do
     _error -> 0
   catch
     :exit, _reason -> 0
+  end
+
+  def actual_index_mark_hour_deleted(volume_id, camera, hour_key) do
+    nif_actual_index_mark_hour_deleted(
+      to_string(volume_id || ""),
+      to_string(camera || ""),
+      to_string(hour_key || "")
+    )
+  rescue
+    _error -> false
+  catch
+    :exit, _reason -> false
+  end
+
+  def actual_index_cidx_pending_keys do
+    case nif_actual_index_cidx_pending_keys() do
+      keys when is_list(keys) -> keys
+      _other -> []
+    end
+  rescue
+    _error -> []
+  catch
+    :exit, _reason -> []
+  end
+
+  def actual_index_cidx_pending_key_age_stats(keys) do
+    case nif_actual_index_cidx_pending_key_age_stats(normalize_cidx_keys(keys)) do
+      %{} = stats -> stats
+      _other -> %{count: 0, oldest_age_ms: 0, newest_age_ms: 0, age_ms_total: 0, avg_age_ms: 0}
+    end
+  rescue
+    _error -> %{count: 0, oldest_age_ms: 0, newest_age_ms: 0, age_ms_total: 0, avg_age_ms: 0}
+  catch
+    :exit, _reason ->
+      %{count: 0, oldest_age_ms: 0, newest_age_ms: 0, age_ms_total: 0, avg_age_ms: 0}
+  end
+
+  def actual_index_cidx_deltas(keys) do
+    case nif_actual_index_cidx_deltas(normalize_cidx_keys(keys)) do
+      deltas when is_list(deltas) -> deltas
+      _other -> []
+    end
+  rescue
+    _error -> []
+  catch
+    :exit, _reason -> []
+  end
+
+  def actual_index_cidx_ack_delta(volume_id, camera, generation) do
+    nif_actual_index_cidx_ack_delta(
+      to_string(volume_id || ""),
+      to_string(camera || ""),
+      normalize_int(generation, 0)
+    )
+  rescue
+    _error -> false
+  catch
+    :exit, _reason -> false
+  end
+
+  def actual_index_hidx_ack_materialized(volume_id, camera, hour_key, generation) do
+    nif_actual_index_hidx_ack_materialized(
+      to_string(volume_id || ""),
+      to_string(camera || ""),
+      to_string(hour_key || ""),
+      normalize_int(generation, 0)
+    )
+  rescue
+    _error -> false
+  catch
+    :exit, _reason -> false
+  end
+
+  def actual_index_hidx_materialize_pending(limit \\ 128) do
+    case nif_actual_index_hidx_materialize_pending(normalize_int(limit, 128)) do
+      %{} = result -> result
+      _other -> %{attempted: 0, written: 0, skipped: 0, failed: 0, errors: []}
+    end
+  rescue
+    _error -> %{attempted: 0, written: 0, skipped: 0, failed: 0, errors: []}
+  catch
+    :exit, _reason -> %{attempted: 0, written: 0, skipped: 0, failed: 0, errors: []}
+  end
+
+  def actual_index_note_legacy_direct_usage(kind) do
+    nif_actual_index_note_legacy_direct_usage(to_string(kind || "read"))
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
   end
 
   def configure_native_io_gateway(config) when is_map(config) do
@@ -1648,6 +1770,27 @@ defmodule SesameDvr.Native.FFmpegIngest do
     Map.get(config, key, Map.get(config, to_string(key), default))
   end
 
+  defp normalize_cidx_keys(keys) when is_list(keys) do
+    keys
+    |> Enum.flat_map(fn
+      {volume_id, camera} when is_binary(volume_id) and is_binary(camera) ->
+        [{volume_id, camera}]
+
+      [volume_id, camera] when is_binary(volume_id) and is_binary(camera) ->
+        [{volume_id, camera}]
+
+      %{} = key ->
+        volume_id = Map.get(key, :volume_id) || Map.get(key, "volume_id")
+        camera = Map.get(key, :camera) || Map.get(key, "camera")
+        if is_binary(volume_id) and is_binary(camera), do: [{volume_id, camera}], else: []
+
+      _other ->
+        []
+    end)
+  end
+
+  defp normalize_cidx_keys(_keys), do: []
+
   defp normalize_int(value, _default) when is_integer(value), do: value
 
   defp normalize_int(value, default) when is_float(value) do
@@ -1732,13 +1875,26 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _volume_id,
          _camera,
          _hour_key,
+         _volume_root,
          _hour_path,
+         _hidx_path,
          _segment_id,
          _path,
          _unix_ms,
          _duration_ms,
          _bytes,
          _loaded_from,
+         _ttl_ms
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_hidx_hour_snapshot(
+         _volume_id,
+         _camera,
+         _hour_key,
+         _volume_root,
+         _hour_path,
+         _hidx_path,
          _ttl_ms
        ),
        do: :erlang.nif_error(:nif_not_loaded)
@@ -1774,6 +1930,30 @@ defmodule SesameDvr.Native.FFmpegIngest do
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_actual_index_mark_delete_failed(_delete_task_id),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_mark_hour_deleted(_volume_id, _camera, _hour_key),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_cidx_pending_keys,
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_cidx_pending_key_age_stats(_keys),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_cidx_deltas(_keys),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_cidx_ack_delta(_volume_id, _camera, _generation),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_hidx_ack_materialized(_volume_id, _camera, _hour_key, _generation),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_hidx_materialize_pending(_limit),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_note_legacy_direct_usage(_kind),
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_native_io_gateway_configure(

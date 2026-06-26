@@ -23,7 +23,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.HourIndex
-  alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
   alias SesameDvr.Timelapse.Metrics, as: TimelapseMetrics
@@ -1136,17 +1135,13 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
   defp put_live_buffer_hour_update(
          result,
-         volume_id,
+         _volume_id,
          camera_name,
          hour_key,
          hour_path,
          hour_index,
-         opts
+         _opts
        ) do
-    opts = Keyword.put(opts, :skip_volume_index, true)
-
-    HourIndexCache.put_latest(volume_id, hour_path, hour_index, opts)
-
     update = %{
       camera: camera_name,
       hour_key: hour_key,
