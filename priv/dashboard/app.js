@@ -4971,6 +4971,7 @@
         previousSnapshot.retention &&
         previousSnapshot.retention.cameraIndexMaterializer) ||
       {};
+    const deleteQueue = (snapshot && snapshot.retention && snapshot.retention.deleteQueue) || {};
 
     return [
       [
@@ -5007,6 +5008,9 @@
           { entries: catalog.knownCameraEntries, memoryBytes: catalog.memoryBytes }
         )
       ],
+      ["DeleteQueue completed cache", deleteQueueCompletedCacheText(deleteQueue)],
+      ["Actual delete state cache", deleteQueueActualStateCacheText(deleteQueue)],
+      ["Delete pending journal", deletePendingJournalCacheText(deleteQueue.deletePendingJournal || {})],
       [
         "Full HourIndex cache",
         cacheStatsText(hourIndex.full || {}, previousHourIndex.full || {}, snapshot, previousSnapshot)
@@ -5141,6 +5145,69 @@
       ["Slow workset loads", retentionCatalogSlowWorksetLoadsText(catalog)],
       ["Catalog prune", retentionCatalogCachePruneText(catalog)]
     ];
+  }
+
+  function deleteQueueCompletedCacheText(queue) {
+    if (!queue) return "-";
+    return [
+      `${formatCount(queue.completedCacheSize)} entries`,
+      queue.completedCacheMax != null ? `max ${formatCount(queue.completedCacheMax)}` : null,
+      queue.completedCacheTtlMs != null ? `ttl ${formatDurationMsShort(queue.completedCacheTtlMs)}` : null,
+      queue.skippedCompleted != null ? `${formatCount(queue.skippedCompleted)} completed skips` : null,
+      queue.skippedCoveredFiles != null ? `${formatCount(queue.skippedCoveredFiles)} covered files` : null,
+      queue.missingDirIndexEnqueues != null
+        ? `${formatCount(queue.missingDirIndexEnqueues)} index tombstones enqueued`
+        : null,
+      queue.missingDirIndexErrors ? `${formatCount(queue.missingDirIndexErrors)} index tombstone errors` : null,
+      queue.missingDirIndexSkipped ? `${formatCount(queue.missingDirIndexSkipped)} index tombstones skipped` : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function deleteQueueActualStateCacheText(queue) {
+    if (!queue) return "-";
+    const actual = queue.actualDeleteState || {};
+    const ttl = actual.ttlMs || {};
+    return [
+      `${formatCount(actual.entries)} entries`,
+      `${formatCount(actual.actualHourEntries)} hours`,
+      `${formatCount(actual.actualCameraEntries)} cameras`,
+      `${formatCount(actual.deleteQueued)} queued`,
+      `${formatCount(actual.deleteActive)} active`,
+      `${formatCount(actual.deleted)} deleted`,
+      `${formatCount(actual.deleteFailed)} failed`,
+      `${formatCount(actual.deleteQueuedSegments)} queued segments`,
+      `${formatCount(actual.deleteActiveSegments)} active segments`,
+      `${formatCount(actual.deletedNotMaterializedSegments)} deleted not materialized`,
+      `${formatCount(actual.dirtyHidxHours)} dirty hidx`,
+      `${formatCount(actual.dirtyCidxHours)} dirty cidx`,
+      queue.actualDeleteSkips != null ? `${formatCount(queue.actualDeleteSkips)} skips` : null,
+      ttl.pending != null ? `pending ttl ${formatDurationMsShort(ttl.pending)}` : null,
+      ttl.deleted != null ? `deleted ttl ${formatDurationMsShort(ttl.deleted)}` : null,
+      ttl.failed != null ? `failed ttl ${formatDurationMsShort(ttl.failed)}` : null,
+      actual.oldestChangeAgeMs != null ? `oldest change ${formatDurationMsShort(actual.oldestChangeAgeMs)}` : null,
+      actual.oldestActualChangeAgeMs != null
+        ? `oldest actual ${formatDurationMsShort(actual.oldestActualChangeAgeMs)}`
+        : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function deletePendingJournalCacheText(journal) {
+    if (!journal) return "-";
+    return [
+      journal.enabled === false ? "disabled" : "enabled",
+      journal.volumes != null ? `${formatCount(journal.volumes)} volumes` : null,
+      journal.recoveredTasks != null ? `${formatCount(journal.recoveredTasks)} recovered queued` : null,
+      journal.recoveredCompletedTasks != null
+        ? `${formatCount(journal.recoveredCompletedTasks)} recovered deleted`
+        : null,
+      journal.restoredQueueTasks != null ? `${formatCount(journal.restoredQueueTasks)} restored queued` : null,
+      journal.restoredCompletedTasks != null ? `${formatCount(journal.restoredCompletedTasks)} restored deleted` : null,
+      journal.restoredCompletedIndexTombstones != null
+        ? `${formatCount(journal.restoredCompletedIndexTombstones)} restored index tombstones`
+        : null,
+      journal.compacted != null ? `${formatCount(journal.compacted)} compacted` : null,
+      journal.errors != null ? `${formatCount(journal.errors)} errors` : null
+    ].filter(Boolean).join(" · ") || "-";
   }
 
   function segmentIndexLiveHeadText(stats) {
