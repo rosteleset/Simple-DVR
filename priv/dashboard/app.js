@@ -143,13 +143,6 @@
     historyWriteQueueTargetWaitCurrent: document.getElementById("history-write-queue-target-wait-current"),
     historyWriteQueueTargetMailboxCurrent: document.getElementById("history-write-queue-target-mailbox-current"),
     historyWriteQueueCommitPendingCurrent: document.getElementById("history-write-queue-commit-pending-current"),
-    historyCatalogFlushWriteCurrent: document.getElementById("history-catalog-flush-write-current"),
-    historyCatalogFlushActiveCurrent: document.getElementById("history-catalog-flush-active-current"),
-    historyCatalogFlushPendingCurrent: document.getElementById("history-catalog-flush-pending-current"),
-    historyCatalogFlushQueuedCurrent: document.getElementById("history-catalog-flush-queued-current"),
-    historyCatalogFlushNativeCidxCurrent: document.getElementById("history-catalog-flush-native-cidx-current"),
-    historyCatalogFlushCameraCurrent: document.getElementById("history-catalog-flush-camera-current"),
-    historyCatalogFlushVolumeCurrent: document.getElementById("history-catalog-flush-volume-current"),
     historyIngestPipelineChart: document.getElementById("ingest-pipeline-history-chart"),
     historyIngestDirectChart: document.getElementById("ingest-direct-history-chart"),
     historyIngestPipelineProcessCurrent: document.getElementById("history-ingest-pipeline-process-current"),
@@ -191,8 +184,6 @@
     historyDiskIoPressureNote: document.getElementById("history-disk-io-pressure-note"),
     historyDeleteQueueNote: document.getElementById("history-delete-queue-note"),
     historyWriteQueueNote: document.getElementById("history-write-queue-note"),
-    historyCatalogFlushNote: document.getElementById("history-catalog-flush-note"),
-    historyCatalogFlushQueueNote: document.getElementById("history-catalog-flush-queue-note"),
     historyIndexMaterializationTotalCurrent: document.getElementById("history-index-materialization-total-current"),
     historyIndexMaterializationHourCurrent: document.getElementById("history-index-materialization-hour-current"),
     historyIndexMaterializationCameraCurrent: document.getElementById("history-index-materialization-camera-current"),
@@ -227,8 +218,6 @@
     diskIoPressureHistoryChart: document.getElementById("disk-io-pressure-history-chart"),
     retentionBacklogHistoryChart: document.getElementById("retention-backlog-history-chart"),
     writeQueueHistoryChart: document.getElementById("write-queue-history-chart"),
-    catalogFlushHistoryChart: document.getElementById("catalog-flush-history-chart"),
-    catalogFlushQueueHistoryChart: document.getElementById("catalog-flush-queue-history-chart"),
     indexMaterializationLagHistoryChart: document.getElementById("index-materialization-lag-history-chart"),
     storagePressureHistoryChart: document.getElementById("storage-pressure-history-chart"),
     archiveStorageMapChart: document.getElementById("archive-storage-map-chart"),
@@ -876,9 +865,7 @@
       { element: () => els.cameraIndexCidxHistoryChart, groups: ["index_formats"] },
       { element: () => els.diskIoPressureHistoryChart, groups: ["disk_io"] },
       { element: () => els.retentionBacklogHistoryChart, groups: ["delete_queue"] },
-      { element: () => els.writeQueueHistoryChart, groups: ["write_queue", "catalog"] },
-      { element: () => els.catalogFlushHistoryChart, groups: ["catalog"] },
-      { element: () => els.catalogFlushQueueHistoryChart, groups: ["catalog"] },
+      { element: () => els.writeQueueHistoryChart, groups: ["write_queue"] },
       { element: () => els.indexMaterializationLagHistoryChart, groups: ["materialization_lag"] },
       { element: () => els.historyIngestPipelineChart, groups: ["ingest"] },
       { element: () => els.historyIngestDirectChart, groups: ["ingest"] },
@@ -2195,13 +2182,6 @@
     setText(els.historyWriteQueueTargetWaitCurrent, formatMs(latest.writeQueueTargetAvgWaitMs));
     setText(els.historyWriteQueueTargetMailboxCurrent, formatCount(latest.writeQueueTargetMailboxPending));
     setText(els.historyWriteQueueCommitPendingCurrent, formatCount(latest.writeQueueCommitPending));
-    setText(els.historyCatalogFlushWriteCurrent, formatMsPerSecond(latest.writeQueueCatalogFlushWriteMsPerSecond));
-    setText(els.historyCatalogFlushCameraCurrent, formatMsPerSecond(latest.writeQueueCatalogCameraIndexMsPerSecond));
-    setText(els.historyCatalogFlushVolumeCurrent, formatMsPerSecond(latest.writeQueueCatalogVolumeIndexMsPerSecond));
-    setText(els.historyCatalogFlushPendingCurrent, formatCount(latest.writeQueueCatalogPending));
-    setText(els.historyCatalogFlushQueuedCurrent, formatCount(latest.writeQueueCatalogQueuedPending));
-    setText(els.historyCatalogFlushActiveCurrent, formatCount(latest.writeQueueCatalogActiveFlushPending));
-    setText(els.historyCatalogFlushNativeCidxCurrent, "");
     setText(els.historyIndexMaterializationTotalCurrent, formatMaterializationLag(latest.indexMaterializationLagTotalMs));
     setText(els.historyIndexMaterializationHourCurrent, formatMaterializationLag(latest.indexMaterializationLagHourMs));
     setText(els.historyIndexMaterializationCameraCurrent, formatMaterializationLag(latest.indexMaterializationLagCameraMs));
@@ -2243,8 +2223,6 @@
     setText(els.historyDiskIoPressureNote, historyDiskIoPressureNote(latest));
     setText(els.historyDeleteQueueNote, historyDeleteQueueNote(latest));
     setText(els.historyWriteQueueNote, historyWriteQueueNote(latest));
-    setText(els.historyCatalogFlushNote, historyCatalogFlushNote(latest));
-    setText(els.historyCatalogFlushQueueNote, historyCatalogFlushQueueNote(latest));
     setText(els.historyIndexMaterializationLagNote, historyIndexMaterializationLagNote(latest));
     setText(els.historyIngestPipelineNote, historyIngestPipelineNote(latest));
     setText(els.historyIngestDirectNote, historyIngestDirectNote(latest));
@@ -2344,17 +2322,8 @@
         { key: "writeQueueTargetMailboxPending", label: "Target mailbox", color: "#5b84ff", format: formatCount },
         { key: "writeQueueCommitPending", label: "Commit pending", color: "#2aa876", format: formatCount },
         { key: "writeQueueIndexPending", label: "Index pending", color: "#7c5cff", format: formatCount },
-        { key: "writeQueueCatalogPending", label: "Catalog pending", color: "#8b949e", format: formatCount },
         { key: "writeQueueTargetTimeoutsPerSecond", label: "Timeouts/s", color: "#d6534a", format: formatNumber, dash: [5, 4] }
       ]
-    });
-    drawTimeChart(els.catalogFlushHistoryChart, samples, {
-      unit: "ms/s",
-      series: historyCatalogFlushPressureSeries()
-    });
-    drawTimeChart(els.catalogFlushQueueHistoryChart, samples, {
-      unit: "tasks",
-      series: historyCatalogFlushQueueSeries()
     });
     drawTimeChart(els.indexMaterializationLagHistoryChart, samples, {
       unit: "ms",
@@ -6089,24 +6058,6 @@
     return Math.max(total - write, 0);
   }
 
-  function historyCatalogFlushPressureSeries() {
-    return [
-      { key: "writeQueueCatalogFlushLockWaitMsPerSecond", label: "Lock wait", color: "#b96500", format: formatMsPerSecond },
-      { key: "writeQueueCatalogFlushWriteMsPerSecond", label: "Flush write", color: "#5b84ff", format: formatMsPerSecond },
-      { key: "writeQueueCatalogCameraIndexMsPerSecond", label: "CameraIndex", color: "#2aa876", format: formatMsPerSecond },
-      { key: "writeQueueCatalogVolumeIndexMsPerSecond", label: "VolumeIndex", color: "#7c5cff", format: formatMsPerSecond }
-    ];
-  }
-
-  function historyCatalogFlushQueueSeries() {
-    return [
-      { key: "writeQueueCatalogPending", label: "Catalog pending", color: "#8b949e", format: formatCount },
-      { key: "writeQueueCatalogQueuedPending", label: "Queued pending", color: "#5b84ff", format: formatCount },
-      { key: "writeQueueIndexPending", label: "Index pending", color: "#7c5cff", format: formatCount },
-      { key: "writeQueueCatalogActiveFlushPending", label: "Active flush", color: "#2aa876", format: formatCount, dash: [6, 4] }
-    ];
-  }
-
   function historyIndexMaterializationLagSeries() {
     return [
       {
@@ -6732,28 +6683,6 @@
     return parts.length > 0 ? parts.join(" · ") : "-";
   }
 
-  function historyCatalogFlushNote(row) {
-    if (!row) return "-";
-
-    return [
-      `lock ${formatMsPerSecond(row.writeQueueCatalogFlushLockWaitMsPerSecond)}`,
-      `flush write ${formatMsPerSecond(row.writeQueueCatalogFlushWriteMsPerSecond)}`,
-      `camera ${formatMsPerSecond(row.writeQueueCatalogCameraIndexMsPerSecond)}`,
-      `volume ${formatMsPerSecond(row.writeQueueCatalogVolumeIndexMsPerSecond)}`
-    ].join(" · ");
-  }
-
-  function historyCatalogFlushQueueNote(row) {
-    if (!row) return "-";
-
-    return [
-      `catalog ${formatCount(row.writeQueueCatalogPending)} pending`,
-      `queued ${formatCount(row.writeQueueCatalogQueuedPending)}`,
-      `active flush ${formatCount(row.writeQueueCatalogActiveFlushPending)}`,
-      `index ${formatCount(row.writeQueueIndexPending)} pending`
-    ].filter(Boolean).join(" · ");
-  }
-
   function historyIndexMaterializationLagNote(row) {
     if (!row) return "-";
 
@@ -7254,7 +7183,6 @@
       `target mailbox ${formatCount(row.writeQueueTargetMailboxPending)} / ${formatCount(row.writeQueueTargetMaxMailboxPending)} max`,
       `commit ${formatCount(row.writeQueueCommitPending)} pending`,
       `index ${formatCount(row.writeQueueIndexPending)} pending`,
-      `catalog ${formatCount(row.writeQueueCatalogPending)} pending`,
       `timeouts/s ${formatNumber(row.writeQueueTargetTimeoutsPerSecond)}`
     ].join(" · ");
   }

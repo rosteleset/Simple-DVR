@@ -1044,57 +1044,9 @@
                     <span class="legend-item is-write-target-mailbox">Target mailbox</span>
                     <span class="legend-item is-write-commit-pending">Commit pending</span>
                     <span class="legend-item is-write-index-pending">Index pending</span>
-                    <span class="legend-item is-write-catalog-pending">Catalog pending</span>
                     <span class="legend-item is-write-timeouts">Timeouts/s</span>
                   </div>
                   <div class="chart-note" id="history-write-queue-note">-</div>
-                </div>
-
-                <div class="chart-card" data-debug-ui="retention-wal" hidden>
-                  <div class="chart-card-head">
-                    <div class="chart-title">
-                      <span class="chart-icon is-write-queue">⇢</span>
-                      <h3>Catalog flush pressure</h3>
-                    </div>
-                    <div class="chart-values">
-                      <span class="chart-value is-catalog-flush-write"><strong id="history-catalog-flush-write-current">-</strong><small>Flush write</small></span>
-                      <span class="chart-value is-catalog-flush-camera"><strong id="history-catalog-flush-camera-current">-</strong><small>CameraIndex</small></span>
-                      <span class="chart-value is-catalog-flush-volume"><strong id="history-catalog-flush-volume-current">-</strong><small>VolumeIndex</small></span>
-                    </div>
-                  </div>
-                  <canvas id="catalog-flush-history-chart" class="history-chart" height="170"></canvas>
-                  <div class="chart-legend">
-                    <span class="legend-item is-catalog-flush-lock">Lock wait</span>
-                    <span class="legend-item is-catalog-flush-write">Flush write</span>
-                    <span class="legend-item is-catalog-flush-camera">CameraIndex</span>
-                    <span class="legend-item is-catalog-flush-volume">VolumeIndex</span>
-                  </div>
-                  <div class="chart-note" id="history-catalog-flush-note">-</div>
-                </div>
-
-                <div class="chart-card" data-debug-ui="retention-wal" hidden>
-                  <div class="chart-card-head">
-                    <div class="chart-title">
-                      <span class="chart-icon is-write-queue">⇢</span>
-                      <h3>Catalog / native CIDX queue</h3>
-                    </div>
-                    <div class="chart-values">
-                      <span class="chart-value is-catalog-flush-pending"><strong id="history-catalog-flush-pending-current">-</strong><small>Pending</small></span>
-                      <span class="chart-value is-catalog-flush-queued"><strong id="history-catalog-flush-queued-current">-</strong><small>Queued</small></span>
-                      <span class="chart-value is-catalog-flush-active"><strong id="history-catalog-flush-active-current">-</strong><small>Active flush</small></span>
-                      <span class="chart-value is-materialization-camera"><strong id="history-catalog-flush-native-cidx-current">-</strong><small>Native CIDX</small></span>
-                    </div>
-                  </div>
-                  <canvas id="catalog-flush-queue-history-chart" class="history-chart" height="170"></canvas>
-                  <div class="chart-legend">
-                    <span class="legend-item is-catalog-flush-pending">Catalog pending</span>
-                    <span class="legend-item is-catalog-flush-queued">Queued pending</span>
-                    <span class="legend-item is-write-index-pending">Index pending</span>
-                    <span class="legend-item is-materialization-camera">Native CIDX groups</span>
-                    <span class="legend-item is-catalog-flush-lock">Native CIDX hours</span>
-                    <span class="legend-item is-catalog-flush-active">Active flush</span>
-                  </div>
-                  <div class="chart-note" id="history-catalog-flush-queue-note">-</div>
                 </div>
 
                 <div class="chart-card" data-debug-ui="debug-diagnostics" hidden>
