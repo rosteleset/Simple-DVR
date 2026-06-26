@@ -7031,6 +7031,14 @@ fn nif_actual_index_state_stats<'a>(
     hidx_disk_mirror_ttl_ms: i64,
     cidx_actual_ttl_ms: i64,
     cidx_disk_mirror_ttl_ms: i64,
+    hidx_actual_max_entries: u64,
+    hidx_actual_max_bytes: u64,
+    hidx_disk_mirror_max_entries: u64,
+    hidx_disk_mirror_max_bytes: u64,
+    cidx_actual_max_entries: u64,
+    cidx_actual_max_bytes: u64,
+    cidx_disk_mirror_max_entries: u64,
+    cidx_disk_mirror_max_bytes: u64,
 ) -> NifResult<Term<'a>> {
     actual_index_state::stats_term_with_ttl(
         env,
@@ -7040,6 +7048,14 @@ fn nif_actual_index_state_stats<'a>(
             hidx_disk_mirror_ttl_ms,
             cidx_actual_ttl_ms,
             cidx_disk_mirror_ttl_ms,
+            hidx_actual_max_entries,
+            hidx_actual_max_bytes,
+            hidx_disk_mirror_max_entries,
+            hidx_disk_mirror_max_bytes,
+            cidx_actual_max_entries,
+            cidx_actual_max_bytes,
+            cidx_disk_mirror_max_entries,
+            cidx_disk_mirror_max_bytes,
         ),
     )
 }

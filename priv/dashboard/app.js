@@ -4924,6 +4924,8 @@
     const hidx = actual.hidxActual || {};
     return [
       actualIndexMemoryText(hidx.memoryBytes),
+      actualIndexLimitText(hidx),
+      hidx.overLimit ? "over limit" : null,
       `${formatCount(hidx.hours ?? actual.actualHourEntries)} hours`,
       `${formatCount(hidx.deletedHourTombstones || 0)} tombstones`,
       `${formatCount(hidx.segments ?? actual.segmentEntries)} segments`,
@@ -4947,6 +4949,8 @@
     const mirror = actual.hidxDiskMirror || {};
     return [
       actualIndexMemoryText(mirror.memoryBytes),
+      actualIndexLimitText(mirror),
+      mirror.overLimit ? "over limit" : null,
       `${formatCount(mirror.loadedHours || 0)} loaded hours`,
       `${formatCount(mirror.loadedSegments || 0)} loaded segments`,
       formatBytes(mirror.bytes || 0),
@@ -4984,6 +4988,8 @@
     const cidx = actual.cidxActual || {};
     return [
       actualIndexMemoryText(cidx.memoryBytes),
+      actualIndexLimitText(cidx),
+      cidx.overLimit ? "over limit" : null,
       `${formatCount(cidx.cameras ?? actual.actualCameraEntries)} cameras`,
       `${formatCount(cidx.hourSummaries ?? actual.actualCameraHourEntries)} hour summaries`,
       `${formatCount(cidx.deletedHours || 0)} deleted hours`,
@@ -5003,6 +5009,8 @@
     const mirror = actual.cidxDiskMirror || {};
     return [
       actualIndexMemoryText(mirror.memoryBytes),
+      actualIndexLimitText(mirror),
+      mirror.overLimit ? "over limit" : null,
       `${formatCount(mirror.loadedCameras || 0)} loaded cameras`,
       `${formatCount(mirror.loadedHours || 0)} loaded hours`,
       formatBytes(mirror.bytes || 0),
@@ -5016,6 +5024,16 @@
   function actualIndexMemoryText(value) {
     const bytes = numberOrNull(value);
     return bytes == null ? null : `mem ${formatBytes(bytes)}`;
+  }
+
+  function actualIndexLimitText(cache) {
+    if (!cache || typeof cache !== "object") return null;
+    const parts = [];
+    const maxEntries = numberOrNull(cache.maxEntries);
+    const maxBytes = numberOrNull(cache.maxBytes);
+    if (maxEntries != null && maxEntries > 0) parts.push(`max ${formatCount(maxEntries)}`);
+    if (maxBytes != null && maxBytes > 0) parts.push(`max ${formatBytes(maxBytes)}`);
+    return parts.length ? parts.join(" / ") : null;
   }
 
   function actualIndexTtlText(value, label = "ttl") {

@@ -466,7 +466,7 @@ defmodule SesameDvr.Storage.CameraIndex do
             )
           )
 
-        case load_or_ensure_hour_index(camera_name, hour_key, hour_path, hour_opts) do
+        case load_or_ensure_hour_index(volume, camera_name, hour_key, hour_path, hour_opts) do
           {:ok, hour_index} ->
             placement =
               hour_placement(volume, hour_key, hour_path, hour_index, writer_id, writer_id)
@@ -2271,7 +2271,23 @@ defmodule SesameDvr.Storage.CameraIndex do
         |> Keyword.put_new(:hour_index_cache_volume_id, volume.id)
 
       cond do
-        not actual_index_hour_read_enabled?(opts) ->
+        actual_index_hour_read_enabled?(opts) ->
+          hour_key = Map.get(placement, :hour_key) || hour_path_to_key(hour_path, camera_name)
+
+          case ActualIndexState.hidx_hour_snapshot(volume, camera_name, hour_key, full_path, opts) do
+            {:ok, %{hour_index: index}} when is_map(index) -> {:ok, index}
+            _other -> :error
+          end
+
+        Keyword.get(opts, :ensure_indexes, false) ->
+          hour_key = Map.get(placement, :hour_key) || hour_path_to_key(hour_path, camera_name)
+
+          case HourIndex.ensure(camera_name, hour_key, full_path, opts) do
+            {:ok, index} -> {:ok, index}
+            :error -> :error
+          end
+
+        true ->
           case HourIndexCache.get_or_load(
                  volume.id,
                  hour_path,
@@ -2281,14 +2297,6 @@ defmodule SesameDvr.Storage.CameraIndex do
                ) do
             {:ok, index} -> {:ok, index}
             :error -> :error
-          end
-
-        true ->
-          hour_key = Map.get(placement, :hour_key) || hour_path_to_key(hour_path, camera_name)
-
-          case ActualIndexState.hidx_hour_snapshot(volume, camera_name, hour_key, full_path, opts) do
-            {:ok, %{hour_index: index}} when is_map(index) -> {:ok, index}
-            _other -> :error
           end
       end
     else
@@ -2349,8 +2357,11 @@ defmodule SesameDvr.Storage.CameraIndex do
     end)
   end
 
-  defp load_or_ensure_hour_index(camera_name, hour_key, hour_path, opts) do
+  defp load_or_ensure_hour_index(volume, camera_name, hour_key, hour_path, opts) do
     cond do
+      actual_index_hour_read_enabled?(opts) ->
+        load_actual_hour_index(volume, camera_name, hour_key, hour_path, opts)
+
       prefer_existing_hour_indexes?(opts) ->
         hour_opts = Keyword.put(opts, :validate_loaded_segments, false)
 
@@ -2394,6 +2405,13 @@ defmodule SesameDvr.Storage.CameraIndex do
       with {:ok, index} <- HourIndex.rebuild(camera_name, hour_key, hour_path, opts) do
         {:ok, hour_summary(index)}
       end
+    end
+  end
+
+  defp load_actual_hour_index(%Volume{} = volume, camera_name, hour_key, hour_path, opts) do
+    case ActualIndexState.hidx_hour_snapshot(volume, camera_name, hour_key, hour_path, opts) do
+      {:ok, %{hour_index: index}} when is_map(index) -> {:ok, index}
+      _other -> :error
     end
   end
 

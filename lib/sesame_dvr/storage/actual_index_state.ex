@@ -16,6 +16,14 @@ defmodule SesameDvr.Storage.ActualIndexState do
   @default_hidx_disk_mirror_ttl_ms 2 * 60 * 60 * 1_000
   @default_cidx_actual_ttl_ms 2 * 60 * 60 * 1_000
   @default_cidx_disk_mirror_ttl_ms 2 * 60 * 60 * 1_000
+  @default_hidx_actual_max_entries 100_000
+  @default_hidx_actual_max_bytes 512 * 1_024 * 1_024
+  @default_hidx_disk_mirror_max_entries 100_000
+  @default_hidx_disk_mirror_max_bytes 256 * 1_024 * 1_024
+  @default_cidx_actual_max_entries 250_000
+  @default_cidx_actual_max_bytes 512 * 1_024 * 1_024
+  @default_cidx_disk_mirror_max_entries 25_000
+  @default_cidx_disk_mirror_max_bytes 256 * 1_024 * 1_024
 
   def stats, do: FFmpegIngest.actual_index_state_stats(ttl_config())
 
@@ -287,7 +295,15 @@ defmodule SesameDvr.Storage.ActualIndexState do
       hidx_actual_tail_ttl_ms: hidx_actual_tail_ttl_ms(),
       hidx_disk_mirror_ttl_ms: hidx_disk_mirror_ttl_ms(),
       cidx_actual_ttl_ms: cidx_actual_ttl_ms(),
-      cidx_disk_mirror_ttl_ms: cidx_disk_mirror_ttl_ms()
+      cidx_disk_mirror_ttl_ms: cidx_disk_mirror_ttl_ms(),
+      hidx_actual_max_entries: hidx_actual_max_entries(),
+      hidx_actual_max_bytes: hidx_actual_max_bytes(),
+      hidx_disk_mirror_max_entries: hidx_disk_mirror_max_entries(),
+      hidx_disk_mirror_max_bytes: hidx_disk_mirror_max_bytes(),
+      cidx_actual_max_entries: cidx_actual_max_entries(),
+      cidx_actual_max_bytes: cidx_actual_max_bytes(),
+      cidx_disk_mirror_max_entries: cidx_disk_mirror_max_entries(),
+      cidx_disk_mirror_max_bytes: cidx_disk_mirror_max_bytes()
     }
   end
 
@@ -323,6 +339,70 @@ defmodule SesameDvr.Storage.ActualIndexState do
     RuntimeEnv.app_env_int(
       :actual_index_cidx_disk_mirror_ttl_ms,
       @default_cidx_disk_mirror_ttl_ms,
+      0
+    )
+  end
+
+  defp hidx_actual_max_entries do
+    RuntimeEnv.app_env_int(
+      :actual_index_hidx_actual_max_entries,
+      @default_hidx_actual_max_entries,
+      0
+    )
+  end
+
+  defp hidx_actual_max_bytes do
+    RuntimeEnv.app_env_int(
+      :actual_index_hidx_actual_max_bytes,
+      @default_hidx_actual_max_bytes,
+      0
+    )
+  end
+
+  defp hidx_disk_mirror_max_entries do
+    RuntimeEnv.app_env_int(
+      :actual_index_hidx_disk_mirror_max_entries,
+      @default_hidx_disk_mirror_max_entries,
+      0
+    )
+  end
+
+  defp hidx_disk_mirror_max_bytes do
+    RuntimeEnv.app_env_int(
+      :actual_index_hidx_disk_mirror_max_bytes,
+      @default_hidx_disk_mirror_max_bytes,
+      0
+    )
+  end
+
+  defp cidx_actual_max_entries do
+    RuntimeEnv.app_env_int(
+      :actual_index_cidx_actual_max_entries,
+      @default_cidx_actual_max_entries,
+      0
+    )
+  end
+
+  defp cidx_actual_max_bytes do
+    RuntimeEnv.app_env_int(
+      :actual_index_cidx_actual_max_bytes,
+      @default_cidx_actual_max_bytes,
+      0
+    )
+  end
+
+  defp cidx_disk_mirror_max_entries do
+    RuntimeEnv.app_env_int(
+      :actual_index_cidx_disk_mirror_max_entries,
+      @default_cidx_disk_mirror_max_entries,
+      0
+    )
+  end
+
+  defp cidx_disk_mirror_max_bytes do
+    RuntimeEnv.app_env_int(
+      :actual_index_cidx_disk_mirror_max_bytes,
+      @default_cidx_disk_mirror_max_bytes,
       0
     )
   end

@@ -75,7 +75,15 @@ defmodule SesameDvr.Native.FFmpegIngest do
            normalize_int(Map.get(ttl_config, :hidx_actual_tail_ttl_ms), 0),
            normalize_int(Map.get(ttl_config, :hidx_disk_mirror_ttl_ms), 0),
            normalize_int(Map.get(ttl_config, :cidx_actual_ttl_ms), 0),
-           normalize_int(Map.get(ttl_config, :cidx_disk_mirror_ttl_ms), 0)
+           normalize_int(Map.get(ttl_config, :cidx_disk_mirror_ttl_ms), 0),
+           normalize_int(Map.get(ttl_config, :hidx_actual_max_entries), 0),
+           normalize_int(Map.get(ttl_config, :hidx_actual_max_bytes), 0),
+           normalize_int(Map.get(ttl_config, :hidx_disk_mirror_max_entries), 0),
+           normalize_int(Map.get(ttl_config, :hidx_disk_mirror_max_bytes), 0),
+           normalize_int(Map.get(ttl_config, :cidx_actual_max_entries), 0),
+           normalize_int(Map.get(ttl_config, :cidx_actual_max_bytes), 0),
+           normalize_int(Map.get(ttl_config, :cidx_disk_mirror_max_entries), 0),
+           normalize_int(Map.get(ttl_config, :cidx_disk_mirror_max_bytes), 0)
          ) do
       %{} = stats -> stats
       other -> %{status: "unavailable", reason: inspect(other)}
@@ -1972,7 +1980,15 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _hidx_actual_tail_ttl_ms,
          _hidx_disk_mirror_ttl_ms,
          _cidx_actual_ttl_ms,
-         _cidx_disk_mirror_ttl_ms
+         _cidx_disk_mirror_ttl_ms,
+         _hidx_actual_max_entries,
+         _hidx_actual_max_bytes,
+         _hidx_disk_mirror_max_entries,
+         _hidx_disk_mirror_max_bytes,
+         _cidx_actual_max_entries,
+         _cidx_actual_max_bytes,
+         _cidx_disk_mirror_max_entries,
+         _cidx_disk_mirror_max_bytes
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 

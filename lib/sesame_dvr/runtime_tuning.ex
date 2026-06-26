@@ -1143,6 +1143,70 @@ defmodule SesameDvr.RuntimeTuning do
       min: 0,
       default: 7_200_000,
       apply: :app_env
+    },
+    %{
+      key: "actual_index_hidx_actual_max_entries",
+      label: "HIDX actual max hours",
+      type: :integer,
+      min: 0,
+      default: 100_000,
+      apply: :app_env
+    },
+    %{
+      key: "actual_index_hidx_actual_max_bytes",
+      label: "HIDX actual max memory bytes",
+      type: :integer,
+      min: 0,
+      default: 536_870_912,
+      apply: :app_env
+    },
+    %{
+      key: "actual_index_hidx_disk_mirror_max_entries",
+      label: "HIDX disk mirror max hours",
+      type: :integer,
+      min: 0,
+      default: 100_000,
+      apply: :app_env
+    },
+    %{
+      key: "actual_index_hidx_disk_mirror_max_bytes",
+      label: "HIDX disk mirror max memory bytes",
+      type: :integer,
+      min: 0,
+      default: 268_435_456,
+      apply: :app_env
+    },
+    %{
+      key: "actual_index_cidx_actual_max_entries",
+      label: "CIDX actual max hour summaries",
+      type: :integer,
+      min: 0,
+      default: 250_000,
+      apply: :app_env
+    },
+    %{
+      key: "actual_index_cidx_actual_max_bytes",
+      label: "CIDX actual max memory bytes",
+      type: :integer,
+      min: 0,
+      default: 536_870_912,
+      apply: :app_env
+    },
+    %{
+      key: "actual_index_cidx_disk_mirror_max_entries",
+      label: "CIDX disk mirror max cameras",
+      type: :integer,
+      min: 0,
+      default: 25_000,
+      apply: :app_env
+    },
+    %{
+      key: "actual_index_cidx_disk_mirror_max_bytes",
+      label: "CIDX disk mirror max memory bytes",
+      type: :integer,
+      min: 0,
+      default: 268_435_456,
+      apply: :app_env
     }
   ]
 

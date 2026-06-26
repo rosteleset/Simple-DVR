@@ -136,7 +136,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
   def rebuild(%Volume{} = volume, opts \\ []) do
     camera_names = catalog_camera_names(opts)
 
-    index = build(volume, Keyword.put(opts, :save_camera_indexes, true))
+    index = build(volume, camera_index_rebuild_opts(opts))
     index = index_for_rebuild_save(index, volume, camera_names, opts)
 
     save(volume, index, opts)
@@ -146,7 +146,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
     if RawFileIO.dir?(ArchiveStorage.camera_path(volume, camera_name),
          source: :volume_index_recover_camera_dir
        ) do
-      opts = Keyword.put(opts, :save_camera_indexes, true)
+      opts = camera_index_rebuild_opts(opts)
 
       with {:ok, camera_index, source} <- recover_camera_index(volume, camera_name, opts),
            {:ok, volume_index} <-
@@ -442,6 +442,14 @@ defmodule SesameDvr.Storage.VolumeIndex do
     end
   end
 
+  defp camera_index_rebuild_opts(opts) do
+    if legacy_camera_index_write_allowed?(opts) do
+      Keyword.put(opts, :save_camera_indexes, true)
+    else
+      Keyword.put(opts, :save_camera_indexes, false)
+    end
+  end
+
   defp recovered_camera_index_opts(opts) do
     if prefer_existing_hour_indexes_for_recovery?(opts) do
       Keyword.put(opts, :prefer_existing_hour_indexes, true)
@@ -463,7 +471,14 @@ defmodule SesameDvr.Storage.VolumeIndex do
   end
 
   defp save_recovered_camera_index?(opts) do
-    Keyword.get(opts, :save_camera_indexes, false) and Keyword.get(opts, :write, true) != false
+    legacy_camera_index_write_allowed?(opts) and Keyword.get(opts, :save_camera_indexes, false) and
+      Keyword.get(opts, :write, true) != false
+  end
+
+  defp legacy_camera_index_write_allowed?(opts) do
+    Keyword.get(opts, :actual_index_internal?, false) == true or
+      Keyword.get(opts, :read_from_actual_index?, true) == false or
+      Keyword.get(opts, :legacy_camera_index_write?, false) == true
   end
 
   defp rebuild_missing_camera_index?(opts) do

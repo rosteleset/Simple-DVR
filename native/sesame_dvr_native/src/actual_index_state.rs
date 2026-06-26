@@ -186,6 +186,14 @@ pub struct ActualIndexTtlConfig {
     hidx_disk_mirror_ttl_ms: i64,
     cidx_actual_ttl_ms: i64,
     cidx_disk_mirror_ttl_ms: i64,
+    hidx_actual_max_entries: u64,
+    hidx_actual_max_bytes: u64,
+    hidx_disk_mirror_max_entries: u64,
+    hidx_disk_mirror_max_bytes: u64,
+    cidx_actual_max_entries: u64,
+    cidx_actual_max_bytes: u64,
+    cidx_disk_mirror_max_entries: u64,
+    cidx_disk_mirror_max_bytes: u64,
 }
 
 impl ActualIndexTtlConfig {
@@ -195,6 +203,14 @@ impl ActualIndexTtlConfig {
         hidx_disk_mirror_ttl_ms: i64,
         cidx_actual_ttl_ms: i64,
         cidx_disk_mirror_ttl_ms: i64,
+        hidx_actual_max_entries: u64,
+        hidx_actual_max_bytes: u64,
+        hidx_disk_mirror_max_entries: u64,
+        hidx_disk_mirror_max_bytes: u64,
+        cidx_actual_max_entries: u64,
+        cidx_actual_max_bytes: u64,
+        cidx_disk_mirror_max_entries: u64,
+        cidx_disk_mirror_max_bytes: u64,
     ) -> Self {
         Self {
             hidx_actual_head_ttl_ms: normalize_ttl_ms(hidx_actual_head_ttl_ms),
@@ -202,6 +218,14 @@ impl ActualIndexTtlConfig {
             hidx_disk_mirror_ttl_ms: normalize_ttl_ms(hidx_disk_mirror_ttl_ms),
             cidx_actual_ttl_ms: normalize_ttl_ms(cidx_actual_ttl_ms),
             cidx_disk_mirror_ttl_ms: normalize_ttl_ms(cidx_disk_mirror_ttl_ms),
+            hidx_actual_max_entries,
+            hidx_actual_max_bytes,
+            hidx_disk_mirror_max_entries,
+            hidx_disk_mirror_max_bytes,
+            cidx_actual_max_entries,
+            cidx_actual_max_bytes,
+            cidx_disk_mirror_max_entries,
+            cidx_disk_mirror_max_bytes,
         }
     }
 }
@@ -1006,23 +1030,34 @@ pub fn cidx_ack_delta(
     };
     let now = now_ms();
     let mut state = STATE.lock().unwrap();
-    let Some(camera_state) = state.cameras.get_mut(&key) else {
+    let Some((disk_generation, hours, bytes, removed_tombstones)) =
+        state.cameras.get_mut(&key).map(|camera_state| {
+            camera_state.disk_generation = camera_state.disk_generation.max(generation);
+            camera_state.last_materialized_at_ms = now;
+            let removed_tombstones = compact_camera_materialized_deleted_hours(camera_state);
+            camera_state.dirty_cidx = camera_has_unapplied_cidx_changes(camera_state);
+            let bytes = camera_state
+                .hours
+                .values()
+                .fold(0_u64, |acc, summary| acc.saturating_add(summary.bytes));
+            (
+                camera_state.disk_generation,
+                camera_state.hours.len() as u64,
+                bytes,
+                removed_tombstones,
+            )
+        })
+    else {
         return false;
     };
 
-    camera_state.disk_generation = camera_state.disk_generation.max(generation);
-    camera_state.last_materialized_at_ms = now;
-    camera_state.dirty_cidx = camera_has_unapplied_cidx_changes(camera_state);
+    remove_deleted_hour_tombstones(&mut state, &key, removed_tombstones);
 
-    let bytes = camera_state
-        .hours
-        .values()
-        .fold(0_u64, |acc, summary| acc.saturating_add(summary.bytes));
     let mirror = CidxDiskMirrorState {
         volume_id,
         camera,
-        generation: camera_state.disk_generation,
-        hours: camera_state.hours.len() as u64,
+        generation: disk_generation,
+        hours,
         bytes,
         materialized_at_ms: now,
         expires_at_ms: expires_at(now, cidx_disk_mirror_ttl_ms),
@@ -1472,6 +1507,8 @@ pub fn stats_term_with_ttl<'a>(
     let mut state = STATE.lock().unwrap();
     let now = now_ms();
     prune_state(&mut state, now);
+    compact_materialized_deleted_hours(&mut state);
+    enforce_actual_index_limits(&mut state, now, ttl_config);
 
     let hidx_actual = hidx_actual_stats(env, &state, now, ttl_config)?;
     let hidx_disk = hidx_disk_mirror_stats(env, &state, now, ttl_config)?;
@@ -2852,6 +2889,7 @@ fn hidx_actual_stats<'a>(
     let mut dirty = 0_u64;
     let mut head_hours = 0_u64;
     let mut oldest_dirty = 0_i64;
+    let memory_bytes = hidx_actual_memory_bytes(state);
 
     for hour in state.hours.values() {
         if hour.is_head {
@@ -2893,7 +2931,18 @@ fn hidx_actual_stats<'a>(
         .map_put("misses", state.hidx_actual_misses)?
         .map_put("tombstoneHits", state.hidx_tombstone_hits)?
         .map_put("notFound", state.hidx_not_found)?
-        .map_put("memoryBytes", hidx_actual_memory_bytes(state))?
+        .map_put("memoryBytes", memory_bytes)?
+        .map_put("maxEntries", ttl_config.hidx_actual_max_entries)?
+        .map_put("maxBytes", ttl_config.hidx_actual_max_bytes)?
+        .map_put(
+            "overLimit",
+            limit_exceeded(
+                state.hours.len() as u64,
+                memory_bytes,
+                ttl_config.hidx_actual_max_entries,
+                ttl_config.hidx_actual_max_bytes,
+            ),
+        )?
         .map_put(
             "headTtlMs",
             stats_ttl_ms(ttl_config.hidx_actual_head_ttl_ms),
@@ -2939,6 +2988,7 @@ fn hidx_disk_mirror_stats<'a>(
         .values()
         .filter(|entry| entry.is_head)
         .count() as u64;
+    let memory_bytes = hidx_disk_mirror_memory_bytes(state);
 
     Term::map_new(env)
         .map_put("running", true)?
@@ -2951,7 +3001,18 @@ fn hidx_disk_mirror_stats<'a>(
         .map_put("fileLoads", state.hidx_file_loads)?
         .map_put("fileLoadFailures", state.hidx_file_load_failures)?
         .map_put("oldestLoadedAgeMs", oldest_loaded)?
-        .map_put("memoryBytes", hidx_disk_mirror_memory_bytes(state))?
+        .map_put("memoryBytes", memory_bytes)?
+        .map_put("maxEntries", ttl_config.hidx_disk_mirror_max_entries)?
+        .map_put("maxBytes", ttl_config.hidx_disk_mirror_max_bytes)?
+        .map_put(
+            "overLimit",
+            limit_exceeded(
+                state.hidx_disk_mirror.len() as u64,
+                memory_bytes,
+                ttl_config.hidx_disk_mirror_max_entries,
+                ttl_config.hidx_disk_mirror_max_bytes,
+            ),
+        )?
         .map_put(
             "effectiveTtlMs",
             hidx_disk_mirror_effective_ttl_ms(state, now, ttl_config.hidx_disk_mirror_ttl_ms),
@@ -3070,6 +3131,7 @@ fn cidx_actual_stats<'a>(
         .map(|camera| now.saturating_sub(camera.updated_ms))
         .max()
         .unwrap_or(0);
+    let memory_bytes = cidx_actual_memory_bytes(state);
 
     Term::map_new(env)
         .map_put("running", true)?
@@ -3083,7 +3145,18 @@ fn cidx_actual_stats<'a>(
         .map_put("dirtyCameras", dirty_cameras)?
         .map_put("oldestDirtyAgeMs", oldest_dirty)?
         .map_put("reads", state.cidx_actual_reads)?
-        .map_put("memoryBytes", cidx_actual_memory_bytes(state))?
+        .map_put("memoryBytes", memory_bytes)?
+        .map_put("maxEntries", ttl_config.cidx_actual_max_entries)?
+        .map_put("maxBytes", ttl_config.cidx_actual_max_bytes)?
+        .map_put(
+            "overLimit",
+            limit_exceeded(
+                hour_summaries,
+                memory_bytes,
+                ttl_config.cidx_actual_max_entries,
+                ttl_config.cidx_actual_max_bytes,
+            ),
+        )?
         .map_put("ttlMs", stats_ttl_ms(ttl_config.cidx_actual_ttl_ms))
 }
 
@@ -3107,6 +3180,7 @@ fn cidx_disk_mirror_stats<'a>(
         .map(|mirror| now.saturating_sub(mirror.materialized_at_ms))
         .max()
         .unwrap_or(0);
+    let memory_bytes = cidx_disk_mirror_memory_bytes(state);
 
     Term::map_new(env)
         .map_put("running", true)?
@@ -3114,7 +3188,18 @@ fn cidx_disk_mirror_stats<'a>(
         .map_put("loadedHours", hours)?
         .map_put("bytes", bytes)?
         .map_put("oldestMaterializedAgeMs", lag)?
-        .map_put("memoryBytes", cidx_disk_mirror_memory_bytes(state))?
+        .map_put("memoryBytes", memory_bytes)?
+        .map_put("maxEntries", ttl_config.cidx_disk_mirror_max_entries)?
+        .map_put("maxBytes", ttl_config.cidx_disk_mirror_max_bytes)?
+        .map_put(
+            "overLimit",
+            limit_exceeded(
+                state.cidx_disk_mirror.len() as u64,
+                memory_bytes,
+                ttl_config.cidx_disk_mirror_max_entries,
+                ttl_config.cidx_disk_mirror_max_bytes,
+            ),
+        )?
         .map_put("ttlMs", stats_ttl_ms(ttl_config.cidx_disk_mirror_ttl_ms))
 }
 
@@ -3542,6 +3627,202 @@ fn scalar_bytes<T>(_value: &T) -> u64 {
     0
 }
 
+fn enforce_actual_index_limits(
+    state: &mut ActualIndexState,
+    now: i64,
+    config: ActualIndexTtlConfig,
+) {
+    enforce_hidx_actual_limits(state, now, config);
+    enforce_hidx_disk_mirror_limits(state, now, config);
+    enforce_cidx_actual_limits(state, config);
+    enforce_cidx_disk_mirror_limits(state, config);
+}
+
+fn enforce_hidx_actual_limits(
+    state: &mut ActualIndexState,
+    now: i64,
+    config: ActualIndexTtlConfig,
+) {
+    while limit_exceeded(
+        state.hours.len() as u64,
+        hidx_actual_memory_bytes(state),
+        config.hidx_actual_max_entries,
+        config.hidx_actual_max_bytes,
+    ) {
+        let Some(key) = state
+            .hours
+            .iter()
+            .filter(|(_key, hour)| hidx_actual_head_expired(hour, now))
+            .min_by_key(|(_key, hour)| (hour.expires_at_ms, hour.updated_ms))
+            .map(|(key, _hour)| key.clone())
+        else {
+            break;
+        };
+        state.hours.remove(&key);
+    }
+}
+
+fn enforce_hidx_disk_mirror_limits(
+    state: &mut ActualIndexState,
+    now: i64,
+    config: ActualIndexTtlConfig,
+) {
+    while limit_exceeded(
+        state.hidx_disk_mirror.len() as u64,
+        hidx_disk_mirror_memory_bytes(state),
+        config.hidx_disk_mirror_max_entries,
+        config.hidx_disk_mirror_max_bytes,
+    ) {
+        let Some(key) = state
+            .hidx_disk_mirror
+            .iter()
+            .filter(|(_key, mirror)| !mirror.is_head || is_expired(mirror.expires_at_ms, now))
+            .min_by_key(|(_key, mirror)| (mirror.loaded_at_ms, mirror.updated_ms))
+            .map(|(key, _mirror)| key.clone())
+        else {
+            break;
+        };
+        state.hidx_disk_mirror.remove(&key);
+    }
+}
+
+fn enforce_cidx_actual_limits(state: &mut ActualIndexState, config: ActualIndexTtlConfig) {
+    while limit_exceeded(
+        cidx_actual_hour_summary_count(state),
+        cidx_actual_memory_bytes(state),
+        config.cidx_actual_max_entries,
+        config.cidx_actual_max_bytes,
+    ) {
+        if !evict_one_cidx_actual_summary(state) {
+            break;
+        }
+    }
+}
+
+fn enforce_cidx_disk_mirror_limits(state: &mut ActualIndexState, config: ActualIndexTtlConfig) {
+    while limit_exceeded(
+        state.cidx_disk_mirror.len() as u64,
+        cidx_disk_mirror_memory_bytes(state),
+        config.cidx_disk_mirror_max_entries,
+        config.cidx_disk_mirror_max_bytes,
+    ) {
+        let Some(key) = state
+            .cidx_disk_mirror
+            .iter()
+            .min_by_key(|(_key, mirror)| mirror.materialized_at_ms)
+            .map(|(key, _mirror)| key.clone())
+        else {
+            break;
+        };
+        state.cidx_disk_mirror.remove(&key);
+    }
+}
+
+fn cidx_actual_hour_summary_count(state: &ActualIndexState) -> u64 {
+    state.cameras.values().fold(0_u64, |acc, camera| {
+        acc.saturating_add(camera.hours.len() as u64)
+    })
+}
+
+fn evict_one_cidx_actual_summary(state: &mut ActualIndexState) -> bool {
+    let candidate = state
+        .cameras
+        .iter()
+        .flat_map(|(camera_key, camera)| {
+            camera
+                .hours
+                .iter()
+                .filter(|(_hour_key, summary)| {
+                    cidx_summary_evictable(summary, camera.disk_generation)
+                })
+                .map(|(hour_key, summary)| {
+                    (summary.updated_ms, camera_key.clone(), hour_key.clone())
+                })
+                .collect::<Vec<_>>()
+        })
+        .min_by_key(|(updated_ms, _camera_key, _hour_key)| *updated_ms);
+
+    let Some((_updated_ms, camera_key, hour_key)) = candidate else {
+        return false;
+    };
+
+    if let Some(camera_state) = state.cameras.get_mut(&camera_key) {
+        camera_state.hours.remove(&hour_key);
+        camera_state.deleted_hours.remove(&hour_key);
+        camera_state.dirty_cidx = camera_has_unapplied_cidx_changes(camera_state);
+    }
+    prune_empty_clean_camera(state, &camera_key);
+    true
+}
+
+fn compact_materialized_deleted_hours(state: &mut ActualIndexState) {
+    let camera_keys = state.cameras.keys().cloned().collect::<Vec<_>>();
+
+    for camera_key in camera_keys {
+        let removed = state
+            .cameras
+            .get_mut(&camera_key)
+            .map(compact_camera_materialized_deleted_hours)
+            .unwrap_or_default();
+        remove_deleted_hour_tombstones(state, &camera_key, removed);
+        prune_empty_clean_camera(state, &camera_key);
+    }
+}
+
+fn compact_camera_materialized_deleted_hours(camera: &mut ActualCameraState) -> Vec<String> {
+    let removed = camera
+        .hours
+        .iter()
+        .filter(|(hour_key, summary)| {
+            (summary.count == 0 || camera.deleted_hours.contains(*hour_key))
+                && cidx_summary_evictable(summary, camera.disk_generation)
+        })
+        .map(|(hour_key, _summary)| hour_key.clone())
+        .collect::<Vec<_>>();
+
+    for hour_key in &removed {
+        camera.hours.remove(hour_key);
+        camera.deleted_hours.remove(hour_key);
+    }
+    if !removed.is_empty() {
+        camera.dirty_cidx = camera_has_unapplied_cidx_changes(camera);
+    }
+    removed
+}
+
+fn remove_deleted_hour_tombstones(
+    state: &mut ActualIndexState,
+    camera_key: &CameraKey,
+    hour_keys: Vec<String>,
+) {
+    for hour_key in hour_keys {
+        state.deleted_hour_tombstones.remove(&HourKey {
+            volume_id: camera_key.volume_id.clone(),
+            camera: camera_key.camera.clone(),
+            hour_key,
+        });
+    }
+}
+
+fn prune_empty_clean_camera(state: &mut ActualIndexState, camera_key: &CameraKey) {
+    let should_remove = state.cameras.get(camera_key).is_some_and(|camera| {
+        camera.hours.is_empty() && camera.deleted_hours.is_empty() && !camera.dirty_cidx
+    });
+    if should_remove {
+        state.cameras.remove(camera_key);
+    }
+}
+
+fn cidx_summary_evictable(summary: &HourSummary, disk_generation: u64) -> bool {
+    summary.hidx_status == HidxMaterializationStatus::Materialized
+        && summary.hidx_materialized_generation >= summary.hidx_source_generation
+        && summary.generation <= disk_generation
+}
+
+fn limit_exceeded(entries: u64, bytes: u64, max_entries: u64, max_bytes: u64) -> bool {
+    (max_entries > 0 && entries > max_entries) || (max_bytes > 0 && bytes > max_bytes)
+}
+
 fn hidx_actual_head_effective_ttl_ms(
     state: &ActualIndexState,
     now: i64,
@@ -3842,7 +4123,7 @@ mod tests {
             0,
         );
 
-        {
+        let cidx_generation = {
             let state = STATE.lock().unwrap();
             let camera_state = state.cameras.get(&camera_key).unwrap();
             let summary = camera_state.hours.get(&hour_key).unwrap();
@@ -3853,10 +4134,34 @@ mod tests {
                 summary,
                 camera_state.disk_generation
             ));
+            summary.generation
+        };
+
+        assert!(cidx_ack_delta(
+            volume_id.clone(),
+            camera.clone(),
+            cidx_generation,
+            60_000,
+        ));
+
+        {
+            let state = STATE.lock().unwrap();
+            assert!(state
+                .deleted_hour_tombstones
+                .get(&hour_struct_key)
+                .is_none());
+            assert!(state
+                .cameras
+                .get(&camera_key)
+                .map_or(true, |camera_state| !camera_state
+                    .hours
+                    .contains_key(&hour_key)
+                    && !camera_state.deleted_hours.contains(&hour_key)));
         }
 
         let mut state = STATE.lock().unwrap();
         state.cameras.remove(&camera_key);
+        state.cidx_disk_mirror.remove(&camera_key);
         state.hours.remove(&hour_struct_key);
         state.hidx_disk_mirror.remove(&hour_struct_key);
         state.deleted_hour_tombstones.remove(&hour_struct_key);
