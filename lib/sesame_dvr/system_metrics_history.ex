@@ -16,6 +16,9 @@ defmodule SesameDvr.SystemMetricsHistory do
   @call_timeout_ms 5_000
   @snapshot_call_timeout_ms 100
   @file_rewrite_interval_ms :timer.hours(1)
+  @history_chunk_dir_suffix ".d"
+  @history_chunk_file_suffix ".jsonl"
+  @history_storage_mode "daily_jsonl"
   @default_history_json_max_points 2_400
   @min_history_json_max_points 100
   @max_history_json_max_points 20_000
@@ -2058,20 +2061,26 @@ defmodule SesameDvr.SystemMetricsHistory do
     retention_ms =
       Keyword.get(opts, :retention_ms, SesameDvr.system_metrics_history_retention_ms())
 
-    samples =
-      path
-      |> load_samples(retention_ms)
-      |> Enum.reverse()
-
-    state = %{
-      path: path,
-      interval_ms: max(interval_ms, 1_000),
-      retention_ms: max(retention_ms, 60_000),
-      samples: samples,
-      ingest_native_thread_cpu_sample: nil,
-      history_json_cache: %{},
-      last_rewrite_ms: System.monotonic_time(:millisecond)
-    }
+    state =
+      %{
+        path: path,
+        interval_ms: max(interval_ms, 1_000),
+        retention_ms: max(retention_ms, 60_000),
+        samples: [],
+        ingest_native_thread_cpu_sample: nil,
+        history_json_cache: %{},
+        last_rewrite_ms: System.monotonic_time(:millisecond),
+        history_load_status: "loading",
+        history_load_error: nil,
+        history_load_started_at_ms: System.monotonic_time(:millisecond),
+        history_load_completed_at_ms: nil,
+        history_load_file_count: 0,
+        history_load_legacy_file: false,
+        history_load_sample_count: 0,
+        history_load_ref: nil,
+        history_load_pid: nil
+      }
+      |> start_history_load()
 
     publish_history_snapshot(state)
 
@@ -2080,7 +2089,7 @@ defmodule SesameDvr.SystemMetricsHistory do
 
   @impl true
   def handle_call({:history, range}, _from, state) do
-    state = if state.samples == [], do: record_sample(state), else: state
+    state = maybe_record_empty_history_sample(state)
     {:reply, response(state, range, max_points: false), state}
   end
 
@@ -2089,7 +2098,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   def handle_call({:history_json, range, opts}, _from, state) do
-    state = if state.samples == [], do: record_sample(state), else: state
+    state = maybe_record_empty_history_sample(state)
     {json, state} = response_json(state, range, opts)
     {:reply, json, state}
   end
@@ -2101,6 +2110,37 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   @impl true
+  def handle_info({ref, {:ok, load_result}}, %{history_load_ref: ref} = state) do
+    Process.demonitor(ref, [:flush])
+
+    state =
+      state
+      |> finish_history_load(load_result)
+      |> publish_and_return()
+
+    {:noreply, state}
+  end
+
+  def handle_info({ref, {:error, reason}}, %{history_load_ref: ref} = state) do
+    Process.demonitor(ref, [:flush])
+
+    state =
+      state
+      |> fail_history_load(reason)
+      |> publish_and_return()
+
+    {:noreply, state}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{history_load_ref: ref} = state) do
+    state =
+      state
+      |> fail_history_load(reason)
+      |> publish_and_return()
+
+    {:noreply, state}
+  end
+
   def handle_info(:sample, state) do
     {:noreply, state |> record_sample() |> schedule_sample()}
   end
@@ -2108,6 +2148,82 @@ defmodule SesameDvr.SystemMetricsHistory do
   defp schedule_sample(state, delay_ms \\ nil) do
     Process.send_after(self(), :sample, delay_ms || state.interval_ms)
     state
+  end
+
+  defp start_history_load(state) do
+    task =
+      Task.async(fn ->
+        try do
+          {:ok, load_history_storage(state.path, state.retention_ms)}
+        rescue
+          error -> {:error, Exception.message(error)}
+        catch
+          kind, reason -> {:error, inspect({kind, reason})}
+        end
+      end)
+
+    %{state | history_load_ref: task.ref, history_load_pid: task.pid}
+  end
+
+  defp finish_history_load(state, result) do
+    samples =
+      state.samples
+      |> merge_history_samples(Map.get(result, :samples, []), state.retention_ms)
+
+    legacy_file? = Map.get(result, :legacy_file, false)
+
+    %{
+      state
+      | samples: samples,
+        history_json_cache: %{},
+        last_rewrite_ms: if(legacy_file?, do: 0, else: state.last_rewrite_ms),
+        history_load_status: "ready",
+        history_load_error: nil,
+        history_load_completed_at_ms: System.monotonic_time(:millisecond),
+        history_load_file_count: Map.get(result, :file_count, 0),
+        history_load_legacy_file: legacy_file?,
+        history_load_sample_count: length(samples),
+        history_load_ref: nil,
+        history_load_pid: nil
+    }
+  end
+
+  defp fail_history_load(state, reason) do
+    %{
+      state
+      | history_load_status: "failed",
+        history_load_error: inspect(reason),
+        history_load_completed_at_ms: System.monotonic_time(:millisecond),
+        history_load_ref: nil,
+        history_load_pid: nil
+    }
+  end
+
+  defp publish_and_return(state) do
+    publish_history_snapshot(state)
+    clear_history_json_cache()
+    state
+  end
+
+  defp maybe_record_empty_history_sample(%{samples: [], history_load_status: "loading"} = state),
+    do: state
+
+  defp maybe_record_empty_history_sample(%{samples: []} = state), do: record_sample(state)
+  defp maybe_record_empty_history_sample(state), do: state
+
+  defp merge_history_samples(current_samples, loaded_samples, retention_ms) do
+    current_samples
+    |> List.wrap()
+    |> Kernel.++(List.wrap(loaded_samples))
+    |> Enum.reduce(%{}, fn sample, acc ->
+      case map_value(sample, :unixMs) do
+        unix_ms when is_number(unix_ms) -> Map.put(acc, round(unix_ms), sample)
+        _other -> acc
+      end
+    end)
+    |> Map.values()
+    |> Enum.sort_by(&(map_value(&1, :unixMs) || 0), :desc)
+    |> trim_samples(retention_ms)
   end
 
   defp ensure_history_tables do
@@ -2155,7 +2271,23 @@ defmodule SesameDvr.SystemMetricsHistory do
       path: state.path,
       interval_ms: state.interval_ms,
       retention_ms: state.retention_ms,
+      historyStorage: history_storage_status(state),
       samples: state.samples
+    }
+  end
+
+  defp history_storage_status(%{} = state) do
+    %{
+      mode: @history_storage_mode,
+      legacyPath: state.path,
+      chunkDir: history_chunk_dir(state.path),
+      loadStatus: Map.get(state, :history_load_status, "ready"),
+      loadError: Map.get(state, :history_load_error),
+      loadFileCount: Map.get(state, :history_load_file_count, 0),
+      loadLegacyFile: Map.get(state, :history_load_legacy_file, false),
+      loadSampleCount:
+        Map.get(state, :history_load_sample_count, length(Map.get(state, :samples, []))),
+      loading: Map.get(state, :history_load_status) == "loading"
     }
   end
 
@@ -2294,12 +2426,14 @@ defmodule SesameDvr.SystemMetricsHistory do
         %{state | last_rewrite_ms: now_ms}
 
       true ->
-        append_sample(state.path, sample)
+        append_sample(state, sample)
         state
     end
   end
 
-  defp append_sample(path, sample) do
+  defp append_sample(state, sample) do
+    path = history_chunk_path(state.path, sample)
+
     case write_file(path, Jason.encode!(sample) <> "\n", [:append]) do
       :ok ->
         :ok
@@ -2313,20 +2447,68 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp rewrite_file(state) do
-    tmp_path = "#{state.path}.tmp"
-    content = state.samples |> Enum.reverse() |> Enum.map_join("", &(Jason.encode!(&1) <> "\n"))
+    samples = Enum.reverse(state.samples)
 
-    with :ok <- write_file(tmp_path, content, []),
-         :ok <- RawFileIO.rename(tmp_path, state.path) do
+    with :ok <- rewrite_history_chunks(state.path, samples),
+         :ok <- cleanup_history_files(state.path, state.retention_ms) do
       :ok
     else
       {:error, reason} ->
-        _ = RawFileIO.rm(tmp_path)
         Logger.warning("Failed to rewrite system metrics history: #{inspect(reason)}")
     end
   rescue
     error ->
       Logger.warning("Failed to rewrite system metrics history: #{Exception.message(error)}")
+  end
+
+  defp rewrite_history_chunks(path, samples) do
+    samples
+    |> Enum.group_by(&history_chunk_path(path, &1))
+    |> Enum.reduce_while(:ok, fn {chunk_path, chunk_samples}, :ok ->
+      case write_history_chunk(chunk_path, chunk_samples) do
+        :ok -> {:cont, :ok}
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp write_history_chunk(path, samples) do
+    tmp_path = "#{path}.tmp"
+    content = Enum.map_join(samples, "", &(Jason.encode!(&1) <> "\n"))
+
+    with :ok <- write_file(tmp_path, content, []),
+         :ok <- RawFileIO.rename(tmp_path, path) do
+      :ok
+    else
+      {:error, _reason} = error ->
+        _ = RawFileIO.rm(tmp_path)
+        error
+    end
+  end
+
+  defp cleanup_history_files(path, retention_ms) do
+    cutoff_ms = DateTime.utc_now() |> DateTime.to_unix(:millisecond) |> Kernel.-(retention_ms)
+    cutoff_date = unix_ms_to_date(cutoff_ms)
+
+    history_chunk_paths(path)
+    |> Enum.filter(&history_chunk_file_older_than?(&1, cutoff_date))
+    |> Enum.each(&File.rm/1)
+
+    _ = File.rm(path)
+    :ok
+  rescue
+    error -> {:error, Exception.message(error)}
+  end
+
+  defp history_chunk_file_older_than?(path, cutoff_date) do
+    path
+    |> Path.basename()
+    |> String.trim_trailing(@history_chunk_file_suffix)
+    |> Date.from_iso8601()
+    |> case do
+      {:ok, date} -> Date.compare(date, cutoff_date) == :lt
+      _other -> false
+    end
   end
 
   defp write_file(path, content, modes) do
@@ -2355,6 +2537,37 @@ defmodule SesameDvr.SystemMetricsHistory do
     end
   end
 
+  defp history_chunk_path(path, sample) do
+    Path.join(
+      history_chunk_dir(path),
+      Date.to_iso8601(sample_date(sample)) <> @history_chunk_file_suffix
+    )
+  end
+
+  defp history_chunk_dir(path), do: path <> @history_chunk_dir_suffix
+
+  defp sample_date(sample), do: sample |> sample_unix_ms() |> unix_ms_to_date()
+
+  defp sample_unix_ms(sample) do
+    cond do
+      is_number(map_value(sample, :unixMs)) ->
+        round(map_value(sample, :unixMs))
+
+      is_binary(map_value(sample, :collectedAt)) ->
+        unix_ms(map_value(sample, :collectedAt))
+
+      true ->
+        DateTime.utc_now() |> DateTime.to_unix(:millisecond)
+    end
+  end
+
+  defp unix_ms_to_date(unix_ms) when is_integer(unix_ms) do
+    unix_ms
+    |> div(1_000)
+    |> DateTime.from_unix!(:second)
+    |> DateTime.to_date()
+  end
+
   defp response(state, range, opts) do
     {range_id, range_seconds} = normalize_range(range)
     now_ms = DateTime.utc_now() |> DateTime.to_unix(:millisecond)
@@ -2376,6 +2589,7 @@ defmodule SesameDvr.SystemMetricsHistory do
       ranges: ["1h", "6h", "24h", "7d"],
       intervalMs: state.interval_ms,
       retentionSeconds: div(state.retention_ms, 1_000),
+      historyStorage: map_value(state, :historyStorage) || history_storage_status(state),
       groups: history_group_response(opts),
       latest: latest,
       sampleCount: length(raw_samples),
@@ -2809,14 +3023,67 @@ defmodule SesameDvr.SystemMetricsHistory do
   defp latest_sample_key(samples), do: samples |> List.first() |> map_value(:unixMs)
 
   defp load_samples(path, retention_ms) do
-    cutoff_ms = DateTime.utc_now() |> DateTime.to_unix(:millisecond) |> Kernel.-(retention_ms)
+    path
+    |> load_history_storage(retention_ms)
+    |> Map.get(:samples, [])
+  end
 
+  defp load_history_storage(path, retention_ms) do
+    cutoff_ms = DateTime.utc_now() |> DateTime.to_unix(:millisecond) |> Kernel.-(retention_ms)
+    legacy_files = if File.regular?(path), do: [path], else: []
+    chunk_files = history_chunk_paths(path)
+    files = legacy_files ++ chunk_files
+
+    samples =
+      files
+      |> Enum.flat_map(&load_samples_from_file(&1, cutoff_ms))
+      |> unique_history_samples()
+
+    %{
+      samples: samples,
+      file_count: length(files),
+      chunk_file_count: length(chunk_files),
+      legacy_file: legacy_files != []
+    }
+  rescue
+    _error -> %{samples: [], file_count: 0, chunk_file_count: 0, legacy_file: false}
+  end
+
+  defp load_samples_from_file(path, cutoff_ms) do
     path
     |> File.stream!([], :line)
     |> Stream.flat_map(&decode_sample/1)
     |> Enum.filter(&(map_value(&1, :unixMs) >= cutoff_ms))
   rescue
     _error -> []
+  end
+
+  defp history_chunk_paths(path) do
+    dir = history_chunk_dir(path)
+
+    case File.ls(dir) do
+      {:ok, entries} ->
+        entries
+        |> Enum.filter(&String.ends_with?(&1, @history_chunk_file_suffix))
+        |> Enum.map(&Path.join(dir, &1))
+        |> Enum.filter(&File.regular?/1)
+        |> Enum.sort()
+
+      _other ->
+        []
+    end
+  end
+
+  defp unique_history_samples(samples) do
+    samples
+    |> Enum.reduce(%{}, fn sample, acc ->
+      case map_value(sample, :unixMs) do
+        unix_ms when is_number(unix_ms) -> Map.put(acc, round(unix_ms), sample)
+        _other -> acc
+      end
+    end)
+    |> Map.values()
+    |> Enum.sort_by(&(map_value(&1, :unixMs) || 0))
   end
 
   defp decode_sample(line) do

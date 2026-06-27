@@ -4,6 +4,84 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
   alias SesameDvr.SystemMetrics
   alias SesameDvr.SystemMetricsHistory
 
+  test "starts before parsing persisted history and loads legacy plus chunks asynchronously" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_system_metrics_history_#{System.unique_integer([:positive])}"
+      )
+
+    path = Path.join(root, "system-metrics-history.jsonl")
+    chunk_dir = path <> ".d"
+    now = DateTime.utc_now()
+    now_ms = DateTime.to_unix(now, :millisecond)
+    chunk_name = now |> DateTime.to_date() |> Date.to_iso8601()
+
+    legacy_sample = %{
+      collectedAt: DateTime.to_iso8601(now),
+      unixMs: now_ms - 2_000,
+      cpuPercent: 1.0
+    }
+
+    duplicate_legacy = %{
+      collectedAt: DateTime.to_iso8601(now),
+      unixMs: now_ms - 1_000,
+      cpuPercent: 2.0
+    }
+
+    duplicate_chunk = %{
+      collectedAt: DateTime.to_iso8601(now),
+      unixMs: now_ms - 1_000,
+      cpuPercent: 3.0
+    }
+
+    chunk_sample = %{collectedAt: DateTime.to_iso8601(now), unixMs: now_ms, cpuPercent: 4.0}
+
+    File.mkdir_p!(chunk_dir)
+
+    File.write!(
+      path,
+      Enum.map_join([legacy_sample, duplicate_legacy], "\n", &Jason.encode!/1) <> "\n"
+    )
+
+    File.write!(
+      Path.join(chunk_dir, chunk_name <> ".jsonl"),
+      Enum.map_join([duplicate_chunk, chunk_sample], "\n", &Jason.encode!/1) <> "\n"
+    )
+
+    on_exit(fn -> File.rm_rf!(root) end)
+
+    assert {:ok, state} =
+             SystemMetricsHistory.init(path: path, interval_ms: 60_000, retention_ms: 60_000)
+
+    assert state.samples == []
+    assert state.history_load_status == "loading"
+    assert is_reference(state.history_load_ref)
+
+    ref = state.history_load_ref
+
+    result =
+      receive do
+        {^ref, {:ok, result}} -> result
+      after
+        1_000 -> flunk("history load task did not finish")
+      end
+
+    assert result.file_count == 2
+    assert result.legacy_file == true
+
+    assert {:noreply, loaded_state} =
+             SystemMetricsHistory.handle_info({ref, {:ok, result}}, state)
+
+    assert loaded_state.history_load_status == "ready"
+    assert loaded_state.history_load_legacy_file == true
+    assert loaded_state.last_rewrite_ms == 0
+    assert length(loaded_state.samples) == 3
+
+    duplicate = Enum.find(loaded_state.samples, &(Map.get(&1, :unixMs) == now_ms - 1_000))
+    assert duplicate.cpuPercent == 3.0
+  end
+
   test "builds compact sample with CPU, RAM, network rates and disks" do
     previous = %{
       unixMs: 1_000,
