@@ -56,6 +56,12 @@ defmodule SesameDvr.Retention.SchedulerTest do
     old_backlog_hard_pending_env =
       System.get_env("SESAME_DVR_RETENTION_DELETE_BACKLOG_HARD_PAUSE_PENDING")
 
+    old_legacy_preview_root_cleanup =
+      Application.get_env(:sesame_dvr, :legacy_preview_root_cleanup_enabled)
+
+    old_legacy_preview_root_cleanup_env =
+      System.get_env("SESAME_DVR_LEGACY_PREVIEW_ROOT_CLEANUP_ENABLED")
+
     on_exit(fn ->
       :sys.replace_state(Store, fn _state -> old_config end)
       restore_env("SESAME_DVR_CONFIG_PATH", old_config_path)
@@ -86,6 +92,11 @@ defmodule SesameDvr.Retention.SchedulerTest do
         old_backlog_hard_pending_env
       )
 
+      restore_env(
+        "SESAME_DVR_LEGACY_PREVIEW_ROOT_CLEANUP_ENABLED",
+        old_legacy_preview_root_cleanup_env
+      )
+
       restore_app_env(:retention_scheduler_enabled, old_scheduler_enabled)
       restore_app_env(:retention_max_cameras_per_tick, old_max_cameras)
       restore_app_env(:retention_cursor_catchup_delay_ms, old_cursor_delay)
@@ -96,6 +107,7 @@ defmodule SesameDvr.Retention.SchedulerTest do
       restore_app_env(:retention_delete_backlog_pause_pending, old_backlog_pending)
       restore_app_env(:retention_delete_backlog_resume_pending, old_backlog_resume)
       restore_app_env(:retention_delete_backlog_hard_pause_pending, old_backlog_hard_pending)
+      restore_app_env(:legacy_preview_root_cleanup_enabled, old_legacy_preview_root_cleanup)
     end)
 
     :ok
@@ -159,6 +171,9 @@ defmodule SesameDvr.Retention.SchedulerTest do
     assert first_metrics.configSource == "reload"
     assert first_metrics.archive.cameraCursor == 0
     assert first_metrics.archive.cursorComplete == 1
+    assert first_metrics.previews.cleanupSkipped == 1
+    assert first_metrics.previews.skipReason == "legacy_preview_root_disabled"
+    assert first_metrics.previewsMs == 0
 
     Application.put_env(:sesame_dvr, :retention_max_cameras_per_tick, 1)
     :sys.replace_state(pid, fn state -> %{state | retention_cursor: 1} end)
@@ -599,6 +614,22 @@ defmodule SesameDvr.Retention.SchedulerTest do
     System.put_env("SESAME_DVR_RETENTION_TIMELAPSE_CLEANUP_INTERVAL_MS", "0")
     assert Scheduler.timelapse_cleanup_interval_ms_for_test() == 0
     assert Scheduler.timelapse_cleanup_due_for_test(%{last_timelapse_cleanup_mono: 0}, 0)
+  end
+
+  test "disables legacy preview root cleanup by default" do
+    Application.delete_env(:sesame_dvr, :legacy_preview_root_cleanup_enabled)
+    System.delete_env("SESAME_DVR_LEGACY_PREVIEW_ROOT_CLEANUP_ENABLED")
+
+    refute Scheduler.legacy_preview_root_cleanup_enabled_for_test()
+  end
+
+  test "allows legacy preview root cleanup override" do
+    Application.put_env(:sesame_dvr, :legacy_preview_root_cleanup_enabled, true)
+    assert Scheduler.legacy_preview_root_cleanup_enabled_for_test()
+
+    Application.delete_env(:sesame_dvr, :legacy_preview_root_cleanup_enabled)
+    System.put_env("SESAME_DVR_LEGACY_PREVIEW_ROOT_CLEANUP_ENABLED", "yes")
+    assert Scheduler.legacy_preview_root_cleanup_enabled_for_test()
   end
 
   defp unique_id do

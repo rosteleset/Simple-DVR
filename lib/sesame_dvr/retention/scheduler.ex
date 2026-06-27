@@ -14,6 +14,7 @@ defmodule SesameDvr.Retention.Scheduler do
   alias SesameDvr.Retention.CatalogWarmup
   alias SesameDvr.Retention.Cleaner
   alias SesameDvr.Retention.DeleteQueue
+  alias SesameDvr.RuntimeEnv
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
 
   @default_catchup_delay_ms 5_000
@@ -36,6 +37,7 @@ defmodule SesameDvr.Retention.Scheduler do
   # Archive retention can enter 1s catch-up loops under pressure. Timelapse
   # retention is much smaller and must not be re-planned on every archive tick.
   @default_timelapse_cleanup_interval_ms 300_000
+  @default_legacy_preview_root_cleanup_enabled false
   @default_delete_backlog_pause_pending 200
   @default_delete_backlog_resume_pending 50
   @default_delete_backlog_hard_pause_pending 250_000
@@ -376,14 +378,18 @@ defmodule SesameDvr.Retention.Scheduler do
       end
 
     {preview_report, previews_ms} =
-      timed(fn ->
-        Cleaner.cleanup_previews_with_report(
-          Config.previews_root(latest_config),
-          archive_retention_cameras(latest_config.cameras),
-          now_ms,
-          cleanup_opts
-        )
-      end)
+      if legacy_preview_root_cleanup_enabled?() do
+        timed(fn ->
+          Cleaner.cleanup_previews_with_report(
+            Config.previews_root(latest_config),
+            archive_retention_cameras(latest_config.cameras),
+            now_ms,
+            cleanup_opts
+          )
+        end)
+      else
+        {skipped_preview_report(latest_config, cleanup_opts, "legacy_preview_root_disabled"), 0}
+      end
 
     {timelapse_report, timelapse_ms, timelapse_cleanup_mono} =
       if timelapse_cleanup_due?(state, started_at) do
@@ -1404,6 +1410,35 @@ defmodule SesameDvr.Retention.Scheduler do
     }
   end
 
+  defp skipped_preview_report(%Config{} = config, cleanup_opts, reason) do
+    total_cameras = retention_camera_count(config)
+    cursor = Keyword.get(cleanup_opts, :camera_cursor, 0)
+
+    %{
+      mode: :previews,
+      cameras: 0,
+      retention_skipped_cameras: total_cameras,
+      deleted_dirs: 0,
+      deleted_files: 0,
+      deleted_bytes: 0,
+      deleted_bytes_unknown_dirs: 0,
+      budget_exhausted: 0,
+      volume_high_usage: 0,
+      volume_full: 0,
+      volume_max_used_percent: 0.0,
+      total_cameras: total_cameras,
+      camera_cursor: cursor,
+      processed_cameras: 0,
+      next_camera_cursor: cursor,
+      cursor_complete: 1,
+      file_rm_count: 0,
+      file_rm_errors: 0,
+      dir_rm_count: 0,
+      cleanup_skipped: 1,
+      skip_reason: reason
+    }
+  end
+
   defp timelapse_max_hours_per_volume do
     case configured_int(
            :retention_timelapse_max_hours_per_volume,
@@ -1437,6 +1472,13 @@ defmodule SesameDvr.Retention.Scheduler do
       value when is_integer(value) and value >= 0 -> value
       _other -> @default_timelapse_cleanup_interval_ms
     end
+  end
+
+  defp legacy_preview_root_cleanup_enabled? do
+    RuntimeEnv.app_env_bool(
+      :legacy_preview_root_cleanup_enabled,
+      @default_legacy_preview_root_cleanup_enabled
+    )
   end
 
   defp skipped_timelapse_report(%Config{} = config, reason) do
@@ -1534,6 +1576,9 @@ defmodule SesameDvr.Retention.Scheduler do
       do: timelapse_cleanup_due?(state, now_mono)
 
     def timelapse_cleanup_interval_ms_for_test, do: timelapse_cleanup_interval_ms()
+
+    def legacy_preview_root_cleanup_enabled_for_test,
+      do: legacy_preview_root_cleanup_enabled?()
   end
 
   defp delete_backlog_pressure? do
