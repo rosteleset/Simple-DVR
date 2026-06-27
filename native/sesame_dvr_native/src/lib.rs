@@ -7341,7 +7341,7 @@ fn nif_actual_index_retention_hour_candidates<'a>(
     )
 }
 
-#[rustler::nif(schedule = "DirtyCpu")]
+#[rustler::nif(schedule = "DirtyIo")]
 fn nif_actual_index_retention_plan<'a>(
     env: Env<'a>,
     requests: Vec<actual_index_state::RetentionPlanRequestTerm>,
@@ -7583,6 +7583,32 @@ fn nif_actual_index_hidx_materialize_pending<'a>(
         hidx_disk_mirror_ttl_ms,
         cidx_actual_ttl_ms,
     )
+}
+
+#[rustler::nif]
+fn nif_actual_index_hidx_materializer_configure<'a>(
+    env: Env<'a>,
+    enabled: bool,
+    interval_ms: u64,
+    limit: u64,
+    hidx_actual_tail_ttl_ms: i64,
+    hidx_disk_mirror_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    actual_index_state::hidx_materializer_configure_term(
+        env,
+        enabled,
+        interval_ms,
+        limit,
+        hidx_actual_tail_ttl_ms,
+        hidx_disk_mirror_ttl_ms,
+        cidx_actual_ttl_ms,
+    )
+}
+
+#[rustler::nif]
+fn nif_actual_index_hidx_materializer_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    actual_index_state::hidx_materializer_runtime_term(env)
 }
 
 #[rustler::nif]

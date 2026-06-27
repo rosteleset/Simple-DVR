@@ -13,7 +13,6 @@ defmodule SesameDvr.Retention.DeleteQueue do
   alias SesameDvr.Retention.ActualDeleteState
   alias SesameDvr.Retention.DeletePendingJournal
   alias SesameDvr.Retention.IndexMutationQueue
-  alias SesameDvr.Storage.ActualIndexMaterializer
   alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.RawFileIO
 
@@ -598,7 +597,6 @@ defmodule SesameDvr.Retention.DeleteQueue do
        when is_list(completed_tasks) do
     if Keyword.get(opts, :restore_actual_index_feedback?, true) do
       :ok = mark_actual_index_delete_done(completed_tasks)
-      ActualIndexMaterializer.trigger()
     end
 
     :ok
@@ -1445,7 +1443,6 @@ defmodule SesameDvr.Retention.DeleteQueue do
     :ok = ActualDeleteState.mark_delete_done(task_or_tasks)
     :ok = mark_actual_index_delete_done(task_or_tasks)
     DeletePendingJournal.put_done(task_or_tasks, state.volume_roots)
-    ActualIndexMaterializer.trigger()
   end
 
   defp mark_delete_failed(task_or_tasks, reason, state) do

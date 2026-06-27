@@ -3,8 +3,10 @@ defmodule SesameDvr.Storage.ActualIndexMaterializer do
 
   use GenServer
 
+  alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ActualIndexState
 
+  @default_enabled true
   @default_interval_ms 2_000
   @default_hidx_limit 256
 
@@ -13,68 +15,92 @@ defmodule SesameDvr.Storage.ActualIndexMaterializer do
   end
 
   def trigger do
-    case Process.whereis(__MODULE__) do
-      nil ->
-        :ok
+    # HIDX materialization is scheduled inside native actual-index state. Keep
+    # this function as a no-op compatibility shim for old callers during rolling
+    # updates, but do not put BEAM wakeup messages on the hot path.
+    :ok
+  end
 
-      pid ->
-        send(pid, :materialize)
-        :ok
+  def stats(_timeout \\ 5_000), do: ActualIndexState.hidx_materializer_stats()
+
+  def configure(opts \\ []) when is_list(opts) do
+    case Process.whereis(__MODULE__) do
+      nil -> apply_native_config(runtime_config(opts))
+      pid -> GenServer.call(pid, {:configure, opts})
     end
+  catch
+    :exit, _reason -> apply_native_config(runtime_config(opts))
   end
 
   @impl true
   def init(opts) do
-    state = %{
-      interval_ms: Keyword.get(opts, :interval_ms, @default_interval_ms),
-      hidx_limit: Keyword.get(opts, :hidx_limit, @default_hidx_limit),
-      timer_ref: nil,
-      last_result: empty_result()
-    }
-
-    {:ok, schedule(state, 0)}
+    state = runtime_config(opts)
+    _stats = apply_native_config(state)
+    {:ok, state, :hibernate}
   end
 
   @impl true
-  def handle_info(:materialize, state) do
-    state = %{state | timer_ref: nil}
-    result = ActualIndexState.hidx_materialize_pending(state.hidx_limit)
-
-    state =
-      state
-      |> Map.put(:last_result, normalize_result(result))
-      |> schedule(state.interval_ms)
-
-    {:noreply, state, :hibernate}
+  def handle_call(:stats, _from, state) do
+    {:reply, ActualIndexState.hidx_materializer_stats(), state, :hibernate}
   end
 
+  def handle_call({:configure, opts}, _from, _state) when is_list(opts) do
+    state = runtime_config(opts)
+    stats = apply_native_config(state)
+    {:reply, stats, state, :hibernate}
+  end
+
+  @impl true
   def handle_info(_message, state), do: {:noreply, state, :hibernate}
 
-  defp schedule(%{timer_ref: ref} = state, _delay_ms) when is_reference(ref), do: state
-
-  defp schedule(state, delay_ms) do
-    ref = Process.send_after(self(), :materialize, max(delay_ms, 0))
-    %{state | timer_ref: ref}
-  end
-
-  defp normalize_result(%{} = result) do
+  defp runtime_config(opts) do
     %{
-      attempted: int_value(result, :attempted),
-      written: int_value(result, :written),
-      skipped: int_value(result, :skipped),
-      failed: int_value(result, :failed),
-      errors: Map.get(result, :errors) || Map.get(result, "errors") || []
+      enabled:
+        option_bool(
+          opts,
+          :enabled,
+          RuntimeEnv.app_env_bool(:actual_index_hidx_materializer_enabled, @default_enabled)
+        ),
+      interval_ms:
+        option_int(
+          opts,
+          :interval_ms,
+          RuntimeEnv.app_env_int(
+            :actual_index_hidx_materializer_interval_ms,
+            @default_interval_ms,
+            1
+          ),
+          1
+        ),
+      hidx_limit:
+        option_int(
+          opts,
+          :hidx_limit,
+          RuntimeEnv.app_env_int(
+            :actual_index_hidx_materializer_limit,
+            @default_hidx_limit,
+            1
+          ),
+          1
+        )
     }
   end
 
-  defp normalize_result(_result), do: empty_result()
+  defp apply_native_config(%{enabled: enabled, interval_ms: interval_ms, hidx_limit: hidx_limit}) do
+    ActualIndexState.configure_hidx_materializer(enabled, interval_ms, hidx_limit)
+  end
 
-  defp empty_result, do: %{attempted: 0, written: 0, skipped: 0, failed: 0, errors: []}
+  defp option_bool(opts, key, default) do
+    case Keyword.get(opts, key, default) do
+      value when value in [true, false] -> value
+      _other -> default
+    end
+  end
 
-  defp int_value(map, key) do
-    case Map.get(map, key) || Map.get(map, to_string(key)) do
-      value when is_integer(value) -> value
-      _other -> 0
+  defp option_int(opts, key, default, min) do
+    case Keyword.get(opts, key, default) do
+      value when is_integer(value) -> max(value, min)
+      _other -> max(default, min)
     end
   end
 end

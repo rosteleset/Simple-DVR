@@ -754,13 +754,27 @@ defmodule SesameDvr.Retention.Cleaner do
     opts = Keyword.put_new(opts, :segment_duration, config.segment_duration)
     opts = put_retention_directory_delete_queue_budget(opts, storage_volumes)
 
+    {actual_plan_by_camera, actual_plan_report} =
+      retention_actual_plan_for_camera_window(
+        storage_volumes,
+        cameras,
+        now_ms,
+        retention_days_limit,
+        status_by_id,
+        active_paths_by_volume_camera,
+        opts
+      )
+
+    opts = Keyword.put(opts, :retention_actual_plan_by_camera, actual_plan_by_camera)
+
     {report, catalog_changes} =
       Enum.reduce(
         cameras,
         {
           new_retention_report(:storage)
           |> put_camera_window(camera_window)
-          |> put_volume_pressure_report(status_snapshot),
+          |> put_volume_pressure_report(status_snapshot)
+          |> merge_retention_reports(actual_plan_report),
           new_retention_catalog_changes()
         },
         fn
@@ -1066,6 +1080,181 @@ defmodule SesameDvr.Retention.Cleaner do
     attach_retention_actual_plan_report(results, actual_plan_report)
   end
 
+  defp retention_actual_plan_for_camera_window(
+         storage_volumes,
+         cameras,
+         now_ms,
+         retention_days_limit,
+         status_by_id,
+         active_paths_by_volume_camera,
+         opts
+       )
+       when is_list(storage_volumes) and is_list(cameras) do
+    concurrency = retention_volume_cleanup_concurrency(length(storage_volumes))
+    limit = retention_actual_plan_candidate_limit()
+
+    requests =
+      Enum.flat_map(cameras, fn
+        %Camera{} = camera ->
+          retention_actual_plan_requests_for_camera(
+            storage_volumes,
+            camera,
+            now_ms,
+            retention_days_limit,
+            status_by_id,
+            active_paths_by_volume_camera,
+            limit,
+            opts
+          )
+
+        _other ->
+          []
+      end)
+
+    if requests == [] do
+      {%{}, new_retention_report(:storage)}
+    else
+      started_ms = System.monotonic_time(:millisecond)
+      lookup_concurrency = min(max(concurrency, 1), length(requests))
+
+      results =
+        if lookup_concurrency <= 1 do
+          Enum.map(requests, &retention_actual_plan_request/1)
+        else
+          requests
+          |> Task.async_stream(&retention_actual_plan_request/1,
+            max_concurrency: lookup_concurrency,
+            timeout: :infinity,
+            ordered: false
+          )
+          |> Enum.flat_map(fn
+            {:ok, result} -> [result]
+            {:exit, _reason} -> []
+          end)
+        end
+
+      elapsed_ms = max(System.monotonic_time(:millisecond) - started_ms, 0)
+
+      empty_plan_by_camera =
+        Enum.reduce(requests, %{}, fn {camera_name, volume, _cutoff_ms, _limit, _plan_opts},
+                                      acc ->
+          volume_id = volume_id(volume)
+
+          if is_binary(camera_name) and not is_nil(volume_id) do
+            Map.update(acc, camera_name, %{volume_id => []}, &Map.put_new(&1, volume_id, []))
+          else
+            acc
+          end
+        end)
+
+      plan_by_camera =
+        Enum.reduce(results, empty_plan_by_camera, fn
+          {camera_name, volume_id, tasks}, acc
+          when is_binary(camera_name) and not is_nil(volume_id) and is_list(tasks) ->
+            Map.update(acc, camera_name, %{volume_id => tasks}, &Map.put(&1, volume_id, tasks))
+
+          _other, acc ->
+            acc
+        end)
+
+      report =
+        new_retention_report(:storage)
+        |> Map.put(:actual_candidate_lookup_ms, elapsed_ms)
+        |> Map.put(:actual_candidate_lookup_count, length(requests))
+        |> Map.put(:actual_candidate_lookup_concurrency, lookup_concurrency)
+
+      {plan_by_camera, report}
+    end
+  end
+
+  defp retention_actual_plan_for_camera_window(
+         _storage_volumes,
+         _cameras,
+         _now_ms,
+         _retention_days_limit,
+         _status_by_id,
+         _active_paths_by_volume_camera,
+         _opts
+       ),
+       do: {%{}, new_retention_report(:storage)}
+
+  defp retention_actual_plan_requests_for_camera(
+         storage_volumes,
+         %Camera{name: camera_name} = camera,
+         now_ms,
+         retention_days_limit,
+         status_by_id,
+         active_paths_by_volume_camera,
+         limit,
+         opts
+       )
+       when is_binary(camera_name) do
+    case effective_retention_days(camera.retention_days, retention_days_limit) do
+      retention_days when is_number(retention_days) ->
+        retention_ms = trunc(retention_days * @day_ms)
+        cutoff_ms = max(now_ms - retention_ms, 0)
+
+        volumes =
+          storage_volumes
+          |> fair_retention_storage_volumes(camera_name)
+          |> Enum.filter(fn volume ->
+            match?(%{online: true, readOnly: false}, Map.get(status_by_id, volume.id))
+          end)
+
+        if volumes == [] do
+          []
+        else
+          plan_opts =
+            retention_actual_plan_opts(
+              opts,
+              volumes,
+              camera,
+              now_ms,
+              retention_ms,
+              active_paths_by_volume_camera
+            )
+
+          Enum.map(volumes, fn volume ->
+            {camera_name, volume, cutoff_ms, limit, plan_opts}
+          end)
+        end
+
+      nil ->
+        []
+    end
+  end
+
+  defp retention_actual_plan_requests_for_camera(
+         _storage_volumes,
+         _camera,
+         _now_ms,
+         _retention_days_limit,
+         _status_by_id,
+         _active_paths_by_volume_camera,
+         _limit,
+         _opts
+       ),
+       do: []
+
+  defp retention_actual_plan_request({camera_name, volume, cutoff_ms, limit, plan_opts}) do
+    volume_id = volume_id(volume)
+
+    tasks =
+      try do
+        case ActualIndexState.retention_plan([volume], camera_name, cutoff_ms, limit, plan_opts) do
+          tasks when is_list(tasks) -> tasks
+          _other -> []
+        end
+      rescue
+        _error -> []
+      catch
+        :exit, _reason -> []
+        _kind, _reason -> []
+      end
+
+    {camera_name, volume_id, tasks}
+  end
+
   defp retention_actual_plan_by_volume(
          storage_volumes,
          %Camera{name: camera_name} = camera,
@@ -1076,53 +1265,62 @@ defmodule SesameDvr.Retention.Cleaner do
          concurrency,
          opts
        ) do
-    volumes =
-      Enum.filter(storage_volumes, fn volume ->
-        match?(%{online: true, readOnly: false}, Map.get(status_by_id, volume.id))
-      end)
+    precomputed =
+      opts
+      |> Keyword.get(:retention_actual_plan_by_camera, %{})
+      |> Map.get(camera_name)
 
-    if volumes == [] do
-      {%{}, new_retention_report(:storage)}
+    if is_map(precomputed) do
+      {precomputed, new_retention_report(:storage)}
     else
-      cutoff_ms = max(now_ms - retention_ms, 0)
-      limit = retention_actual_plan_candidate_limit()
+      volumes =
+        Enum.filter(storage_volumes, fn volume ->
+          match?(%{online: true, readOnly: false}, Map.get(status_by_id, volume.id))
+        end)
 
-      plan_opts =
-        retention_actual_plan_opts(
-          opts,
-          volumes,
-          camera,
-          now_ms,
-          retention_ms,
-          active_paths_by_volume_camera
-        )
+      if volumes == [] do
+        {%{}, new_retention_report(:storage)}
+      else
+        cutoff_ms = max(now_ms - retention_ms, 0)
+        limit = retention_actual_plan_candidate_limit()
 
-      started_ms = System.monotonic_time(:millisecond)
+        plan_opts =
+          retention_actual_plan_opts(
+            opts,
+            volumes,
+            camera,
+            now_ms,
+            retention_ms,
+            active_paths_by_volume_camera
+          )
 
-      plan =
-        retention_actual_plan(
-          volumes,
-          camera_name,
-          cutoff_ms,
-          limit,
-          plan_opts,
-          concurrency
-        )
+        started_ms = System.monotonic_time(:millisecond)
 
-      elapsed_ms = max(System.monotonic_time(:millisecond) - started_ms, 0)
-      lookup_concurrency = min(max(concurrency, 1), length(volumes))
+        plan =
+          retention_actual_plan(
+            volumes,
+            camera_name,
+            cutoff_ms,
+            limit,
+            plan_opts,
+            concurrency
+          )
 
-      tasks_by_volume =
-        plan
-        |> Enum.group_by(&Map.get(&1, :volume_id))
+        elapsed_ms = max(System.monotonic_time(:millisecond) - started_ms, 0)
+        lookup_concurrency = min(max(concurrency, 1), length(volumes))
 
-      report =
-        new_retention_report(:storage)
-        |> Map.put(:actual_candidate_lookup_ms, elapsed_ms)
-        |> Map.put(:actual_candidate_lookup_count, length(volumes))
-        |> Map.put(:actual_candidate_lookup_concurrency, lookup_concurrency)
+        tasks_by_volume =
+          plan
+          |> Enum.group_by(&Map.get(&1, :volume_id))
 
-      {tasks_by_volume, report}
+        report =
+          new_retention_report(:storage)
+          |> Map.put(:actual_candidate_lookup_ms, elapsed_ms)
+          |> Map.put(:actual_candidate_lookup_count, length(volumes))
+          |> Map.put(:actual_candidate_lookup_concurrency, lookup_concurrency)
+
+        {tasks_by_volume, report}
+      end
     end
   end
 

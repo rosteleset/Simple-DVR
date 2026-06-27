@@ -4,9 +4,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::{cidx_header_term, cidx_load_snapshot, CidxHeader, CidxSnapshot, CidxSnapshotEntry};
 
@@ -524,12 +525,102 @@ enum HidxMaterializePlan {
     DeletedHour(HidxDeletedHourMaterializeJob),
 }
 
+#[derive(Clone)]
 struct HidxMaterializeResult {
     attempted: u64,
     written: u64,
     skipped: u64,
     failed: u64,
     errors: Vec<String>,
+}
+
+impl Default for HidxMaterializeResult {
+    fn default() -> Self {
+        Self {
+            attempted: 0,
+            written: 0,
+            skipped: 0,
+            failed: 0,
+            errors: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct HidxMaterializerConfig {
+    enabled: bool,
+    interval_ms: u64,
+    limit: u64,
+    hidx_actual_tail_ttl_ms: i64,
+    hidx_disk_mirror_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+}
+
+impl Default for HidxMaterializerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_ms: 2_000,
+            limit: 256,
+            hidx_actual_tail_ttl_ms: TTL_INFINITY_MS,
+            hidx_disk_mirror_ttl_ms: TTL_INFINITY_MS,
+            cidx_actual_ttl_ms: TTL_INFINITY_MS,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct HidxMaterializerRuntime {
+    config: HidxMaterializerConfig,
+    active: bool,
+    runs: u64,
+    last_started_ms: i64,
+    last_finished_ms: i64,
+    last_duration_ms: i64,
+    last_result: HidxMaterializeResult,
+}
+
+impl Default for HidxMaterializerRuntime {
+    fn default() -> Self {
+        Self {
+            config: HidxMaterializerConfig::default(),
+            active: false,
+            runs: 0,
+            last_started_ms: 0,
+            last_finished_ms: 0,
+            last_duration_ms: 0,
+            last_result: HidxMaterializeResult::default(),
+        }
+    }
+}
+
+struct HidxMaterializerScheduler {
+    runtime: Mutex<HidxMaterializerRuntime>,
+    condvar: Condvar,
+    thread_started: AtomicBool,
+}
+
+impl HidxMaterializerScheduler {
+    fn new() -> Self {
+        Self {
+            runtime: Mutex::new(HidxMaterializerRuntime::default()),
+            condvar: Condvar::new(),
+            thread_started: AtomicBool::new(false),
+        }
+    }
+
+    fn ensure_started(&'static self) {
+        if self
+            .thread_started
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            let builder = thread::Builder::new().name("hidx-materializer".to_string());
+            if builder.spawn(hidx_materializer_thread_loop).is_err() {
+                self.thread_started.store(false, Ordering::SeqCst);
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -552,6 +643,8 @@ struct ActualIndexRepairReport {
 
 static STATE: Lazy<Mutex<ActualIndexState>> = Lazy::new(|| Mutex::new(ActualIndexState::default()));
 static GENERATION: AtomicU64 = AtomicU64::new(1);
+static HIDX_MATERIALIZER_SCHEDULER: Lazy<HidxMaterializerScheduler> =
+    Lazy::new(HidxMaterializerScheduler::new);
 
 fn camera_key_for_hour(key: &HourKey) -> CameraKey {
     CameraKey {
@@ -2527,6 +2620,23 @@ pub fn hidx_materialize_pending_term<'a>(
     hidx_disk_mirror_ttl_ms: i64,
     cidx_actual_ttl_ms: i64,
 ) -> NifResult<Term<'a>> {
+    hidx_materialize_result_term(
+        env,
+        hidx_materialize_pending(
+            limit,
+            hidx_actual_tail_ttl_ms,
+            hidx_disk_mirror_ttl_ms,
+            cidx_actual_ttl_ms,
+        ),
+    )
+}
+
+fn hidx_materialize_pending(
+    limit: u64,
+    hidx_actual_tail_ttl_ms: i64,
+    hidx_disk_mirror_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+) -> HidxMaterializeResult {
     let limit = if limit == 0 {
         usize::MAX
     } else {
@@ -2656,12 +2766,127 @@ pub fn hidx_materialize_pending_term<'a>(
             }
         }
     }
+    result
+}
+
+fn hidx_materialize_result_term<'a>(
+    env: Env<'a>,
+    result: HidxMaterializeResult,
+) -> NifResult<Term<'a>> {
     Term::map_new(env)
         .map_put("attempted", result.attempted)?
         .map_put("written", result.written)?
         .map_put("skipped", result.skipped)?
         .map_put("failed", result.failed)?
         .map_put("errors", result.errors)
+}
+
+pub fn hidx_materializer_configure_term<'a>(
+    env: Env<'a>,
+    enabled: bool,
+    interval_ms: u64,
+    limit: u64,
+    hidx_actual_tail_ttl_ms: i64,
+    hidx_disk_mirror_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    hidx_materializer_configure(HidxMaterializerConfig {
+        enabled,
+        interval_ms: interval_ms.max(1),
+        limit: limit.max(1),
+        hidx_actual_tail_ttl_ms,
+        hidx_disk_mirror_ttl_ms,
+        cidx_actual_ttl_ms,
+    });
+    hidx_materializer_runtime_term(env)
+}
+
+pub fn hidx_materializer_runtime_term<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    let runtime = HIDX_MATERIALIZER_SCHEDULER.runtime.lock().unwrap().clone();
+    hidx_materializer_runtime_to_term(env, &runtime)
+}
+
+fn hidx_materializer_configure(config: HidxMaterializerConfig) {
+    HIDX_MATERIALIZER_SCHEDULER.ensure_started();
+
+    {
+        let mut runtime = HIDX_MATERIALIZER_SCHEDULER.runtime.lock().unwrap();
+        runtime.config = config;
+    }
+
+    HIDX_MATERIALIZER_SCHEDULER.condvar.notify_all();
+}
+
+fn hidx_materializer_thread_loop() {
+    HIDX_MATERIALIZER_SCHEDULER.ensure_started();
+
+    loop {
+        let config = {
+            let mut runtime = HIDX_MATERIALIZER_SCHEDULER.runtime.lock().unwrap();
+
+            while !runtime.config.enabled {
+                runtime = HIDX_MATERIALIZER_SCHEDULER.condvar.wait(runtime).unwrap();
+            }
+
+            let interval = Duration::from_millis(runtime.config.interval_ms.max(1));
+            let (guard, _timeout) = HIDX_MATERIALIZER_SCHEDULER
+                .condvar
+                .wait_timeout(runtime, interval)
+                .unwrap();
+            runtime = guard;
+
+            if !runtime.config.enabled {
+                continue;
+            }
+
+            runtime.active = true;
+            runtime.last_started_ms = now_ms();
+            runtime.config
+        };
+
+        let started_ms = now_ms();
+        let result = hidx_materialize_pending(
+            config.limit,
+            config.hidx_actual_tail_ttl_ms,
+            config.hidx_disk_mirror_ttl_ms,
+            config.cidx_actual_ttl_ms,
+        );
+        let finished_ms = now_ms();
+
+        let mut runtime = HIDX_MATERIALIZER_SCHEDULER.runtime.lock().unwrap();
+        runtime.active = false;
+        runtime.runs = runtime.runs.saturating_add(1);
+        runtime.last_started_ms = started_ms;
+        runtime.last_finished_ms = finished_ms;
+        runtime.last_duration_ms = finished_ms.saturating_sub(started_ms);
+        runtime.last_result = result;
+    }
+}
+
+fn hidx_materializer_runtime_to_term<'a>(
+    env: Env<'a>,
+    runtime: &HidxMaterializerRuntime,
+) -> NifResult<Term<'a>> {
+    Term::map_new(env)
+        .map_put("enabled", runtime.config.enabled)?
+        .map_put("active", runtime.active)?
+        .map_put(
+            "threadStarted",
+            HIDX_MATERIALIZER_SCHEDULER
+                .thread_started
+                .load(Ordering::SeqCst),
+        )?
+        .map_put("intervalMs", runtime.config.interval_ms)?
+        .map_put("limit", runtime.config.limit)?
+        .map_put("runs", runtime.runs)?
+        .map_put("lastStartedMs", runtime.last_started_ms)?
+        .map_put("lastFinishedMs", runtime.last_finished_ms)?
+        .map_put("lastDurationMs", runtime.last_duration_ms)?
+        .map_put("lastAttempted", runtime.last_result.attempted)?
+        .map_put("lastWritten", runtime.last_result.written)?
+        .map_put("lastSkipped", runtime.last_result.skipped)?
+        .map_put("lastFailed", runtime.last_result.failed)?
+        .map_put("lastErrors", runtime.last_result.errors.clone())
 }
 
 pub fn note_legacy_direct_usage(kind: String) {
@@ -5612,9 +5837,26 @@ fn hidx_materializer_stats<'a>(
         }))
         .max()
         .unwrap_or(0);
+    let runtime = HIDX_MATERIALIZER_SCHEDULER.runtime.lock().unwrap().clone();
 
     Term::map_new(env)
         .map_put("running", true)?
+        .map_put("enabled", runtime.config.enabled)?
+        .map_put("active", runtime.active)?
+        .map_put(
+            "threadStarted",
+            HIDX_MATERIALIZER_SCHEDULER
+                .thread_started
+                .load(Ordering::SeqCst),
+        )?
+        .map_put("intervalMs", runtime.config.interval_ms)?
+        .map_put("limit", runtime.config.limit)?
+        .map_put("runs", runtime.runs)?
+        .map_put("lastDurationMs", runtime.last_duration_ms)?
+        .map_put("lastAttempted", runtime.last_result.attempted)?
+        .map_put("lastWritten", runtime.last_result.written)?
+        .map_put("lastSkipped", runtime.last_result.skipped)?
+        .map_put("lastFailed", runtime.last_result.failed)?
         .map_put(
             "pendingDirtyHours",
             pending_dirty.saturating_add(pending_deleted),

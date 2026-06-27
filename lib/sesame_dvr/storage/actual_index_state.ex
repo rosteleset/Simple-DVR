@@ -955,6 +955,21 @@ defmodule SesameDvr.Storage.ActualIndexState do
     )
   end
 
+  def configure_hidx_materializer(enabled, interval_ms, limit) do
+    FFmpegIngest.actual_index_hidx_materializer_configure(
+      enabled,
+      interval_ms,
+      limit,
+      hidx_actual_tail_ttl_ms(),
+      hidx_disk_mirror_ttl_ms(),
+      cidx_actual_ttl_ms()
+    )
+  end
+
+  def hidx_materializer_stats do
+    FFmpegIngest.actual_index_hidx_materializer_stats()
+  end
+
   def note_legacy_direct_read, do: FFmpegIngest.actual_index_note_legacy_direct_usage(:read)
   def note_legacy_direct_write, do: FFmpegIngest.actual_index_note_legacy_direct_usage(:write)
 
