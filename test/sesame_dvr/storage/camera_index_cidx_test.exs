@@ -8,7 +8,6 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
   alias SesameDvr.Storage.CameraIndexIntentFlusher
   alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.HourIndex
-  alias SesameDvr.Storage.HourIndexHidx
   alias SesameDvr.Storage.RawFileIO
 
   setup do
@@ -70,7 +69,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
              CameraIndexCidx.stats()
   end
 
-  test "materializer writes full hidx summary instead of partial actual delta" do
+  test "materializer writes full actual cidx summary without hidx fallback read" do
     root = tmp_dir()
     on_exit(fn -> File.rm_rf(root) end)
 
@@ -103,13 +102,8 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
       File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), String.duplicate("x", index))
     end)
 
-    assert %{generation: hidx_generation, summary: %{count: 3, bytes: full_bytes}} =
+    assert %{generation: _hidx_generation, summary: %{count: 3, bytes: full_bytes}} =
              hour_index = HourIndex.build(camera, hour_key, hour_path, segment_duration: 4)
-
-    assert :ok =
-             hour_path
-             |> HourIndex.hidx_path(hour_index_writer_id: writer_id)
-             |> HourIndexHidx.rewrite(hour_index, compression_level: 0)
 
     tail_ms = List.last(segment_ms)
     tail_path = Path.join(hour_path, "#{tail_ms}.fmp4")
@@ -124,22 +118,26 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
         unix_ms: tail_ms,
         duration_ms: 4_000,
         bytes: 3,
-        native_hour_index: %{generation: hidx_generation}
+        native_hour_index: hour_index
       }
     )
 
     assert [
              %{
+               disk_state: "new",
                entries: [
                  %{
-                   hour_index: %{summary: %{count: 1, bytes: 3}},
+                   hour_index: %{summary: %{count: 3, bytes: ^full_bytes}},
                    hidx_status: "hidx_materialized"
                  }
                ]
              }
            ] = ActualIndexState.cidx_deltas([{volume.id, camera}])
 
+    fallback_reads_before = Map.get(CameraIndexMaterializer.stats(500), :fallbackHourReads, 0)
     assert :ok = CameraIndexMaterializer.flush(5_000)
+    fallback_reads_after = Map.get(CameraIndexMaterializer.stats(500), :fallbackHourReads, 0)
+    assert fallback_reads_after == fallback_reads_before
 
     cidx_path =
       volume
@@ -152,6 +150,40 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     assert {:ok, snapshot} = ActualIndexState.cidx_camera_snapshot(volume, camera)
     assert get_in(snapshot, [:hours, hour_key, :hour_index, :summary, :count]) == 3
     assert get_in(snapshot, [:hours, hour_key, :hour_index, :summary, :bytes]) == full_bytes
+
+    next_hour_key = "2026/06/26/18"
+    next_hour_path = Path.join([root, "segments", camera | String.split(next_hour_key, "/")])
+    File.mkdir_p!(next_hour_path)
+    next_ms = DateTime.to_unix(~U[2026-06-26 18:00:00Z], :millisecond)
+    next_path = Path.join(next_hour_path, "#{next_ms}.fmp4")
+    File.write!(next_path, "yyyy")
+
+    assert %{summary: %{count: 1, bytes: 4}} =
+             next_hour_index =
+             HourIndex.build(camera, next_hour_key, next_hour_path, segment_duration: 4)
+
+    ActualIndexState.segment_committed(
+      volume,
+      camera,
+      next_hour_key,
+      next_hour_path,
+      next_path,
+      %{
+        unix_ms: next_ms,
+        duration_ms: 4_000,
+        bytes: 4,
+        native_hour_index: next_hour_index
+      }
+    )
+
+    assert [%{disk_state: "mirror", disk_header: disk_header}] =
+             ActualIndexState.cidx_deltas([{volume.id, camera}])
+
+    refute is_nil(disk_header)
+    assert :ok = CameraIndexMaterializer.flush(5_000)
+    assert {:ok, cidx} = CameraIndexCidx.load(cidx_path, volume.id, camera, writer_id)
+    assert Map.has_key?(cidx.hours, hour_key)
+    assert Map.has_key?(cidx.hours, next_hour_key)
   end
 
   defp tmp_dir do

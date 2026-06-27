@@ -655,6 +655,8 @@ defmodule SesameDvr.Storage.ActualIndexState do
   def segment_committed(volume, camera, hour_key, hour_path, segment_path, metadata, opts)
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
              is_binary(segment_path) do
+    ensure_cidx_actual_loaded(volume, camera, opts)
+
     result =
       FFmpegIngest.actual_index_segment_committed(
         volume_id(volume),
@@ -670,8 +672,14 @@ defmodule SesameDvr.Storage.ActualIndexState do
         bytes(metadata),
         to_string(Keyword.get(opts, :loaded_from, :ingest)),
         native_hidx_generation(metadata),
+        native_hidx_header(metadata),
         hidx_actual_ttl_ms(opts),
-        Keyword.get(opts, :cidx_actual_ttl_ms, cidx_actual_ttl_ms())
+        Keyword.get(opts, :cidx_actual_ttl_ms, cidx_actual_ttl_ms()),
+        native_hidx_summary_count(metadata),
+        native_hidx_summary_from_unix_ms(metadata),
+        native_hidx_summary_to_unix_ms(metadata),
+        native_hidx_summary_bytes(metadata),
+        native_hidx_summary_ranges(metadata)
       )
 
     persist_cidx_actual_journal(volume_id(volume), camera, opts)
@@ -688,6 +696,22 @@ defmodule SesameDvr.Storage.ActualIndexState do
         _opts
       ),
       do: :ok
+
+  defp ensure_cidx_actual_loaded(volume, camera, opts) when is_binary(camera) do
+    FFmpegIngest.actual_index_cidx_ensure_loaded(
+      volume_id(volume),
+      camera,
+      volume_root(volume, opts),
+      camera_path(volume, camera, opts),
+      cidx_path(volume, camera, opts),
+      Keyword.get(opts, :cidx_actual_ttl_ms, cidx_actual_ttl_ms()),
+      Keyword.get(opts, :cidx_disk_mirror_ttl_ms, cidx_disk_mirror_ttl_ms())
+    )
+
+    :ok
+  end
+
+  defp ensure_cidx_actual_loaded(_volume, _camera, _opts), do: :ok
 
   def hidx_hour_snapshot(volume, camera, hour_key, hour_path, opts \\ [])
 
@@ -858,13 +882,28 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   def cidx_camera_snapshot(_volume, _camera, _opts), do: :not_found
 
-  def cidx_ack_delta(volume_id, camera, generation, _opts \\ []) do
-    case FFmpegIngest.actual_index_cidx_ack_delta(
-           volume_id,
-           camera,
-           generation,
-           cidx_disk_mirror_ttl_ms()
-         ) do
+  def cidx_ack_delta(volume_id, camera, generation, opts \\ []) do
+    disk_header = Keyword.get(opts, :disk_header)
+
+    result =
+      if is_nil(disk_header) do
+        FFmpegIngest.actual_index_cidx_ack_delta(
+          volume_id,
+          camera,
+          generation,
+          cidx_disk_mirror_ttl_ms()
+        )
+      else
+        FFmpegIngest.actual_index_cidx_ack_delta_with_header(
+          volume_id,
+          camera,
+          generation,
+          disk_header,
+          cidx_disk_mirror_ttl_ms()
+        )
+      end
+
+    case result do
       true -> :ok
       false -> {:error, :not_found}
       {:error, _reason} = error -> error
@@ -872,13 +911,14 @@ defmodule SesameDvr.Storage.ActualIndexState do
     end
   end
 
-  def hidx_ack_materialized(volume_id, camera, hour_key, generation) do
+  def hidx_ack_materialized(volume_id, camera, hour_key, generation, disk_header \\ nil) do
     result =
       FFmpegIngest.actual_index_hidx_ack_materialized(
         volume_id,
         camera,
         hour_key,
         generation,
+        disk_header,
         hidx_disk_mirror_ttl_ms(),
         cidx_actual_ttl_ms()
       )
@@ -1278,6 +1318,8 @@ defmodule SesameDvr.Storage.ActualIndexState do
       camera: string_value(delta, "camera"),
       generation: int_value(delta, "generation"),
       applied_generation: int_value(delta, "applied_generation"),
+      disk_state: string_value(delta, "disk_state"),
+      disk_header: map_get(delta, "disk_header"),
       entries:
         delta
         |> list_value("entries")
@@ -1487,6 +1529,49 @@ defmodule SesameDvr.Storage.ActualIndexState do
   end
 
   defp native_hidx_generation(_metadata), do: 0
+
+  defp native_hidx_header(%{} = metadata) do
+    metadata
+    |> map_value(:native_hour_index)
+    |> map_get(:native_hidx_header)
+  end
+
+  defp native_hidx_header(_metadata), do: nil
+
+  defp native_hidx_summary(%{} = metadata) do
+    metadata
+    |> map_value(:native_hour_index)
+    |> map_value(:summary)
+  end
+
+  defp native_hidx_summary(_metadata), do: %{}
+
+  defp native_hidx_summary_count(metadata),
+    do: metadata |> native_hidx_summary() |> int_value(:count)
+
+  defp native_hidx_summary_from_unix_ms(metadata) do
+    metadata
+    |> native_hidx_summary()
+    |> map_get(:from_unix_ms)
+    |> nullable_restore_ms()
+  end
+
+  defp native_hidx_summary_to_unix_ms(metadata) do
+    metadata
+    |> native_hidx_summary()
+    |> map_get(:to_unix_ms)
+    |> nullable_restore_ms()
+  end
+
+  defp native_hidx_summary_bytes(metadata),
+    do: metadata |> native_hidx_summary() |> int_value(:bytes)
+
+  defp native_hidx_summary_ranges(metadata) do
+    metadata
+    |> native_hidx_summary()
+    |> map_get(:ranges, [])
+    |> restore_ranges()
+  end
 
   defp normalize_hour_index(%{} = index) do
     %{

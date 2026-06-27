@@ -1622,14 +1622,23 @@ const CIDX_BLOCK_BODY_BYTES: usize =
 type CidxNativeRange = (f64, f64);
 type CidxNativeUpdatePayload = (u64, i64, i64, i64, u32, u64, bool, Vec<CidxNativeRange>);
 type CidxNativeUpdate = (String, CidxNativeUpdatePayload);
-type CidxNativeRequest = (
-    String,
-    String,
-    String,
-    String,
-    Vec<String>,
-    Vec<CidxNativeUpdate>,
+type CidxNativeTableEntryTerm = ((u8, u32, i64, u64), (u32, i64, i64, i64), (u32, bool, u64));
+type CidxNativeHeaderTerm = (
+    (u16, u64, u32, u32),
+    (i64, i64, u32),
+    Vec<CidxNativeTableEntryTerm>,
 );
+
+#[derive(Clone)]
+struct CidxNativeRequest {
+    path: String,
+    _volume_id: String,
+    _camera: String,
+    _writer_id: String,
+    deleted_hour_keys: Vec<String>,
+    updates: Vec<CidxNativeUpdate>,
+    disk_header: Option<CidxHeader>,
+}
 
 type CidxNativeIntent = (
     (String, String, String, String, String),
@@ -1827,34 +1836,35 @@ struct PidxHeader {
 }
 
 #[derive(Clone)]
-struct CidxHeader {
-    slot: u16,
-    generation: u64,
-    capacity: u32,
-    retention_hours: u32,
-    created_at_unix: i64,
-    updated_at_unix: i64,
-    flags: u32,
-    table: Vec<CidxTableEntry>,
+pub(crate) struct CidxHeader {
+    pub(crate) slot: u16,
+    pub(crate) generation: u64,
+    pub(crate) capacity: u32,
+    pub(crate) retention_hours: u32,
+    pub(crate) created_at_unix: i64,
+    pub(crate) updated_at_unix: i64,
+    pub(crate) flags: u32,
+    pub(crate) table: Vec<CidxTableEntry>,
 }
 
 #[derive(Clone)]
-struct CidxTableEntry {
-    state: u8,
-    block_index: u32,
-    epoch_hour: i64,
-    hour_generation: u64,
-    block_crc: u32,
-    from_unix_ms: i64,
-    to_unix_ms: i64,
-    latest_segment_unix_ms: i64,
-    segment_count: u32,
-    retention_pending: bool,
-    bytes: u64,
+pub(crate) struct CidxTableEntry {
+    pub(crate) state: u8,
+    pub(crate) block_index: u32,
+    pub(crate) epoch_hour: i64,
+    pub(crate) hour_generation: u64,
+    pub(crate) block_crc: u32,
+    pub(crate) from_unix_ms: i64,
+    pub(crate) to_unix_ms: i64,
+    pub(crate) latest_segment_unix_ms: i64,
+    pub(crate) segment_count: u32,
+    pub(crate) retention_pending: bool,
+    pub(crate) bytes: u64,
 }
 
 pub(crate) struct CidxSnapshot {
     pub generation: u64,
+    pub header: CidxHeader,
     pub entries: Vec<CidxSnapshotEntry>,
 }
 
@@ -2294,14 +2304,15 @@ fn cidx_intent_request(group: &CidxIntentGroup) -> CidxNativeRequest {
         .map(|(update, _queued_ms)| update.clone())
         .collect::<Vec<_>>();
 
-    (
-        group.meta.path.clone(),
-        group.meta.volume_id.clone(),
-        group.meta.camera.clone(),
-        group.meta.writer_id.clone(),
+    CidxNativeRequest {
+        path: group.meta.path.clone(),
+        _volume_id: group.meta.volume_id.clone(),
+        _camera: group.meta.camera.clone(),
+        _writer_id: group.meta.writer_id.clone(),
         deleted_hour_keys,
         updates,
-    )
+        disk_header: None,
+    }
 }
 
 fn cidx_intent_meta_term(group: &CidxIntentGroup) -> CidxIntentMetaTerm {
@@ -3258,17 +3269,20 @@ struct CidxPatchResult {
     upserted_hours: u32,
     patched_blocks: u32,
     written_bytes: u64,
+    disk_header: CidxHeader,
 }
 
 fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPatchResult, Atom> {
-    let (path, _volume_id, _camera, _writer_id, deleted_hour_keys, updates) = request;
-    let mut header = cidx_read_header_or_create(&path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            atoms::eio()
-        } else {
-            atoms::einval()
-        }
-    })?;
+    let mut header = match request.disk_header {
+        Some(header) => header,
+        None => cidx_read_header_or_create(&request.path).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                atoms::eio()
+            } else {
+                atoms::einval()
+            }
+        })?,
+    };
     let original_header = header.clone();
     let original_capacity = header.capacity;
 
@@ -3280,11 +3294,11 @@ fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPatchResult, A
     }
 
     let mut update_by_hour: HashMap<String, CidxNativeUpdate> = HashMap::new();
-    for update in updates {
+    for update in request.updates {
         update_by_hour.insert(update.0.clone(), update);
     }
 
-    let mut changed: Vec<String> = deleted_hour_keys;
+    let mut changed: Vec<String> = request.deleted_hour_keys;
     for hour_key in update_by_hour.keys() {
         if !changed.iter().any(|key| key == hour_key) {
             changed.push(hour_key.clone());
@@ -3346,7 +3360,7 @@ fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPatchResult, A
         CIDX_HEADER_B_OFFSET
     } as u64;
 
-    if let Some(parent) = PathBuf::from(&path).parent() {
+    if let Some(parent) = PathBuf::from(&request.path).parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).map_err(|_| atoms::eio())?;
         }
@@ -3355,7 +3369,7 @@ fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPatchResult, A
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create(true)
-        .open(&path)
+        .open(&request.path)
         .map_err(|_| atoms::eio())?;
 
     let logical_len = CIDX_BLOCKS_OFFSET as u64 + header.capacity as u64 * CIDX_BLOCK_SIZE as u64;
@@ -3415,6 +3429,7 @@ fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPatchResult, A
         upserted_hours: stats.upserted_hours,
         patched_blocks: stats.patched_blocks,
         written_bytes: stats.written_bytes,
+        disk_header: header,
     })
 }
 
@@ -3497,6 +3512,7 @@ pub(crate) fn cidx_load_snapshot(path: &str) -> Result<Option<CidxSnapshot>, Str
 
     Ok(Some(CidxSnapshot {
         generation: header.generation,
+        header,
         entries,
     }))
 }
@@ -3533,7 +3549,99 @@ fn cidx_read_header_or_create(path: &str) -> std::io::Result<CidxHeader> {
     }
 }
 
-fn cidx_empty_header() -> CidxHeader {
+pub(crate) fn cidx_header_term<'a>(env: Env<'a>, header: &CidxHeader) -> Term<'a> {
+    (
+        (
+            header.slot,
+            header.generation,
+            header.capacity,
+            header.retention_hours,
+        ),
+        (header.created_at_unix, header.updated_at_unix, header.flags),
+        header
+            .table
+            .iter()
+            .map(|entry| {
+                (
+                    (
+                        entry.state,
+                        entry.block_index,
+                        entry.epoch_hour,
+                        entry.hour_generation,
+                    ),
+                    (
+                        entry.block_crc,
+                        entry.from_unix_ms,
+                        entry.to_unix_ms,
+                        entry.latest_segment_unix_ms,
+                    ),
+                    (entry.segment_count, entry.retention_pending, entry.bytes),
+                )
+            })
+            .collect::<Vec<_>>(),
+    )
+        .encode(env)
+}
+
+pub(crate) fn cidx_decode_header_term(term: Term) -> NifResult<CidxHeader> {
+    let (
+        (slot, generation, capacity, retention_hours),
+        (created_at_unix, updated_at_unix, flags),
+        table,
+    ): CidxNativeHeaderTerm = term.decode()?;
+
+    if slot > 1 || capacity == 0 || capacity as usize != table.len() {
+        return Err(rustler::Error::BadArg);
+    }
+
+    let table = table
+        .into_iter()
+        .map(
+            |(
+                (state, block_index, epoch_hour, hour_generation),
+                (block_crc, from_unix_ms, to_unix_ms, latest_segment_unix_ms),
+                (segment_count, retention_pending, bytes),
+            )| CidxTableEntry {
+                state,
+                block_index,
+                epoch_hour,
+                hour_generation,
+                block_crc,
+                from_unix_ms,
+                to_unix_ms,
+                latest_segment_unix_ms,
+                segment_count,
+                retention_pending,
+                bytes,
+            },
+        )
+        .collect::<Vec<_>>();
+
+    Ok(CidxHeader {
+        slot,
+        generation,
+        capacity,
+        retention_hours,
+        created_at_unix,
+        updated_at_unix,
+        flags,
+        table,
+    })
+}
+
+fn cidx_decode_header_context(term: Term) -> NifResult<Option<CidxHeader>> {
+    if let Ok(context) = term.decode::<String>() {
+        return match context.as_str() {
+            "new" => Ok(Some(cidx_empty_header())),
+            "none" => Ok(None),
+            _other => Err(rustler::Error::BadArg),
+        };
+    }
+
+    cidx_decode_header_term(term).map(Some)
+}
+
+pub(crate) fn cidx_empty_header() -> CidxHeader {
     let now = unix_now_seconds();
     let capacity = CIDX_MAX_CAPACITY;
 
@@ -4102,6 +4210,7 @@ mod atoms {
         mtime,
         native_hour_index,
         native_cidx_enqueued,
+        native_hidx_header,
         offset,
         payload,
         payload_bytes,
@@ -4198,6 +4307,7 @@ struct HidxSummaryIndex {
     bytes_total: u64,
     ranges: Vec<HidxRange>,
     native_cidx_enqueued: bool,
+    header: HidxHeader,
 }
 
 #[derive(Clone)]
@@ -7067,8 +7177,14 @@ fn nif_actual_index_segment_committed(
     bytes: u64,
     loaded_from: String,
     materialized_hidx_generation: u64,
+    materialized_hidx_header: Term,
     hidx_actual_ttl_ms: i64,
     cidx_actual_ttl_ms: i64,
+    materialized_summary_count: u64,
+    materialized_summary_from_unix_ms: i64,
+    materialized_summary_to_unix_ms: i64,
+    materialized_summary_bytes: u64,
+    materialized_summary_ranges: Vec<(i64, i64)>,
 ) -> Atom {
     actual_index_state::segment_committed(
         volume_id,
@@ -7084,8 +7200,14 @@ fn nif_actual_index_segment_committed(
         bytes,
         loaded_from,
         materialized_hidx_generation,
+        actual_index_state::hidx_header_from_term(materialized_hidx_header),
         hidx_actual_ttl_ms,
         cidx_actual_ttl_ms,
+        materialized_summary_count,
+        materialized_summary_from_unix_ms,
+        materialized_summary_to_unix_ms,
+        materialized_summary_bytes,
+        materialized_summary_ranges,
     );
     atoms::ok()
 }
@@ -7305,6 +7427,27 @@ fn nif_actual_index_cidx_camera_snapshot<'a>(
     )
 }
 
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_actual_index_cidx_ensure_loaded(
+    volume_id: String,
+    camera: String,
+    volume_root: String,
+    camera_path: String,
+    cidx_path: String,
+    cidx_actual_ttl_ms: i64,
+    cidx_disk_mirror_ttl_ms: i64,
+) -> bool {
+    actual_index_state::cidx_ensure_camera_loaded(
+        volume_id,
+        camera,
+        volume_root,
+        camera_path,
+        cidx_path,
+        cidx_actual_ttl_ms,
+        cidx_disk_mirror_ttl_ms,
+    )
+}
+
 #[rustler::nif]
 fn nif_actual_index_cidx_ack_delta(
     volume_id: String,
@@ -7316,11 +7459,30 @@ fn nif_actual_index_cidx_ack_delta(
 }
 
 #[rustler::nif]
+fn nif_actual_index_cidx_ack_delta_with_header(
+    volume_id: String,
+    camera: String,
+    generation: u64,
+    disk_header: Term,
+    cidx_disk_mirror_ttl_ms: i64,
+) -> bool {
+    let disk_header = cidx_decode_header_term(disk_header).ok();
+    actual_index_state::cidx_ack_delta_with_header(
+        volume_id,
+        camera,
+        generation,
+        disk_header,
+        cidx_disk_mirror_ttl_ms,
+    )
+}
+
+#[rustler::nif]
 fn nif_actual_index_hidx_ack_materialized(
     volume_id: String,
     camera: String,
     hour_key: String,
     generation: u64,
+    disk_header: Term,
     hidx_disk_mirror_ttl_ms: i64,
     cidx_actual_ttl_ms: i64,
 ) -> bool {
@@ -7329,6 +7491,7 @@ fn nif_actual_index_hidx_ack_materialized(
         camera,
         hour_key,
         generation,
+        actual_index_state::hidx_header_from_term(disk_header),
         hidx_disk_mirror_ttl_ms,
         cidx_actual_ttl_ms,
     )
@@ -7693,6 +7856,30 @@ fn nif_preview_intent_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
 }
 
 fn cidx_decode_patch_request(term: Term) -> NifResult<CidxNativeRequest> {
+    let decoded_with_header: Result<
+        (String, String, String, String, Vec<String>, Vec<Term>, Term),
+        rustler::Error,
+    > = term.decode();
+
+    if let Ok((path, volume_id, camera, writer_id, deleted_hour_keys, updates, header_context)) =
+        decoded_with_header
+    {
+        let updates = updates
+            .into_iter()
+            .map(cidx_decode_patch_update)
+            .collect::<NifResult<Vec<_>>>()?;
+
+        return Ok(CidxNativeRequest {
+            path,
+            _volume_id: volume_id,
+            _camera: camera,
+            _writer_id: writer_id,
+            deleted_hour_keys,
+            updates,
+            disk_header: cidx_decode_header_context(header_context)?,
+        });
+    }
+
     let (path, volume_id, camera, writer_id, deleted_hour_keys, updates): (
         String,
         String,
@@ -7707,14 +7894,15 @@ fn cidx_decode_patch_request(term: Term) -> NifResult<CidxNativeRequest> {
         .map(cidx_decode_patch_update)
         .collect::<NifResult<Vec<_>>>()?;
 
-    Ok((
+    Ok(CidxNativeRequest {
         path,
-        volume_id,
-        camera,
-        writer_id,
+        _volume_id: volume_id,
+        _camera: camera,
+        _writer_id: writer_id,
         deleted_hour_keys,
         updates,
-    ))
+        disk_header: None,
+    })
 }
 
 fn cidx_decode_intent(term: Term) -> NifResult<CidxNativeIntent> {
@@ -8051,6 +8239,7 @@ fn cidx_patch_result_term<'a>(env: Env<'a>, result: Result<CidxPatchResult, Atom
                     result.patched_blocks,
                     result.written_bytes,
                 ),
+                cidx_header_term(env, &result.disk_header),
             ),
         )
             .encode(env),
@@ -9831,6 +10020,10 @@ fn hidx_summary_index_term<'a>(env: Env<'a>, index: &HidxSummaryIndex) -> NifRes
         .map_put(atoms::created_at_unix(), index.created_at_unix)?
         .map_put(atoms::updated_at_unix(), index.updated_at_unix)?
         .map_put(atoms::native_cidx_enqueued(), index.native_cidx_enqueued)?
+        .map_put(
+            atoms::native_hidx_header(),
+            hidx_header_tuple_term(env, &index.header)?,
+        )?
         .map_put(atoms::folder_fingerprint(), folder_fingerprint)?
         .map_put(atoms::summary(), summary)
 }
@@ -11092,6 +11285,7 @@ fn hidx_header_to_summary_index(
     camera: &str,
     hour_key: &str,
 ) -> HidxSummaryIndex {
+    let ranges = hidx_ranges_from_coverage_bitmap(hour_key, &header.coverage_bitmap);
     HidxSummaryIndex {
         camera: camera.to_string(),
         hour_key: hour_key.to_string(),
@@ -11102,8 +11296,9 @@ fn hidx_header_to_summary_index(
         from_unix_ms: header.from_unix_ms,
         to_unix_ms: header.to_unix_ms,
         bytes_total: header.bytes_total,
-        ranges: hidx_ranges_from_coverage_bitmap(hour_key, &header.coverage_bitmap),
+        ranges,
         native_cidx_enqueued: false,
+        header,
     }
 }
 
@@ -22832,14 +23027,15 @@ mod tests {
         fs::write(&path, file_payload).unwrap();
 
         let second_update = cidx_test_update("2026/05/09/13", 2, 11, 1_100);
-        let result = cidx_patch_one_owned((
-            path_string.clone(),
-            "Archive".to_string(),
-            "cam1".to_string(),
-            "writer-a".to_string(),
-            Vec::new(),
-            vec![second_update],
-        ))
+        let result = cidx_patch_one_owned(CidxNativeRequest {
+            path: path_string.clone(),
+            _volume_id: "Archive".to_string(),
+            _camera: "cam1".to_string(),
+            _writer_id: "writer-a".to_string(),
+            deleted_hour_keys: Vec::new(),
+            updates: vec![second_update],
+            disk_header: None,
+        })
         .unwrap();
 
         assert_eq!(result.added_hours, 1);

@@ -454,6 +454,7 @@ defmodule SesameDvr.Ingest.FileContract do
       generation: map_get(index, :generation),
       created_at_unix: map_get(index, :created_at_unix),
       updated_at_unix: map_get(index, :updated_at_unix),
+      native_hidx_header: map_get(index, :native_hidx_header),
       native_cidx_enqueued?: map_get(index, :native_cidx_enqueued) == true,
       folder_fingerprint: normalize_native_fingerprint(map_get(index, :folder_fingerprint, %{})),
       summary: summary
@@ -467,11 +468,18 @@ defmodule SesameDvr.Ingest.FileContract do
 
   defp ack_native_hidx_materialized(
          %{volume: %Volume{} = volume, camera: camera, hour_key: hour_key},
-         %{generation: generation}
+         %{generation: generation} = hour_index
        )
        when is_binary(camera) and is_binary(hour_key) and is_integer(generation) and
               generation > 0 do
-    ActualIndexState.hidx_ack_materialized(volume.id, camera, hour_key, generation)
+    ActualIndexState.hidx_ack_materialized(
+      volume.id,
+      camera,
+      hour_key,
+      generation,
+      Map.get(hour_index, :native_hidx_header)
+    )
+
     :ok
   end
 

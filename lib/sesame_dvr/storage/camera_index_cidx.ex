@@ -519,20 +519,41 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
       |> maybe_normalize_patch_updates(Map.get(request, :trusted_updates?) == true)
       |> Enum.map(&native_patch_update/1)
 
+    header_context = native_patch_header_context(request)
+
     cond do
       not (is_binary(path) and is_binary(volume_id) and is_binary(camera) and
                is_binary(writer_id)) ->
+        :unavailable
+
+      header_context == :missing_mirror ->
         :unavailable
 
       Enum.any?(updates, &match?(:unavailable, &1)) ->
         :unavailable
 
       true ->
-        {:ok, {path, volume_id, camera, writer_id, deleted_hour_keys, updates}}
+        {:ok,
+         case header_context do
+           nil -> {path, volume_id, camera, writer_id, deleted_hour_keys, updates}
+           context -> {path, volume_id, camera, writer_id, deleted_hour_keys, updates, context}
+         end}
     end
   end
 
   defp native_patch_request(_request), do: :unavailable
+
+  defp native_patch_header_context(request) when is_map(request) do
+    case Map.get(request, :disk_state) || Map.get(request, "disk_state") do
+      "new" -> "new"
+      :new -> "new"
+      "missing_mirror" -> :missing_mirror
+      :missing_mirror -> :missing_mirror
+      _state -> Map.get(request, :disk_header) || Map.get(request, "disk_header")
+    end
+  end
+
+  defp native_patch_header_context(_request), do: nil
 
   defp maybe_normalize_patch_updates(updates, true) when is_list(updates), do: updates
   defp maybe_normalize_patch_updates(updates, _trusted?), do: normalize_patch_updates(updates)
@@ -589,7 +610,7 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
           {{generation, hour_count, segment_count, bytes, retention_pending_count},
            {from_unix_ms, to_unix_ms, latest_segment_unix_ms, updated_at_unix},
            {added_hours, updated_hours, deleted_hours, upserted_hours, patched_blocks,
-            written_bytes}}}
+            written_bytes}, disk_header}}
        ) do
     summary =
       %{
@@ -623,8 +644,27 @@ defmodule SesameDvr.Storage.CameraIndexCidx do
        updated_hours: updated_hours,
        deleted_hours: deleted_hours,
        upserted_hours: upserted_hours,
-       patched_blocks: patched_blocks
+       patched_blocks: patched_blocks,
+       disk_header: disk_header
      }}
+  end
+
+  defp native_patch_result(
+         request,
+         {:ok,
+          {{generation, hour_count, segment_count, bytes, retention_pending_count},
+           {from_unix_ms, to_unix_ms, latest_segment_unix_ms, updated_at_unix},
+           {added_hours, updated_hours, deleted_hours, upserted_hours, patched_blocks,
+            written_bytes}}}
+       ) do
+    native_patch_result(
+      request,
+      {:ok,
+       {{generation, hour_count, segment_count, bytes, retention_pending_count},
+        {from_unix_ms, to_unix_ms, latest_segment_unix_ms, updated_at_unix},
+        {added_hours, updated_hours, deleted_hours, upserted_hours, patched_blocks,
+         written_bytes}, nil}}
+    )
   end
 
   defp native_patch_result(_request, {:error, reason}), do: {:error, reason}

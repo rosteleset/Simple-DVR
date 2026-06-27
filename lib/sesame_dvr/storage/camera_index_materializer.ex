@@ -10,13 +10,11 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Debug.TraceRegistry
   alias SesameDvr.RuntimeEnv
-  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexActualStateCache
   alias SesameDvr.Storage.CameraIndexCidx
   alias SesameDvr.Storage.CameraIndexDurableStateCache
   alias SesameDvr.Storage.HourIndex
-  alias SesameDvr.Storage.HourIndexHidx
 
   @idle_delay_ms 5_000
   @retry_delay_ms 5_000
@@ -873,8 +871,18 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
         {:ok, empty_apply_stats()}
 
       not match?(%Volume{}, volume) ->
-        :ok = CameraIndexActualStateCache.ack_delta(volume_id, camera, delta.generation)
+        :ok =
+          CameraIndexActualStateCache.ack_delta(
+            volume_id,
+            camera,
+            delta.generation,
+            disk_header: Map.get(delta, :disk_header)
+          )
+
         {:ok, empty_apply_stats()}
+
+      Map.get(delta, :disk_state) == "missing_mirror" ->
+        {:error, {:cidx_disk_mirror_missing, volume_id, camera}}
 
       true ->
         started_ms = monotonic_ms()
@@ -893,7 +901,13 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
               change_stats
               |> Map.put(:materialized_cameras, 1)
 
-            :ok = CameraIndexActualStateCache.ack_delta(volume_id, camera, delta.generation)
+            :ok =
+              CameraIndexActualStateCache.ack_delta(
+                volume_id,
+                camera,
+                delta.generation,
+                disk_header: Map.get(delta, :disk_header)
+              )
 
             trace_camera_delta(delta, :camera_materializer_applied, %{
               generation: delta.generation,
@@ -925,6 +939,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
                  writer_id: HourIndex.writer_id_for_volume(volume),
                  deleted_hour_keys: delete_hours,
                  updates: upserts,
+                 disk_state: Map.get(delta, :disk_state),
+                 disk_header: Map.get(delta, :disk_header),
                  opts: camera_index_opts(volume),
                  trusted_updates?: true
                }
@@ -988,7 +1004,13 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       |> Map.put(:camera_index_apply_last_ms, apply_ms)
       |> then(&maybe_enqueue_volume_delta(volume, camera, delta, &1))
 
-    :ok = CameraIndexActualStateCache.ack_delta(volume.id, camera, delta.generation)
+    :ok =
+      CameraIndexActualStateCache.ack_delta(
+        volume.id,
+        camera,
+        delta.generation,
+        disk_header: Map.get(result, :disk_header)
+      )
 
     trace_camera_delta(delta, :camera_materializer_applied, %{
       generation: delta.generation,
@@ -1178,78 +1200,28 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp current_hour_change(
-         %Volume{id: volume_id} = volume,
+         %Volume{id: volume_id},
          camera,
-         %{state: :present, hour_key: hour_key, hour_path: hour_path} = entry
+         %{state: :present, hour_key: hour_key, hour_path: hour_path, hour_index: hour_index}
        )
        when is_binary(volume_id) and is_binary(camera) and is_binary(hour_key) and
-              is_binary(hour_path) do
-    case load_materialized_hidx_hour(volume, camera, hour_key, hour_path) do
-      {:ok, hour_index} ->
-        full_entry = Map.put(entry, :hour_index, hour_index)
+              is_binary(hour_path) and is_map(hour_index) do
+    {:ok, hour_upsert(camera, hour_key, hour_path, hour_index),
+     empty_apply_stats()
+     |> Map.put(:delta_hour_snapshots, 1)}
+  end
 
-        with :ok <- restore_cidx_actual_hour(volume, camera, full_entry) do
-          {:ok, hour_upsert(camera, hour_key, hour_path, hour_index),
-           empty_apply_stats()
-           |> Map.put(:fallback_hour_reads, 1)
-           |> Map.put(:delta_hour_snapshots, 1)}
-        end
-
-      {:error, reason} ->
-        {:error, reason}
-    end
+  defp current_hour_change(
+         %Volume{id: volume_id},
+         camera,
+         %{state: :present, hour_key: hour_key}
+       )
+       when is_binary(volume_id) and is_binary(camera) and is_binary(hour_key) do
+    {:error, {:cidx_actual_missing_hour_index, volume_id, camera, hour_key}}
   end
 
   defp current_hour_change(_volume, _camera, _entry),
     do: {:skip, empty_apply_stats()}
-
-  defp load_materialized_hidx_hour(%Volume{} = volume, camera, hour_key, hour_path)
-       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) do
-    hidx_path =
-      HourIndex.hidx_path(hour_path, hour_index_writer_id: HourIndex.writer_id_for_volume(volume))
-
-    case HourIndexHidx.load_summary(hidx_path, source: :camera_index_materializer_hidx_summary) do
-      {:ok, hour_index} when is_map(hour_index) ->
-        {:ok,
-         hour_index
-         |> Map.put(:camera, camera)
-         |> Map.put(:hour_key, hour_key)
-         |> Map.put(:hour_path, hour_path)}
-
-      :error ->
-        {:error, {:hidx_summary_unavailable, hidx_path}}
-    end
-  end
-
-  defp restore_cidx_actual_hour(%Volume{} = volume, camera, %{hour_index: hour_index} = entry) do
-    hidx_generation = Map.get(hour_index, :generation, 0)
-    delta_generation = Map.get(entry, :generation) || hidx_generation
-
-    hidx_materialized_generation =
-      max(Map.get(entry, :hidx_materialized_generation) || 0, hidx_generation)
-
-    restore_entry =
-      %{
-        state: :present,
-        volume_id: volume.id,
-        volume_root: volume.root,
-        camera: camera,
-        hour_key: Map.get(entry, :hour_key),
-        hour_path: Map.get(entry, :hour_path),
-        generation: delta_generation,
-        hidx_generation: hidx_generation,
-        hidx_materialized_generation: hidx_materialized_generation,
-        hidx_status: "hidx_materialized",
-        queued_ms: Map.get(entry, :queued_ms, 0),
-        hour_index: hour_index
-      }
-
-    case ActualIndexState.restore_cidx_actual_entries([restore_entry]) do
-      {:ok, _restored} -> :ok
-      {:error, reason} -> {:error, {:cidx_actual_restore_failed, reason}}
-      other -> {:error, {:cidx_actual_restore_failed, other}}
-    end
-  end
 
   defp hour_upsert(camera, hour_key, hour_path, hour_index) do
     %{
