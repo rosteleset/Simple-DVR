@@ -148,11 +148,7 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
       cameraIndexCidxPatchBatchRequestCount: 100,
       cameraIndexCidxRewriteCount: 50,
       cameraIndexCidxLoadCount: 80,
-      cameraIndexCidxFallbackRewriteCount: 4,
-      writeQueueCatalogFlushLockWaitMsTotal: 100,
-      writeQueueCatalogFlushWriteMsTotal: 200,
-      writeQueueCatalogCameraIndexTotalMs: 50,
-      writeQueueCatalogVolumeIndexTotalMs: 20
+      cameraIndexCidxFallbackRewriteCount: 4
     }
 
     snapshot = %{
@@ -417,6 +413,12 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
         load: %{count: 86, avgMs: 1},
         fallbackRewriteCount: 6
       },
+      cache: %{
+        actualIndexState: %{
+          hidxMaterializer: %{lagMs: 1_250},
+          cidxMaterializer: %{lagMs: 2_250}
+        }
+      },
       writeQueue: %{
         targetBroker: %{
           mailboxPending: 4,
@@ -427,22 +429,6 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           mailboxPending: 6,
           processed: 70,
           failures: 1
-        },
-        indexQueue: %{
-          pending: 8,
-          catalogUpdatesPending: 9,
-          oldestPendingAgeMs: 1_500,
-          failures: 2
-        },
-        catalogQueue: %{
-          pending: 10,
-          queuedPending: 11,
-          activeFlushPending: 12,
-          failures: 3,
-          catalogFlushLockWaitMsTotal: 140,
-          catalogFlushWriteMsTotal: 320,
-          cameraIndexTotalMs: 110,
-          volumeIndexTotalMs: 80
         }
       },
       retention: %{
@@ -829,25 +815,10 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.writeQueueCommitMailboxPending == 6
     assert sample.writeQueueCommitProcessed == 70
     assert sample.writeQueueCommitFailures == 1
-    assert sample.writeQueueIndexPending == 8
-    assert sample.writeQueueIndexCatalogUpdatesPending == 9
-    assert sample.writeQueueIndexFailures == 2
-    assert sample.indexMaterializationLagHourMs == 1_500
-    assert sample.indexMaterializationLagCameraMs == 2_500
+    assert sample.indexMaterializationLagHourMs == 1_250
+    assert sample.indexMaterializationLagCameraMs == 2_250
     assert sample.indexMaterializationLagVolumeMs == 3_500
-    assert sample.indexMaterializationLagTotalMs == 7_500
-    assert sample.writeQueueCatalogPending == 10
-    assert sample.writeQueueCatalogQueuedPending == 11
-    assert sample.writeQueueCatalogActiveFlushPending == 12
-    assert sample.writeQueueCatalogFlushLockWaitMsTotal == 140
-    assert sample.writeQueueCatalogFlushLockWaitMsPerSecond == 20.0
-    assert sample.writeQueueCatalogFlushWriteMsTotal == 320
-    assert sample.writeQueueCatalogFlushWriteMsPerSecond == 60.0
-    assert sample.writeQueueCatalogCameraIndexTotalMs == 110
-    assert sample.writeQueueCatalogCameraIndexMsPerSecond == 30.0
-    assert sample.writeQueueCatalogVolumeIndexTotalMs == 80
-    assert sample.writeQueueCatalogVolumeIndexMsPerSecond == 30.0
-    assert sample.writeQueueCatalogFailures == 3
+    assert sample.indexMaterializationLagTotalMs == 7_000
     assert sample.streamConfigOn == 8
     assert sample.streamConfigOff == 2
     assert sample.streamRuntimeOn == 7

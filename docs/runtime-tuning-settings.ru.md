@@ -146,29 +146,6 @@ Runtime tuning нужен для аккуратной настройки жив�
 | `fast_drain_pending` | `5000` | `state` | Pending threshold для fast-drain cadence. Когда backlog выше порога, очередь использует более короткий drain interval. |
 | `fast_drain_interval_ms` | `3000` | `state` | Интервал fast drain. Фактически не может быть больше обычного `drain_interval_ms`. |
 
-## Archive index queue
-
-`ArchiveIndexQueue` принимает segment commits и физически регистрирует новые сегменты в `HourIndex` (`.hidx`). Эти настройки управляют именно частотой и размером batch перед `RawFileIO.pwrite`, поэтому их удобно использовать для A/B сглаживания metadata IO.
-
-Важно для node1-подобной схемы 12 volumes и 8s segments: `hour_flush_delay_ms` почти не помогает. Он coalesce-ит только повторные регистрации одного `{volume,camera,hour}`, а при round-robin по 12 дискам тот же ключ обычно повторяется примерно через `12 * 8s = 96s`. Малые delay вроде 5-10s не уменьшают число `.hidx` pwrite и в основном добавляют lag durable HourIndex. Этот knob имеет смысл проверять для single-volume/sticky-camera layouts, reconnect/startup bursts или сильно больших задержек, если такой lag приемлем.
-
-| Поле | Release default | Применение | Назначение |
-| --- | ---: | --- | --- |
-| `max_segments_per_batch` | `512` | `state` | Сколько segment registrations один shard может записать в HourIndex за один drain batch. Больше значение уменьшает overhead на batch, но может удлинить один drain. |
-| `hour_flush_delay_ms` | `0` | `state` | Debounce перед физической записью `.hidx` для одного `{volume,camera,hour}`. Больше значение coalesce-ит несколько сегментов в один HourIndex pwrite и сглаживает metadata IO, но увеличивает lag durable HourIndex. Для 12 volumes / 8s segments малые значения не являются рабочей оптимизацией. |
-
-## Archive catalog queue
-
-`ArchiveCatalogQueue` coalesce-ит HourIndex/catalog updates от ingest и отдает изменения в native HIDX/CIDX actual state. CIDX disk mirror обновляется отдельным materializer-ом и может отставать от actual state.
-
-| Поле | Release default | Применение | Назначение |
-| --- | ---: | --- | --- |
-| `enabled` | `true` | `state` | Включает catalog queue flush. При выключении dirty HourIndex updates могут накапливаться и не попадать в cache/materializer pipeline. |
-| `catalog_flush_max_updates` | `1000` | `state` | Сколько distinct dirty hour updates shard может coalesce-ить до flush. Значение применяется per shard, не делится на число shards. |
-| `catalog_flush_max_cameras` | `25` | `state` | Сколько камер catalog flush обрабатывает за один batch. Ограничивает fan-out передачи изменений в native actual indexes/materializers. |
-| `catalog_flush_delay_ms` | `600000` | `state` | Idle delay до catalog flush. Позволяет собрать много мелких ingest updates в один batch. |
-| `catalog_force_flush_ms` | `1200000` | `state` | Максимальный возраст dirty updates до принудительного flush, даже если обычный delay/batch еще не сработал. |
-
 ## CIDX materializer
 
 `CameraIndexMaterializer` теперь является CIDX materializer: он материализует CIDX disk mirror из CIDX actual state после materialized HIDX changes. Он нужен, чтобы изменения HIDX/CIDX actual не переписывали `.cidx` синхронно в ingest/retention hotpath.

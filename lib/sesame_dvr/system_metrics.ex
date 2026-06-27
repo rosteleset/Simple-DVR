@@ -12,9 +12,7 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.DVR.SegmentIndexStateStore
   alias SesameDvr.EdgeAgents
   alias SesameDvr.IngestProfiler
-  alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Ingest.ArchiveCommitQueue
-  alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.ArchiveTargetBroker
   alias SesameDvr.Ingest.PushSessionRegistry
   alias SesameDvr.Native.FFmpegIngest
@@ -1360,19 +1358,7 @@ defmodule SesameDvr.SystemMetrics do
 
     [
       targetBroker: fn -> ArchiveTargetBroker.stats(@write_queue_snapshot_timeout_ms) end,
-      commitQueue: fn -> ArchiveCommitQueue.stats(@write_queue_snapshot_timeout_ms) end,
-      indexQueue: fn ->
-        ArchiveIndexQueue.stats(@write_queue_snapshot_timeout_ms,
-          include_catalog_queue: false,
-          source: :system_metrics_write_queue_snapshot
-        )
-      end,
-      catalogQueue: fn ->
-        ArchiveCatalogQueue.stats(
-          @write_queue_snapshot_timeout_ms,
-          source: :system_metrics_write_queue_snapshot
-        )
-      end
+      commitQueue: fn -> ArchiveCommitQueue.stats(@write_queue_snapshot_timeout_ms) end
     ]
     |> Enum.map(fn {key, stats_fun} ->
       {key, Task.async(fn -> write_queue_stats(stats_fun) end)}
@@ -1391,8 +1377,7 @@ defmodule SesameDvr.SystemMetrics do
   defp compact_write_queue_snapshot(snapshot, true), do: snapshot
 
   defp compact_write_queue_snapshot(snapshot, false) when is_map(snapshot) do
-    Enum.reduce([:targetBroker, :commitQueue, :indexQueue, :catalogQueue], snapshot, fn key,
-                                                                                        acc ->
+    Enum.reduce([:targetBroker, :commitQueue], snapshot, fn key, acc ->
       if Map.has_key?(acc, key), do: Map.update!(acc, key, &drop_shard_details/1), else: acc
     end)
   end

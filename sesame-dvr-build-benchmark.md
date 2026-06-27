@@ -10,7 +10,7 @@ scripts/sesame-dvr-build-benchmark.sh
 
 - version/build metadata;
 - `/api/system/status` samples;
-- прямые RPC samples Retention planner, `DeleteQueue`, `ArchiveIndexQueue` и `IndexMutationQueue`;
+- прямые RPC samples Retention planner, `DeleteQueue`, `ActualIndexState` и `IndexMutationQueue`;
 - latency основных API;
 - media probes для выбранной камеры;
 - direct archive lookup через release RPC;
@@ -77,7 +77,7 @@ ssh root@license.sesameware.com \
 
 - `planner`: результат `SesameDvr.Retention.Scheduler.metrics(5000)`;
 - `deleteQueue`: результат `SesameDvr.Retention.DeleteQueue.stats(5000)`;
-- `archiveIndexQueue`: результат `SesameDvr.Ingest.ArchiveIndexQueue.stats(5000)`;
+- `actualIndexState`: результат `SesameDvr.Storage.ActualIndexState.stats()`;
 - `indexMutationQueue`: результат `SesameDvr.Retention.IndexMutationQueue.stats(5000)`;
 - `cameraIndex`: суммарный счетчик `CameraIndex` по `VolumeIndex` summaries;
 - `processes.scheduler`, `processes.deleteQueue`, `processes.indexMutationQueue`: краткий `process_info` по очередям.
@@ -180,15 +180,13 @@ planner и `DeleteQueue` удаляют целые папки, но учитыв
 `addedHours/updatedHours` считаются по состоянию writer index, который уже загружается при записи.
 Это намеренно не делает дополнительный full merge всех `.camera_index.*` на hot path.
 
-По `retentionRpc.samples[].archiveIndexQueue` проверяем ingest-side запись новых hour-folder в
-`CameraIndex`:
+По `retentionRpc.samples[].actualIndexState` проверяем native actual indexes:
+сколько HIDX/CIDX часов находится в памяти, сколько dirty/materializable работы
+ждет materializer-ов и какой lag накопился между actual state и disk mirror.
+Это cheap-срез текущего состояния без скана всех `.hidx/.cidx`.
 
-- `catalogAddedHours`: сколько hour-key были впервые добавлены в durable `CameraIndex`;
-- `catalogUpdatedHours`: сколько уже существующих hour-key были обновлены новым segment summary;
-- `catalogUpsertedHours`: сумма add/update, примененная catalog writer'ами.
-
-Это основной cheap-счетчик для вопроса “сколько новых папок добавляет запись”. Он считается
-в момент `CameraIndex.upsert_hours_with_stats`, без скана всех `.camera_index.*`.
+За вопрос “сколько новых папок добавляет запись” теперь отвечает HIDX/CIDX actual
+state и последующая materialization, а не отдельный catalog queue.
 
 По `retentionRpc.samples[].cameraIndex` проверяем общий размер логического архива:
 
@@ -331,9 +329,6 @@ jq '.retentionRpc.samples[] | {
   indexUpdatedHours: .indexMutationQueue.updatedHours,
   indexDeletedHours: .indexMutationQueue.deletedHours,
   indexNetHoursDelta: .indexMutationQueue.netHoursDelta,
-  archiveCatalogAddedHours: .archiveIndexQueue.catalogAddedHours,
-  archiveCatalogUpdatedHours: .archiveIndexQueue.catalogUpdatedHours,
-  archiveCatalogUpsertedHours: .archiveIndexQueue.catalogUpsertedHours,
   cameraIndexTotalHours: .cameraIndex.totalHours,
   failures: .deleteQueue.failures
 }' /var/lib/sesame-dvr/benchmarks/report.json

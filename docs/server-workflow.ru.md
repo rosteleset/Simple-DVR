@@ -43,10 +43,9 @@
 | `Ingest.FFmpegNifProducer` / native writer | Читает источник, режет поток на self-initializing fMP4 segments и пишет их в выбранный volume. |
 | `ArchiveTargetBroker` | Выбирает путь и volume для следующего сегмента, принимает commit events от native writer. |
 | `ArchiveCommitQueue` | Шардированно обрабатывает commit events, чтобы producer не выполнял metadata registration напрямую. |
-| `ArchiveIndexQueue` | Шардированно и пакетно регистрирует новые сегменты в `HourIndex`. |
-| `ArchiveCatalogQueue` | Coalesce-ит dirty hour updates и обновляет `HourIndexCache` для последующей материализации верхних индексов. |
-| `HourIndexCache` | In-memory cache последних `HourIndex` payload и pending deltas по `{volume,camera}` для `CameraIndexMaterializer`. |
-| `CameraIndexMaterializer` | Асинхронно собирает `CameraIndex` из `HourIndexCache` deltas. |
+| `ActualIndexState` | Native HIDX/CIDX actual state: актуальные сегменты, queued/deleted статусы и disk mirror diff. |
+| `HIDX materializer` | Асинхронно применяет HIDX actual vs disk mirror diff к `.hidx`. |
+| `CameraIndexMaterializer` | Асинхронно применяет HIDX-materialized changes к CIDX disk mirror. |
 | `CameraIndexCache` | Cache `.camera_index` reads и отдельная pending delta table для `VolumeIndexMaterializer`. |
 | `VolumeIndexMaterializer` | Асинхронно обновляет `VolumeIndex` из готовых CameraIndex summaries. |
 | `Retention.Scheduler` | Решает, когда запускать retention tick и сколько камер обрабатывать. |
@@ -67,12 +66,13 @@ flowchart LR
   B --> E["archive segment committed event"]
   E --> F["ArchiveCommitQueue"]
   F --> G["ArchiveTargetBroker.register_committed_segment"]
-  G --> H["ArchiveIndexQueue"]
-  H --> I["HourIndex file"]
-  H --> J["ArchiveCatalogQueue"]
-  J --> K["HourIndexCache latest + camera deltas"]
-  K --> L["CameraIndexMaterializer"]
-  L --> M["CameraIndex file"]
+  G --> H["FileContract"]
+  H --> I["ActualIndexState HIDX actual"]
+  I --> J["HIDX materializer"]
+  J --> K["HIDX disk mirror"]
+  I --> L["CIDX actual"]
+  K --> L
+  L --> M["CameraIndexMaterializer / CIDX disk mirror"]
   L --> N["CameraIndexCache volume deltas"]
   N --> O["VolumeIndexMaterializer"]
   O --> P["VolumeIndex file"]
@@ -136,14 +136,11 @@ native WebRTC/WHEP path.
    `ArchiveTargetBroker.register_committed_segment`.
 3. Broker собирает metadata сегмента: duration, byteranges, MP4 timing,
    `volume_id`, `hour_key`, full path.
-4. Для обычного archive path broker отправляет регистрацию в
-   `ArchiveIndexQueue.enqueue`.
-5. `ArchiveIndexQueue` группирует регистрации по ключу
-   `{volume_id,camera,hour_key,hour_path}`.
-6. При drain очередь пишет пакет segment registrations в `HourIndex`.
-7. Из результата регистрации формируются catalog updates для
-   `ArchiveCatalogQueue`.
-8. `SegmentIndex` соответствующей камеры получает append event для горячего
+4. Для обычного archive path broker вызывает `FileContract`, который обновляет
+   HIDX/CIDX actual state.
+5. HIDX materializer применяет diff к HIDX disk mirror.
+6. CIDX materializer применяет только изменения, уже materialized в HIDX.
+7. `SegmentIndex` соответствующей камеры получает append event для горячего
    playback/status path.
 
 Важное следствие: media bytes пишутся native writer'ом, а metadata registration
@@ -181,26 +178,16 @@ ingest writer-файл: он пишет tombstones/changes своим shard writ
 - `CameraIndexMaterializer` как входные summaries;
 - repair modes, которые восстанавливают `CameraIndex` по `HourIndex`.
 
-## ArchiveCatalogQueue и HourIndexCache
+## ActualIndexState и disk mirrors
 
-`ArchiveCatalogQueue` не является writer-ом `CameraIndex` или `VolumeIndex`.
-Ее задача - coalesce dirty `HourIndex` updates и обновить in-memory состояние,
-из которого верхние materializers потом сами построят свои индексы.
+`ActualIndexState` является единой точкой работы с HIDX/CIDX для ingest,
+retention и read paths. В памяти есть два состояния: actual и disk mirror.
+Если запись synced, mirror можно не хранить как отдельную копию; при первом
+изменении synced actual прежнее состояние становится baseline для diff.
 
-Что хранит `HourIndexCache`:
-
-- latest loaded `HourIndex` payload по `{volume_id,hour_path,generation}`;
-- pending camera deltas по `{volume_id,camera}`;
-- для каждого delta - hour entries в состоянии `:present` или `:deleted`;
-- queued time/generation для ack и сортировки oldest-first.
-
-Новый более свежий `HourIndex` для того же `{volume,camera,hour}` заменяет
-старый pending entry. Это важно: materializer-у не нужно применять 100
-промежуточных состояний часа, ему нужна самая свежая версия summary.
-
-Если `HourIndex` удален полностью, `HourIndexCache.mark_latest_deleted` кладет
-delete marker. Тогда `CameraIndexMaterializer` удалит этот час из
-соответствующего `CameraIndex`.
+HIDX/CIDX materializers применяют diff к disk mirrors асинхронно. Ingest hot path
+не должен синхронно переписывать `.hidx`, `.cidx` или `.volume_index` на каждый
+сегмент.
 
 ## CameraIndexMaterializer
 
@@ -442,7 +429,7 @@ feedback не обязан каскадно дожидаться `CameraIndex/Vo
 ограничить одновременные операции, которые конкурируют за filesystem metadata:
 
 - archive index writes;
-- archive catalog queue handoff;
+- HIDX/CIDX materializer writes;
 - retention index writes;
 - delete file/dir;
 - camera index materializer;
@@ -552,16 +539,6 @@ Runtime tuning доступен в UI `Настройки -> Runtime tuning` и 
 | `max_queued_files` | `SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_QUEUED_FILES` | Жесткий лимит queued file tasks, `0` - отключен. |
 | `max_queued_dirs` | `SESAME_DVR_RETENTION_DELETE_QUEUE_MAX_QUEUED_DIRS` | Жесткий лимит queued dir tasks, `0` - отключен. |
 
-## Runtime tuning: Archive catalog queue
-
-| Поле | Startup env | Что меняет |
-| --- | --- | --- |
-| `enabled` | `SESAME_DVR_ARCHIVE_CATALOG_QUEUE_ENABLED` | Включает handoff dirty HourIndex updates в cache/materializer pipeline. |
-| `catalog_flush_max_updates` | `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_UPDATES` | Max distinct dirty hours на shard до flush. |
-| `catalog_flush_max_cameras` | `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_CAMERAS` | Max cameras за catalog flush batch. |
-| `catalog_flush_delay_ms` | `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS` | Idle delay перед flush. |
-| `catalog_force_flush_ms` | `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS` | Максимальный возраст dirty updates до принудительного flush. |
-
 ## Runtime tuning: Index materializers
 
 | Секция | Поле | Startup env | Что меняет |
@@ -640,8 +617,8 @@ Runtime tuning доступен в UI `Настройки -> Runtime tuning` и 
   этой секции показывает продвижение по pending volumes, а `slice volumes` и
   `slice cameras` показывают, сколько volumes и camera summaries реально
   попали в последний проход.
-- Большой `ArchiveCatalogQueue.backlog` означает, что `HourIndex` записи могут
-  быть durable, но cache/materializer handoff задерживается.
+- Большой HIDX/CIDX materializer lag означает, что actual state уже свежее disk
+  mirror и durable indexes догоняют память.
 - Большой `RecordingStatusCache.stale` может объяснять, почему UI сначала
   показывает старые ranges, а потом они исправляются после refresh.
 
@@ -653,10 +630,9 @@ pipeline с контролируемым lag:
 ```text
 Native segment write
   -> ArchiveCommitQueue
-  -> ArchiveIndexQueue
-  -> durable HourIndex
-  -> ArchiveCatalogQueue / HourIndexCache
-  -> CameraIndexMaterializer
+  -> ActualIndexState HIDX/CIDX actual
+  -> HIDX materializer -> HIDX disk mirror
+  -> CameraIndexMaterializer -> CIDX disk mirror
   -> CameraIndexCache
   -> VolumeIndexMaterializer
   -> VolumeIndex

@@ -100,7 +100,7 @@
 
 | Модуль | Ответственность | Связи |
 | --- | --- | --- |
-| [`SesameDvr.DVR.SegmentIndex`](./modules/sesame_dvr_dvr_segment_index.md) | In-memory индекс сегментов камеры: live/archive ranges, playlists, hot head, reconciliation paths. | `ArchiveIndexQueue`, `FileContract`, `Playlist*`, `RangeBuilder`, `StorageLayout`, `Camera.Manager`, web controllers. |
+| [`SesameDvr.DVR.SegmentIndex`](./modules/sesame_dvr_dvr_segment_index.md) | In-memory индекс сегментов камеры: live/archive ranges, playlists, hot head, reconciliation paths. | `ActualIndexState`, `FileContract`, `Playlist*`, `RangeBuilder`, `StorageLayout`, `Camera.Manager`, web controllers. |
 | [`SesameDvr.DVR.SegmentIndexShard`](./modules/sesame_dvr_dvr_segment_index_shard.md) | Sharded backend для множества camera segment indexes в одном/нескольких process shards. | `SegmentIndex`, `SegmentIndexStateStore`, `Camera.Manager`. |
 | [`SesameDvr.DVR.SegmentIndexStateStore`](./modules/sesame_dvr_dvr_segment_index_state_store.md) | ETS-backed state store для sharded segment index. | `SegmentIndexShard`, diagnostics/status. |
 | [`SesameDvr.DVR.SegmentIndexDiagnostics`](./modules/sesame_dvr_dvr_segment_index_diagnostics.md) | Сбор diagnostic snapshot по segment index processes/shards. | `SegmentIndex`, `Config.Store`, `SystemController`. |
@@ -116,13 +116,11 @@
 
 | Модуль | Ответственность | Связи |
 | --- | --- | --- |
-| [`SesameDvr.Ingest.ArchiveTargetBroker`](./modules/sesame_dvr_ingest_archive_target_broker.md) | Выдаёт native ingest-у target path/volume для следующего сегмента, учитывает storage policy и active writes. | `ArchiveTargetPlan`, `VolumeManager`, `VolumeWriteState`, `ActiveWrites`, `ArchiveIndexQueue`, `DiskIoScheduler`. |
+| [`SesameDvr.Ingest.ArchiveTargetBroker`](./modules/sesame_dvr_ingest_archive_target_broker.md) | Выдаёт native ingest-у target path/volume для следующего сегмента, учитывает storage policy и active writes. | `ArchiveTargetPlan`, `VolumeManager`, `VolumeWriteState`, `ActiveWrites`, `ArchiveCommitQueue`, `DiskIoScheduler`. |
 | [`SesameDvr.Ingest.ArchiveTargetPlan`](./modules/sesame_dvr_ingest_archive_target_plan.md) | Чистая логика выбора volume по storage write policy. | `Config.Storage`, `VolumeStatus`, `ArchiveTargetBroker`. |
-| [`SesameDvr.Ingest.ArchiveCommitQueue`](./modules/sesame_dvr_ingest_archive_commit_queue.md) | Очередь commit/rename/finalization событий archive segment после native writer. | `ArchiveTargetBroker`, `ArchiveIndexQueue`, `FileContract`, `DiskFlowMetrics`. |
-| [`SesameDvr.Ingest.ArchiveIndexQueue`](./modules/sesame_dvr_ingest_archive_index_queue.md) | Батчит регистрацию новых archive segments в HourIndex и SegmentIndex. | `FileContract`, `HourIndex`, `HourIndexCache`, `SegmentIndex`, `ArchiveCatalogQueue`. |
-| [`SesameDvr.Ingest.ArchiveCatalogQueue`](./modules/sesame_dvr_ingest_archive_catalog_queue.md) | Батчит handoff HourIndex summaries/deltas дальше в CameraIndex materialization path. | `HourIndexCache`, `CameraIndexMaterializer`, `SystemMetrics`. |
+| [`SesameDvr.Ingest.ArchiveCommitQueue`](./modules/sesame_dvr_ingest_archive_commit_queue.md) | Очередь commit/rename/finalization событий archive segment после native writer. | `ArchiveTargetBroker`, `FileContract`, `ActualIndexState`, `DiskFlowMetrics`. |
 | [`SesameDvr.Ingest.ArchiveCacheDropQueue`](./modules/sesame_dvr_ingest_archive_cache_drop_queue.md) | Асинхронно сбрасывает/освобождает page cache или temporary cache после archive writes. | `Native.FFmpegIngest`, `DiskIoScheduler`, archive write path. |
-| [`SesameDvr.Ingest.FileContract`](./modules/sesame_dvr_ingest_file_contract.md) | Контракт регистрации сегмента: metadata -> HourIndex/SegmentIndex/catalog update. | `HourIndex`, `HourIndexCache`, `SegmentIndex`, `CameraIndexMaterializer`, `ArchiveIndexQueue`. |
+| [`SesameDvr.Ingest.FileContract`](./modules/sesame_dvr_ingest_file_contract.md) | Контракт регистрации сегмента: metadata -> HIDX/CIDX actual-state update и materializer handoff. | `ActualIndexState`, `HourIndex`, `SegmentIndex`, `CameraIndexMaterializer`. |
 | [`SesameDvr.Ingest.PushEndpoint`](./modules/sesame_dvr_ingest_push_endpoint.md) | Описание push ingest endpoint URL/token/transport для внешних publishers. | `Config.Camera.Push`, `EdgeAgents`, `PushIngestController`, `FFprobeStore`. |
 | [`SesameDvr.Ingest.PushSessionRegistry`](./modules/sesame_dvr_ingest_push_session_registry.md) | Runtime registry активных push sessions и publisher state. | `PushIngestController`, `EdgeAgents`, `SystemMetrics`. |
 | [`SesameDvr.Ingest.SrtRouter`](./modules/sesame_dvr_ingest_srt_router.md) | SRT routing/session support для push ingest. | `PushEndpoint`, `PushSessionRegistry`, native ingest/publisher path. |
@@ -138,7 +136,7 @@
 | [`SesameDvr.Storage.ActiveWrites`](./modules/sesame_dvr_storage_active_writes.md) | Учет active archive writes по камерам/volumes. | `ArchiveTargetBroker`, `SystemMetrics`, Dashboard. |
 | [`SesameDvr.Storage.HourIndex`](./modules/sesame_dvr_storage_hour_index.md) | Логическая модель hour index: merge/upsert/delete summaries/segments. | `HourIndexHidx`, `ArchiveIndexWriter`, `FileContract`, `Retention`, `Preview/Timelapse indexes`. |
 | [`SesameDvr.Storage.HourIndexHidx`](./modules/sesame_dvr_storage_hour_index_hidx.md) | Основной durable формат `.hidx`: append/patch/read hour summaries и segments. | `HourIndex`, `RawFileIO`, `FileContract`, `Retention`. |
-| [`SesameDvr.Storage.HourIndexCache`](./modules/sesame_dvr_storage_hour_index_cache.md) | ETS cache полных HourIndex и latest deltas `{volume,camera,hour}` для materializers/planner. | `ArchiveIndexQueue`, `Retention.Cleaner`, `CameraIndexActualStateCache`, `CameraIndexDirtyJournal`. |
+| [`SesameDvr.Storage.HourIndexCache`](./modules/sesame_dvr_storage_hour_index_cache.md) | Compatibility cache полных HourIndex и latest deltas `{volume,camera,hour}` для fallback/manual paths. | `ActualIndexState`, `Retention.Cleaner`, `CameraIndexActualStateCache`, `CameraIndexDirtyJournal`. |
 | [`SesameDvr.Storage.CameraIndex`](./modules/sesame_dvr_storage_camera_index.md) | Логическая модель CameraIndex: ranges/summaries по часам, legacy/cidx fallback. | `CameraIndexCidx`, `CameraIndexCache`, `CatalogReader`, `StatusController`, `Retention`. |
 | [`SesameDvr.Storage.CameraIndexCidx`](./modules/sesame_dvr_storage_camera_index_cidx.md) | Fixed-slot durable `.cidx` format для CameraIndex patch/update/read. | `CameraIndex`, `CameraIndexCache`, `CameraIndexMaterializer`, `RawFileIO`. |
 | [`SesameDvr.Storage.CameraIndexCache`](./modules/sesame_dvr_storage_camera_index_cache.md) | Объединенный ETS cache для CameraIndex results, paths, cidx layout и volume-deltas. | `CameraIndex`, `CameraIndexCidx`, `VolumeIndexMaterializer`, `RecordingStatusCache`. |

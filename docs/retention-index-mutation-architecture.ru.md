@@ -30,10 +30,9 @@
 Запись новых сегментов остается на быстром ingest path:
 
 1. segment commit;
-2. sharded/coalesced `ArchiveIndexQueue`;
-3. batch/coalesce по camera/hour;
-4. отложенный flush;
-5. отдельный `ArchiveCatalogQueue` для catalog/state updates.
+2. sharded `ArchiveCommitQueue`;
+3. `FileContract` обновляет HIDX/CIDX actual state;
+4. HIDX/CIDX materializers асинхронно применяют diff к disk mirrors.
 
 Новый сегмент не должен ждать retention. Retention не должен становиться общей глобальной очередью для всех операций записи индексов.
 

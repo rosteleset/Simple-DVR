@@ -47,7 +47,8 @@ SesameDvr.Supervisor
 ├─ DynamicSupervisor (SegmentIndexDynamicSupervisor)
 ├─ DynamicSupervisor (CameraDynamicSupervisor)
 ├─ Task supervisors (bulk, archive, preview, ffprobe)
-├─ Ingest.ArchiveIndexQueue
+├─ Ingest.ArchiveCommitQueue
+├─ Storage.ActualIndexState
 ├─ Storage.CameraIndexMaterializer
 ├─ Storage.VolumeIndexMaterializer
 ├─ Retention.DeleteQueue
@@ -140,9 +141,9 @@ self-initializing архивный segment.
    custom input args и аудио-транскодирования.
 3. `ArchiveTargetBroker` выбирает writable storage volume и выдаёт producer'у
    target path для следующего self-initializing `.fmp4` segment.
-4. `ArchiveIndexQueue` обновляет durable hour-index и напрямую уведомляет
-   соответствующий `DVR.SegmentIndex`; старый recursive filesystem watcher
-   больше не входит в production runtime.
+4. `ArchiveCommitQueue` передаёт metadata commit в `FileContract` /
+   `ActualIndexState`; HIDX/CIDX actual state обновляется без старого BEAM
+   index-queue слоя, а `DVR.SegmentIndex` получает append event напрямую.
 5. `DVR.SegmentIndex` применяет обычные monotonic append events через fast-path,
    инкрементально обновляет recent ranges и держит горячий индекс в памяти.
    Full или targeted reconciliation остаются для runtime start,
@@ -165,14 +166,15 @@ segment event.
 [segment-index.ru.md](./segment-index.ru.md).
 
 Segment index больше не зависит от recursive `inotifywait` по
-`dvrRoot/segments`. Native ingest commit идёт через `ArchiveTargetBroker` и
-`ArchiveIndexQueue`, где пишется primary `HourIndex`. Дальше изменение
-распространяется асинхронно:
+`dvrRoot/segments`. Native ingest commit идёт через `ArchiveTargetBroker`,
+`ArchiveCommitQueue` и `ActualIndexState`; HIDX/CIDX disk mirror обновляются
+асинхронно:
 
-1. `ArchiveIndexQueue` обновляет `HourIndex` и передаёт live summary в cache
-   dirty `{volume, camera, hour}`.
-2. `CameraIndexMaterializer` применяет изменения часов к `CameraIndex`.
-3. `VolumeIndexMaterializer` применяет изменения камер к `VolumeIndex`.
+1. HIDX actual фиксирует свежий список сегментов часа.
+2. HIDX materializer применяет diff к HIDX disk mirror.
+3. CIDX actual получает изменение со статусом HIDX pending/materialized.
+4. CIDX materializer применяет только materialized HIDX changes к CIDX disk mirror.
+5. `VolumeIndexMaterializer` применяет изменения камер к `VolumeIndex`.
 
 Этот каскад допускает небольшое отставание производных индексов от физической
 записи сегмента и убирает полную перезапись крупных snapshots из ingest hot
@@ -337,8 +339,8 @@ compact samples в state dir и держит 7 суток истории для 
 Режим `Текущее состояние` использует
 `GET /api/system/status`, который по умолчанию возвращает cached system
 metrics: CPU/core load, memory, processes, network, disks и BEAM diagnostics.
-Production segment updates отслеживаются через `ArchiveIndexQueue`, storage
-catalogs и SegmentIndex diagnostics. Дорогие BEAM state-size samples и полный список OS
+Production segment updates отслеживаются через `ActualIndexState`, HIDX/CIDX
+materializer diagnostics и SegmentIndex diagnostics. Дорогие BEAM state-size samples и полный список OS
 process samples включаются только debug query options.
 
 Расширенная storage-диагностика доступна только при debug diagnostics/manual

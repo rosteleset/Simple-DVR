@@ -894,9 +894,6 @@ SESAME_DVR_MANAGEMENT_TOKEN=<secret-channel>
 SESAME_DVR_SEGMENT_INDEX_RECONCILE_CHECK_MS=60000
 SESAME_DVR_STREAM_BULK_CONCURRENCY=20
 SESAME_DVR_CATALOG_REBUILD_CONCURRENCY=18
-SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS=600000
-SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS=1200000
-SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH=128
 ```
 
 `SESAME_DVR_STREAM_BULK_CONCURRENCY` ограничивает параллельность массового
@@ -905,17 +902,6 @@ runtime start/stop/enable/disable через API/UI. Default в runtime тоже
 без пересборки. Bulk enable/disable пишут persistent config один раз на пачку,
 а затем перезапускают затронутые runtime с этим лимитом параллельности. Delete
 остаётся последовательным.
-
-`SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS` и
-`SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS` управляют тем, как часто
-`ArchiveIndexQueue`/`ArchiveCatalogQueue` coalesce-ят накопленные HourIndex
-summary updates и передают их в materializer pipeline
-`HourIndex -> CameraIndex -> VolumeIndex`. Primary `*.hidx` hour indexes
-пишутся отдельно при регистрации сегмента; catalog flush управляет не
-durability сегмента, а задержкой обновления производных индексов. При
-постоянном ingest force flush ограничивает максимальную задержку handoff.
-`SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH` ограничивает размер одного
-batch регистрации сегментов.
 
 `SESAME_DVR_CATALOG_REBUILD_CONCURRENCY` ограничивает параллельность фоновой
 операции `Пересобрать каталог` по камерам. Если переменная не задана, сервер

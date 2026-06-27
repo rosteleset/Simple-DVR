@@ -215,25 +215,10 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "cameraIndexCidxRewriteAvgMs",
                  "cameraIndexCidxRewriteCount",
                  "cameraIndexCidxRewriteOpsPerSecond",
-                 "writeQueueCatalogActiveFlushPending",
-                 "writeQueueCatalogCameraIndexMsPerSecond",
-                 "writeQueueCatalogCameraIndexTotalMs",
-                 "writeQueueCatalogFailures",
-                 "writeQueueCatalogFlushLockWaitMsPerSecond",
-                 "writeQueueCatalogFlushLockWaitMsTotal",
-                 "writeQueueCatalogFlushWriteMsPerSecond",
-                 "writeQueueCatalogFlushWriteMsTotal",
-                 "writeQueueCatalogPending",
-                 "writeQueueCatalogQueuedPending",
-                 "writeQueueCatalogVolumeIndexMsPerSecond",
-                 "writeQueueCatalogVolumeIndexTotalMs",
                  "writeQueueCommitFailures",
                  "writeQueueCommitMailboxPending",
                  "writeQueueCommitPending",
                  "writeQueueCommitProcessed",
-                 "writeQueueIndexCatalogUpdatesPending",
-                 "writeQueueIndexFailures",
-                 "writeQueueIndexPending",
                  "writeQueueTargetAvgWaitMs",
                  "writeQueueTargetMailboxPending",
                  "writeQueueTargetMaxMailboxPending",
@@ -568,11 +553,13 @@ defmodule SesameDvr.SystemMetricsHistory do
     native_hour_index_hidx = map_value(hour_index_hidx, :native)
     native_hour_index_hidx_queue = map_value(native_hour_index_hidx, :intentQueue)
     camera_index_cidx = map_value(snapshot, :cameraIndexCidx)
+    cache = map_value(snapshot, :cache)
+    actual_index_state = map_value(cache, :actualIndexState)
+    actual_hidx_materializer = map_value(actual_index_state, :hidxMaterializer)
+    actual_cidx_materializer = map_value(actual_index_state, :cidxMaterializer)
     write_queue = map_value(snapshot, :writeQueue)
     write_target_broker = map_value(write_queue, :targetBroker)
     write_commit_queue = map_value(write_queue, :commitQueue)
-    write_index_queue = map_value(write_queue, :indexQueue)
-    write_catalog_queue = map_value(write_queue, :catalogQueue)
     retention = map_value(snapshot, :retention)
     delete_queue = map_value(retention, :deleteQueue)
     delete_queue_actual = map_value(delete_queue, :actualDeleteState)
@@ -1960,64 +1947,21 @@ defmodule SesameDvr.SystemMetricsHistory do
         integer_value(map_value(write_commit_queue, :mailboxPending)),
       writeQueueCommitProcessed: integer_value(map_value(write_commit_queue, :processed)),
       writeQueueCommitFailures: integer_value(map_value(write_commit_queue, :failures)),
-      writeQueueIndexPending: integer_value(map_value(write_index_queue, :pending)),
-      writeQueueIndexCatalogUpdatesPending:
-        integer_value(map_value(write_index_queue, :catalogUpdatesPending)),
-      writeQueueIndexFailures: integer_value(map_value(write_index_queue, :failures)),
-      indexMaterializationLagHourMs:
-        integer_value(map_value(write_index_queue, :oldestPendingAgeMs)),
+      indexMaterializationLagHourMs: integer_value(map_value(actual_hidx_materializer, :lagMs)),
       indexMaterializationLagCameraMs:
-        integer_value(map_value(camera_index_materializer, :oldestPendingAgeMs)),
+        integer_value(
+          map_value(actual_cidx_materializer, :lagMs) ||
+            map_value(camera_index_materializer, :oldestPendingAgeMs)
+        ),
       indexMaterializationLagVolumeMs:
         integer_value(map_value(volume_index_materializer, :oldestPendingAgeMs)),
       indexMaterializationLagTotalMs:
         sum_numbers([
-          map_value(write_index_queue, :oldestPendingAgeMs),
-          map_value(camera_index_materializer, :oldestPendingAgeMs),
+          map_value(actual_hidx_materializer, :lagMs),
+          map_value(actual_cidx_materializer, :lagMs) ||
+            map_value(camera_index_materializer, :oldestPendingAgeMs),
           map_value(volume_index_materializer, :oldestPendingAgeMs)
         ]),
-      writeQueueCatalogPending: integer_value(map_value(write_catalog_queue, :pending)),
-      writeQueueCatalogQueuedPending:
-        integer_value(map_value(write_catalog_queue, :queuedPending)),
-      writeQueueCatalogActiveFlushPending:
-        integer_value(map_value(write_catalog_queue, :activeFlushPending)),
-      writeQueueCatalogFlushLockWaitMsTotal:
-        integer_value(map_value(write_catalog_queue, :catalogFlushLockWaitMsTotal)),
-      writeQueueCatalogFlushLockWaitMsPerSecond:
-        counter_rate(
-          integer_value(map_value(write_catalog_queue, :catalogFlushLockWaitMsTotal)),
-          map_value(previous_sample, :writeQueueCatalogFlushLockWaitMsTotal),
-          unix_ms,
-          map_value(previous_sample, :unixMs)
-        ),
-      writeQueueCatalogFlushWriteMsTotal:
-        integer_value(map_value(write_catalog_queue, :catalogFlushWriteMsTotal)),
-      writeQueueCatalogFlushWriteMsPerSecond:
-        counter_rate(
-          integer_value(map_value(write_catalog_queue, :catalogFlushWriteMsTotal)),
-          map_value(previous_sample, :writeQueueCatalogFlushWriteMsTotal),
-          unix_ms,
-          map_value(previous_sample, :unixMs)
-        ),
-      writeQueueCatalogCameraIndexTotalMs:
-        integer_value(map_value(write_catalog_queue, :cameraIndexTotalMs)),
-      writeQueueCatalogCameraIndexMsPerSecond:
-        counter_rate(
-          integer_value(map_value(write_catalog_queue, :cameraIndexTotalMs)),
-          map_value(previous_sample, :writeQueueCatalogCameraIndexTotalMs),
-          unix_ms,
-          map_value(previous_sample, :unixMs)
-        ),
-      writeQueueCatalogVolumeIndexTotalMs:
-        integer_value(map_value(write_catalog_queue, :volumeIndexTotalMs)),
-      writeQueueCatalogVolumeIndexMsPerSecond:
-        counter_rate(
-          integer_value(map_value(write_catalog_queue, :volumeIndexTotalMs)),
-          map_value(previous_sample, :writeQueueCatalogVolumeIndexTotalMs),
-          unix_ms,
-          map_value(previous_sample, :unixMs)
-        ),
-      writeQueueCatalogFailures: integer_value(map_value(write_catalog_queue, :failures)),
       storageTotalAvailableBytes: storage_pressure.total_available_bytes,
       storageTotalBytes: storage_pressure.total_bytes,
       storageMaxVolumeUsedPercent: storage_pressure.max_used_percent,
@@ -2787,7 +2731,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp history_group_keys("queues") do
-    ["delete_queue", "write_queue", "catalog"]
+    ["delete_queue", "write_queue"]
     |> Enum.flat_map(&history_group_keys/1)
   end
 
@@ -2878,11 +2822,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp history_group_keys("write_queue") do
-    history_keys_with_prefixes(["writeQueueTarget", "writeQueueCommit", "writeQueueIndex"])
-  end
-
-  defp history_group_keys("catalog") do
-    history_keys_with_prefixes(["writeQueueCatalog"])
+    history_keys_with_prefixes(["writeQueueTarget", "writeQueueCommit"])
   end
 
   defp history_group_keys("materialization_lag") do
@@ -3006,8 +2946,6 @@ defmodule SesameDvr.SystemMetricsHistory do
       :writeQueueTargetMailboxPending,
       :writeQueueTargetMaxMailboxPending,
       :writeQueueCommitPending,
-      :writeQueueIndexPending,
-      :writeQueueCatalogPending,
       :writeQueueTargetAvgWaitMs,
       :writeQueueTargetMaxWaitMs,
       :storageMaxVolumeUsedPercent,
@@ -3308,25 +3246,10 @@ defmodule SesameDvr.SystemMetricsHistory do
         deleteQueuePendingTasks: nil,
         deleteQueueQueuedTasks: nil,
         deleteQueueRetries: nil,
-        writeQueueCatalogActiveFlushPending: nil,
-        writeQueueCatalogCameraIndexMsPerSecond: nil,
-        writeQueueCatalogCameraIndexTotalMs: nil,
-        writeQueueCatalogFailures: nil,
-        writeQueueCatalogFlushLockWaitMsPerSecond: nil,
-        writeQueueCatalogFlushLockWaitMsTotal: nil,
-        writeQueueCatalogFlushWriteMsPerSecond: nil,
-        writeQueueCatalogFlushWriteMsTotal: nil,
-        writeQueueCatalogPending: nil,
-        writeQueueCatalogQueuedPending: nil,
-        writeQueueCatalogVolumeIndexMsPerSecond: nil,
-        writeQueueCatalogVolumeIndexTotalMs: nil,
         writeQueueCommitFailures: nil,
         writeQueueCommitMailboxPending: nil,
         writeQueueCommitPending: nil,
         writeQueueCommitProcessed: nil,
-        writeQueueIndexCatalogUpdatesPending: nil,
-        writeQueueIndexFailures: nil,
-        writeQueueIndexPending: nil,
         writeQueueTargetAvgWaitMs: nil,
         writeQueueTargetMailboxPending: nil,
         writeQueueTargetMaxMailboxPending: nil,

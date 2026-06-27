@@ -17,7 +17,6 @@ defmodule SesameDvr.Retention.CleanerTest do
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.Diagnostics
   alias SesameDvr.Retention.IndexMutationQueue
-  alias SesameDvr.Retention.Scheduler
   alias SesameDvr.Retention.StartupCleanup
   alias SesameDvr.Retention.TombstoneCleanup
   alias SesameDvr.Storage.CameraIndex
@@ -218,21 +217,6 @@ defmodule SesameDvr.Retention.CleanerTest do
              processed_cameras: 1,
              cursor_complete: 1
            } = report
-  end
-
-  test "scheduler priority slice excludes cameras with archive disabled" do
-    config = %Config{
-      cameras: [
-        %Camera{name: "archive-a", source: "rtsp://example.invalid/a", archive_enabled: true},
-        %Camera{name: "live-only", source: "rtsp://example.invalid/b", archive_enabled: false},
-        %Camera{name: "archive-b", source: "rtsp://example.invalid/c", archive_enabled: true}
-      ]
-    }
-
-    assert Scheduler.archive_catalog_priority_camera_names_for_test(config,
-             camera_cursor: 0,
-             max_cameras: 10
-           ) == ["archive-a", "archive-b"]
   end
 
   test "removes expired multi-volume segments and adjacent previews", %{dvr_root: dvr_root} do

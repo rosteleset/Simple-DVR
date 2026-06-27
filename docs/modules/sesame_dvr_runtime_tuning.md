@@ -10,8 +10,8 @@ env-файл.
 ## Основные области настроек
 
 Модуль группирует fields в секции: diagnostics, stream runtime, Native IO
-Gateway, direct archive, retention scheduler, DeleteQueue, ArchiveCatalogQueue,
-Retention IndexMutationQueue, CameraIndexMaterializer, VolumeIndexMaterializer,
+Gateway, direct archive, retention scheduler, DeleteQueue,
+Retention IndexMutationQueue, HIDX/CIDX materializers, VolumeIndexMaterializer,
 CameraIndexDirtyJournal, DiskIoScheduler lanes и несколько cache-секций.
 
 ## Публичные функции
@@ -133,7 +133,7 @@ Unavailable stats превращаются в `source: "unavailable"` и optiona
 - `server` - module atom зависимого GenServer.
 
 Возвращает stats для известных servers: `DeleteQueue`, `Scheduler`,
-`ArchiveCatalogQueue`, `IndexMutationQueue`, `CameraIndexMaterializer`,
+`IndexMutationQueue`, `CameraIndexMaterializer`,
 `CameraIndexDirtyJournal`, `VolumeIndexMaterializer`, `DiskIoScheduler`.
 Для неизвестных servers возвращает `nil`.
 
@@ -349,7 +349,6 @@ native слое совпали с UI/env значениями.
 Специализированные clauses применяют изменения к разным runtime processes:
 
 - `DiskIoScheduler` - через `DiskIoScheduler.update_runtime/2`.
-- `ArchiveCatalogQueue` - через `ArchiveCatalogQueue.update_runtime/2`.
 - `IndexMutationQueue` - берёт originals из stats и вызывает
   `IndexMutationQueue.update_runtime/2`.
 - `DeleteQueue` - берёт originals из stats, отдельно сохраняет
@@ -424,8 +423,7 @@ native слое совпали с UI/env значениями.
 - `value` - original value.
 
 Восстанавливает live state. Специализированные clauses используют native API
-процессов: `ArchiveCatalogQueue.update_runtime/2`,
-`IndexMutationQueue.update_runtime/2`, `update_runtime_async/1` у materializers,
+процессов: `IndexMutationQueue.update_runtime/2`, `update_runtime_async/1` у materializers,
 `DeleteQueue`/`Scheduler.update_runtime/2`, `DiskIoScheduler.update_runtime/2`.
 Fallback clause патчит state через `:sys.replace_state/2`, если процесс жив.
 
@@ -613,7 +611,7 @@ tmp-файл, ставит mode `0640` и атомарно rename-ит его в
 
 Параметры: нет.
 
-Собирает stats от Scheduler, DeleteQueue, ArchiveCatalogQueue,
+Собирает stats от Scheduler, DeleteQueue, ActualIndexState,
 IndexMutationQueue, CameraIndexMaterializer, CameraIndexDirtyJournal,
 VolumeIndexMaterializer и DiskIoScheduler через `safe_call/1`.
 

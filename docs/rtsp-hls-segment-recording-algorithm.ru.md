@@ -21,7 +21,7 @@ Camera.Manager
   -> ArchiveTargetBroker
   -> .fmp4 file on disk
   -> ArchiveCommitQueue
-  -> ArchiveIndexQueue / SegmentIndex
+  -> ActualIndexState / SegmentIndex
 ```
 
 Ключевые файлы:
@@ -175,9 +175,10 @@ Commit-событие попадает в `ArchiveCommitQueue`. Дальше в�
 1. Сегмент сразу сообщается в `SegmentIndex` как `writer_committed: true`, чтобы
    live/archive playback мог увидеть новый файл без сканирования файловой
    системы.
-2. Метаданные сегмента ставятся в `ArchiveIndexQueue`.
+2. Метаданные сегмента передаются в `ActualIndexState` через `FileContract`.
 
-`ArchiveIndexQueue` батчит обновления и пишет hour index в директории часа:
+HIDX actual держит актуальный список сегментов часа, а HIDX materializer
+асинхронно обновляет disk mirror в директории часа:
 
 ```text
 .hour_index.<writer>.hidx
@@ -194,18 +195,17 @@ Commit-событие попадает в `ArchiveCommitQueue`. Дальше в�
 - base decode time;
 - layout `:archive_fmp4`.
 
-После записи `HourIndex` summary передаётся дальше в каскад материализации:
+После materialized HIDX change изменение передаётся дальше в каскад
+материализации:
 
 ```text
-HourIndex (*.hidx)
-  -> CameraIndexMaterializer -> CameraIndex (*.cidx)
+HIDX actual/disk mirror (*.hidx)
+  -> CIDX actual -> CameraIndexMaterializer -> CIDX disk mirror (*.cidx)
   -> VolumeIndexMaterializer -> VolumeIndex
 ```
 
-`ArchiveCatalogQueue` coalesce-ит handoff в materializer pipeline, чтобы не
-патчить производные индексы на каждый мелкий ingest event. Legacy
-`global_segment_catalog.term` может читаться/писаться compatibility paths, но
-не является основной моделью поиска архива.
+Отдельного BEAM catalog queue в этом path больше нет: materializer pipeline
+работает от HIDX/CIDX actual state и disk mirror diff.
 
 ## ArchiveEnabled и live buffer
 

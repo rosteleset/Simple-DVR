@@ -14,7 +14,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.DiskIoScheduler
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.Ingest.ArchiveCommitQueue
-  alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Native.FFmpegIngest
@@ -623,7 +622,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
         )
 
       true ->
-        ArchiveIndexQueue.enqueue([{target, opts}])
+        FileContract.register_archive_segments([{target, opts}], opts)
     end
   end
 

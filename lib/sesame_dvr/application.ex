@@ -83,8 +83,6 @@ defmodule SesameDvr.Application do
       {SesameDvr.Storage.RecordingStatusCache, []},
       {SesameDvr.Storage.TimelapseSegmentsCache, []},
       {SesameDvr.Onvif.MotionTimelineCache, []},
-      {SesameDvr.Ingest.ArchiveCatalogQueue, []},
-      {SesameDvr.Ingest.ArchiveIndexQueue, []},
       {SesameDvr.Retention.IndexMutationQueue, []},
       {SesameDvr.Retention.DeleteQueue, []},
       segment_index_state_store_child(),

@@ -1342,7 +1342,6 @@
     const indexQueue = retention.indexMutationQueue || {};
     const cameraMaterializer = retention.cameraIndexMaterializer || {};
     const volumeMaterializer = retention.volumeIndexMaterializer || {};
-    const catalogQueue = writeQueue.catalogQueue || {};
     const nativeGateway = debugSnapshot ? debugSnapshot.nativeIoGateway || {} : debugSnapshotPlaceholder(snapshot);
     const rawFileIO = debugSnapshot ? debugSnapshot.rawFileIO || {} : debugSnapshotPlaceholder(snapshot);
     const ingest = source.ingestProfile || base.ingestProfile || state.latestIngestProfile || {};
@@ -1354,6 +1353,11 @@
       recordingStatusCache,
       retention.timelapseSegmentsCache || {}
     );
+    const actualIndexState = caches.actualIndexState || {};
+    const hidxActual = actualIndexState.hidxActual || {};
+    const hidxMaterializer = actualIndexState.hidxMaterializer || {};
+    const cidxActual = actualIndexState.cidxActual || {};
+    const cidxMaterializer = actualIndexState.cidxMaterializer || {};
     const traceRegistry =
       (debugSnapshot && debugSnapshot.debugTraceRegistry) || base.debugTraceRegistry || {};
 
@@ -1368,7 +1372,7 @@
         ["mailbox", formatCount(writeQueue.targetMailboxPending)],
         ["commit pending", formatCount(writeQueue.commitPending)],
         ["target wait", formatMs(writeQueue.targetAvgWaitMs)],
-        ["flush active", formatCount(catalogQueue.activeFlushPending)]
+        ["hidx dirty", formatCount(hidxActual.dirtyHours)]
       ]),
       native: lifecycleCard("native", "NativeIoGateway", "archive_write / commit", [
         ["archive write", lifecycleGatewayClassText(nativeGateway, "archive_write")],
@@ -1376,11 +1380,11 @@
         ["index write", lifecycleGatewayClassText(nativeGateway, "index_write")],
         ["raw ops", lifecycleRawFileOpsText(rawFileIO)]
       ], { debug: !debugSnapshot }),
-      archiveIndex: lifecycleCard("archive-index", "ArchiveIndexQueue", "segment registrations", [
-        ["index queue", formatCount(writeQueue.indexQueuePending || writeQueue.indexPending)],
-        ["catalog backlog", `${formatCount(catalogQueue.queuedPending)} queued · ${formatCount(catalogQueue.activeFlushPending)} active`],
-        ["batch", formatCount(catalogQueue.maxCamerasPerFlush || catalogQueue.batchCameras)],
-        ["oldest", formatMs(catalogQueue.oldestAgeMs)]
+      archiveIndex: lifecycleCard("archive-index", "ActualIndexState", "segment registrations", [
+        ["hidx dirty", formatCount(hidxActual.dirtyHours)],
+        ["hidx flush", `${formatCount(hidxMaterializer.pendingDirtyHours)} pending · lag ${formatMs(hidxMaterializer.lagMs)}`],
+        ["cidx materializable", formatCount(cidxActual.materializableHours)],
+        ["cidx flush", `${formatCount(cidxMaterializer.pendingHours)} pending · lag ${formatMs(cidxMaterializer.lagMs)}`]
       ]),
       hourIndex: lifecycleCard("hour-index", "HIDX materializer", "actual -> disk mirror", [
         ["retention IO", lifecycleArchiveIndexBrief(retention.archive || {})],
@@ -1446,8 +1450,8 @@
       ),
       lifecyclePipelineStage(stages.archiveIndex),
       lifecycleEdge(
-        "HourIndex upsert",
-        `queue ${formatCount(writeQueue.indexQueuePending || writeQueue.indexPending)} · batch ${formatCount(catalogQueue.maxCamerasPerFlush || catalogQueue.batchCameras)}`
+        "Actual index commit",
+        `hidx ${formatCount(hidxMaterializer.pendingDirtyHours)} pending · cidx ${formatCount(cidxMaterializer.pendingHours)} pending`
       ),
       lifecyclePipelineSplit(stages.hourIndex, [
         lifecycleBranch(
@@ -1633,7 +1637,7 @@
     return [
       ["capture", "Capture"],
       ["commit", "Archive commit"],
-      ["archive-index", "ArchiveIndexQueue"],
+      ["archive-index", "Actual indexes"],
       ["hour-cache", "HIDX actual"],
       ["camera-index", "CIDX actual"],
       ["volume-index", "VolumeIndex"],
@@ -2321,7 +2325,6 @@
         { key: "writeQueueTargetAvgWaitMs", label: "Target wait avg", color: "#b96500", format: formatMs },
         { key: "writeQueueTargetMailboxPending", label: "Target mailbox", color: "#5b84ff", format: formatCount },
         { key: "writeQueueCommitPending", label: "Commit pending", color: "#2aa876", format: formatCount },
-        { key: "writeQueueIndexPending", label: "Index pending", color: "#7c5cff", format: formatCount },
         { key: "writeQueueTargetTimeoutsPerSecond", label: "Timeouts/s", color: "#d6534a", format: formatNumber, dash: [5, 4] }
       ]
     });
@@ -2421,6 +2424,7 @@
       previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.motionTimelineCache,
       previousSnapshot && previousSnapshot.retention && previousSnapshot.retention.timelineDirectCache
     );
+    const actualIndexState = caches.actualIndexState || {};
     const writeQueue = snapshot.writeQueue || {};
     const partialRefresh = options.onlyKeys && options.onlyKeys.size > 0;
     const verdict = retentionDiagnosticsVerdict(retention, deleteQueue, indexQueue);
@@ -2432,18 +2436,15 @@
 
     if (!els.retentionDiagnosticsGrid) return;
     const cardOptions = { autoRefresh: true };
-    const archiveWriteCatalogSection = diagnosticsSection(
-      "archive_write_catalog",
-      tr("archiveWriteCatalog", "Archive write catalog"),
+    const actualIndexHandoffSection = diagnosticsSection(
+      "actual_index_handoff",
+      tr("actualIndexHandoff", "Actual index handoff"),
       [
-        ["Handoff", writeQueueCatalogHandoffText(writeQueue)],
-        ["Index queue", writeQueueIndexText(writeQueue.indexQueue)],
-        ["Backlog", writeQueueCatalogBacklogText(writeQueue.catalogQueue)],
-        ["Cameras", writeQueueCatalogCameraBacklogText(writeQueue.catalogQueue)],
-        ["Flush state", writeQueueCatalogFlushStateText(writeQueue.catalogQueue)],
-        ["Flush timing", writeQueueCatalogFlushText(writeQueue.catalogQueue)],
-        ["Flush write", writeQueueCatalogLockText(writeQueue.catalogQueue)],
-        ["Materializer handoff", writeQueueCatalogHandoffTotalsText(writeQueue.catalogQueue)],
+        ["Commit handoff", writeQueueHandoffText(writeQueue)],
+        ["HIDX actual", actualIndexHidxActualText(actualIndexState)],
+        ["HIDX materializer", actualIndexHidxMaterializerText(actualIndexState, deleteQueue)],
+        ["CIDX actual", actualIndexCidxActualText(actualIndexState)],
+        ["CIDX materializer", actualIndexCidxMaterializerText(actualIndexState)],
         ["Native hidx write", hourIndexHidxNativeText(hourIndexHidx && hourIndexHidx.native)],
         [
           "Native hidx queue",
@@ -2529,7 +2530,7 @@
     );
 
     const sectionsByKey = {
-      archive_write_catalog: archiveWriteCatalogSection,
+      actual_index_handoff: actualIndexHandoffSection,
       planner_timing: plannerTimingSection,
       preview_scheduler: previewSchedulerSection,
       delete_queue: deleteQueueSection,
@@ -2551,7 +2552,7 @@
     }
 
     els.retentionDiagnosticsGrid.replaceChildren(
-      diagnosticsColumn(archiveWriteCatalogSection, plannerTimingSection, previewSchedulerSection, deleteQueueSection),
+      diagnosticsColumn(actualIndexHandoffSection, plannerTimingSection, previewSchedulerSection, deleteQueueSection),
       diagnosticsColumn(retentionIndexSection),
       diagnosticsColumn(cachesSection)
     );
@@ -4764,8 +4765,6 @@
     const previousMotionTimeline = (previousCaches && previousCaches.motionTimeline) || {};
     const timelineDirect = caches.timelineDirect || {};
     const previousTimelineDirect = (previousCaches && previousCaches.timelineDirect) || {};
-    const writeQueue = (snapshot && snapshot.writeQueue) || {};
-    const catalogQueue = writeQueue.catalogQueue || {};
     const deleteQueue = (snapshot && snapshot.retention && snapshot.retention.deleteQueue) || {};
     const showRetentionCatalog = !retentionCatalogActualIndexOnly(catalog);
     const retentionCatalogRows = showRetentionCatalog ? [
@@ -5442,16 +5441,7 @@
     return Math.max(currentNumber - previousNumber, 0) / seconds * 60;
   }
 
-  function writeQueueIndexText(queue) {
-    if (!queue) return "-";
-    return [
-      `${formatCount(queue.pending)} pending`,
-      queue.catalogUpdatesPending != null ? `catalog updates ${formatCount(queue.catalogUpdatesPending)}` : null,
-      queue.catalogFlushes != null ? `flushes ${formatCount(queue.catalogFlushes)}` : null
-    ].filter(Boolean).join(" · ");
-  }
-
-  function writeQueueCatalogHandoffText(writeQueue) {
+  function writeQueueHandoffText(writeQueue) {
     if (!writeQueue) return "-";
     return [
       `target mailbox ${writeQueueTargetText(writeQueue.targetBroker)}`,
@@ -5459,78 +5449,10 @@
     ].join(" · ");
   }
 
-  function writeQueueCatalogBacklogText(queue) {
-    if (!queue) return "-";
-    return [
-      `${formatCount(queue.pending)} total`,
-      `${formatCount(queue.queuedPending)} queued`,
-      `${formatCount(queue.activeFlushPending)} active flush`
-    ].join(" · ");
-  }
-
-  function writeQueueCatalogCameraBacklogText(queue) {
-    if (!queue) return "-";
-    return [
-      queue.pendingCameras != null ? `${formatCount(queue.pendingCameras)} cameras` : null,
-      queue.activeFlushCameras != null ? `${formatCount(queue.activeFlushCameras)} active cameras` : null,
-      queue.catalogFlushPriorityCameras != null && queue.catalogFlushPriorityCameras > 0
-        ? `priority ${formatCount(queue.catalogFlushPriorityCameras)}`
-        : null,
-      queue.priorityFlushRequested ? "priority requested" : null,
-      queue.catalogFlushShardMaxCameras != null ? `batch ${formatCount(queue.catalogFlushShardMaxCameras)} cameras` : null
-    ].filter(Boolean).join(" · ");
-  }
-
-  function writeQueueCatalogFlushStateText(queue) {
-    if (!queue) return "-";
-    const activeFlushMs = numberOrNull(queue.activeFlushMs) || 0;
-    const running = Boolean(queue.flushRunning) || activeFlushMs > 0;
-    const queued = numberOrNull(queue.queuedPending) || 0;
-    const stateText = running ? `running ${formatMs(activeFlushMs)}` : queued > 0 ? "idle with backlog" : "idle";
-
-    return [
-      stateText,
-      queue.flushRequested ? "flush requested" : null,
-      queue.priorityFlushRequested ? "priority requested" : null,
-      queue.catalogFlushDelayMs != null ? `delay ${formatMs(queue.catalogFlushDelayMs)}` : null,
-      queue.catalogForceFlushMs != null ? `force ${formatMs(queue.catalogForceFlushMs)}` : null
-    ].filter(Boolean).join(" · ");
-  }
-
-  function writeQueueCatalogFlushText(queue) {
-    if (!queue) return "-";
-    return [
-      `count ${formatCount(queue.catalogFlushes)}`,
-      queue.lastFlushMs != null ? `last ${formatMs(queue.lastFlushMs)}` : null,
-      queue.maxFlushMs != null ? `max ${formatMs(queue.maxFlushMs)}` : null,
-      queue.flushMsTotal != null ? `total ${formatMs(queue.flushMsTotal)}` : null
-    ].filter(Boolean).join(" · ");
-  }
-
-  function writeQueueCatalogLockText(queue) {
-    if (!queue) return "-";
-    return [
-      queue.catalogFlushWriteMs != null ? `last ${formatMs(queue.catalogFlushWriteMs)}` : null,
-      queue.catalogFlushWriteMaxMs != null ? `max ${formatMs(queue.catalogFlushWriteMaxMs)}` : null,
-      queue.catalogFlushLockWaitMs != null ? `lock ${formatMs(queue.catalogFlushLockWaitMs)}` : null,
-      queue.catalogFlushLockWaitMaxMs != null ? `lock max ${formatMs(queue.catalogFlushLockWaitMaxMs)}` : null
-    ].filter(Boolean).join(" · ") || "-";
-  }
-
-  function writeQueueCatalogHandoffTotalsText(queue) {
-    if (!queue) return "-";
-    return [
-      queue.cacheUpdatedCameras != null ? `${formatCount(queue.cacheUpdatedCameras)} camera updates` : null,
-      queue.cacheUpdatedHours != null ? `${formatCount(queue.cacheUpdatedHours)} hour updates` : null
-    ].filter(Boolean).join(" · ") || "-";
-  }
-
   function writeQueueFailuresText(writeQueue) {
     return [
       writeQueue.targetBroker && writeQueue.targetBroker.failures,
-      writeQueue.commitQueue && writeQueue.commitQueue.failures,
-      writeQueue.indexQueue && writeQueue.indexQueue.failures,
-      writeQueue.catalogQueue && writeQueue.catalogQueue.failures
+      writeQueue.commitQueue && writeQueue.commitQueue.failures
     ]
       .map((value) => numberOrNull(value) || 0)
       .reduce((sum, value) => sum + value, 0)
@@ -7258,7 +7180,6 @@
       `target wait ${formatMs(row.writeQueueTargetAvgWaitMs)} avg / ${formatMs(row.writeQueueTargetMaxWaitMs)} max`,
       `target mailbox ${formatCount(row.writeQueueTargetMailboxPending)} / ${formatCount(row.writeQueueTargetMaxMailboxPending)} max`,
       `commit ${formatCount(row.writeQueueCommitPending)} pending`,
-      `index ${formatCount(row.writeQueueIndexPending)} pending`,
       `timeouts/s ${formatNumber(row.writeQueueTargetTimeoutsPerSecond)}`
     ].join(" · ");
   }

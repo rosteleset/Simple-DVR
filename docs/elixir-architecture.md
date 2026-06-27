@@ -122,9 +122,9 @@ self-initializing archive segment instead.
    input args or audio transcoding.
 3. `ArchiveTargetBroker` selects a writable storage volume and gives the
    producer the target path for the next self-initializing `.fmp4` segment.
-4. `ArchiveIndexQueue` updates durable hour indexes and notifies the matching
-   `DVR.SegmentIndex` directly; the old recursive filesystem watcher is no
-   longer part of the production runtime.
+4. `ArchiveCommitQueue` hands commit metadata to `FileContract` /
+   `ActualIndexState`; HIDX/CIDX actual state is updated without the old BEAM
+   index-queue layer, and `DVR.SegmentIndex` receives the append event directly.
 5. `DVR.SegmentIndex` applies normal monotonic append events through a fast
    path, updates recent ranges incrementally, and keeps the hot index in memory.
    Full or targeted reconciliation is still available for runtime start,
@@ -145,9 +145,9 @@ event.
 
 Segment indexes no longer depend on recursive `inotifywait` over
 `dvrRoot/segments`. Native ingest commits go through `ArchiveTargetBroker` and
-`ArchiveIndexQueue`, which writes the hour index and then delivers a coalesced
-append event to the per-camera index. The old filesystem reconciliation guard is
-kept only for manual/test recovery paths.
+`ArchiveCommitQueue` into native HIDX/CIDX actual state. HIDX and CIDX disk
+mirrors are flushed asynchronously by their materializers. The old filesystem
+reconciliation guard is kept only for manual/test recovery paths.
 
 ## Playlist Flow
 
@@ -248,7 +248,7 @@ The old standalone dashboard URL redirects to `/admin#dashboard`; the admin UI
 contains the Dashboard tab. `GET /api/system/status` returns cached system
 metrics by default, including CPU/core load, memory, processes, network, disks,
 and BEAM diagnostics. Production segment updates are tracked through
-`ArchiveIndexQueue`, storage catalogs, and SegmentIndex diagnostics.
+`ActualIndexState`, HIDX/CIDX materializer diagnostics, and SegmentIndex diagnostics.
 Expensive BEAM state-size sampling and full OS process samples are debug-only
 query options.
 

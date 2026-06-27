@@ -3,8 +3,6 @@ defmodule SesameDvr.RuntimeTuning do
 
   alias SesameDvr.EventLogStore
   alias SesameDvr.DiskIoScheduler
-  alias SesameDvr.Ingest.ArchiveIndexQueue
-  alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue
@@ -25,6 +23,13 @@ defmodule SesameDvr.RuntimeTuning do
     "SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_TTL_MS",
     "SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_MAX_SIZE",
     "SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_DELTA_MAX_SIZE",
+    "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH",
+    "SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS",
+    "SESAME_DVR_ARCHIVE_CATALOG_QUEUE_ENABLED",
+    "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_UPDATES",
+    "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_CAMERAS",
+    "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS",
+    "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS",
     "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_ENABLED",
     "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_IDLE_MS",
     "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_SLICE_DELAY_MS",
@@ -54,13 +59,6 @@ defmodule SesameDvr.RuntimeTuning do
 
   @state_startup_defaults %{
     "retentionScheduler.enabled" => true,
-    "archiveIndexQueue.max_segments_per_batch" => 512,
-    "archiveIndexQueue.hour_flush_delay_ms" => 0,
-    "archiveCatalogQueue.enabled" => true,
-    "archiveCatalogQueue.catalog_flush_max_updates" => 1_000,
-    "archiveCatalogQueue.catalog_flush_max_cameras" => 25,
-    "archiveCatalogQueue.catalog_flush_delay_ms" => 10 * 60 * 1_000,
-    "archiveCatalogQueue.catalog_force_flush_ms" => 20 * 60 * 1_000,
     "retentionIndexQueue.flush_delay_ms" => 30_000,
     "retentionIndexQueue.force_flush_ms" => 60_000,
     "cameraIndexMaterializer.enabled" => true,
@@ -667,74 +665,6 @@ defmodule SesameDvr.RuntimeTuning do
     }
   ]
 
-  @archive_catalog_queue_fields [
-    %{
-      key: "enabled",
-      label: "Catalog flush enabled",
-      type: :boolean,
-      state_key: :enabled,
-      stat_key: :enabled,
-      apply: {:state, ArchiveCatalogQueue}
-    },
-    %{
-      key: "catalog_flush_max_updates",
-      label: "Catalog flush max updates",
-      type: :integer,
-      min: 0,
-      state_key: :catalog_flush_max_updates,
-      stat_key: :catalogFlushMaxUpdates,
-      apply: {:state, ArchiveCatalogQueue}
-    },
-    %{
-      key: "catalog_flush_max_cameras",
-      label: "Catalog flush max cameras",
-      type: :integer,
-      min: 0,
-      state_key: :catalog_flush_max_cameras,
-      stat_key: :catalogFlushMaxCameras,
-      apply: {:state, ArchiveCatalogQueue}
-    },
-    %{
-      key: "catalog_flush_delay_ms",
-      label: "Catalog flush delay, ms",
-      type: :integer,
-      min: 0,
-      state_key: :catalog_flush_delay_ms,
-      stat_key: :catalogFlushDelayMs,
-      apply: {:state, ArchiveCatalogQueue}
-    },
-    %{
-      key: "catalog_force_flush_ms",
-      label: "Catalog force flush, ms",
-      type: :integer,
-      min: 0,
-      state_key: :catalog_force_flush_ms,
-      stat_key: :catalogForceFlushMs,
-      apply: {:state, ArchiveCatalogQueue}
-    }
-  ]
-
-  @archive_index_queue_fields [
-    %{
-      key: "max_segments_per_batch",
-      label: "HourIndex max segments per batch",
-      type: :integer,
-      min: 1,
-      state_key: :max_segments_per_batch,
-      stat_key: :maxSegmentsPerBatch,
-      apply: {:state, ArchiveIndexQueue}
-    },
-    %{
-      key: "hour_flush_delay_ms",
-      label: "HourIndex flush delay, ms",
-      type: :integer,
-      min: 0,
-      state_key: :hour_flush_delay_ms,
-      stat_key: :hourFlushDelayMs,
-      apply: {:state, ArchiveIndexQueue}
-    }
-  ]
-
   @retention_index_queue_fields [
     %{
       key: "flush_delay_ms",
@@ -1269,7 +1199,7 @@ defmodule SesameDvr.RuntimeTuning do
     "directArchive.native_direct_archive_mux_guard_enabled" =>
       "Включает late monotonic DTS guard перед movenc в direct archive path. Выключать только кратковременно для A/B диагностики роста mux/write wall time; базовая защита от отрицательных DTS/duration остаётся включенной.",
     "directArchive.native_direct_archive_hidx_enabled" =>
-      "Включает синхронную native запись .hidx при закрытии direct archive segment. Выключать кратковременно для A/B диагностики: сегменты вернутся в async ArchiveIndexQueue, а direct segment close перестанет ждать native hidx append.",
+      "Включает синхронную native запись .hidx при закрытии direct archive segment. Выключать кратковременно только для A/B диагностики native hidx append.",
     "liveBuffer.live_buffer_mode" =>
       "Режим live-buffer для камер без архива. disk пишет короткое live-окно на обычные storage volumes; memory держит live-segment payload в памяти SegmentIndex и отдаёт его без tmpfs-файлов.",
     "liveBuffer.live_segment_duration_ms" =>
@@ -1394,20 +1324,6 @@ defmodule SesameDvr.RuntimeTuning do
       "Жесткий лимит file tasks, которые DeleteQueue может держать в queued состоянии. 0 отключает лимит.",
     "deleteQueue.max_queued_dirs" =>
       "Жесткий лимит dir tasks, которые DeleteQueue может держать в queued состоянии. 0 отключает лимит.",
-    "archiveIndexQueue.max_segments_per_batch" =>
-      "Сколько segment registrations один shard может записать в HourIndex за один drain batch. Больше значение уменьшает overhead на batch, но может удлинить один drain.",
-    "archiveIndexQueue.hour_flush_delay_ms" =>
-      "Debounce перед физической записью .hidx для одного {volume,camera,hour}. На 12 volumes и 8s segments тот же ключ обычно повторяется примерно через 96s, поэтому малые значения почти не coalesce-ят записи и только добавляют lag HourIndex.",
-    "archiveCatalogQueue.enabled" =>
-      "Включает catalog queue flush. При выключении dirty HourIndex updates могут накапливаться и не попадать в pipeline.",
-    "archiveCatalogQueue.catalog_flush_max_updates" =>
-      "Сколько distinct dirty hour updates shard coalesce-ит до flush. Значение применяется per shard.",
-    "archiveCatalogQueue.catalog_flush_max_cameras" =>
-      "Сколько камер catalog flush обрабатывает за один batch. Ограничивает fan-out передачи изменений в native actual indexes/materializers.",
-    "archiveCatalogQueue.catalog_flush_delay_ms" =>
-      "Idle delay до catalog flush. Позволяет собрать много мелких ingest updates в один batch.",
-    "archiveCatalogQueue.catalog_force_flush_ms" =>
-      "Максимальный возраст dirty updates до принудительного flush, даже если обычный delay еще не сработал.",
     "retentionIndexQueue.flush_delay_ms" =>
       "Idle delay до flush retention index mutations. Позволяет coalesce-ить feedback от retention/delete queue перед передачей в HIDX actual/materializers.",
     "retentionIndexQueue.force_flush_ms" =>
@@ -1519,20 +1435,6 @@ defmodule SesameDvr.RuntimeTuning do
       fields: @delete_queue_fields
     },
     %{
-      id: "archiveIndexQueue",
-      title: "Archive index queue",
-      description:
-        "Patches segment registration batching before physical HourIndex .hidx writes.",
-      fields: @archive_index_queue_fields
-    },
-    %{
-      id: "archiveCatalogQueue",
-      title: "Archive catalog queue",
-      description:
-        "Patches native actual index handoff batching and timing across live catalog queue shards.",
-      fields: @archive_catalog_queue_fields
-    },
-    %{
       id: "retentionIndexQueue",
       title: "Retention index queue",
       description:
@@ -1605,14 +1507,6 @@ defmodule SesameDvr.RuntimeTuning do
     "retention" => "retentionScheduler",
     "deleteQueue" => "deleteQueue",
     "delete_queue" => "deleteQueue",
-    "archiveIndexQueue" => "archiveIndexQueue",
-    "archive_index_queue" => "archiveIndexQueue",
-    "archiveIndex" => "archiveIndexQueue",
-    "archive_index" => "archiveIndexQueue",
-    "archiveCatalogQueue" => "archiveCatalogQueue",
-    "archive_catalog_queue" => "archiveCatalogQueue",
-    "catalogQueue" => "archiveCatalogQueue",
-    "catalog_queue" => "archiveCatalogQueue",
     "retentionIndexQueue" => "retentionIndexQueue",
     "retention_index_queue" => "retentionIndexQueue",
     "retentionIndex" => "retentionIndexQueue",
@@ -1833,8 +1727,6 @@ defmodule SesameDvr.RuntimeTuning do
 
   defp state_stats(stats, DeleteQueue), do: Map.get(stats, :deleteQueue)
   defp state_stats(stats, Scheduler), do: Map.get(stats, :retentionScheduler)
-  defp state_stats(stats, ArchiveIndexQueue), do: Map.get(stats, :archiveIndexQueue)
-  defp state_stats(stats, ArchiveCatalogQueue), do: Map.get(stats, :archiveCatalogQueue)
   defp state_stats(stats, IndexMutationQueue), do: Map.get(stats, :retentionIndexQueue)
   defp state_stats(stats, CameraIndexMaterializer), do: Map.get(stats, :cameraIndexMaterializer)
   defp state_stats(stats, DiskIoScheduler), do: Map.get(stats, :diskIoScheduler)
@@ -2178,56 +2070,6 @@ defmodule SesameDvr.RuntimeTuning do
     :exit, reason -> {:error, {:runtime_tuning_state_patch_failed, DiskIoScheduler, reason}}
   end
 
-  defp apply_state_changes(ArchiveIndexQueue, changes) do
-    case Process.whereis(ArchiveIndexQueue) do
-      nil ->
-        {:error, {:runtime_tuning_process_not_running, ArchiveIndexQueue}}
-
-      _pid ->
-        stats = ArchiveIndexQueue.stats(500, include_catalog_queue: false)
-
-        Enum.each(changes, fn %{spec: spec} ->
-          case Map.fetch(stats, spec.stat_key) do
-            {:ok, value} -> remember_original({:state, ArchiveIndexQueue, spec.state_key}, value)
-            :error -> :ok
-          end
-        end)
-
-        updates = Map.new(changes, fn %{spec: spec, value: value} -> {spec.state_key, value} end)
-
-        case ArchiveIndexQueue.update_runtime(updates, 2_000) do
-          :ok -> :ok
-          {:error, _reason} = error -> error
-        end
-    end
-  catch
-    :exit, reason -> {:error, {:runtime_tuning_state_patch_failed, ArchiveIndexQueue, reason}}
-  end
-
-  defp apply_state_changes(ArchiveCatalogQueue, changes) do
-    case Process.whereis(ArchiveCatalogQueue) do
-      nil ->
-        {:error, {:runtime_tuning_process_not_running, ArchiveCatalogQueue}}
-
-      pid ->
-        state = :sys.get_state(pid, 2_000)
-        keys = Enum.map(changes, & &1.spec.state_key)
-
-        Enum.each(keys, fn key ->
-          remember_original({:state, ArchiveCatalogQueue, key}, Map.get(state, key))
-        end)
-
-        updates = Map.new(changes, fn %{spec: spec, value: value} -> {spec.state_key, value} end)
-
-        case ArchiveCatalogQueue.update_runtime(updates, 2_000) do
-          :ok -> :ok
-          {:error, _reason} = error -> error
-        end
-    end
-  catch
-    :exit, reason -> {:error, {:runtime_tuning_state_patch_failed, ArchiveCatalogQueue, reason}}
-  end
-
   defp apply_state_changes(IndexMutationQueue, changes) do
     case Process.whereis(IndexMutationQueue) do
       nil ->
@@ -2406,16 +2248,6 @@ defmodule SesameDvr.RuntimeTuning do
   defp restore_app_env(key, :error), do: Application.delete_env(@app, key)
   defp restore_app_env(key, {:ok, value}), do: Application.put_env(@app, key, value)
 
-  defp restore_state(ArchiveCatalogQueue, state_key, value) do
-    _ = ArchiveCatalogQueue.update_runtime(%{state_key => value}, 2_000)
-    :ok
-  end
-
-  defp restore_state(ArchiveIndexQueue, state_key, value) do
-    _ = ArchiveIndexQueue.update_runtime(%{state_key => value}, 2_000)
-    :ok
-  end
-
   defp restore_state(IndexMutationQueue, state_key, value) do
     _ = IndexMutationQueue.update_runtime(%{state_key => value}, 2_000)
     :ok
@@ -2588,27 +2420,6 @@ defmodule SesameDvr.RuntimeTuning do
   defp startup_env_name("deleteQueue", %{key: key}),
     do: "SESAME_DVR_RETENTION_DELETE_QUEUE_" <> (key |> String.upcase())
 
-  defp startup_env_name("archiveIndexQueue", %{key: "max_segments_per_batch"}),
-    do: "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH"
-
-  defp startup_env_name("archiveIndexQueue", %{key: "hour_flush_delay_ms"}),
-    do: "SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS"
-
-  defp startup_env_name("archiveCatalogQueue", %{key: "enabled"}),
-    do: "SESAME_DVR_ARCHIVE_CATALOG_QUEUE_ENABLED"
-
-  defp startup_env_name("archiveCatalogQueue", %{key: "catalog_flush_max_updates"}),
-    do: "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_UPDATES"
-
-  defp startup_env_name("archiveCatalogQueue", %{key: "catalog_flush_max_cameras"}),
-    do: "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_CAMERAS"
-
-  defp startup_env_name("archiveCatalogQueue", %{key: "catalog_flush_delay_ms"}),
-    do: "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS"
-
-  defp startup_env_name("archiveCatalogQueue", %{key: "catalog_force_flush_ms"}),
-    do: "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS"
-
   defp startup_env_name("retentionIndexQueue", %{key: "flush_delay_ms"}),
     do: "SESAME_DVR_RETENTION_INDEX_MUTATION_FLUSH_MS"
 
@@ -2727,15 +2538,6 @@ defmodule SesameDvr.RuntimeTuning do
     %{
       retentionScheduler: safe_call(fn -> Scheduler.metrics(500) end),
       deleteQueue: safe_call(fn -> DeleteQueue.stats(500) end),
-      archiveIndexQueue:
-        safe_call(fn ->
-          ArchiveIndexQueue.stats(500,
-            include_catalog_queue: false,
-            source: :runtime_tuning_snapshot
-          )
-        end),
-      archiveCatalogQueue:
-        safe_call(fn -> ArchiveCatalogQueue.stats(500, source: :runtime_tuning_snapshot) end),
       retentionIndexQueue:
         safe_call(fn -> IndexMutationQueue.stats(timeout: 500, include_shards: false) end),
       cameraIndexMaterializer: safe_call(fn -> CameraIndexMaterializer.stats(500) end),

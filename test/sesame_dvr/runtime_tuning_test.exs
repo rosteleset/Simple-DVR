@@ -2,8 +2,6 @@ defmodule SesameDvr.RuntimeTuningTest do
   use ExUnit.Case, async: false
 
   alias SesameDvr.DiskIoScheduler
-  alias SesameDvr.Ingest.ArchiveIndexQueue
-  alias SesameDvr.Ingest.ArchiveCatalogQueue
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Retention.Scheduler
@@ -81,6 +79,10 @@ defmodule SesameDvr.RuntimeTuningTest do
       "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH",
       "SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS",
       "SESAME_DVR_ARCHIVE_CATALOG_QUEUE_ENABLED",
+      "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_UPDATES",
+      "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_CAMERAS",
+      "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS",
+      "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS",
       "SESAME_DVR_RETENTION_INDEX_MUTATION_FLUSH_MS",
       "SESAME_DVR_RETENTION_INDEX_MUTATION_FORCE_FLUSH_MS"
     ]
@@ -125,7 +127,6 @@ defmodule SesameDvr.RuntimeTuningTest do
           :volume_index_materializer_slice_delay_ms,
           :volume_index_materializer_max_volumes_per_tick,
           :volume_index_materializer_max_cameras_per_slice,
-          :archive_catalog_queue_enabled,
           :retention_index_mutation_flush_ms,
           :retention_index_mutation_force_flush_ms
         ],
@@ -332,7 +333,6 @@ defmodule SesameDvr.RuntimeTuningTest do
                "values" => %{
                  "retentionScheduler" => %{"enabled" => false},
                  "deleteQueue" => %{"enabled" => false},
-                 "archiveCatalogQueue" => %{"enabled" => false},
                  "cameraIndexMaterializer" => %{"enabled" => false}
                }
              })
@@ -344,7 +344,6 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert System.get_env("SESAME_DVR_RETENTION_SCHEDULER_ENABLED") == "0"
     assert %{enabled: false} = Scheduler.metrics(2_000)
     assert %{enabled: false, timer_ref: nil} = :sys.get_state(DeleteQueue, 2_000)
-    assert %{enabled: false} = ArchiveCatalogQueue.stats()
     assert %{enabled: false, timer_ref: nil} = :sys.get_state(CameraIndexMaterializer, 2_000)
 
     assert {:ok, snapshot} =
@@ -352,7 +351,6 @@ defmodule SesameDvr.RuntimeTuningTest do
                "values" => %{
                  "retentionScheduler" => %{"enabled" => true},
                  "deleteQueue" => %{"enabled" => true},
-                 "archiveCatalogQueue" => %{"enabled" => true},
                  "cameraIndexMaterializer" => %{"enabled" => true}
                }
              })
@@ -364,7 +362,6 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert System.get_env("SESAME_DVR_RETENTION_SCHEDULER_ENABLED") == "1"
     assert %{enabled: true} = Scheduler.metrics(2_000)
     assert %{enabled: true} = DeleteQueue.stats(2_000)
-    assert %{enabled: true} = ArchiveCatalogQueue.stats()
     assert %{enabled: true} = CameraIndexMaterializer.stats(2_000)
   end
 
@@ -385,85 +382,6 @@ defmodule SesameDvr.RuntimeTuningTest do
     after
       :sys.resume(pid)
     end
-  end
-
-  test "patches archive catalog queue flush settings across shards" do
-    old_stats = ArchiveCatalogQueue.stats()
-    assert old_stats.running
-
-    assert {:ok, snapshot} =
-             RuntimeTuning.update(%{
-               "values" => %{
-                 "archiveCatalogQueue" => %{
-                   "catalog_flush_max_updates" => 7,
-                   "catalog_flush_max_cameras" => 3,
-                   "catalog_flush_delay_ms" => 1_234,
-                   "catalog_force_flush_ms" => 5_678
-                 }
-               }
-             })
-
-    stats = ArchiveCatalogQueue.stats()
-    assert stats.catalogFlushMaxUpdates == 7
-    assert stats.catalogFlushShardMaxUpdates == 7
-    assert stats.catalogFlushMaxCameras == 3
-    assert stats.catalogFlushShardMaxCameras == 3
-    assert stats.catalogFlushDelayMs == 1_234
-    assert stats.catalogForceFlushMs == 5_678
-
-    assert Enum.all?(stats.shards, fn shard ->
-             shard.catalogFlushMaxUpdates == 7 and
-               shard.catalogFlushMaxCameras == 3 and
-               shard.catalogFlushDelayMs == 1_234 and
-               shard.catalogForceFlushMs == 5_678
-           end)
-
-    assert "runtime_state" =
-             snapshot
-             |> field("archiveCatalogQueue", "catalog_flush_max_cameras")
-             |> Map.fetch!(:source)
-
-    assert {:ok, reset_snapshot} = RuntimeTuning.reset()
-    refute reset_snapshot.resetAvailable
-
-    restored = ArchiveCatalogQueue.stats()
-    assert restored.catalogFlushMaxUpdates == old_stats.catalogFlushMaxUpdates
-    assert restored.catalogFlushMaxCameras == old_stats.catalogFlushMaxCameras
-    assert restored.catalogFlushDelayMs == old_stats.catalogFlushDelayMs
-    assert restored.catalogForceFlushMs == old_stats.catalogForceFlushMs
-  end
-
-  test "patches archive index queue hour flush settings across shards" do
-    old_stats = ArchiveIndexQueue.stats(2_000, include_catalog_queue: false)
-    assert old_stats.running
-
-    assert {:ok, snapshot} =
-             RuntimeTuning.update(%{
-               "values" => %{
-                 "archiveIndexQueue" => %{
-                   "max_segments_per_batch" => 17,
-                   "hour_flush_delay_ms" => 4_321
-                 }
-               }
-             })
-
-    stats = ArchiveIndexQueue.stats(2_000, include_catalog_queue: false)
-    assert stats.maxSegmentsPerBatch == 17
-    assert stats.hourFlushDelayMs == 4_321
-
-    assert Enum.all?(stats.shards, fn shard ->
-             shard.maxSegmentsPerBatch == 17 and shard.hourFlushDelayMs == 4_321
-           end)
-
-    assert %{value: 4_321, source: "runtime_state"} =
-             field(snapshot, "archiveIndexQueue", "hour_flush_delay_ms")
-
-    assert {:ok, reset_snapshot} = RuntimeTuning.reset()
-    refute reset_snapshot.resetAvailable
-
-    restored = ArchiveIndexQueue.stats(2_000, include_catalog_queue: false)
-    assert restored.maxSegmentsPerBatch == old_stats.maxSegmentsPerBatch
-    assert restored.hourFlushDelayMs == old_stats.hourFlushDelayMs
   end
 
   test "patches retention index queue flush settings across shards" do
@@ -866,6 +784,10 @@ defmodule SesameDvr.RuntimeTuningTest do
     SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE='999'
     SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_SAFETY_HOURS='8'
     SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_VOLUMES_PER_TICK='6'
+    SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH='2000'
+    SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS='8000'
+    SESAME_DVR_ARCHIVE_CATALOG_QUEUE_ENABLED='1'
+    SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_UPDATES='1000'
     SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK='99'
     """)
 
@@ -901,10 +823,6 @@ defmodule SesameDvr.RuntimeTuningTest do
                    "direct_archive_segment_close_jitter_ms" => 8_000,
                    "native_direct_write_cpu_profile_enabled" => true,
                    "native_direct_archive_hidx_enabled" => false
-                 },
-                 "archiveIndexQueue" => %{
-                   "max_segments_per_batch" => 2_000,
-                   "hour_flush_delay_ms" => 8_000
                  }
                }
              })
@@ -939,14 +857,15 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     assert "SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED" in result.startupConfig.writtenKeys
 
-    assert "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH" in result.startupConfig.writtenKeys
-
-    assert "SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS" in result.startupConfig.writtenKeys
-
     assert "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE" in result.startupConfig.removedKeys
     assert "SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_SAFETY_HOURS" in result.startupConfig.removedKeys
 
     assert "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_VOLUMES_PER_TICK" in result.startupConfig.removedKeys
+    assert "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH" in result.startupConfig.removedKeys
+    assert "SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS" in result.startupConfig.removedKeys
+    assert "SESAME_DVR_ARCHIVE_CATALOG_QUEUE_ENABLED" in result.startupConfig.removedKeys
+
+    assert "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_UPDATES" in result.startupConfig.removedKeys
 
     data = File.read!(env_file)
 
@@ -965,11 +884,13 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert data =~ "SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES='33554432'"
     assert data =~ "SESAME_DVR_DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS='8000'"
     assert data =~ "SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED='1'"
-    assert data =~ "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH='2000'"
-    assert data =~ "SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS='8000'"
     refute data =~ "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE"
     refute data =~ "SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_SAFETY_HOURS"
     refute data =~ "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_VOLUMES_PER_TICK"
+    refute data =~ "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH"
+    refute data =~ "SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS"
+    refute data =~ "SESAME_DVR_ARCHIVE_CATALOG_QUEUE_ENABLED"
+    refute data =~ "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_UPDATES"
     refute data =~ "SESAME_DVR_RECORDING_STATUS_CACHE_MAX_ENTRIES"
   end
 
@@ -985,7 +906,6 @@ defmodule SesameDvr.RuntimeTuningTest do
     Application.delete_env(:sesame_dvr, :volume_index_materializer_slice_delay_ms)
     Application.delete_env(:sesame_dvr, :volume_index_materializer_max_volumes_per_tick)
     Application.delete_env(:sesame_dvr, :volume_index_materializer_max_cameras_per_slice)
-    Application.delete_env(:sesame_dvr, :archive_catalog_queue_enabled)
 
     System.put_env("SESAME_DVR_CAMERA_INDEX_MATERIALIZER_ENABLED", "0")
     System.put_env("SESAME_DVR_CAMERA_INDEX_MATERIALIZER_IDLE_MS", "1234")
@@ -998,20 +918,16 @@ defmodule SesameDvr.RuntimeTuningTest do
     System.put_env("SESAME_DVR_VOLUME_INDEX_MATERIALIZER_SLICE_DELAY_MS", "77")
     System.put_env("SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_VOLUMES_PER_TICK", "3")
     System.put_env("SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_CAMERAS_PER_SLICE", "8")
-    System.put_env("SESAME_DVR_ARCHIVE_CATALOG_QUEUE_ENABLED", "0")
 
     camera_name = :"camera_index_materializer_env_test_#{System.unique_integer([:positive])}"
     volume_name = :"volume_index_materializer_env_test_#{System.unique_integer([:positive])}"
-    archive_name = :"archive_catalog_queue_env_test_#{System.unique_integer([:positive])}"
 
     {:ok, camera_pid} = CameraIndexMaterializer.start_link(name: camera_name)
     {:ok, volume_pid} = VolumeIndexMaterializer.start_link(name: volume_name)
-    {:ok, archive_pid} = ArchiveCatalogQueue.start_link(name: archive_name, shard_count: 1)
 
     on_exit(fn ->
       stop_if_alive(camera_pid)
       stop_if_alive(volume_pid)
-      stop_if_alive(archive_pid)
     end)
 
     assert %{
@@ -1030,8 +946,6 @@ defmodule SesameDvr.RuntimeTuningTest do
              max_volumes_per_tick: 3,
              max_cameras_per_slice: 8
            } = :sys.get_state(volume_pid, 2_000)
-
-    assert %{enabled: false} = :sys.get_state(archive_pid, 2_000)
   end
 
   test "patches actual index state app env settings" do
@@ -1129,6 +1043,13 @@ defmodule SesameDvr.RuntimeTuningTest do
              RuntimeTuning.update(%{
                "values" => %{
                  "deleteQueue" => %{"anything" => 1}
+               }
+             })
+
+    assert {:error, :empty_runtime_tuning_changes} =
+             RuntimeTuning.update(%{
+               "values" => %{
+                 "removedLegacyQueue" => %{"enabled" => false}
                }
              })
   end

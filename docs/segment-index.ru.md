@@ -25,9 +25,9 @@ Source of truth для production archive path — segment files и primary per-
 
 - `Boot` и `Camera.Manager` запускают индекс для каждой камеры под
   `SegmentIndexDynamicSupervisor`.
-- `ArchiveIndexQueue` получает native/direct archive commits, обновляет
-  primary `*.hidx` HourIndex, отдаёт summary в materializer pipeline и сообщает
-  индексу о новых сегментах через `segment_created/3`.
+- `ArchiveCommitQueue` получает native/direct archive commits, обновляет
+  `ActualIndexState` через `FileContract` и сообщает индексу о новых сегментах
+  через `segment_created/3`.
 - `Retention.Cleaner` сообщает `archive_changed(camera, :retention_deleted)`,
   если реально удалял archive data.
 - `Camera.Manager` сообщает `archive_changed(camera, :runtime_start)` при
@@ -154,8 +154,8 @@ Production путь нового archive segment:
 ```text
 FFmpegNifProducer
   -> ArchiveTargetBroker
-  -> ArchiveIndexQueue
-  -> durable .hour_index*.hidx + materializer handoff
+  -> ArchiveCommitQueue
+  -> ActualIndexState HIDX/CIDX actual + materializer handoff
   -> SegmentIndex.segment_created(camera, full_path, %{writer_committed: true, ...})
   -> GenServer cast {:segment_created, full_path, metadata}
   -> pending_segment_paths
@@ -398,7 +398,8 @@ Full refresh выбирается, если `last_full_refresh_ms == 0` или �
 5. Иначе планируется следующий refresh.
 
 В production catalog-storage режиме этот polling path не используется: новые
-сегменты приходят через `ArchiveIndexQueue`, а старый recursive watcher удалён.
+сегменты приходят через `ArchiveCommitQueue`/`ActualIndexState`, а старый
+recursive watcher удалён.
 
 ## Reconciliation
 

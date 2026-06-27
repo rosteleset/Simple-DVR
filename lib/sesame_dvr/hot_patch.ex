@@ -44,9 +44,7 @@ defmodule SesameDvr.HotPatch do
   @deny_modules [
     SesameDvr.Application,
     SesameDvr.Config.Store,
-    SesameDvr.Ingest.ArchiveCatalogQueue,
     SesameDvr.Ingest.ArchiveCommitQueue,
-    SesameDvr.Ingest.ArchiveIndexQueue,
     SesameDvr.Ingest.ArchiveTargetBroker,
     SesameDvr.Ingest.FFmpegNifProducer,
     SesameDvr.Retention.DeleteQueue,

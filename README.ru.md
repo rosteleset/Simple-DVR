@@ -238,14 +238,6 @@ Native WHEP endpoint отдаёт само приложение Sesame DVR. RTMP
 - `SESAME_DVR_SEGMENT_INDEX_RECENT_MTIME_GRACE_MS`: compatibility grace-period перед `segment_index_recent_reconcile_needed` для свежего `mtime` текущей/предыдущей hour-директории, по умолчанию `2000`. Production catalog-storage path не использует старый recursive filesystem watcher; настройка оставлена для manual/test reconciliation paths. `0` отключает grace-period.
 - `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_AFTER_MS`: idle-delay перед delayed GC/hibernate для раздутого `SegmentIndex`, по умолчанию `15000`. `0` отключает delayed heap shrink.
 - `SESAME_DVR_SEGMENT_INDEX_HEAP_SHRINK_THRESHOLD_BYTES`: порог памяти одного процесса `SegmentIndex` для delayed heap shrink, по умолчанию `67108864` bytes.
-- `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS`: idle debounce перед flush накопленных
-  `ArchiveIndexQueue` updates в live HourIndex cache/materializer handoff, по
-  умолчанию `600000`.
-- `SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS`: максимальная задержка dirty
-  catalog handoff при постоянном ingest, по умолчанию `1200000`. Primary
-  `*.hidx` hour indexes пишутся отдельно в ingest index path; coalescing
-  касается передачи summary в производные `CameraIndex`/`VolumeIndex`.
-- `SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH`: максимальное число segment registrations в одном batch `ArchiveIndexQueue`, по умолчанию `128`.
 - `SESAME_DVR_STREAM_BULK_CONCURRENCY`: максимальная параллельность runtime start/stop/enable/disable в `POST /api/streams/bulk`, по умолчанию `20`. Bulk enable/disable пишут persistent config один раз на пачку, а затем перезапускают затронутые runtime с этим лимитом параллельности. Delete остаётся последовательным.
 
 `ffmpeg_nif` является единственным ingest backend. Он открывает RTSP/URL через libavformat, пишет self-initializing fMP4 segments напрямую в archive volume, поддерживает native H.264 плюс поддерживаемый браузером HEVC WebRTC/WHEP forwarding, G.711 PCMA/PCMU audio passthrough для WebRTC и умеет генерировать статический H.264/fMP4 archive/HLS и WHEP samples из JPEG-источника. В protected runtime нет CLI fallback при недоступной native `.so`. Сборка локального NIF:

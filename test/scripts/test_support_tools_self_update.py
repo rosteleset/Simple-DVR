@@ -130,7 +130,6 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         self.assertIn("flush_storage_pipeline_once()", script)
         self.assertIn("storage_pipeline_stats_line()", script)
         self.assertIn("SesameDvr.Ingest.ArchiveCommitQueue", script)
-        self.assertIn("SesameDvr.Ingest.ArchiveIndexQueue", script)
         self.assertIn("SesameDvr.Storage.CameraIndexMaterializer", script)
         self.assertIn("SesameDvr.Storage.VolumeIndexMaterializer", script)
         self.assertIn("SesameDvr.Camera.AsyncStopper", script)

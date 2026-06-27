@@ -1,8 +1,6 @@
 defmodule SesameDvr.Retention.SchedulerTest do
   use ExUnit.Case, async: false
 
-  alias SesameDvr.Config
-  alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Loader
   alias SesameDvr.Config.Store
   alias SesameDvr.Retention.Scheduler
@@ -245,27 +243,6 @@ defmodule SesameDvr.Retention.SchedulerTest do
     scheduler_state = :sys.get_state(pid)
     assert scheduler_state.retention_cursor == 0
     refute Map.has_key?(scheduler_state, :retention_cursor_wrap_to)
-  end
-
-  test "uses archive cursor window for catalog priority cameras" do
-    config = %Config{
-      cameras:
-        for index <- 0..4 do
-          %Camera{name: "cam-priority-window-#{index}", source: "rtsp://example.invalid/#{index}"}
-        end
-    }
-
-    assert ["cam-priority-window-1", "cam-priority-window-2"] =
-             Scheduler.archive_catalog_priority_camera_names_for_test(config,
-               camera_cursor: 1,
-               max_cameras: 2
-             )
-
-    assert ["cam-priority-window-4"] =
-             Scheduler.archive_catalog_priority_camera_names_for_test(config,
-               camera_cursor: 4,
-               max_cameras: 10
-             )
   end
 
   test "runs timelapse cleanup outside archive cursor window" do

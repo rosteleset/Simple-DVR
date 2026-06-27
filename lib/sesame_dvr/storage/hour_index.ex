@@ -20,8 +20,8 @@ defmodule SesameDvr.Storage.HourIndex do
   @framed_prefix_bytes @framed_magic_bytes + 4
   @default_progress_interval_ms 5_000
   @fingerprint_sample_limit 3
-  # ArchiveIndexQueue shards write through to disk, but keep the current writer
-  # indexes process-local to avoid rereading the same hour on every segment.
+  # Segment registration writes through the actual-index path, but this legacy
+  # writer cache is kept for fallback callers that still touch term HourIndex.
   @writer_cache_key {__MODULE__, :writer_cache}
   @writer_cache_ttl_ms 2 * 60 * 60 * 1_000
   @writer_cache_max_entries 512

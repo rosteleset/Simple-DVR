@@ -432,20 +432,8 @@ summarize_index_queue = fn stats ->
   |> Map.put(:shardPendingTotal, Enum.sum(pending_values))
 end
 
-summarize_archive_index_queue = fn stats ->
-  catalog_queue =
-    case Map.get(stats, :catalogQueue) do
-      catalog when is_map(catalog) -> Map.drop(catalog, [:shards])
-      other -> other
-    end
-
-  stats
-  |> Map.drop([:shards])
-  |> Map.put(:catalogQueue, catalog_queue)
-end
-
 index_queue = SesameDvr.Retention.IndexMutationQueue.stats(5_000)
-archive_index_queue = SesameDvr.Ingest.ArchiveIndexQueue.stats(5_000)
+actual_index_state = SesameDvr.Storage.ActualIndexState.stats()
 
 payload = %{
   sample: $sample,
@@ -454,7 +442,7 @@ payload = %{
   planner: SesameDvr.Retention.Scheduler.metrics(5_000),
   deleteQueue: SesameDvr.Retention.DeleteQueue.stats(5_000),
   cameraIndex: SesameDvr.Retention.Diagnostics.camera_index_totals(),
-  archiveIndexQueue: summarize_archive_index_queue.(archive_index_queue),
+  actualIndexState: actual_index_state,
   indexMutationQueue: summarize_index_queue.(index_queue),
   processes: %{
     scheduler: process_info.(SesameDvr.Retention.Scheduler),
@@ -827,18 +815,6 @@ jq -n \
       ),
       retentionIndexNetHoursDelta: (
         [($retention[0].samples // [])[]? | .indexMutationQueue.netHoursDelta? // empty] as $values |
-        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
-      ),
-      archiveCatalogAddedHoursDelta: (
-        [($retention[0].samples // [])[]? | .archiveIndexQueue.catalogAddedHours? // empty] as $values |
-        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
-      ),
-      archiveCatalogUpdatedHoursDelta: (
-        [($retention[0].samples // [])[]? | .archiveIndexQueue.catalogUpdatedHours? // empty] as $values |
-        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
-      ),
-      archiveCatalogUpsertedHoursDelta: (
-        [($retention[0].samples // [])[]? | .archiveIndexQueue.catalogUpsertedHours? // empty] as $values |
         if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
       ),
       retentionCameraIndexTotalHoursFinal: (

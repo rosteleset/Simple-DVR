@@ -172,10 +172,10 @@ Sesame DVR writes durable archive segments under `dvrRoot/segments/<camera>/...`
 
 Sesame DVR does not run the old recursive filesystem watcher in the production
 catalog-storage path. New segment metadata is registered by
-`ArchiveIndexQueue` as part of the ingest commit flow and written into
-per-hour indexes plus a coalesced `global_segment_catalog.term`. Runtime start
-requests an initial archive reconciliation, and targeted rebuild/audit endpoints
-remain available for recovery after manual filesystem changes.
+the ingest commit flow into native actual HIDX/CIDX state. Native materializers
+flush HIDX and CIDX disk mirrors asynchronously, while runtime start requests an
+initial archive reconciliation and targeted rebuild/audit endpoints remain
+available for recovery after manual filesystem changes.
 
 The previous Membrane ingest producer is preserved only as experimental reference code under `experimental/membrane_ingest/`. It is outside the default Mix build, not available in the admin UI or config API, and not used by the current project runtime. The supported `ingestProducer` value is `ffmpeg_nif`.
 

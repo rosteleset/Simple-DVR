@@ -10,12 +10,12 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.Ingest.ArchiveCommitQueue
-  alias SesameDvr.Ingest.ArchiveIndexQueue
   alias SesameDvr.Ingest.ArchiveTargetBroker
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Retention.DeleteQueue
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.HourIndex
@@ -128,7 +128,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     assert third.volume_id == first.volume_id
   end
 
-  test "defers committed segment index writes through archive index queue" do
+  test "registers committed segment indexes through actual index state path" do
     root = tmp_dir()
     camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
     config = %Config{dvr_root: root, cameras: [camera], segment_duration: 4}
@@ -136,20 +136,18 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     unix_ms = DateTime.to_unix(~U[2026-05-10 07:24:00Z], :millisecond)
 
     on_exit(fn ->
-      _ = ArchiveIndexQueue.flush()
       :sys.replace_state(Store, fn _state -> old_config end)
       File.rm_rf(root)
     end)
 
     ensure_archive_target_broker!()
-    ensure_archive_index_queue!()
-    :ok = ArchiveIndexQueue.flush()
     :sys.replace_state(Store, fn _state -> config end)
     clear_archive_target_broker_cache()
 
     assert {:ok, target} = ArchiveTargetBroker.target_for("cam1", unix_ms)
     File.mkdir_p!(Path.dirname(target.segment_path))
     File.write!(target.segment_path, "segment")
+    processed_before = Map.get(ArchiveCommitQueue.stats(), :processed, 0)
 
     send(
       ArchiveTargetBroker.pid(),
@@ -157,11 +155,11 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
        target.relative, target.hour_key, unix_ms, 4.0}
     )
 
-    assert %{pending: 1} = wait_for_queue_pending(1)
+    wait_for_commit_queue_processed(processed_before + 1)
     refute File.exists?(HourIndex.path(Path.dirname(target.segment_path)))
   end
 
-  test "native indexed committed segments bypass archive index queue" do
+  test "native indexed committed segments register through actual index state" do
     root = tmp_dir()
     camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
     config = %Config{dvr_root: root, cameras: [camera], segment_duration: 4}
@@ -169,16 +167,13 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     unix_ms = DateTime.to_unix(~U[2026-05-10 07:24:00Z], :millisecond)
 
     on_exit(fn ->
-      _ = ArchiveIndexQueue.flush()
       HourIndexCache.clear()
       :sys.replace_state(Store, fn _state -> old_config end)
       File.rm_rf(root)
     end)
 
     ensure_archive_target_broker!()
-    ensure_archive_index_queue!()
     HourIndexCache.clear()
-    :ok = ArchiveIndexQueue.flush()
     :sys.replace_state(Store, fn _state -> config end)
     clear_archive_target_broker_cache()
 
@@ -214,12 +209,16 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     :sys.get_state(ArchiveTargetBroker)
     wait_for_commit_queue_processed(processed_before + 1)
 
-    assert %{pending: 0} = ArchiveIndexQueue.stats()
     refute File.exists?(HourIndex.path(Path.dirname(target.segment_path)))
 
-    delta = HourIndexCache.camera_delta(target.volume_id, camera.name)
-    assert delta.generation == 1
-    assert [%{state: :present, hour_index: cached_hour_index}] = delta.entries
+    assert {:ok, %{hour_index: cached_hour_index}} =
+             ActualIndexState.hidx_hour_snapshot(
+               target_volume(target, root),
+               camera.name,
+               target.hour_key,
+               Path.dirname(target.segment_path)
+             )
+
     assert cached_hour_index.generation == 12_345
     assert cached_hour_index.summary.count == 1
   end
@@ -228,7 +227,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     root = tmp_dir()
 
     camera = %Camera{
-      name: "cam1",
+      name: "hls-cam1",
       source_type: "hls_passthrough",
       source: "https://example.invalid/live.m3u8"
     }
@@ -238,14 +237,11 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     unix_ms = DateTime.to_unix(~U[2026-05-10 07:24:00Z], :millisecond)
 
     on_exit(fn ->
-      _ = ArchiveIndexQueue.flush()
       :sys.replace_state(Store, fn _state -> old_config end)
       File.rm_rf(root)
     end)
 
     ensure_archive_target_broker!()
-    ensure_archive_index_queue!()
-    :ok = ArchiveIndexQueue.flush()
     :sys.replace_state(Store, fn _state -> config end)
     clear_archive_target_broker_cache()
 
@@ -262,14 +258,18 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
 
     :sys.get_state(ArchiveTargetBroker)
     wait_for_commit_queue_processed(processed_before + 1)
-    :ok = ArchiveIndexQueue.flush()
 
-    assert {:ok, hour_index} = HourIndex.load(target.hour_path)
+    assert {:ok, %{hour_index: hour_index}} =
+             ActualIndexState.hidx_hour_snapshot(
+               target_volume(target, root),
+               camera.name,
+               target.hour_key,
+               target.hour_path
+             )
 
     assert [
              %{
                filename: "1778397840000.ts",
-               layout: :hls_passthrough,
                size: 10,
                duration: 4.0,
                duration_exact: true
@@ -294,15 +294,12 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
 
     on_exit(fn ->
       restore_app_env(:live_buffer_mode, previous_mode)
-      _ = ArchiveIndexQueue.flush()
       :sys.replace_state(Store, fn _state -> old_config end)
       File.rm_rf(root)
     end)
 
     Application.put_env(:sesame_dvr, :live_buffer_mode, "disk")
     ensure_archive_target_broker!()
-    ensure_archive_index_queue!()
-    :ok = ArchiveIndexQueue.flush()
     :sys.replace_state(Store, fn _state -> config end)
     clear_archive_target_broker_cache()
 
@@ -319,7 +316,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
 
     :sys.get_state(ArchiveTargetBroker)
     wait_for_commit_queue_processed(processed_before + 1)
-    :ok = ArchiveIndexQueue.flush()
 
     assert File.exists?(target.segment_path)
     assert HourIndex.load(target.hour_path) == :error
@@ -355,7 +351,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
 
     on_exit(fn ->
       restore_app_env(:live_buffer_mode, previous_mode)
-      _ = ArchiveIndexQueue.flush()
       :sys.replace_state(Store, fn _state -> old_config end)
       File.rm_rf(root)
     end)
@@ -518,15 +513,12 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     base_unix_ms = DateTime.to_unix(~U[2026-05-10 08:00:00Z], :millisecond)
 
     on_exit(fn ->
-      _ = ArchiveIndexQueue.flush()
       :sys.replace_state(Store, fn _state -> old_config end)
       File.rm_rf(root)
     end)
 
     ensure_archive_target_broker!()
-    ensure_archive_index_queue!()
     ensure_delete_queue!()
-    :ok = ArchiveIndexQueue.flush()
     :sys.replace_state(Store, fn _state -> config end)
     clear_archive_target_broker_cache()
 
@@ -545,9 +537,14 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     refute File.exists?(second.segment_path)
     assert File.dir?(Path.dirname(first.segment_path))
     assert Enum.all?(kept_targets, &File.exists?(&1.segment_path))
-    assert %{pending: 0} = ArchiveIndexQueue.stats()
 
-    assert {:ok, hour_index} = HourIndex.load(Path.dirname(latest_target.segment_path))
+    assert {:ok, %{hour_index: hour_index}} =
+             ActualIndexState.hidx_hour_snapshot(
+               target_volume(latest_target, root),
+               camera.name,
+               latest_target.hour_key,
+               Path.dirname(latest_target.segment_path)
+             )
 
     assert length(hour_index.segments) == 30
 
@@ -575,15 +572,12 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     delete_queue_state = ensure_delete_queue!()
 
     on_exit(fn ->
-      _ = ArchiveIndexQueue.flush()
       replace_delete_queue_state(delete_queue_state)
       :sys.replace_state(Store, fn _state -> old_config end)
       File.rm_rf(root)
     end)
 
     ensure_archive_target_broker!()
-    ensure_archive_index_queue!()
-    :ok = ArchiveIndexQueue.flush()
     :sys.replace_state(Store, fn _state -> config end)
     clear_archive_target_broker_cache()
 
@@ -613,7 +607,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     assert File.exists?(third.segment_path)
     assert File.exists?(fourth.segment_path)
     assert File.exists?(preview_path)
-    assert %{pending: 0} = ArchiveIndexQueue.stats()
 
     assert HourIndex.load(Path.dirname(fourth.segment_path)) == :error
     assert CameraIndex.load(%Volume{id: fourth.volume_id, root: root}, camera.name) == :error
@@ -642,15 +635,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
       init_byterange: %{offset: 0, length: 4},
       segment_byterange: %{offset: 4, length: max(byte_size(payload) - 4, 1)}
     }
-  end
-
-  defp ensure_archive_index_queue! do
-    if Process.whereis(ArchiveIndexQueue) do
-      :ok
-    else
-      start_supervised!({ArchiveIndexQueue, first_drain_delay_ms: 60_000})
-      :ok
-    end
   end
 
   defp ensure_archive_target_broker! do
@@ -735,6 +719,9 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     end
   end
 
+  defp target_volume(%{volume: %Volume{} = volume}, _root), do: volume
+  defp target_volume(%{volume_id: volume_id}, root), do: %Volume{id: volume_id, root: root}
+
   defp flush_materializers do
     assert :ok = CameraIndexMaterializer.flush(timeout: 5_000, cascade: true)
     assert :ok = VolumeIndexMaterializer.flush(timeout: 5_000)
@@ -768,21 +755,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     else
       Process.sleep(10)
       wait_for_commit_queue_processed(expected, attempts - 1)
-    end
-  end
-
-  defp wait_for_queue_pending(expected, attempts \\ 20)
-
-  defp wait_for_queue_pending(_expected, 0), do: ArchiveIndexQueue.stats()
-
-  defp wait_for_queue_pending(expected, attempts) do
-    stats = ArchiveIndexQueue.stats()
-
-    if Map.get(stats, :pending) == expected do
-      stats
-    else
-      Process.sleep(10)
-      wait_for_queue_pending(expected, attempts - 1)
     end
   end
 
