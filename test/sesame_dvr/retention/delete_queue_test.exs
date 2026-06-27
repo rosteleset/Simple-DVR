@@ -4,7 +4,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
   alias SesameDvr.DiskFlowMetrics
-  alias SesameDvr.Retention.ActualDeleteState
+  alias SesameDvr.Retention.PathDeleteBlockState
   alias SesameDvr.Retention.DeletePendingJournal
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue
@@ -37,12 +37,12 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     old_config = Store.get()
     old_env = Map.new(env_keys, &{&1, System.get_env(&1)})
     DiskFlowMetrics.reset!()
-    ActualDeleteState.clear()
+    PathDeleteBlockState.clear()
 
     on_exit(fn ->
       :sys.replace_state(Store, fn _state -> old_config end)
       DiskFlowMetrics.reset!()
-      ActualDeleteState.clear()
+      PathDeleteBlockState.clear()
 
       Enum.each(old_env, fn
         {key, nil} -> System.delete_env(key)
@@ -83,8 +83,8 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              completedCacheSize: 0,
              skippedCompleted: 0,
              skippedCoveredFiles: 0,
-             actualDeleteSkips: 0,
-             actualDeleteState: %{entries: 0},
+             pathDeleteBlockSkips: 0,
+             pathDeleteBlockState: %{entries: 0},
              missingFiles: 0,
              missingDirs: 0,
              enqueuedFiles: 0,
@@ -362,7 +362,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     send(pid, :drain)
 
     assert wait_until(fn ->
-             %{pending: pending, actualDeleteState: %{deleted: deleted}} =
+             %{pending: pending, pathDeleteBlockState: %{deleted: deleted}} =
                GenServer.call(pid, :stats, 5_000)
 
              pending == 0 and deleted == 1
@@ -371,7 +371,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     :ok = GenServer.cast(pid, {:enqueue, %{type: :file, path: path, bytes: :unknown}})
 
     assert wait_until(fn ->
-             %{pending: pending, actualDeleteSkips: skips} = GenServer.call(pid, :stats, 5_000)
+             %{pending: pending, pathDeleteBlockSkips: skips} = GenServer.call(pid, :stats, 5_000)
              pending == 0 and skips == 1
            end)
   end
@@ -738,8 +738,8 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
                skippedCompleted: skipped_completed,
                enqueuedFiles: enqueued,
                completedCacheSize: completed_cache_size,
-               actualDeleteSkips: actual_delete_skips,
-               actualDeleteState: %{deleted: deleted}
+               pathDeleteBlockSkips: actual_delete_skips,
+               pathDeleteBlockState: %{deleted: deleted}
              } = GenServer.call(pid, :stats, 5_000)
 
              pending == 0 and missing_files == 1 and skipped_completed == 0 and enqueued == 1 and
@@ -2233,13 +2233,13 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              DeletePendingJournal.replay_volume_roots([{"volume-a", volume_root}])
 
     :ok = GenServer.stop(pid)
-    ActualDeleteState.clear()
+    PathDeleteBlockState.clear()
 
     {:ok, replayed_pid} = DeleteQueue.start_link(name: name, drain_interval_ms: 60_000)
 
     assert %{
              pending: 1,
-             actualDeleteState: %{deleteQueued: 1},
+             pathDeleteBlockState: %{deleteQueued: 1},
              deletePendingJournal: %{recoveredTasks: 1, restoredQueueTasks: 1}
            } = GenServer.call(replayed_pid, :stats, 5_000)
 
@@ -2247,7 +2247,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     refute File.exists?(file)
 
     :ok = GenServer.stop(replayed_pid)
-    ActualDeleteState.clear()
+    PathDeleteBlockState.clear()
 
     {:ok, final_pid} =
       DeleteQueue.start_link(
@@ -2258,7 +2258,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     assert %{
              pending: 0,
-             actualDeleteState: %{deleted: 1},
+             pathDeleteBlockState: %{deleted: 1},
              deletePendingJournal: %{
                recoveredTasks: 0,
                recoveredCompletedTasks: 1,
@@ -2301,7 +2301,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     assert %{
              pending: 2,
-             actualDeleteState: %{deleteQueued: 2}
+             pathDeleteBlockState: %{deleteQueued: 2}
            } = GenServer.call(pid, :stats, 5_000)
 
     assert %{recoveredTasks: 2} =
@@ -2314,6 +2314,43 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     assert %{calls: 1} =
              raw_file_io_source_row(:mkdir_p, :other, source)
+
+    :ok = GenServer.stop(pid)
+  end
+
+  test "indexed enqueue_many bypasses PathDeleteBlockState overlay" do
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_indexed_actual_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    volume_root = Path.join(root, "volume-a")
+    hour_dir = Path.join(volume_root, "segments/cam-a/2026/06/08/04")
+    File.mkdir_p!(hour_dir)
+
+    task = %{
+      type: :dir,
+      path: hour_dir,
+      bytes: :unknown,
+      metric: :hour_dir,
+      volume_id: "volume-a",
+      camera: "cam-a",
+      hour_key: "2026/06/08/04"
+    }
+
+    name = Module.concat(DeleteQueue, "IndexedActual#{unique_id()}")
+    {:ok, pid} = DeleteQueue.start_link(name: name, drain_interval_ms: 60_000)
+
+    assert :ok = GenServer.call(pid, {:enqueue_many, [task]}, 5_000)
+
+    assert %{
+             pending: 1,
+             pathDeleteBlockState: %{entries: 0, deleteQueued: 0}
+           } = GenServer.call(pid, :stats, 5_000)
+
+    assert %{recoveredTasks: 1} =
+             DeletePendingJournal.replay_volume_roots([{"volume-a", volume_root}],
+               compact?: false
+             )
 
     :ok = GenServer.stop(pid)
   end
@@ -2338,7 +2375,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     }
 
     assert :ok = DeletePendingJournal.put_done(task, [{"volume-a", volume_root}])
-    ActualDeleteState.clear()
+    PathDeleteBlockState.clear()
 
     name = Module.concat(DeleteQueue, "JournalDoneDir#{unique_id()}")
 
@@ -2368,7 +2405,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              pending: 0,
              missingDirIndexEnqueues: 1,
              missingDirIndexErrors: 0,
-             actualDeleteState: %{deleted: 1},
+             pathDeleteBlockState: %{entries: 0, deleted: 0},
              deletePendingJournal: %{
                recoveredCompletedTasks: 1,
                restoredCompletedTasks: 1,

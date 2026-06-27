@@ -14,7 +14,7 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.FallbackJournal
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Onvif.MotionEventRangeStore
-  alias SesameDvr.Retention.ActualDeleteState
+  alias SesameDvr.Retention.PathDeleteBlockState
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.RuntimeEnv
@@ -1995,7 +1995,7 @@ defmodule SesameDvr.Retention.Cleaner do
       result.expired_dirs_left <= 0 ->
         result
 
-      ActualDeleteState.delete_blocked?(task) ->
+      actual_delete_blocked?(task) ->
         increment_result(result, :actual_delete_skips, 1)
 
       take_retention_directory_delete_queue_budget(result) == :exhausted ->
@@ -2026,7 +2026,7 @@ defmodule SesameDvr.Retention.Cleaner do
       result.expired_files_left <= 0 ->
         result
 
-      ActualDeleteState.delete_blocked?(task) ->
+      actual_delete_blocked?(task) ->
         increment_result(result, :actual_delete_skips, 1)
 
       true ->
@@ -7815,7 +7815,7 @@ defmodule SesameDvr.Retention.Cleaner do
     task = %{type: :dir, path: path, metric: metric}
 
     cond do
-      result.delete_mode == :async and ActualDeleteState.delete_blocked?(task) ->
+      result.delete_mode == :async and actual_delete_blocked?(task, meta) ->
         increment_result(result, :actual_delete_skips, 1)
 
       result.delete_mode == :async ->
@@ -8153,7 +8153,7 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp enqueue_delete_file(path, result, bytes_estimate, opts) do
-    if ActualDeleteState.delete_blocked?(%{type: :file, path: path}) do
+    if actual_delete_blocked?(%{type: :file, path: path}, opts) do
       increment_result(result, :actual_delete_skips, 1)
     else
       do_enqueue_delete_file(path, result, bytes_estimate, opts)
@@ -8198,7 +8198,7 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp enqueue_adjacent_delete_file(path, result) do
-    if ActualDeleteState.delete_blocked?(%{type: :file, path: path}) do
+    if actual_delete_blocked?(%{type: :file, path: path}) do
       increment_result(result, :actual_delete_skips, 1)
     else
       do_enqueue_adjacent_delete_file(path, result)
@@ -8287,6 +8287,35 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp undo_rejected_delete_queue_task(result, _task), do: result
+
+  defp actual_delete_blocked?(task, opts \\ []) do
+    actual_task =
+      task
+      |> put_delete_queue_task_actual_metadata(opts)
+
+    if actual_index_delete_task?(actual_task) do
+      false
+    else
+      PathDeleteBlockState.delete_blocked?(task)
+    end
+  end
+
+  defp actual_index_delete_task?(%{type: :file} = task) do
+    binary_present?(Map.get(task, :volume_id)) and
+      binary_present?(Map.get(task, :camera)) and
+      binary_present?(Map.get(task, :hour_key)) and
+      binary_present?(Map.get(task, :segment_id) || task[:path])
+  end
+
+  defp actual_index_delete_task?(%{type: type} = task) when type in [:dir, :indexed_dir] do
+    binary_present?(Map.get(task, :volume_id)) and
+      binary_present?(Map.get(task, :camera)) and
+      binary_present?(Map.get(task, :hour_key))
+  end
+
+  defp actual_index_delete_task?(_task), do: false
+
+  defp binary_present?(value), do: is_binary(value) and value != ""
 
   defp put_delete_queue_task_actual_metadata(task, opts) when is_list(opts) do
     task

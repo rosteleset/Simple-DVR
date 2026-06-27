@@ -12,7 +12,7 @@ defmodule SesameDvr.Retention.CleanerTest do
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Onvif.MotionEventRangeStore
-  alias SesameDvr.Retention.ActualDeleteState
+  alias SesameDvr.Retention.PathDeleteBlockState
   alias SesameDvr.Retention.Cleaner
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.Diagnostics
@@ -38,7 +38,7 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     DiskFlowMetrics.reset!()
     Cleaner.reset_retention_catalog_cache_metrics_for_test()
-    ActualDeleteState.clear()
+    PathDeleteBlockState.clear()
     CameraIndexCache.clear()
     HourIndexCache.clear()
     PreviewIndexCache.clear()
@@ -48,7 +48,7 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     on_exit(fn ->
       File.rm_rf!(dvr_root)
-      ActualDeleteState.clear()
+      PathDeleteBlockState.clear()
       CameraIndexCache.clear()
     end)
 

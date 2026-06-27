@@ -1,11 +1,9 @@
-defmodule SesameDvr.Retention.ActualDeleteState do
+defmodule SesameDvr.Retention.PathDeleteBlockState do
   @moduledoc false
 
-  alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.RuntimeEnv
-  alias SesameDvr.Storage.ArchiveStorage
 
-  @table :sesame_dvr_retention_actual_delete_state
+  @table :sesame_dvr_retention_path_delete_block_state
   @default_pending_ttl_ms 6 * 60 * 60 * 1_000
   @default_deleted_ttl_ms 60 * 60 * 1_000
   @default_failed_ttl_ms 5 * 60 * 1_000
@@ -61,27 +59,22 @@ defmodule SesameDvr.Retention.ActualDeleteState do
     initial = %{
       running: true,
       entries: 0,
-      actualHourEntries: 0,
-      actualCameraEntries: 0,
+      hourEntries: 0,
+      cameraEntries: 0,
       deleteQueued: 0,
       deleteActive: 0,
       deleted: 0,
       deleteFailed: 0,
-      deleteQueuedSegments: 0,
-      deleteActiveSegments: 0,
-      deletedNotMaterializedSegments: 0,
-      dirtyHidxHours: 0,
-      dirtyCidxHours: 0,
+      deleteQueuedFiles: 0,
+      deleteActiveFiles: 0,
       oldestChangeAgeMs: nil,
-      oldestActualChangeAgeMs: nil,
       ttlMs: %{
         pending: pending_ttl_ms(opts),
         deleted: deleted_ttl_ms(opts),
         failed: failed_ttl_ms(opts)
       },
       hour_keys: MapSet.new(),
-      camera_keys: MapSet.new(),
-      dirty_hour_keys: MapSet.new()
+      camera_keys: MapSet.new()
     }
 
     stats =
@@ -98,20 +91,16 @@ defmodule SesameDvr.Retention.ActualDeleteState do
         |> Map.update!(:entries, &(&1 + 1))
         |> put_hour_key(entry)
         |> put_camera_key(entry)
-        |> put_dirty_hour_key(entry)
         |> increment_status_count(Map.get(entry, :status))
-        |> increment_segment_status_count(entry)
+        |> increment_file_status_count(entry)
         |> update_oldest_age(age_ms)
       end)
 
     stats
-    |> Map.put(:actualHourEntries, MapSet.size(stats.hour_keys))
-    |> Map.put(:actualCameraEntries, MapSet.size(stats.camera_keys))
-    |> Map.put(:dirtyHidxHours, MapSet.size(stats.dirty_hour_keys))
-    |> Map.put(:dirtyCidxHours, MapSet.size(stats.dirty_hour_keys))
+    |> Map.put(:hourEntries, MapSet.size(stats.hour_keys))
+    |> Map.put(:cameraEntries, MapSet.size(stats.camera_keys))
     |> Map.delete(:hour_keys)
     |> Map.delete(:camera_keys)
-    |> Map.delete(:dirty_hour_keys)
   end
 
   def clear do
@@ -120,20 +109,6 @@ defmodule SesameDvr.Retention.ActualDeleteState do
       table -> :ets.delete_all_objects(table)
     end
   end
-
-  def hidden_ranges(volume_or_id, camera, segment_duration, opts \\ [])
-
-  def hidden_ranges(%Volume{} = volume, camera, segment_duration, opts)
-      when is_binary(camera) do
-    hidden_ranges_for(volume.id, volume.root, camera, segment_duration, opts)
-  end
-
-  def hidden_ranges(volume_id, camera, segment_duration, opts)
-      when is_binary(volume_id) and is_binary(camera) do
-    hidden_ranges_for(volume_id, nil, camera, segment_duration, opts)
-  end
-
-  def hidden_ranges(_volume_or_id, _camera, _segment_duration, _opts), do: []
 
   defp mark(task_or_tasks, status, reason, opts) do
     table = ensure_table()
@@ -202,104 +177,6 @@ defmodule SesameDvr.Retention.ActualDeleteState do
 
   defp maybe_put_reason(entry, nil), do: entry
   defp maybe_put_reason(entry, reason), do: Map.put(entry, :reason, inspect(reason))
-
-  defp hidden_ranges_for(volume_id, volume_root, camera, segment_duration, opts) do
-    table = ensure_table()
-    now_ms = Keyword.get_lazy(opts, :now_ms, &now_ms/0)
-    prune_expired(table, now_ms, max_entries(opts))
-
-    table
-    |> :ets.tab2list()
-    |> Enum.flat_map(fn {_key, entry} ->
-      if hidden_range_entry?(entry, volume_id, volume_root, camera, now_ms) do
-        hidden_ranges_for_entry(entry, segment_duration)
-      else
-        []
-      end
-    end)
-    |> Enum.sort_by(& &1.from)
-  end
-
-  defp hidden_range_entry?(
-         %{status: status, expires_ms: expires_ms} = entry,
-         volume_id,
-         root,
-         camera,
-         now_ms
-       )
-       when status in @blocking_statuses and is_integer(expires_ms) and expires_ms > now_ms do
-    entry_matches_camera?(entry, volume_id, root, camera)
-  end
-
-  defp hidden_range_entry?(_entry, _volume_id, _root, _camera, _now_ms), do: false
-
-  defp entry_matches_camera?(%{volume_id: volume_id, camera: camera}, volume_id, _root, camera)
-       when is_binary(volume_id) and is_binary(camera),
-       do: true
-
-  defp entry_matches_camera?(entry, _volume_id, root, camera)
-       when is_binary(root) and is_binary(camera) do
-    camera_root =
-      ArchiveStorage.camera_path(%Volume{id: "__actual_delete_state__", root: root}, camera)
-
-    [Map.get(entry, :hour_path), Map.get(entry, :path)]
-    |> Enum.any?(fn
-      path when is_binary(path) ->
-        path_under_root?(expanded_path(path), expanded_path(camera_root))
-
-      _other ->
-        false
-    end)
-  end
-
-  defp entry_matches_camera?(_entry, _volume_id, _root, _camera), do: false
-
-  defp hidden_ranges_for_entry(%{type: type, hour_key: hour_key}, _segment_duration)
-       when type in [:dir, :indexed_dir] and is_binary(hour_key) do
-    case hour_key_range(hour_key) do
-      nil -> []
-      range -> [range]
-    end
-  end
-
-  defp hidden_ranges_for_entry(%{type: :file, path: path}, segment_duration)
-       when is_binary(path) do
-    case segment_range(path, segment_duration) do
-      nil -> []
-      range -> [range]
-    end
-  end
-
-  defp hidden_ranges_for_entry(_entry, _segment_duration), do: []
-
-  defp hour_key_range(hour_key) when is_binary(hour_key) do
-    with [year, month, day, hour] <- String.split(hour_key, "/", trim: true),
-         {year, ""} <- Integer.parse(year),
-         {month, ""} <- Integer.parse(month),
-         {day, ""} <- Integer.parse(day),
-         {hour, ""} <- Integer.parse(hour),
-         {:ok, naive} <- NaiveDateTime.new(year, month, day, hour, 0, 0),
-         {:ok, datetime} <- DateTime.from_naive(naive, "Etc/UTC") do
-      %{from: DateTime.to_unix(datetime), duration: 3_600}
-    else
-      _invalid -> nil
-    end
-  end
-
-  defp segment_range(path, segment_duration) when is_binary(path) do
-    with {unix_ms, ""} <- Integer.parse(Path.basename(path, Path.extname(path))),
-         true <- unix_ms >= 0,
-         duration when is_integer(duration) and duration > 0 <-
-           normalize_segment_duration(segment_duration) do
-      %{from: div(unix_ms, 1_000), duration: duration}
-    else
-      _invalid -> nil
-    end
-  end
-
-  defp normalize_segment_duration(duration) when is_integer(duration), do: duration
-  defp normalize_segment_duration(duration) when is_float(duration), do: trunc(duration)
-  defp normalize_segment_duration(_duration), do: 0
 
   defp lookup_keys(%{type: :file, path: path}) when is_binary(path) do
     [{:file, expanded_path(path)} | covering_dir_keys(path)]
@@ -401,9 +278,6 @@ defmodule SesameDvr.Retention.ActualDeleteState do
     if absolute_clean_path?(path), do: path, else: Path.expand(path)
   end
 
-  defp path_under_root?(path, root) when is_binary(path) and is_binary(root),
-    do: path == root or String.starts_with?(path, root <> "/")
-
   defp absolute_clean_path?("/"), do: true
 
   defp absolute_clean_path?(path) when is_binary(path) do
@@ -426,7 +300,7 @@ defmodule SesameDvr.Retention.ActualDeleteState do
     ttl_ms(
       opts,
       :pending_ttl_ms,
-      :retention_actual_delete_pending_ttl_ms,
+      :retention_path_delete_block_pending_ttl_ms,
       @default_pending_ttl_ms
     )
   end
@@ -435,7 +309,7 @@ defmodule SesameDvr.Retention.ActualDeleteState do
     ttl_ms(
       opts,
       :deleted_ttl_ms,
-      :retention_actual_delete_deleted_ttl_ms,
+      :retention_path_delete_block_deleted_ttl_ms,
       @default_deleted_ttl_ms
     )
   end
@@ -444,7 +318,7 @@ defmodule SesameDvr.Retention.ActualDeleteState do
     ttl_ms(
       opts,
       :failed_ttl_ms,
-      :retention_actual_delete_failed_ttl_ms,
+      :retention_path_delete_block_failed_ttl_ms,
       @default_failed_ttl_ms
     )
   end
@@ -458,7 +332,7 @@ defmodule SesameDvr.Retention.ActualDeleteState do
   defp max_entries(opts) do
     opts
     |> Keyword.get_lazy(:max_entries, fn ->
-      RuntimeEnv.app_env_int(:retention_actual_delete_state_max_entries, @default_max_entries, 0)
+      RuntimeEnv.app_env_int(:retention_path_delete_block_max_entries, @default_max_entries, 0)
     end)
     |> normalize_int(@default_max_entries, 0)
   end
@@ -511,16 +385,13 @@ defmodule SesameDvr.Retention.ActualDeleteState do
 
   defp increment_status_count(acc, _status), do: acc
 
-  defp increment_segment_status_count(acc, %{type: :file, status: :delete_queued}),
-    do: Map.update!(acc, :deleteQueuedSegments, &(&1 + 1))
+  defp increment_file_status_count(acc, %{type: :file, status: :delete_queued}),
+    do: Map.update!(acc, :deleteQueuedFiles, &(&1 + 1))
 
-  defp increment_segment_status_count(acc, %{type: :file, status: :delete_active}),
-    do: Map.update!(acc, :deleteActiveSegments, &(&1 + 1))
+  defp increment_file_status_count(acc, %{type: :file, status: :delete_active}),
+    do: Map.update!(acc, :deleteActiveFiles, &(&1 + 1))
 
-  defp increment_segment_status_count(acc, %{type: :file, status: :deleted}),
-    do: Map.update!(acc, :deletedNotMaterializedSegments, &(&1 + 1))
-
-  defp increment_segment_status_count(acc, _entry), do: acc
+  defp increment_file_status_count(acc, _entry), do: acc
 
   defp put_hour_key(acc, entry) when is_map(entry) do
     case hour_identity(entry) do
@@ -535,15 +406,6 @@ defmodule SesameDvr.Retention.ActualDeleteState do
       key -> Map.update!(acc, :camera_keys, &MapSet.put(&1, key))
     end
   end
-
-  defp put_dirty_hour_key(acc, %{status: :deleted} = entry) do
-    case hour_identity(entry) do
-      nil -> acc
-      key -> Map.update!(acc, :dirty_hour_keys, &MapSet.put(&1, key))
-    end
-  end
-
-  defp put_dirty_hour_key(acc, _entry), do: acc
 
   defp hour_identity(%{volume_id: volume_id, camera: camera, hour_key: hour_key})
        when is_binary(volume_id) and is_binary(camera) and is_binary(hour_key),
@@ -565,12 +427,10 @@ defmodule SesameDvr.Retention.ActualDeleteState do
   defp update_oldest_age(acc, nil), do: acc
 
   defp update_oldest_age(%{oldestChangeAgeMs: nil} = acc, age_ms),
-    do: %{acc | oldestChangeAgeMs: age_ms, oldestActualChangeAgeMs: age_ms}
+    do: %{acc | oldestChangeAgeMs: age_ms}
 
   defp update_oldest_age(acc, age_ms) do
-    acc
-    |> Map.update!(:oldestChangeAgeMs, &max(&1, age_ms))
-    |> Map.update!(:oldestActualChangeAgeMs, &max(&1, age_ms))
+    Map.update!(acc, :oldestChangeAgeMs, &max(&1, age_ms))
   end
 
   defp ensure_table do

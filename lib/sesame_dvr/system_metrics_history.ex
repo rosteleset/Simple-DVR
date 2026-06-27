@@ -81,17 +81,14 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "kernelIoWritebackTmpBytes",
                  "kernelIoWriteBytesPerSecond",
                  "kernelIoWritesPerSecond",
-                 "deleteQueueActualCameraEntries",
-                 "deleteQueueActualDeleteSkips",
-                 "deleteQueueActualDirtyCidxHours",
-                 "deleteQueueActualDirtyHidxHours",
-                 "deleteQueueActualEntries",
-                 "deleteQueueActualHourEntries",
+                 "deleteQueuePathBlockActiveFiles",
+                 "deleteQueuePathBlockCameraEntries",
+                 "deleteQueuePathBlockDeleteSkips",
+                 "deleteQueuePathBlockEntries",
+                 "deleteQueuePathBlockHourEntries",
+                 "deleteQueuePathBlockQueuedFiles",
                  "deleteQueueCrashRecoveredCompletedDeletes",
                  "deleteQueueCrashRecoveredPendingDeletes",
-                 "deleteQueueDeleteActiveSegments",
-                 "deleteQueueDeleteQueuedSegments",
-                 "deleteQueueDeletedNotMaterializedSegments",
                  "deleteQueueActiveTasks",
                  "deleteQueueActiveWorkers",
                  "deleteQueueFailures",
@@ -562,7 +559,7 @@ defmodule SesameDvr.SystemMetricsHistory do
     write_commit_queue = map_value(write_queue, :commitQueue)
     retention = map_value(snapshot, :retention)
     delete_queue = map_value(retention, :deleteQueue)
-    delete_queue_actual = map_value(delete_queue, :actualDeleteState)
+    delete_queue_path_block = map_value(delete_queue, :pathDeleteBlockState)
     delete_pending_journal = map_value(delete_queue, :deletePendingJournal)
     camera_index_materializer = map_value(retention, :cameraIndexMaterializer)
     volume_index_materializer = map_value(retention, :volumeIndexMaterializer)
@@ -1389,22 +1386,16 @@ defmodule SesameDvr.SystemMetricsHistory do
           unix_ms,
           map_value(previous_sample, :unixMs)
         ),
-      deleteQueueActualEntries: integer_value(map_value(delete_queue_actual, :entries)),
-      deleteQueueActualHourEntries:
-        integer_value(map_value(delete_queue_actual, :actualHourEntries)),
-      deleteQueueActualCameraEntries:
-        integer_value(map_value(delete_queue_actual, :actualCameraEntries)),
-      deleteQueueDeleteQueuedSegments:
-        integer_value(map_value(delete_queue_actual, :deleteQueuedSegments)),
-      deleteQueueDeleteActiveSegments:
-        integer_value(map_value(delete_queue_actual, :deleteActiveSegments)),
-      deleteQueueDeletedNotMaterializedSegments:
-        integer_value(map_value(delete_queue_actual, :deletedNotMaterializedSegments)),
-      deleteQueueActualDirtyHidxHours:
-        integer_value(map_value(delete_queue_actual, :dirtyHidxHours)),
-      deleteQueueActualDirtyCidxHours:
-        integer_value(map_value(delete_queue_actual, :dirtyCidxHours)),
-      deleteQueueActualDeleteSkips: integer_value(map_value(delete_queue, :actualDeleteSkips)),
+      deleteQueuePathBlockEntries: integer_value(map_value(delete_queue_path_block, :entries)),
+      deleteQueuePathBlockHourEntries:
+        integer_value(map_value(delete_queue_path_block, :hourEntries)),
+      deleteQueuePathBlockCameraEntries:
+        integer_value(map_value(delete_queue_path_block, :cameraEntries)),
+      deleteQueuePathBlockQueuedFiles:
+        integer_value(map_value(delete_queue_path_block, :deleteQueuedFiles)),
+      deleteQueuePathBlockActiveFiles:
+        integer_value(map_value(delete_queue_path_block, :deleteActiveFiles)),
+      deleteQueuePathBlockDeleteSkips: integer_value(map_value(delete_queue, :pathDeleteBlockSkips)),
       deleteQueueCrashRecoveredCompletedDeletes:
         integer_value(map_value(delete_pending_journal, :recoveredCompletedTasks)),
       deleteQueueCrashRecoveredPendingDeletes:
@@ -3228,15 +3219,12 @@ defmodule SesameDvr.SystemMetricsHistory do
         kernelIoPressureSomeMsPerSecond: nil,
         kernelIoPressureFullMsPerSecond: nil,
         kernelIoPressureVolumes: nil,
-        deleteQueueActualEntries: nil,
-        deleteQueueActualHourEntries: nil,
-        deleteQueueActualCameraEntries: nil,
-        deleteQueueDeleteQueuedSegments: nil,
-        deleteQueueDeleteActiveSegments: nil,
-        deleteQueueDeletedNotMaterializedSegments: nil,
-        deleteQueueActualDirtyHidxHours: nil,
-        deleteQueueActualDirtyCidxHours: nil,
-        deleteQueueActualDeleteSkips: nil,
+        deleteQueuePathBlockEntries: nil,
+        deleteQueuePathBlockHourEntries: nil,
+        deleteQueuePathBlockCameraEntries: nil,
+        deleteQueuePathBlockQueuedFiles: nil,
+        deleteQueuePathBlockActiveFiles: nil,
+        deleteQueuePathBlockDeleteSkips: nil,
         deleteQueueCrashRecoveredCompletedDeletes: nil,
         deleteQueueCrashRecoveredPendingDeletes: nil,
         deleteQueueActiveTasks: nil,

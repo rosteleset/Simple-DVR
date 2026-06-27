@@ -439,16 +439,13 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           activeDeleteTasks: 10,
           failures: 3,
           retries: 4,
-          actualDeleteSkips: 5,
-          actualDeleteState: %{
+          pathDeleteBlockSkips: 5,
+          pathDeleteBlockState: %{
             entries: 6,
-            actualHourEntries: 7,
-            actualCameraEntries: 8,
-            deleteQueuedSegments: 9,
-            deleteActiveSegments: 10,
-            deletedNotMaterializedSegments: 11,
-            dirtyHidxHours: 12,
-            dirtyCidxHours: 13
+            hourEntries: 7,
+            cameraEntries: 8,
+            deleteQueuedFiles: 9,
+            deleteActiveFiles: 10
           },
           deletePendingJournal: %{
             recoveredTasks: 14,
@@ -618,15 +615,12 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.storageRetentionLogicalDeleteBytesPerSecond == 300.0
     assert sample.storageRetentionPhysicalDeletedBytes == 900
     assert sample.storageRetentionPhysicalDeleteBytesPerSecond == 300.0
-    assert sample.deleteQueueActualEntries == 6
-    assert sample.deleteQueueActualHourEntries == 7
-    assert sample.deleteQueueActualCameraEntries == 8
-    assert sample.deleteQueueDeleteQueuedSegments == 9
-    assert sample.deleteQueueDeleteActiveSegments == 10
-    assert sample.deleteQueueDeletedNotMaterializedSegments == 11
-    assert sample.deleteQueueActualDirtyHidxHours == 12
-    assert sample.deleteQueueActualDirtyCidxHours == 13
-    assert sample.deleteQueueActualDeleteSkips == 5
+    assert sample.deleteQueuePathBlockEntries == 6
+    assert sample.deleteQueuePathBlockHourEntries == 7
+    assert sample.deleteQueuePathBlockCameraEntries == 8
+    assert sample.deleteQueuePathBlockQueuedFiles == 9
+    assert sample.deleteQueuePathBlockActiveFiles == 10
+    assert sample.deleteQueuePathBlockDeleteSkips == 5
     assert sample.deleteQueueCrashRecoveredPendingDeletes == 14
     assert sample.deleteQueueCrashRecoveredCompletedDeletes == 15
     assert sample.deleteQueueCrashRestoredCompletedIndexTombstones == 16

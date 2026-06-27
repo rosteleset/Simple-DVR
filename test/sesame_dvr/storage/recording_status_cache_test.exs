@@ -4,17 +4,17 @@ defmodule SesameDvr.Storage.RecordingStatusCacheTest do
   alias SesameDvr.Config
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
-  alias SesameDvr.Retention.ActualDeleteState
+  alias SesameDvr.Retention.PathDeleteBlockState
   alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.RecordingStatusCache
 
   setup do
     RecordingStatusCache.clear()
-    ActualDeleteState.clear()
+    PathDeleteBlockState.clear()
 
     on_exit(fn ->
       RecordingStatusCache.clear()
-      ActualDeleteState.clear()
+      PathDeleteBlockState.clear()
     end)
   end
 
@@ -79,7 +79,7 @@ defmodule SesameDvr.Storage.RecordingStatusCacheTest do
              )
 
     :ok =
-      ActualDeleteState.mark_delete_queued(%{
+      PathDeleteBlockState.mark_delete_queued(%{
         type: :file,
         path: segment_path,
         volume_id: volume.id,

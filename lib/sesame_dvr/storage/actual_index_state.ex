@@ -825,6 +825,25 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   def mark_hour_delete_queued(_volume_id, _camera, _hour_key, _delete_task_id), do: 0
 
+  def mark_delete_queued_batch(entries) when is_list(entries) do
+    result =
+      FFmpegIngest.actual_index_mark_delete_queued_batch(
+        entries,
+        cidx_actual_ttl_ms()
+      )
+
+    entries
+    |> Enum.flat_map(&mark_entry_camera_key/1)
+    |> Enum.uniq()
+    |> Enum.each(fn {volume_id, camera} ->
+      persist_cidx_actual_journal(volume_id, camera, [])
+    end)
+
+    result
+  end
+
+  def mark_delete_queued_batch(_entries), do: 0
+
   def mark_delete_active(delete_task_id),
     do: FFmpegIngest.actual_index_mark_delete_active(delete_task_id)
 
@@ -849,6 +868,16 @@ defmodule SesameDvr.Storage.ActualIndexState do
   end
 
   def cidx_pending_keys(_opts \\ []), do: FFmpegIngest.actual_index_cidx_pending_keys()
+
+  defp mark_entry_camera_key(%{volume_id: volume_id, camera: camera})
+       when is_binary(volume_id) and volume_id != "" and is_binary(camera) and camera != "",
+       do: [{volume_id, camera}]
+
+  defp mark_entry_camera_key(%{"volume_id" => volume_id, "camera" => camera})
+       when is_binary(volume_id) and volume_id != "" and is_binary(camera) and camera != "",
+       do: [{volume_id, camera}]
+
+  defp mark_entry_camera_key(_entry), do: []
 
   def cidx_pending_key_age_stats(keys, _opts \\ []) do
     keys

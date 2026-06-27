@@ -29,7 +29,7 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.Onvif.EventStore
   alias SesameDvr.Onvif.MotionEventRangeStore
   alias SesameDvr.Onvif.MotionTimelineCache
-  alias SesameDvr.Retention.ActualDeleteState
+  alias SesameDvr.Retention.PathDeleteBlockState
   alias SesameDvr.Web.AdminPassword
   alias SesameDvr.Web.HLSSessionStore
   alias SesameDvr.Web.InternalPlaybackToken
@@ -87,7 +87,7 @@ defmodule SesameDvr.Web.RouterTest do
     HLSSessionStore.clear()
     SegmentPartCache.clear()
     RecordingStatusCache.clear()
-    ActualDeleteState.clear()
+    PathDeleteBlockState.clear()
     CameraIndexCache.clear()
     HourIndexCache.clear()
     TimelapseSegmentsCache.clear()
@@ -116,7 +116,7 @@ defmodule SesameDvr.Web.RouterTest do
     on_exit(fn ->
       HLSSessionStore.clear()
       SegmentPartCache.clear()
-      ActualDeleteState.clear()
+      PathDeleteBlockState.clear()
       CameraIndexCache.clear()
       HourIndexCache.clear()
       FFmpegLogStore.clear(camera.name)
@@ -2238,7 +2238,7 @@ defmodule SesameDvr.Web.RouterTest do
              RecordingStatusCache.ranges(config, camera_name, status_snapshot: status_snapshot)
 
     :ok =
-      ActualDeleteState.mark_delete_queued(%{
+      PathDeleteBlockState.mark_delete_queued(%{
         type: :file,
         path: first_path,
         volume_id: volume.id,
@@ -2251,7 +2251,7 @@ defmodule SesameDvr.Web.RouterTest do
              RecordingStatusCache.ranges(config, camera_name, status_snapshot: status_snapshot)
 
     :ok =
-      ActualDeleteState.mark_delete_failed(
+      PathDeleteBlockState.mark_delete_failed(
         %{
           type: :file,
           path: first_path,

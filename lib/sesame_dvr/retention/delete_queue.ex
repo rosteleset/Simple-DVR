@@ -10,7 +10,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   alias SesameDvr.Debug.TraceRegistry
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.DiskIoScheduler
-  alias SesameDvr.Retention.ActualDeleteState
+  alias SesameDvr.Retention.PathDeleteBlockState
   alias SesameDvr.Retention.DeletePendingJournal
   alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Storage.ActualIndexState
@@ -439,29 +439,40 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp enqueue_many_tasks(state, tasks, opts \\ []) when is_list(tasks) do
     server_started_us = monotonic_us()
-    enqueue_opts = pending_journal_enqueue_opts(opts)
+
+    enqueue_opts =
+      opts
+      |> pending_journal_enqueue_opts()
+      |> Keyword.put(:defer_actual_index_mark?, true)
 
     reduce_started_us = monotonic_us()
 
-    {state, report, pending_journal_entries} =
+    {state, report, pending_journal_entries, actual_index_mark_entries} =
       state
       |> prune_completed_cache()
       |> then(fn state ->
-        Enum.reduce(tasks, {state, empty_enqueue_report(), []}, fn task,
-                                                                   {state, report,
-                                                                    pending_journal_entries} ->
+        Enum.reduce(tasks, {state, empty_enqueue_report(), [], []}, fn task,
+                                                                       {state, report,
+                                                                        pending_journal_entries,
+                                                                        actual_index_mark_entries} ->
           task = normalize_task(task)
           {state, result} = enqueue_task_result(state, task, enqueue_opts)
 
           {
             state,
             put_enqueue_report_result(report, result, task),
-            collect_pending_journal_entry(result, pending_journal_entries)
+            collect_pending_journal_entry(result, pending_journal_entries),
+            collect_actual_index_mark_entry(result, actual_index_mark_entries)
           }
         end)
       end)
 
     reduce_us = elapsed_us(reduce_started_us)
+
+    {actual_index_mark_result, actual_index_mark_us} =
+      timed_us(fn -> flush_actual_index_mark_entries(actual_index_mark_entries) end)
+
+    :ok = actual_index_mark_result
 
     {flush_result, pending_journal_flush_us} =
       timed_us(fn -> flush_pending_journal_entries(pending_journal_entries, state, opts) end)
@@ -471,6 +482,11 @@ defmodule SesameDvr.Retention.DeleteQueue do
     report =
       report
       |> Map.update!(:enqueueTaskReduceUs, &(&1 + reduce_us))
+      |> Map.update!(:actualMarkDeleteQueuedUs, &(&1 + actual_index_mark_us))
+      |> Map.update!(
+        :actualMarkDeleteQueuedCount,
+        &(&1 + length(actual_index_mark_entries))
+      )
       |> Map.update!(:pendingJournalFlushUs, &(&1 + pending_journal_flush_us))
       |> Map.update!(:pendingJournalFlushCount, &(&1 + length(pending_journal_entries)))
       |> Map.put(:enqueueServerUs, elapsed_us(server_started_us))
@@ -502,8 +518,34 @@ defmodule SesameDvr.Retention.DeleteQueue do
        ),
        do: [{task, volume_key} | pending_journal_entries]
 
+  defp collect_pending_journal_entry(
+         {:accepted, %{pending_journal: {task, volume_key}}},
+         pending_journal_entries
+       ),
+       do: [{task, volume_key} | pending_journal_entries]
+
   defp collect_pending_journal_entry(_result, pending_journal_entries),
     do: pending_journal_entries
+
+  defp collect_actual_index_mark_entry(
+         {:accepted, %{actual_index_mark: actual_index_mark}},
+         actual_index_mark_entries
+       )
+       when is_map(actual_index_mark),
+       do: [actual_index_mark | actual_index_mark_entries]
+
+  defp collect_actual_index_mark_entry(_result, actual_index_mark_entries),
+    do: actual_index_mark_entries
+
+  defp flush_actual_index_mark_entries([]), do: :ok
+
+  defp flush_actual_index_mark_entries(actual_index_mark_entries) do
+    actual_index_mark_entries
+    |> Enum.reverse()
+    |> ActualIndexState.mark_delete_queued_batch()
+
+    :ok
+  end
 
   defp flush_pending_journal_entries([], _state, _opts), do: :ok
 
@@ -585,6 +627,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp enqueue_result_timings({:accepted, {:pending_journal, _task, _volume_key, timings}}),
     do: timings
 
+  defp enqueue_result_timings({:accepted, %{timings: timings}}), do: timings
+
   defp enqueue_result_timings({:accepted, {:timings, timings}}), do: timings
   defp enqueue_result_timings(_result), do: %{}
 
@@ -627,7 +671,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
       |> Enum.reduce({state, 0}, fn task, {state, count} ->
         {state, result} =
           enqueue_task_result(state, normalize_task(task),
-            bypass_actual_delete_state?: true,
+            bypass_path_delete_block_state?: true,
             bypass_queue_limits?: true,
             count_metrics?: false,
             journal?: false
@@ -641,7 +685,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
       end)
 
     completed_tasks = Map.get(replay, :completedTasks, [])
-    :ok = ActualDeleteState.mark_delete_done(completed_tasks)
+    :ok = mark_path_delete_block_state_done(completed_tasks)
     :ok = restore_completed_actual_index_feedback(completed_tasks, opts)
 
     {state, restored_completed_index_tombstones} =
@@ -764,8 +808,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
       missingDirIndexSkipped: state.missing_dir_index_skipped,
       skippedCompleted: state.skipped_completed,
       skippedCoveredFiles: state.skipped_covered_files,
-      actualDeleteSkips: state.actual_delete_skips,
-      actualDeleteState: ActualDeleteState.stats(),
+      pathDeleteBlockSkips: state.actual_delete_skips,
+      pathDeleteBlockState: PathDeleteBlockState.stats(),
       deletePendingJournal:
         Map.drop(state.delete_pending_journal_replay, [:tasks, :completedTasks]),
       completedCacheSize: map_size(state.completed_keys),
@@ -1218,6 +1262,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
     key = task_key(type, path)
     task = Map.put(task, :path, elem(key, 1))
     count_metrics? = Keyword.get(opts, :count_metrics?, true)
+    actual_index_mark = actual_index_delete_task(task)
+    actual_index_task? = actual_index_mark != :ignore
 
     cond do
       completed_key?(state, key) ->
@@ -1243,8 +1289,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
         trace_delete_queue_enqueued(type, task, key)
         {state, :accepted}
 
-      not Keyword.get(opts, :bypass_actual_delete_state?, false) and
-          ActualDeleteState.delete_blocked?(task) ->
+      not actual_index_task? and
+        not bypass_path_delete_block_state?(opts) and
+          PathDeleteBlockState.delete_blocked?(task) ->
         {Map.update!(state, :actual_delete_skips, &(&1 + 1)), :accepted}
 
       true ->
@@ -1266,16 +1313,21 @@ defmodule SesameDvr.Retention.DeleteQueue do
             end
             |> put_task_indexes(key)
 
-          {state, mark_timings} =
+          {state, mark_timings, actual_index_mark_entry} =
             if MapSet.member?(state.queued_keys, key) do
-              {state, %{}}
+              {state, %{}, nil}
             else
               volume_key = volume_key(task, state)
 
-              {mark_result, mark_us} =
-                timed_us(fn -> mark_delete_queued(task, volume_key, state, opts) end)
+              {{:ok, deferred_actual_index_mark}, mark_us} =
+                timed_us(fn ->
+                  mark_delete_queued(task, actual_index_mark, volume_key, state, opts)
+                end)
 
-              :ok = mark_result
+              actual_index_mark_entry =
+                if Keyword.get(opts, :defer_actual_index_mark?, false),
+                  do: deferred_actual_index_mark,
+                  else: nil
 
               state =
                 %{
@@ -1286,15 +1338,30 @@ defmodule SesameDvr.Retention.DeleteQueue do
                 |> increment_queued_task_counts(key, volume_key)
                 |> enqueue_volume_task(volume_key, key, :back)
 
-              {state,
-               %{
-                 actualMarkDeleteQueuedUs: mark_us,
-                 actualMarkDeleteQueuedCount: 1
-               }}
+              mark_timings =
+                if is_map(actual_index_mark_entry) do
+                  %{}
+                else
+                  %{
+                    actualMarkDeleteQueuedUs: mark_us,
+                    actualMarkDeleteQueuedCount: 1
+                  }
+                end
+
+              {state, mark_timings, actual_index_mark_entry}
             end
 
           trace_delete_queue_enqueued(type, task, key)
-          result = pending_journal_result(task, state, key, opts, mark_timings)
+
+          result =
+            enqueue_accept_result(
+              task,
+              state,
+              key,
+              opts,
+              mark_timings,
+              actual_index_mark_entry
+            )
 
           if type == :dir do
             {drop_child_file_tasks(state, elem(key, 1), expanded?: true), result}
@@ -1305,19 +1372,39 @@ defmodule SesameDvr.Retention.DeleteQueue do
     end
   end
 
-  defp pending_journal_result(task, state, key, opts, timings) do
-    cond do
-      Keyword.get(opts, :collect_pending_journal?, false) and
-          Map.has_key?(state.task_volumes, key) ->
-        {:accepted, {:pending_journal, task, Map.fetch!(state.task_volumes, key), timings}}
+  defp enqueue_accept_result(task, state, key, opts, timings, actual_index_mark_entry) do
+    data =
+      %{}
+      |> maybe_put_pending_journal_result(task, state, key, opts)
+      |> maybe_put_enqueue_timings(timings)
+      |> maybe_put_actual_index_mark_result(actual_index_mark_entry)
 
-      timings != %{} ->
-        {:accepted, {:timings, timings}}
-
-      true ->
-        :accepted
+    if map_size(data) == 0 do
+      :accepted
+    else
+      {:accepted, data}
     end
   end
+
+  defp maybe_put_pending_journal_result(data, task, state, key, opts) do
+    if Keyword.get(opts, :collect_pending_journal?, false) and
+         Map.has_key?(state.task_volumes, key) do
+      Map.put(data, :pending_journal, {task, Map.fetch!(state.task_volumes, key)})
+    else
+      data
+    end
+  end
+
+  defp maybe_put_enqueue_timings(data, timings) when is_map(timings) and map_size(timings) > 0,
+    do: Map.put(data, :timings, timings)
+
+  defp maybe_put_enqueue_timings(data, _timings), do: data
+
+  defp maybe_put_actual_index_mark_result(data, actual_index_mark_entry)
+       when is_map(actual_index_mark_entry),
+       do: Map.put(data, :actual_index_mark, actual_index_mark_entry)
+
+  defp maybe_put_actual_index_mark_result(data, _actual_index_mark_entry), do: data
 
   defp timed_us(fun) when is_function(fun, 0) do
     started_us = monotonic_us()
@@ -1522,37 +1609,49 @@ defmodule SesameDvr.Retention.DeleteQueue do
     {Map.get(state.tasks, key), remove_queued_task_key(state, key)}
   end
 
-  defp mark_delete_queued(task, volume_key, state, opts) do
-    :ok = ActualDeleteState.mark_delete_queued(task)
-    :ok = mark_actual_index_delete_queued(task)
+  defp mark_delete_queued(task, actual_index_mark, volume_key, state, opts) do
+    deferred_actual_index_mark =
+      case actual_index_mark do
+        :ignore ->
+          :ok = PathDeleteBlockState.mark_delete_queued(task)
+          nil
+
+        actual_index_mark ->
+          if Keyword.get(opts, :defer_actual_index_mark?, false) do
+            actual_index_mark_entry(actual_index_mark)
+          else
+            :ok = mark_actual_index_delete_queued(actual_index_mark)
+            nil
+          end
+      end
 
     if Keyword.get(opts, :journal?, true) do
       DeletePendingJournal.put_pending(task, volume_key, state.volume_roots, opts)
     end
 
-    :ok
+    {:ok, deferred_actual_index_mark}
   end
 
   defp mark_delete_active(task_or_tasks, volume_key, state) do
-    :ok = ActualDeleteState.mark_delete_active(task_or_tasks)
+    :ok = mark_path_delete_block_state_active(task_or_tasks)
     :ok = mark_actual_index_delete_active(task_or_tasks)
     DeletePendingJournal.put_active(task_or_tasks, volume_key, state.volume_roots)
   end
 
   defp mark_delete_done(task_or_tasks, state) do
-    :ok = ActualDeleteState.mark_delete_done(task_or_tasks)
+    :ok = mark_path_delete_block_state_done(task_or_tasks)
     :ok = mark_actual_index_delete_done(task_or_tasks)
     DeletePendingJournal.put_done(task_or_tasks, state.volume_roots)
   end
 
   defp mark_delete_failed(task_or_tasks, reason, state) do
-    :ok = ActualDeleteState.mark_delete_failed(task_or_tasks, reason)
+    :ok = mark_path_delete_block_state_failed(task_or_tasks, reason)
     :ok = mark_actual_index_delete_failed(task_or_tasks)
     DeletePendingJournal.put_failed(task_or_tasks, reason, state.volume_roots)
   end
 
-  defp mark_actual_index_delete_queued(task) do
-    case actual_index_delete_task(task) do
+  defp mark_actual_index_delete_queued(actual_index_mark) do
+    case actual_index_mark do
       {:ok, volume_id, camera, hour_key, segment_id, delete_task_id} ->
         _marked =
           ActualIndexState.mark_delete_queued(
@@ -1579,6 +1678,68 @@ defmodule SesameDvr.Retention.DeleteQueue do
       :ignore ->
         :ok
     end
+  end
+
+  defp actual_index_mark_entry({:ok, volume_id, camera, hour_key, segment_id, delete_task_id}) do
+    %{
+      kind: "segment",
+      volume_id: volume_id,
+      camera: camera,
+      hour_key: hour_key,
+      segment_id: segment_id,
+      delete_task_id: delete_task_id
+    }
+  end
+
+  defp actual_index_mark_entry({:ok_hour, volume_id, camera, hour_key, delete_task_id}) do
+    %{
+      kind: "hour",
+      volume_id: volume_id,
+      camera: camera,
+      hour_key: hour_key,
+      segment_id: "",
+      delete_task_id: delete_task_id
+    }
+  end
+
+  defp actual_index_mark_entry(:ignore), do: nil
+
+  defp mark_path_delete_block_state_active(task_or_tasks) do
+    task_or_tasks
+    |> path_delete_block_state_tasks()
+    |> mark_path_delete_block_state(:delete_active)
+  end
+
+  defp mark_path_delete_block_state_done(task_or_tasks) do
+    task_or_tasks
+    |> path_delete_block_state_tasks()
+    |> mark_path_delete_block_state(:deleted)
+  end
+
+  defp mark_path_delete_block_state_failed(task_or_tasks, reason) do
+    task_or_tasks
+    |> path_delete_block_state_tasks()
+    |> mark_path_delete_block_state({:delete_failed, reason})
+  end
+
+  defp mark_path_delete_block_state([], _status), do: :ok
+
+  defp mark_path_delete_block_state(tasks, :delete_active),
+    do: PathDeleteBlockState.mark_delete_active(tasks)
+
+  defp mark_path_delete_block_state(tasks, :deleted), do: PathDeleteBlockState.mark_delete_done(tasks)
+
+  defp mark_path_delete_block_state(tasks, {:delete_failed, reason}),
+    do: PathDeleteBlockState.mark_delete_failed(tasks, reason)
+
+  defp path_delete_block_state_tasks(task_or_tasks) do
+    task_or_tasks
+    |> List.wrap()
+    |> Enum.filter(&(actual_index_delete_task(&1) == :ignore))
+  end
+
+  defp bypass_path_delete_block_state?(opts) do
+    Keyword.get(opts, :bypass_path_delete_block_state?, false)
   end
 
   defp mark_actual_index_delete_active(task_or_tasks) do
@@ -1707,7 +1868,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp actual_index_delete_task_id(_task), do: nil
 
   defp forget_delete_task(task, state, opts) do
-    :ok = ActualDeleteState.forget(task)
+    :ok = PathDeleteBlockState.forget(task)
 
     if Keyword.get(opts, :journal?, true) do
       DeletePendingJournal.put_done(task, state.volume_roots)

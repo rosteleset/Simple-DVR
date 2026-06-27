@@ -1453,7 +1453,7 @@
       deleteQueue: lifecycleCard("delete-queue", "DeleteQueue", "physical delete", [
         ["pending", deleteQueuePendingSplitText(deleteQueue)],
         ["active", `${formatCount(deleteQueue.activeTasks)} tasks · ${formatCount(deleteQueue.activeWorkers)} workers`],
-        ["actual", deleteQueueActualStateText(deleteQueue)],
+        ["path block", deleteQueuePathBlockStateText(deleteQueue)],
         ["throughput", deleteQueueThroughputText(deleteQueue)],
         ["head", lifecycleDeleteHeadText(deleteQueue)]
       ]),
@@ -2532,7 +2532,7 @@
         ["Queued / active", deleteQueueQueuedActiveSplitText(deleteQueue)],
         ["Dir deletes", `${formatCount(deleteQueue.activeDirDeletes)} / ${formatCount(deleteQueue.maxActiveDirDeletes)}`],
         ["Workers", `${formatCount(deleteQueue.activeDeletes)} / ${formatCount(deleteQueue.maxWorkers)}`],
-        ["Actual state", deleteQueueActualStateText(deleteQueue)],
+        ["Path delete block", deleteQueuePathBlockStateText(deleteQueue)],
         ["Queue limits", deleteQueueLimitsText(deleteQueue)],
         ["Throughput counters", deleteQueueThroughputText(deleteQueue)],
         ["Retries / failures", `${formatCount(deleteQueue.retries)} / ${formatCount(deleteQueue.failures)}`]
@@ -4361,20 +4361,20 @@
     ].filter(Boolean).join(" · ");
   }
 
-  function deleteQueueActualStateText(queue) {
-    const actual = queue.actualDeleteState || {};
+  function deleteQueuePathBlockStateText(queue) {
+    const block = queue.pathDeleteBlockState || {};
     return [
-      `${formatCount(actual.entries)} entries`,
-      `${formatCount(actual.actualHourEntries)} hours`,
-      `${formatCount(actual.actualCameraEntries)} cameras`,
-      `${formatCount(actual.deleteQueued)} queued`,
-      `${formatCount(actual.deleteActive)} active`,
-      `${formatCount(actual.deleted)} deleted`,
-      `${formatCount(actual.deleteFailed)} failed`,
-      `${formatCount(actual.dirtyHidxHours)} dirty hidx`,
-      `${formatCount(actual.dirtyCidxHours)} dirty cidx`,
-      queue.actualDeleteSkips != null ? `${formatCount(queue.actualDeleteSkips)} skips` : null,
-      actual.oldestActualChangeAgeMs != null ? `oldest ${formatMs(actual.oldestActualChangeAgeMs)}` : null
+      `${formatCount(block.entries)} entries`,
+      `${formatCount(block.hourEntries)} hours`,
+      `${formatCount(block.cameraEntries)} cameras`,
+      `${formatCount(block.deleteQueued)} queued`,
+      `${formatCount(block.deleteActive)} active`,
+      `${formatCount(block.deleted)} deleted`,
+      `${formatCount(block.deleteFailed)} failed`,
+      `${formatCount(block.deleteQueuedFiles)} queued files`,
+      `${formatCount(block.deleteActiveFiles)} active files`,
+      queue.pathDeleteBlockSkips != null ? `${formatCount(queue.pathDeleteBlockSkips)} skips` : null,
+      block.oldestChangeAgeMs != null ? `oldest ${formatMs(block.oldestChangeAgeMs)}` : null
     ].filter(Boolean).join(" · ");
   }
 
@@ -5004,7 +5004,7 @@
       `${formatCount(actual.deleteDoneTransitions)} done transitions`,
       `${formatCount(actual.missingDeleteMarks)} missing marks`,
       `${formatCount(actual.duplicatePlannerSkips)} duplicate skips`,
-      queue && queue.actualDeleteSkips != null ? `${formatCount(queue.actualDeleteSkips)} queue skips` : null
+      queue && queue.pathDeleteBlockSkips != null ? `${formatCount(queue.pathDeleteBlockSkips)} queue skips` : null
     ].filter(Boolean).join(" · ") || "-";
   }
 
@@ -5148,34 +5148,6 @@
       `${formatCount(cidx.reads || 0)} reads`,
       `${formatCount(cidx.acks || 0)} acks`,
       cidx.lagMs != null ? `lag ${formatDurationMsShort(cidx.lagMs)}` : null
-    ].filter(Boolean).join(" · ") || "-";
-  }
-
-  function actualHourStateTailCacheText(queue) {
-    if (!queue) return "-";
-    const actual = queue.actualDeleteState || {};
-    const ttl = actual.ttlMs || {};
-    if (Object.keys(actual).length === 0) return "not populated yet";
-    return [
-      `${formatCount(actual.entries)} entries`,
-      `${formatCount(actual.actualHourEntries)} hours`,
-      `${formatCount(actual.deleteQueued)} queued`,
-      `${formatCount(actual.deleteActive)} active`,
-      `${formatCount(actual.deleted)} deleted`,
-      `${formatCount(actual.deleteFailed)} failed`,
-      `${formatCount(actual.deleteQueuedSegments)} queued segments`,
-      `${formatCount(actual.deleteActiveSegments)} active segments`,
-      `${formatCount(actual.deletedNotMaterializedSegments)} deleted not materialized`,
-      `${formatCount(actual.dirtyHidxHours)} dirty hidx`,
-      `${formatCount(actual.dirtyCidxHours)} dirty cidx`,
-      queue.actualDeleteSkips != null ? `${formatCount(queue.actualDeleteSkips)} skips` : null,
-      ttl.pending != null ? `pending ttl ${formatDurationMsShort(ttl.pending)}` : null,
-      ttl.deleted != null ? `deleted ttl ${formatDurationMsShort(ttl.deleted)}` : null,
-      ttl.failed != null ? `failed ttl ${formatDurationMsShort(ttl.failed)}` : null,
-      actual.oldestChangeAgeMs != null ? `oldest change ${formatDurationMsShort(actual.oldestChangeAgeMs)}` : null,
-      actual.oldestActualChangeAgeMs != null
-        ? `oldest actual ${formatDurationMsShort(actual.oldestActualChangeAgeMs)}`
-        : null
     ].filter(Boolean).join(" · ") || "-";
   }
 
@@ -7197,7 +7169,7 @@
       `queued ${formatCount(row.deleteQueueQueuedTasks)}`,
       `active ${formatCount(row.deleteQueueActiveTasks)}`,
       `workers ${formatCount(row.deleteQueueActiveWorkers)}`,
-      row.deleteQueueActualEntries != null ? `actual ${formatCount(row.deleteQueueActualEntries)}` : null,
+      row.deleteQueuePathBlockEntries != null ? `path block ${formatCount(row.deleteQueuePathBlockEntries)}` : null,
       row.deleteQueueCrashRecoveredPendingDeletes != null ? `recovered queued ${formatCount(row.deleteQueueCrashRecoveredPendingDeletes)}` : null,
       row.deleteQueueCrashRecoveredCompletedDeletes != null ? `recovered deleted ${formatCount(row.deleteQueueCrashRecoveredCompletedDeletes)}` : null,
       `retries ${formatCount(row.deleteQueueRetries)}`,
