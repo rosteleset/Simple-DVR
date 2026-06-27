@@ -889,6 +889,17 @@ defmodule SesameDvr.Retention.Scheduler do
       actualCandidateLookupMs: Map.get(report, :actual_candidate_lookup_ms, 0),
       actualCandidateLookupCount: Map.get(report, :actual_candidate_lookup_count, 0),
       actualCandidateLookupConcurrency: Map.get(report, :actual_candidate_lookup_concurrency, 0),
+      deleteQueueEnqueueMs: Map.get(report, :delete_queue_enqueue_ms, 0),
+      deleteQueueEnqueueCount: Map.get(report, :delete_queue_enqueue_count, 0),
+      deleteQueueEnqueueServerMs: Map.get(report, :delete_queue_enqueue_server_ms, 0),
+      deleteQueueEnqueueReduceMs: Map.get(report, :delete_queue_enqueue_reduce_ms, 0),
+      deleteQueueActualMarkQueuedMs: Map.get(report, :delete_queue_actual_mark_queued_ms, 0),
+      deleteQueueActualMarkQueuedCount:
+        Map.get(report, :delete_queue_actual_mark_queued_count, 0),
+      deleteQueuePendingJournalMs: Map.get(report, :delete_queue_pending_journal_ms, 0),
+      deleteQueuePendingJournalCount: Map.get(report, :delete_queue_pending_journal_count, 0),
+      deleteQueueEnqueueAccepted: Map.get(report, :delete_queue_enqueue_accepted, 0),
+      deleteQueueEnqueueRejected: Map.get(report, :delete_queue_enqueue_rejected, 0),
       catalogSummaryCheckMs: Map.get(report, :catalog_summary_check_ms, 0),
       catalogSummaryCheckCount: Map.get(report, :catalog_summary_check_count, 0),
       hourDirLookupMs: Map.get(report, :hour_dir_lookup_ms, 0),
@@ -988,6 +999,43 @@ defmodule SesameDvr.Retention.Scheduler do
       field(
         :"#{prefix}_actual_candidate_lookup_concurrency",
         Map.get(report, :actual_candidate_lookup_concurrency, 0)
+      ),
+      field(:"#{prefix}_delete_queue_enqueue_ms", Map.get(report, :delete_queue_enqueue_ms, 0)),
+      field(
+        :"#{prefix}_delete_queue_enqueue_count",
+        Map.get(report, :delete_queue_enqueue_count, 0)
+      ),
+      field(
+        :"#{prefix}_delete_queue_enqueue_server_ms",
+        Map.get(report, :delete_queue_enqueue_server_ms, 0)
+      ),
+      field(
+        :"#{prefix}_delete_queue_enqueue_reduce_ms",
+        Map.get(report, :delete_queue_enqueue_reduce_ms, 0)
+      ),
+      field(
+        :"#{prefix}_delete_queue_actual_mark_queued_ms",
+        Map.get(report, :delete_queue_actual_mark_queued_ms, 0)
+      ),
+      field(
+        :"#{prefix}_delete_queue_actual_mark_queued_count",
+        Map.get(report, :delete_queue_actual_mark_queued_count, 0)
+      ),
+      field(
+        :"#{prefix}_delete_queue_pending_journal_ms",
+        Map.get(report, :delete_queue_pending_journal_ms, 0)
+      ),
+      field(
+        :"#{prefix}_delete_queue_pending_journal_count",
+        Map.get(report, :delete_queue_pending_journal_count, 0)
+      ),
+      field(
+        :"#{prefix}_delete_queue_enqueue_accepted",
+        Map.get(report, :delete_queue_enqueue_accepted, 0)
+      ),
+      field(
+        :"#{prefix}_delete_queue_enqueue_rejected",
+        Map.get(report, :delete_queue_enqueue_rejected, 0)
       ),
       field(:"#{prefix}_hour_dir_lookup_ms", Map.get(report, :hour_dir_lookup_ms, 0)),
       field(:"#{prefix}_hour_dir_lookup_count", Map.get(report, :hour_dir_lookup_count, 0)),

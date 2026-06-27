@@ -381,7 +381,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   def handle_call({:enqueue_many, tasks, opts}, _from, state) when is_list(tasks) do
     {state, report} = enqueue_many_tasks(state, tasks, opts)
-    {:reply, enqueue_many_reply(report), state}
+    {:reply, enqueue_many_reply(report, opts), state}
   end
 
   def handle_call(:flush, from, state) do
@@ -438,7 +438,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp enqueue_many_tasks(state, tasks, opts \\ []) when is_list(tasks) do
+    server_started_us = monotonic_us()
     enqueue_opts = pending_journal_enqueue_opts(opts)
+
+    reduce_started_us = monotonic_us()
 
     {state, report, pending_journal_entries} =
       state
@@ -458,7 +461,20 @@ defmodule SesameDvr.Retention.DeleteQueue do
         end)
       end)
 
-    :ok = flush_pending_journal_entries(pending_journal_entries, state, opts)
+    reduce_us = elapsed_us(reduce_started_us)
+
+    {flush_result, pending_journal_flush_us} =
+      timed_us(fn -> flush_pending_journal_entries(pending_journal_entries, state, opts) end)
+
+    :ok = flush_result
+
+    report =
+      report
+      |> Map.update!(:enqueueTaskReduceUs, &(&1 + reduce_us))
+      |> Map.update!(:pendingJournalFlushUs, &(&1 + pending_journal_flush_us))
+      |> Map.update!(:pendingJournalFlushCount, &(&1 + length(pending_journal_entries)))
+      |> Map.put(:enqueueServerUs, elapsed_us(server_started_us))
+      |> finalize_enqueue_report_timings()
 
     {schedule_drain(state), report}
   end
@@ -481,7 +497,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp pending_journal_batch?(_opts), do: true
 
   defp collect_pending_journal_entry(
-         {:accepted, {:pending_journal, task, volume_key}},
+         {:accepted, {:pending_journal, task, volume_key, _timings}},
          pending_journal_entries
        ),
        do: [{task, volume_key} | pending_journal_entries]
@@ -513,7 +529,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
       acceptedDirs: 0,
       rejected: [],
       rejectedFiles: 0,
-      rejectedDirs: 0
+      rejectedDirs: 0,
+      enqueueServerUs: 0,
+      enqueueTaskReduceUs: 0,
+      actualMarkDeleteQueuedUs: 0,
+      actualMarkDeleteQueuedCount: 0,
+      pendingJournalFlushUs: 0,
+      pendingJournalFlushCount: 0
     }
   end
 
@@ -530,24 +552,69 @@ defmodule SesameDvr.Retention.DeleteQueue do
     |> Map.update!(:rejectedDirs, &(&1 + 1))
   end
 
-  defp put_enqueue_report_result(report, _result, %{type: :file}) do
+  defp put_enqueue_report_result(report, result, %{type: :file}) do
     report
     |> Map.update!(:accepted, &(&1 + 1))
     |> Map.update!(:acceptedFiles, &(&1 + 1))
+    |> put_enqueue_result_timings(result)
   end
 
-  defp put_enqueue_report_result(report, _result, %{type: type})
+  defp put_enqueue_report_result(report, result, %{type: type})
        when type in [:dir, :empty_dir, :indexed_dir] do
     report
     |> Map.update!(:accepted, &(&1 + 1))
     |> Map.update!(:acceptedDirs, &(&1 + 1))
+    |> put_enqueue_result_timings(result)
   end
 
-  defp put_enqueue_report_result(report, _result, _task), do: report
+  defp put_enqueue_report_result(report, result, _task),
+    do: put_enqueue_result_timings(report, result)
 
-  defp enqueue_many_reply(%{rejectedFiles: 0, rejectedDirs: 0}), do: :ok
+  defp put_enqueue_result_timings(report, result) do
+    case enqueue_result_timings(result) do
+      %{actualMarkDeleteQueuedUs: mark_us, actualMarkDeleteQueuedCount: mark_count} ->
+        report
+        |> Map.update!(:actualMarkDeleteQueuedUs, &(&1 + mark_us))
+        |> Map.update!(:actualMarkDeleteQueuedCount, &(&1 + mark_count))
 
-  defp enqueue_many_reply(report) do
+      _other ->
+        report
+    end
+  end
+
+  defp enqueue_result_timings({:accepted, {:pending_journal, _task, _volume_key, timings}}),
+    do: timings
+
+  defp enqueue_result_timings({:accepted, {:timings, timings}}), do: timings
+  defp enqueue_result_timings(_result), do: %{}
+
+  defp finalize_enqueue_report_timings(report) do
+    report
+    |> Map.put(:enqueueServerMs, us_to_ms(Map.get(report, :enqueueServerUs, 0)))
+    |> Map.put(:enqueueTaskReduceMs, us_to_ms(Map.get(report, :enqueueTaskReduceUs, 0)))
+    |> Map.put(
+      :actualMarkDeleteQueuedMs,
+      us_to_ms(Map.get(report, :actualMarkDeleteQueuedUs, 0))
+    )
+    |> Map.put(
+      :pendingJournalFlushMs,
+      us_to_ms(Map.get(report, :pendingJournalFlushUs, 0))
+    )
+    |> Map.drop([
+      :enqueueServerUs,
+      :enqueueTaskReduceUs,
+      :actualMarkDeleteQueuedUs,
+      :pendingJournalFlushUs
+    ])
+  end
+
+  defp enqueue_many_reply(report), do: enqueue_many_reply(report, [])
+
+  defp enqueue_many_reply(%{rejectedFiles: 0, rejectedDirs: 0} = report, opts) do
+    if Keyword.get(opts, :report?, false), do: {:ok, report}, else: :ok
+  end
+
+  defp enqueue_many_reply(report, _opts) do
     {:limited, %{report | rejected: Enum.reverse(report.rejected)}}
   end
 
@@ -566,7 +633,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
             journal?: false
           )
 
-        if result == :accepted do
+        if enqueue_accepted?(result) do
           {state, count + 1}
         else
           {state, count}
@@ -590,6 +657,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
     %{state | delete_pending_journal_replay: replay}
   end
+
+  defp enqueue_accepted?(:accepted), do: true
+  defp enqueue_accepted?({:accepted, _metadata}), do: true
+  defp enqueue_accepted?(_result), do: false
 
   defp restore_completed_actual_index_feedback([], _opts), do: :ok
 
@@ -1195,24 +1266,35 @@ defmodule SesameDvr.Retention.DeleteQueue do
             end
             |> put_task_indexes(key)
 
-          state =
+          {state, mark_timings} =
             if MapSet.member?(state.queued_keys, key) do
-              state
+              {state, %{}}
             else
               volume_key = volume_key(task, state)
-              :ok = mark_delete_queued(task, volume_key, state, opts)
 
-              %{
-                state
-                | queued_keys: MapSet.put(state.queued_keys, key),
-                  task_volumes: Map.put(state.task_volumes, key, volume_key)
-              }
-              |> increment_queued_task_counts(key, volume_key)
-              |> enqueue_volume_task(volume_key, key, :back)
+              {mark_result, mark_us} =
+                timed_us(fn -> mark_delete_queued(task, volume_key, state, opts) end)
+
+              :ok = mark_result
+
+              state =
+                %{
+                  state
+                  | queued_keys: MapSet.put(state.queued_keys, key),
+                    task_volumes: Map.put(state.task_volumes, key, volume_key)
+                }
+                |> increment_queued_task_counts(key, volume_key)
+                |> enqueue_volume_task(volume_key, key, :back)
+
+              {state,
+               %{
+                 actualMarkDeleteQueuedUs: mark_us,
+                 actualMarkDeleteQueuedCount: 1
+               }}
             end
 
           trace_delete_queue_enqueued(type, task, key)
-          result = pending_journal_result(task, state, key, opts)
+          result = pending_journal_result(task, state, key, opts, mark_timings)
 
           if type == :dir do
             {drop_child_file_tasks(state, elem(key, 1), expanded?: true), result}
@@ -1223,16 +1305,33 @@ defmodule SesameDvr.Retention.DeleteQueue do
     end
   end
 
-  defp pending_journal_result(task, state, key, opts) do
+  defp pending_journal_result(task, state, key, opts, timings) do
     cond do
       Keyword.get(opts, :collect_pending_journal?, false) and
           Map.has_key?(state.task_volumes, key) ->
-        {:accepted, {:pending_journal, task, Map.fetch!(state.task_volumes, key)}}
+        {:accepted, {:pending_journal, task, Map.fetch!(state.task_volumes, key), timings}}
+
+      timings != %{} ->
+        {:accepted, {:timings, timings}}
 
       true ->
         :accepted
     end
   end
+
+  defp timed_us(fun) when is_function(fun, 0) do
+    started_us = monotonic_us()
+    {fun.(), elapsed_us(started_us)}
+  end
+
+  defp monotonic_us, do: System.monotonic_time(:microsecond)
+
+  defp elapsed_us(started_us) when is_integer(started_us) do
+    max(System.monotonic_time(:microsecond) - started_us, 0)
+  end
+
+  defp us_to_ms(us) when is_integer(us), do: div(max(us, 0) + 999, 1000)
+  defp us_to_ms(_us), do: 0
 
   defp queued_type_limit_exhausted?(state, :file),
     do: positive_limit_reached?(state.max_queued_files, queued_file_count(state))

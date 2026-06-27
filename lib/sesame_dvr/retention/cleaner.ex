@@ -1506,7 +1506,14 @@ defmodule SesameDvr.Retention.Cleaner do
     if tasks == [] do
       placement_results
     else
-      apply_storage_volume_delete_queue_reply(placement_results, DeleteQueue.enqueue_many(tasks))
+      started_at = System.monotonic_time()
+      reply = DeleteQueue.enqueue_many(tasks, report?: true)
+      enqueue_ms = elapsed_ms(started_at)
+      enqueue_report = delete_queue_enqueue_report(reply, enqueue_ms, length(tasks))
+
+      placement_results
+      |> apply_storage_volume_delete_queue_reply(reply)
+      |> attach_delete_queue_enqueue_report(enqueue_report)
     end
   end
 
@@ -1522,6 +1529,10 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp apply_storage_volume_delete_queue_reply(placement_results, :ok) do
+    Enum.map(placement_results, &mark_storage_volume_delete_queue_flushed/1)
+  end
+
+  defp apply_storage_volume_delete_queue_reply(placement_results, {:ok, _report}) do
     Enum.map(placement_results, &mark_storage_volume_delete_queue_flushed/1)
   end
 
@@ -1584,6 +1595,75 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp apply_storage_volume_delete_queue_reply(placement_results, _reply), do: placement_results
+
+  defp delete_queue_enqueue_report(reply, enqueue_ms, task_count) do
+    reply_report =
+      case reply do
+        {:ok, report} when is_map(report) -> report
+        {:limited, report} when is_map(report) -> report
+        _other -> %{}
+      end
+
+    %{
+      delete_queue_enqueue_ms: enqueue_ms,
+      delete_queue_enqueue_count: task_count,
+      delete_queue_enqueue_server_ms: Map.get(reply_report, :enqueueServerMs, 0),
+      delete_queue_enqueue_reduce_ms: Map.get(reply_report, :enqueueTaskReduceMs, 0),
+      delete_queue_actual_mark_queued_ms: Map.get(reply_report, :actualMarkDeleteQueuedMs, 0),
+      delete_queue_actual_mark_queued_count:
+        Map.get(reply_report, :actualMarkDeleteQueuedCount, 0),
+      delete_queue_pending_journal_ms: Map.get(reply_report, :pendingJournalFlushMs, 0),
+      delete_queue_pending_journal_count: Map.get(reply_report, :pendingJournalFlushCount, 0),
+      delete_queue_enqueue_accepted: Map.get(reply_report, :accepted, 0),
+      delete_queue_enqueue_rejected:
+        Map.get(reply_report, :rejectedFiles, 0) + Map.get(reply_report, :rejectedDirs, 0)
+    }
+  end
+
+  defp attach_delete_queue_enqueue_report(placement_results, enqueue_report)
+
+  defp attach_delete_queue_enqueue_report([], _enqueue_report), do: []
+
+  defp attach_delete_queue_enqueue_report(
+         [{:cleanup_result, volume, camera_name, report, result} | rest],
+         enqueue_report
+       ) do
+    [
+      {:cleanup_result, volume, camera_name, report,
+       merge_delete_queue_enqueue_report(result, enqueue_report)}
+      | rest
+    ]
+  end
+
+  defp attach_delete_queue_enqueue_report([other | rest], enqueue_report) do
+    [other | attach_delete_queue_enqueue_report(rest, enqueue_report)]
+  end
+
+  defp merge_delete_queue_enqueue_report(result, enqueue_report) do
+    Enum.reduce(delete_queue_enqueue_metric_keys(), result, fn key, acc ->
+      Map.update(
+        acc,
+        key,
+        Map.get(enqueue_report, key, 0),
+        &(&1 + Map.get(enqueue_report, key, 0))
+      )
+    end)
+  end
+
+  defp delete_queue_enqueue_metric_keys do
+    [
+      :delete_queue_enqueue_ms,
+      :delete_queue_enqueue_count,
+      :delete_queue_enqueue_server_ms,
+      :delete_queue_enqueue_reduce_ms,
+      :delete_queue_actual_mark_queued_ms,
+      :delete_queue_actual_mark_queued_count,
+      :delete_queue_pending_journal_ms,
+      :delete_queue_pending_journal_count,
+      :delete_queue_enqueue_accepted,
+      :delete_queue_enqueue_rejected
+    ]
+  end
 
   defp mark_storage_volume_delete_queue_flushed(
          {:cleanup_result, volume, camera_name, report, result}
@@ -7185,6 +7265,16 @@ defmodule SesameDvr.Retention.Cleaner do
       actual_candidate_lookup_ms: 0,
       actual_candidate_lookup_count: 0,
       actual_candidate_lookup_concurrency: 0,
+      delete_queue_enqueue_ms: 0,
+      delete_queue_enqueue_count: 0,
+      delete_queue_enqueue_server_ms: 0,
+      delete_queue_enqueue_reduce_ms: 0,
+      delete_queue_actual_mark_queued_ms: 0,
+      delete_queue_actual_mark_queued_count: 0,
+      delete_queue_pending_journal_ms: 0,
+      delete_queue_pending_journal_count: 0,
+      delete_queue_enqueue_accepted: 0,
+      delete_queue_enqueue_rejected: 0,
       catalog_summary_check_ms: 0,
       catalog_summary_check_count: 0,
       hour_dir_lookup_ms: 0,
@@ -7259,6 +7349,16 @@ defmodule SesameDvr.Retention.Cleaner do
       actual_candidate_lookup_ms: 0,
       actual_candidate_lookup_count: 0,
       actual_candidate_lookup_concurrency: 0,
+      delete_queue_enqueue_ms: 0,
+      delete_queue_enqueue_count: 0,
+      delete_queue_enqueue_server_ms: 0,
+      delete_queue_enqueue_reduce_ms: 0,
+      delete_queue_actual_mark_queued_ms: 0,
+      delete_queue_actual_mark_queued_count: 0,
+      delete_queue_pending_journal_ms: 0,
+      delete_queue_pending_journal_count: 0,
+      delete_queue_enqueue_accepted: 0,
+      delete_queue_enqueue_rejected: 0,
       catalog_summary_check_ms: 0,
       catalog_summary_check_count: 0,
       hour_dir_lookup_ms: 0,
@@ -7610,6 +7710,43 @@ defmodule SesameDvr.Retention.Cleaner do
     |> increment_report(
       :actual_candidate_lookup_count,
       Map.get(result, :actual_candidate_lookup_count, 0)
+    )
+    |> increment_report(:delete_queue_enqueue_ms, Map.get(result, :delete_queue_enqueue_ms, 0))
+    |> increment_report(
+      :delete_queue_enqueue_count,
+      Map.get(result, :delete_queue_enqueue_count, 0)
+    )
+    |> increment_report(
+      :delete_queue_enqueue_server_ms,
+      Map.get(result, :delete_queue_enqueue_server_ms, 0)
+    )
+    |> increment_report(
+      :delete_queue_enqueue_reduce_ms,
+      Map.get(result, :delete_queue_enqueue_reduce_ms, 0)
+    )
+    |> increment_report(
+      :delete_queue_actual_mark_queued_ms,
+      Map.get(result, :delete_queue_actual_mark_queued_ms, 0)
+    )
+    |> increment_report(
+      :delete_queue_actual_mark_queued_count,
+      Map.get(result, :delete_queue_actual_mark_queued_count, 0)
+    )
+    |> increment_report(
+      :delete_queue_pending_journal_ms,
+      Map.get(result, :delete_queue_pending_journal_ms, 0)
+    )
+    |> increment_report(
+      :delete_queue_pending_journal_count,
+      Map.get(result, :delete_queue_pending_journal_count, 0)
+    )
+    |> increment_report(
+      :delete_queue_enqueue_accepted,
+      Map.get(result, :delete_queue_enqueue_accepted, 0)
+    )
+    |> increment_report(
+      :delete_queue_enqueue_rejected,
+      Map.get(result, :delete_queue_enqueue_rejected, 0)
     )
     |> increment_report(
       :catalog_summary_check_ms,
