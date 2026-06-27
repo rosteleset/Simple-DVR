@@ -17,6 +17,7 @@ defmodule SesameDvr.Storage.ActualIndexState do
   @default_hidx_disk_mirror_ttl_ms 2 * 60 * 60 * 1_000
   @default_cidx_actual_ttl_ms 2 * 60 * 60 * 1_000
   @default_cidx_disk_mirror_ttl_ms 2 * 60 * 60 * 1_000
+  @default_repair_cache_ttl_ms 10 * 60 * 1_000
   @default_hidx_actual_max_entries 100_000
   @default_hidx_actual_max_bytes 512 * 1_024 * 1_024
   @default_hidx_disk_mirror_max_entries 100_000
@@ -40,10 +41,10 @@ defmodule SesameDvr.Storage.ActualIndexState do
       end)
 
     ttl_config = %{
-      hidx_actual_ttl_ms: Keyword.get(opts, :hidx_actual_ttl_ms, 0),
-      hidx_disk_mirror_ttl_ms: Keyword.get(opts, :hidx_disk_mirror_ttl_ms, 0),
-      cidx_actual_ttl_ms: Keyword.get(opts, :cidx_actual_ttl_ms, 0),
-      cidx_disk_mirror_ttl_ms: Keyword.get(opts, :cidx_disk_mirror_ttl_ms, 0)
+      hidx_actual_ttl_ms: repair_cache_ttl_ms(opts, :hidx_actual_ttl_ms),
+      hidx_disk_mirror_ttl_ms: repair_cache_ttl_ms(opts, :hidx_disk_mirror_ttl_ms),
+      cidx_actual_ttl_ms: repair_cache_ttl_ms(opts, :cidx_actual_ttl_ms),
+      cidx_disk_mirror_ttl_ms: repair_cache_ttl_ms(opts, :cidx_disk_mirror_ttl_ms)
     }
 
     result =
@@ -1151,6 +1152,15 @@ defmodule SesameDvr.Storage.ActualIndexState do
   end
 
   defp normalize_ttl_ms(_value, default), do: max(default, 0)
+
+  defp repair_cache_ttl_ms(opts, key) do
+    case opts
+         |> Keyword.get(key, @default_repair_cache_ttl_ms)
+         |> normalize_ttl_ms(@default_repair_cache_ttl_ms) do
+      ttl_ms when is_integer(ttl_ms) and ttl_ms > 0 -> ttl_ms
+      _other -> @default_repair_cache_ttl_ms
+    end
+  end
 
   defp normalize_hidx_snapshot(%{} = snapshot) do
     case string_value(snapshot, "status") do
