@@ -4921,6 +4921,7 @@
       `${formatCount(hidx.deletedSegments ?? actual.deletedSegments)} deleted`,
       `${formatCount(hidx.deleteFailedSegments ?? actual.deleteFailedSegments)} failed`,
       `${formatCount(hidx.dirtyHours ?? actual.dirtyHidxHours)} dirty`,
+      `${formatCount(hidx.syncedHours || 0)} synced`,
       `${formatCount(hidx.hits || 0)} hits`,
       `${formatCount(hidx.coldLoads || 0)} cold loads`,
       `${formatCount(hidx.tombstoneHits || 0)} tombstone hits`,
@@ -4946,12 +4947,11 @@
         peerEntries: hidx.hours ?? actual.actualHourEntries
       }),
       actualIndexSharedOverLimitText(mirror, hidx),
-      `${formatCount(mirror.loadedHours || 0)} loaded hours`,
-      `${formatCount(mirror.loadedSegments || 0)} loaded segments`,
+      `${formatCount(mirror.loadedHours || 0)} baseline hours`,
+      `${formatCount(mirror.loadedSegments || 0)} baseline segments`,
       `${formatCount(mirror.dirtyBaselineEntries || 0)} dirty baselines`,
       formatBytes(mirror.bytes || 0),
-      mirror.oldestLoadedAgeMs != null ? `oldest ${formatDurationMsShort(mirror.oldestLoadedAgeMs)}` : null,
-      actualIndexTtlText(mirror.effectiveTtlMs ?? mirror.ttlMs)
+      mirror.oldestLoadedAgeMs != null ? `oldest baseline ${formatDurationMsShort(mirror.oldestLoadedAgeMs)}` : null
     ].filter(Boolean).join(" · ") || "-";
   }
 
@@ -4994,6 +4994,7 @@
       `${formatCount(cidx.materializableHours ?? actual.materializableCidxHours ?? 0)} materializable`,
       `${formatCount(cidx.dirtyCameras ?? actual.dirtyCidxCameras)} dirty cameras`,
       `${formatCount(cidx.dirtyHours ?? actual.dirtyCidxHours)} dirty hours`,
+      `${formatCount(cidx.syncedCameras || 0)} synced cameras`,
       cidx.oldestDirtyAgeMs != null ? `oldest dirty ${formatDurationMsShort(cidx.oldestDirtyAgeMs)}` : null,
       `${formatCount(cidx.reads || 0)} reads`,
       `${formatCount(cidx.hits || 0)} hits`,
@@ -5013,13 +5014,12 @@
         peerEntries: cidx.hourSummaries ?? actual.actualCameraHourEntries
       }),
       actualIndexSharedOverLimitText(mirror, cidx),
-      `${formatCount(mirror.loadedCameras || 0)} loaded cameras`,
-      `${formatCount(mirror.loadedHours || 0)} loaded hours`,
+      `${formatCount(mirror.loadedCameras || 0)} baseline cameras`,
+      `${formatCount(mirror.loadedHours || 0)} baseline hours`,
       formatBytes(mirror.bytes || 0),
       mirror.oldestMaterializedAgeMs != null
-        ? `oldest materialized ${formatDurationMsShort(mirror.oldestMaterializedAgeMs)}`
-        : null,
-      actualIndexTtlText(mirror.ttlMs)
+        ? `oldest baseline ${formatDurationMsShort(mirror.oldestMaterializedAgeMs)}`
+        : null
     ].filter(Boolean).join(" · ") || "-";
   }
 
