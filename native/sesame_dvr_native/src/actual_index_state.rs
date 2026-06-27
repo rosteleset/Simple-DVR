@@ -784,21 +784,52 @@ fn cidx_disk_mirror_from_camera(
     ttl_ms: i64,
 ) -> Option<CidxDiskMirrorState> {
     let header = camera.disk_header.clone()?;
-    let hours = cidx_mirror_hours_after_ack(camera, None, camera.disk_generation);
-    let bytes = hours
-        .values()
-        .fold(0_u64, |acc, summary| acc.saturating_add(summary.bytes));
 
     Some(CidxDiskMirrorState {
         volume_id: camera.volume_id.clone(),
         camera: camera.camera.clone(),
         generation: camera.disk_generation,
         header,
-        hours,
-        bytes,
+        hours: HashMap::new(),
+        bytes: 0,
         materialized_at_ms: camera.last_materialized_at_ms.max(now),
         expires_at_ms: expires_at(now, ttl_ms),
     })
+}
+
+fn sparse_cidx_disk_mirror_from_snapshot(
+    camera: &ActualCameraState,
+    snapshot_mirror: &CidxDiskMirrorState,
+) -> CidxDiskMirrorState {
+    let hours = camera
+        .hours
+        .iter()
+        .filter_map(|(hour_key, summary)| {
+            if summary_changed_from_cidx_mirror(summary, camera, Some(snapshot_mirror)) {
+                snapshot_mirror
+                    .hours
+                    .get(hour_key)
+                    .cloned()
+                    .map(|summary| (hour_key.clone(), summary))
+            } else {
+                None
+            }
+        })
+        .collect::<HashMap<_, _>>();
+    let bytes = hours
+        .values()
+        .fold(0_u64, |acc, summary| acc.saturating_add(summary.bytes));
+
+    CidxDiskMirrorState {
+        volume_id: snapshot_mirror.volume_id.clone(),
+        camera: snapshot_mirror.camera.clone(),
+        generation: snapshot_mirror.generation,
+        header: snapshot_mirror.header.clone(),
+        hours,
+        bytes,
+        materialized_at_ms: snapshot_mirror.materialized_at_ms,
+        expires_at_ms: snapshot_mirror.expires_at_ms,
+    }
 }
 
 fn ensure_cidx_disk_mirror_baseline(state: &mut ActualIndexState, key: &CameraKey, now: i64) {
@@ -1268,13 +1299,14 @@ fn install_cidx_snapshot(
         }
         rebuild_camera_retention_index(camera_state);
 
+        let sparse_mirror = sparse_cidx_disk_mirror_from_snapshot(camera_state, &snapshot_mirror);
         camera_state.dirty_cidx =
-            camera_has_unapplied_cidx_changes_against_mirror(camera_state, Some(&snapshot_mirror));
+            camera_has_unapplied_cidx_changes_against_mirror(camera_state, Some(&sparse_mirror));
         camera_state.disk_synced = !camera_state.dirty_cidx;
         if camera_state.disk_synced {
             None
         } else {
-            Some(snapshot_mirror)
+            Some(sparse_mirror)
         }
     };
 
@@ -2646,7 +2678,7 @@ pub fn cidx_camera_snapshot_term<'a>(
     camera_path: String,
     cidx_path: String,
     cidx_actual_ttl_ms: i64,
-    _cidx_disk_mirror_ttl_ms: i64,
+    cidx_disk_mirror_ttl_ms: i64,
 ) -> NifResult<Term<'a>> {
     if volume_id.is_empty() || camera.is_empty() {
         return Term::map_new(env)
@@ -2680,56 +2712,18 @@ pub fn cidx_camera_snapshot_term<'a>(
     let mut state = STATE.lock().unwrap();
     match loaded {
         Ok(Some(snapshot)) => {
-            let camera_state =
-                state
-                    .cameras
-                    .entry(key.clone())
-                    .or_insert_with(|| ActualCameraState {
-                        volume_id: volume_id.clone(),
-                        camera: camera.clone(),
-                        volume_root: volume_root.clone(),
-                        hours: HashMap::new(),
-                        retention_hour_keys: BTreeSet::new(),
-                        deleted_hours: HashSet::new(),
-                        generation: snapshot.generation,
-                        dirty_cidx: false,
-                        disk_generation: snapshot.generation,
-                        disk_header: Some(snapshot.header.clone()),
-                        disk_synced: true,
-                        last_materialized_at_ms: now,
-                        updated_ms: now,
-                        expires_at_ms: expires_at(now, cidx_actual_ttl_ms),
-                    });
-
-            camera_state.volume_root = volume_root.clone();
-            camera_state.disk_generation = camera_state.disk_generation.max(snapshot.generation);
-            camera_state.disk_header = Some(snapshot.header.clone());
-            camera_state.last_materialized_at_ms = now;
-            camera_state.expires_at_ms = expires_at(now, cidx_actual_ttl_ms);
-            if camera_state.generation == 0 {
-                camera_state.generation = snapshot.generation;
-            }
-
-            for entry in &snapshot.entries {
-                let summary = cidx_disk_hour_summary(
-                    entry,
-                    &camera_path,
-                    snapshot.generation,
-                    now,
-                    cidx_actual_ttl_ms,
-                );
-                camera_state
-                    .hours
-                    .entry(entry.hour_key.clone())
-                    .or_insert(summary);
-            }
-            rebuild_camera_retention_index(camera_state);
-
-            camera_state.dirty_cidx = camera_has_unapplied_cidx_changes(camera_state);
-            camera_state.disk_synced = !camera_state.dirty_cidx;
-            if camera_state.disk_synced {
-                state.cidx_disk_mirror.remove(&key);
-            }
+            install_cidx_snapshot(
+                &mut state,
+                key.clone(),
+                volume_id.clone(),
+                camera.clone(),
+                volume_root,
+                camera_path,
+                snapshot,
+                now,
+                cidx_actual_ttl_ms,
+                cidx_disk_mirror_ttl_ms,
+            );
         }
         Ok(None) => {}
         Err(_reason) => {}
@@ -2923,33 +2917,39 @@ pub fn cidx_ack_delta_with_header(
     };
     let Some((removed_tombstones, mirror_after_ack)) =
         state.cameras.get_mut(&key).map(|camera_state| {
+            let previous_disk_generation = camera_state.disk_generation;
             camera_state.disk_generation = camera_state.disk_generation.max(generation);
             camera_state.disk_header = Some(header.clone());
             camera_state.last_materialized_at_ms = now;
             let removed_tombstones = compact_camera_materialized_deleted_hours(camera_state);
-            camera_state.dirty_cidx = camera_has_unapplied_cidx_changes(camera_state);
+            let hours = cidx_mirror_hours_after_ack(
+                camera_state,
+                previous_mirror.as_ref(),
+                previous_disk_generation,
+                camera_state.disk_generation,
+            );
+            let bytes = hours
+                .values()
+                .fold(0_u64, |acc, summary| acc.saturating_add(summary.bytes));
+            let candidate_mirror = CidxDiskMirrorState {
+                volume_id: volume_id.clone(),
+                camera: camera.clone(),
+                generation: camera_state.disk_generation,
+                header: header.clone(),
+                hours,
+                bytes,
+                materialized_at_ms: now,
+                expires_at_ms: expires_at(now, TTL_INFINITY_MS),
+            };
+            camera_state.dirty_cidx = camera_has_unapplied_cidx_changes_against_mirror(
+                camera_state,
+                Some(&candidate_mirror),
+            );
             camera_state.disk_synced = !camera_state.dirty_cidx;
             let mirror_after_ack = if camera_state.disk_synced {
                 None
             } else {
-                let hours = cidx_mirror_hours_after_ack(
-                    camera_state,
-                    previous_mirror.as_ref(),
-                    camera_state.disk_generation,
-                );
-                let bytes = hours
-                    .values()
-                    .fold(0_u64, |acc, summary| acc.saturating_add(summary.bytes));
-                Some(CidxDiskMirrorState {
-                    volume_id: volume_id.clone(),
-                    camera: camera.clone(),
-                    generation: camera_state.disk_generation,
-                    header: header.clone(),
-                    hours,
-                    bytes,
-                    materialized_at_ms: now,
-                    expires_at_ms: expires_at(now, TTL_INFINITY_MS),
-                })
+                Some(candidate_mirror)
             };
             (removed_tombstones, mirror_after_ack)
         })
@@ -2971,27 +2971,36 @@ pub fn cidx_ack_delta_with_header(
 fn cidx_mirror_hours_after_ack(
     camera: &ActualCameraState,
     previous_mirror: Option<&CidxDiskMirrorState>,
+    previous_disk_generation: u64,
     disk_generation: u64,
 ) -> HashMap<String, HourSummary> {
-    let mut hours = previous_mirror
-        .map(|mirror| mirror.hours.clone())
-        .unwrap_or_default();
+    let Some(previous_mirror) = previous_mirror else {
+        return HashMap::new();
+    };
 
-    for (hour_key, summary) in &camera.hours {
-        if summary.generation > disk_generation {
-            continue;
-        }
+    previous_mirror
+        .hours
+        .iter()
+        .filter_map(|(hour_key, disk_summary)| {
+            let summary = camera.hours.get(hour_key)?;
+            let changed_before_ack = summary_changed_from_cidx_mirror_with_generation(
+                summary,
+                camera,
+                Some(previous_mirror),
+                previous_disk_generation,
+            );
+            let materialized_by_ack = summary.hidx_status
+                == HidxMaterializationStatus::Materialized
+                && summary.hidx_materialized_generation >= summary.hidx_source_generation
+                && summary.generation <= disk_generation;
 
-        if summary.count == 0 || camera.deleted_hours.contains(hour_key) {
-            hours.remove(hour_key);
-        } else if summary.hidx_status == HidxMaterializationStatus::Materialized
-            && summary.hidx_materialized_generation >= summary.hidx_source_generation
-        {
-            hours.insert(hour_key.clone(), summary.clone());
-        }
-    }
-
-    hours
+            if changed_before_ack && !materialized_by_ack {
+                Some((hour_key.clone(), disk_summary.clone()))
+            } else {
+                None
+            }
+        })
+        .collect()
 }
 
 pub fn hidx_ack_materialized(
@@ -5060,51 +5069,75 @@ fn put_camera_summary(
         camera: camera.clone(),
     };
     let camera_generation = next_generation();
-    ensure_cidx_disk_mirror_baseline(state, &key, now_ms);
-    let camera_state = state
-        .cameras
-        .entry(key)
-        .or_insert_with(|| ActualCameraState {
-            volume_id,
-            camera,
-            volume_root: volume_root.clone(),
-            hours: HashMap::new(),
-            retention_hour_keys: BTreeSet::new(),
-            deleted_hours: HashSet::new(),
-            generation: 0,
-            dirty_cidx: false,
-            disk_generation: 0,
-            disk_header: None,
-            disk_synced: false,
-            last_materialized_at_ms: 0,
-            updated_ms: now_ms,
-            expires_at_ms: expires_at(now_ms, cidx_actual_ttl_ms),
-        });
-
-    if summary.count > 0 && cidx_actual_ttl_ms != TTL_PRESERVE_MS {
-        summary.expires_at_ms = expires_at(now_ms, cidx_actual_ttl_ms);
-    }
-
-    summary.generation = camera_generation;
-    summary.updated_ms = now_ms;
-    camera_state.volume_root = volume_root;
-    camera_state.generation = camera_generation;
-    camera_state.dirty_cidx = true;
-    camera_state.disk_synced = false;
-    camera_state.updated_ms = now_ms;
-    if cidx_actual_ttl_ms != TTL_PRESERVE_MS {
-        camera_state.expires_at_ms = expires_at(now_ms, cidx_actual_ttl_ms);
-    }
-
     let summary_hour_key = summary.hour_key.clone();
-    if summary.count == 0 {
-        camera_state.deleted_hours.insert(summary_hour_key.clone());
-    } else {
-        camera_state.deleted_hours.remove(&summary_hour_key);
+    ensure_cidx_disk_mirror_baseline(state, &key, now_ms);
+    let previous_disk_summary = state.cameras.get(&key).and_then(|camera_state| {
+        let previous_summary = camera_state.hours.get(&summary_hour_key)?;
+        let mirror = state.cidx_disk_mirror.get(&key);
+        if summary_changed_from_cidx_mirror(previous_summary, camera_state, mirror) {
+            None
+        } else if previous_summary.count == 0
+            || camera_state.deleted_hours.contains(&summary_hour_key)
+        {
+            None
+        } else {
+            Some(previous_summary.clone())
+        }
+    });
+    {
+        let camera_state = state
+            .cameras
+            .entry(key.clone())
+            .or_insert_with(|| ActualCameraState {
+                volume_id,
+                camera,
+                volume_root: volume_root.clone(),
+                hours: HashMap::new(),
+                retention_hour_keys: BTreeSet::new(),
+                deleted_hours: HashSet::new(),
+                generation: 0,
+                dirty_cidx: false,
+                disk_generation: 0,
+                disk_header: None,
+                disk_synced: false,
+                last_materialized_at_ms: 0,
+                updated_ms: now_ms,
+                expires_at_ms: expires_at(now_ms, cidx_actual_ttl_ms),
+            });
+
+        if summary.count > 0 && cidx_actual_ttl_ms != TTL_PRESERVE_MS {
+            summary.expires_at_ms = expires_at(now_ms, cidx_actual_ttl_ms);
+        }
+
+        summary.generation = camera_generation;
+        summary.updated_ms = now_ms;
+        camera_state.volume_root = volume_root;
+        camera_state.generation = camera_generation;
+        camera_state.dirty_cidx = true;
+        camera_state.disk_synced = false;
+        camera_state.updated_ms = now_ms;
+        if cidx_actual_ttl_ms != TTL_PRESERVE_MS {
+            camera_state.expires_at_ms = expires_at(now_ms, cidx_actual_ttl_ms);
+        }
+
+        if summary.count == 0 {
+            camera_state.deleted_hours.insert(summary_hour_key.clone());
+        } else {
+            camera_state.deleted_hours.remove(&summary_hour_key);
+        }
+
+        camera_state.hours.insert(summary_hour_key.clone(), summary);
+        update_camera_retention_index(camera_state, &summary_hour_key);
     }
 
-    camera_state.hours.insert(summary_hour_key.clone(), summary);
-    update_camera_retention_index(camera_state, &summary_hour_key);
+    if let Some(previous_summary) = previous_disk_summary {
+        if let Some(mirror) = state.cidx_disk_mirror.get_mut(&key) {
+            if !mirror.hours.contains_key(&summary_hour_key) {
+                mirror.bytes = mirror.bytes.saturating_add(previous_summary.bytes);
+                mirror.hours.insert(summary_hour_key, previous_summary);
+            }
+        }
+    }
 }
 
 fn hour_summary(hour: &ActualHourState) -> HourSummary {
@@ -6350,8 +6383,11 @@ fn cidx_actual_stats<'a>(
     });
     let dirty_cameras = state
         .cameras
-        .values()
-        .filter(|camera| camera_has_unapplied_cidx_changes(camera))
+        .iter()
+        .filter(|(key, camera)| {
+            let mirror = state.cidx_disk_mirror.get(key);
+            camera_has_unapplied_cidx_changes_against_mirror(camera, mirror)
+        })
         .count() as u64;
     let synced_cameras = state
         .cameras
@@ -6360,9 +6396,12 @@ fn cidx_actual_stats<'a>(
         .count() as u64;
     let oldest_dirty = state
         .cameras
-        .values()
-        .filter(|camera| camera_has_unapplied_cidx_changes(camera))
-        .map(|camera| now.saturating_sub(camera.updated_ms))
+        .iter()
+        .filter(|(key, camera)| {
+            let mirror = state.cidx_disk_mirror.get(key);
+            camera_has_unapplied_cidx_changes_against_mirror(camera, mirror)
+        })
+        .map(|(_key, camera)| now.saturating_sub(camera.updated_ms))
         .max()
         .unwrap_or(0);
     let memory_bytes = cidx_actual_memory_bytes(state);
@@ -6671,13 +6710,6 @@ fn camera_has_materializable_cidx_delta(
             .any(|summary| summary_is_materializable_against_mirror(summary, camera, mirror))
 }
 
-fn camera_has_unapplied_cidx_changes(camera: &ActualCameraState) -> bool {
-    camera
-        .hours
-        .values()
-        .any(|summary| summary.generation > camera.disk_generation)
-}
-
 fn camera_has_unapplied_cidx_changes_against_mirror(
     camera: &ActualCameraState,
     mirror: Option<&CidxDiskMirrorState>,
@@ -6710,16 +6742,30 @@ fn summary_changed_from_cidx_mirror(
     camera: &ActualCameraState,
     mirror: Option<&CidxDiskMirrorState>,
 ) -> bool {
+    summary_changed_from_cidx_mirror_with_generation(
+        summary,
+        camera,
+        mirror,
+        camera.disk_generation,
+    )
+}
+
+fn summary_changed_from_cidx_mirror_with_generation(
+    summary: &HourSummary,
+    camera: &ActualCameraState,
+    mirror: Option<&CidxDiskMirrorState>,
+    disk_generation: u64,
+) -> bool {
     let actual_deleted = summary.count == 0 || camera.deleted_hours.contains(&summary.hour_key);
 
     let Some(mirror) = mirror else {
-        return summary.generation > camera.disk_generation;
+        return summary.generation > disk_generation;
     };
 
     match (actual_deleted, mirror.hours.get(&summary.hour_key)) {
         (true, Some(_disk_summary)) => true,
-        (true, None) => false,
-        (false, None) => true,
+        (true, None) => summary.generation > disk_generation,
+        (false, None) => summary.generation > disk_generation,
         (false, Some(disk_summary)) => !hour_summaries_cidx_equal(summary, disk_summary),
     }
 }
@@ -7156,6 +7202,7 @@ fn compact_materialized_deleted_hours(state: &mut ActualIndexState) {
             .get_mut(&camera_key)
             .map(compact_camera_materialized_deleted_hours)
             .unwrap_or_default();
+        refresh_camera_cidx_sync_state(state, &camera_key);
         remove_known_absent_hidx_hours(state, &camera_key, removed);
         prune_empty_clean_camera(state, &camera_key);
     }
@@ -7177,10 +7224,27 @@ fn compact_camera_materialized_deleted_hours(camera: &mut ActualCameraState) -> 
         camera.retention_hour_keys.remove(hour_key);
         camera.deleted_hours.remove(hour_key);
     }
-    if !removed.is_empty() {
-        camera.dirty_cidx = camera_has_unapplied_cidx_changes(camera);
-    }
     removed
+}
+
+fn refresh_camera_cidx_sync_state(state: &mut ActualIndexState, camera_key: &CameraKey) {
+    let dirty = state
+        .cameras
+        .get(camera_key)
+        .map(|camera| {
+            let mirror = state.cidx_disk_mirror.get(camera_key);
+            camera_has_unapplied_cidx_changes_against_mirror(camera, mirror)
+        })
+        .unwrap_or(false);
+
+    if let Some(camera) = state.cameras.get_mut(camera_key) {
+        camera.dirty_cidx = dirty;
+        camera.disk_synced = !dirty;
+    }
+
+    if !dirty {
+        state.cidx_disk_mirror.remove(camera_key);
+    }
 }
 
 fn remove_known_absent_hidx_hours(
@@ -7809,9 +7873,11 @@ mod tests {
             camera: format!("test-camera-{suffix}"),
         };
         let hour_key = "2026/06/26/19".to_string();
+        let unchanged_hour_key = "2026/06/26/20".to_string();
         let mut header = crate::cidx_empty_header();
         header.generation = 42;
         let summary = test_cidx_summary(&hour_key, 42, 2, 2_000);
+        let unchanged_summary = test_cidx_summary(&unchanged_hour_key, 42, 3, 3_000);
         let mut state = ActualIndexState::default();
         state.cameras.insert(
             key.clone(),
@@ -7819,8 +7885,11 @@ mod tests {
                 volume_id: key.volume_id.clone(),
                 camera: key.camera.clone(),
                 volume_root: "/tmp/test-volume".to_string(),
-                hours: HashMap::from([(hour_key.clone(), summary)]),
-                retention_hour_keys: BTreeSet::from([hour_key.clone()]),
+                hours: HashMap::from([
+                    (hour_key.clone(), summary),
+                    (unchanged_hour_key.clone(), unchanged_summary),
+                ]),
+                retention_hour_keys: BTreeSet::from([hour_key.clone(), unchanged_hour_key.clone()]),
                 deleted_hours: HashSet::new(),
                 generation: 42,
                 dirty_cidx: false,
@@ -7855,6 +7924,8 @@ mod tests {
         let mirror = state.cidx_disk_mirror.get(&key).unwrap();
         assert_eq!(mirror.generation, 42);
         assert!(mirror.hours.contains_key(&hour_key));
+        assert!(!mirror.hours.contains_key(&unchanged_hour_key));
+        assert_eq!(mirror.hours.len(), 1);
     }
 
     #[test]
@@ -8105,9 +8176,11 @@ mod tests {
             camera: format!("test-camera-{suffix}"),
         };
         let hour_key = "2026/06/26/20".to_string();
+        let unchanged_hour_key = "2026/06/26/21".to_string();
         let mut header = crate::cidx_empty_header();
         header.generation = 42;
         let partial_summary = test_cidx_summary(&hour_key, 42, 1, 1_000);
+        let unchanged_summary = test_cidx_summary(&unchanged_hour_key, 42, 4, 8_000);
 
         let mut state = ActualIndexState::default();
         state.cameras.insert(
@@ -8116,7 +8189,10 @@ mod tests {
                 volume_id: key.volume_id.clone(),
                 camera: key.camera.clone(),
                 volume_root: "/tmp/test-volume".to_string(),
-                hours: HashMap::from([(hour_key.clone(), partial_summary)]),
+                hours: HashMap::from([
+                    (hour_key.clone(), partial_summary),
+                    (unchanged_hour_key.clone(), unchanged_summary),
+                ]),
                 retention_hour_keys: BTreeSet::new(),
                 deleted_hours: HashSet::new(),
                 generation: 42,
@@ -8140,14 +8216,24 @@ mod tests {
             CidxSnapshot {
                 generation: 42,
                 header,
-                entries: vec![CidxSnapshotEntry {
-                    hour_key: hour_key.clone(),
-                    generation: 42,
-                    from_unix_ms: Some(1_782_496_800_000),
-                    to_unix_ms: Some(1_782_496_812_000),
-                    segment_count: 3,
-                    bytes: 6_000,
-                }],
+                entries: vec![
+                    CidxSnapshotEntry {
+                        hour_key: hour_key.clone(),
+                        generation: 42,
+                        from_unix_ms: Some(1_782_496_800_000),
+                        to_unix_ms: Some(1_782_496_812_000),
+                        segment_count: 3,
+                        bytes: 6_000,
+                    },
+                    CidxSnapshotEntry {
+                        hour_key: unchanged_hour_key.clone(),
+                        generation: 42,
+                        from_unix_ms: Some(1_782_496_800_000),
+                        to_unix_ms: Some(1_782_496_816_000),
+                        segment_count: 4,
+                        bytes: 8_000,
+                    },
+                ],
             },
             0,
             TTL_INFINITY_MS,
@@ -8166,6 +8252,8 @@ mod tests {
         let mirror = state.cidx_disk_mirror.get(&key).unwrap();
         let disk_summary = mirror.hours.get(&hour_key).unwrap();
         assert_eq!(disk_summary.count, 3);
+        assert!(!mirror.hours.contains_key(&unchanged_hour_key));
+        assert_eq!(mirror.hours.len(), 1);
         assert_eq!(camera_state.hours.get(&hour_key).unwrap().count, 1);
     }
 
