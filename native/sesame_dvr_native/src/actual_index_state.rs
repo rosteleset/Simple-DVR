@@ -27,10 +27,19 @@ const HIDX_METADATA_VERSION_V3: u16 = 3;
 const HIDX_METADATA_VERSION_V4: u16 = 4;
 const HIDX_SEGMENT_VERSION: u16 = 1;
 const HIDX_SEGMENT_FIXED_PAYLOAD_BYTES: usize = 74;
+const HIDX_LAYOUT_UNKNOWN: u16 = 0;
 const HIDX_LAYOUT_ARCHIVE_FMP4: u16 = 1;
+const HIDX_LAYOUT_HLS_PASSTHROUGH: u16 = 2;
+const HIDX_LAYOUT_MIXED: u16 = 65_535;
 const HIDX_NIL_I64: i64 = -1;
 const HIDX_HEADER_FLAG_HAS_DELETED_FILENAMES: u32 = 0x01;
+const HIDX_FLAG_DURATION_EXACT: u32 = 0x01;
 const HIDX_FLAG_HAS_DURATION: u32 = 0x02;
+const HIDX_FLAG_HAS_INIT_BYTERANGE: u32 = 0x04;
+const HIDX_FLAG_HAS_SEGMENT_BYTERANGE: u32 = 0x08;
+const HIDX_FLAG_HAS_BASE_DECODE_TIME: u32 = 0x10;
+const HIDX_FLAG_HAS_INIT_SIGNATURE: u32 = 0x20;
+const HIDX_FLAG_HAS_FRAGMENT_COUNT: u32 = 0x40;
 const TTL_INFINITY_MS: i64 = 0;
 const TTL_PRESERVE_MS: i64 = -1;
 const TTL_INFINITY_STATS_MS: i64 = -1;
@@ -60,12 +69,26 @@ struct SegmentRecord {
     segment_id: String,
     path: String,
     unix_ms: i64,
+    has_duration: bool,
     duration_ms: i64,
+    duration_exact: bool,
     bytes: u64,
+    layout: u16,
+    init_byterange: Option<HidxByteRange>,
+    segment_byterange: Option<HidxByteRange>,
+    base_decode_time: Option<u64>,
+    fragment_count: Option<u32>,
+    init_signature: Option<String>,
     hidx_seq: u64,
     status: SegmentStatus,
     delete_task_id: Option<String>,
     updated_ms: i64,
+}
+
+#[derive(Clone)]
+struct HidxByteRange {
+    offset: u64,
+    length: u32,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -85,6 +108,7 @@ struct ActualHourState {
     volume_root: String,
     hour_path: String,
     hidx_path: String,
+    layout: u16,
     segments: HashMap<String, SegmentRecord>,
     generation: u64,
     dirty_hidx: bool,
@@ -103,6 +127,7 @@ struct ActualHourState {
 struct HourSummary {
     hour_key: String,
     hour_path: String,
+    layout: u16,
     generation: u64,
     hidx_source_generation: u64,
     hidx_materialized_generation: u64,
@@ -483,8 +508,16 @@ struct LoadedHidxSegment {
     seq: u64,
     filename: String,
     unix_ms: i64,
+    has_duration: bool,
     duration_ms: i64,
+    duration_exact: bool,
     bytes: u64,
+    layout: u16,
+    init_byterange: Option<HidxByteRange>,
+    segment_byterange: Option<HidxByteRange>,
+    base_decode_time: Option<u64>,
+    fragment_count: Option<u32>,
+    init_signature: Option<String>,
 }
 
 #[allow(dead_code)]
@@ -517,8 +550,16 @@ struct HidxFullSegment {
     segment_id: String,
     filename: String,
     unix_ms: i64,
+    has_duration: bool,
     duration_ms: i64,
+    duration_exact: bool,
     bytes: u64,
+    layout: u16,
+    init_byterange: Option<HidxByteRange>,
+    segment_byterange: Option<HidxByteRange>,
+    base_decode_time: Option<u64>,
+    fragment_count: Option<u32>,
+    init_signature: Option<String>,
     seq: u64,
 }
 
@@ -529,6 +570,7 @@ struct HidxFullMaterializeJob {
     camera: String,
     hour_key: String,
     hidx_path: String,
+    layout: u16,
     generation: u64,
     segments: Vec<HidxFullSegment>,
     bytes_total: u64,
@@ -872,6 +914,15 @@ pub fn segment_committed(
     unix_ms: i64,
     duration_ms: i64,
     bytes: u64,
+    duration_exact: bool,
+    layout: String,
+    init_byterange_offset: i64,
+    init_byterange_length: i64,
+    segment_byterange_offset: i64,
+    segment_byterange_length: i64,
+    base_decode_time: i64,
+    fragment_count: u64,
+    init_signature: String,
     loaded_from: String,
     materialized_hidx_generation: u64,
     materialized_hidx_header: Option<HidxHeader>,
@@ -889,6 +940,17 @@ pub fn segment_committed(
 
     let now_ms = now_ms();
     let is_head = is_head_loaded_from(&loaded_from);
+    let layout = hidx_layout_code_from_str(&layout);
+    let init_byterange = hidx_byterange_from_parts(init_byterange_offset, init_byterange_length);
+    let segment_byterange =
+        hidx_byterange_from_parts(segment_byterange_offset, segment_byterange_length);
+    let base_decode_time = hidx_optional_u64(base_decode_time);
+    let fragment_count = hidx_optional_u32(fragment_count);
+    let init_signature = if init_signature.is_empty() {
+        None
+    } else {
+        Some(init_signature)
+    };
     let hidx_expires_at_ms = hidx_actual_expires_at(&hour_key, now_ms, hidx_actual_ttl_ms, is_head);
     let materialized_hidx_generation = materialized_hidx_header
         .as_ref()
@@ -928,6 +990,7 @@ pub fn segment_committed(
                 volume_root: volume_root.clone(),
                 hour_path: hour_path.clone(),
                 hidx_path: hidx_path.clone(),
+                layout,
                 segments: HashMap::new(),
                 generation,
                 dirty_hidx: false,
@@ -945,6 +1008,7 @@ pub fn segment_committed(
         hour.volume_root = volume_root.clone();
         hour.hour_path = hour_path.clone();
         hour.hidx_path = hidx_path.clone();
+        hour.layout = hidx_merge_layout(hour.layout, layout);
         hour.loaded_from = loaded_from;
         hour.is_head = hour.is_head || is_head;
         hour.deleted = false;
@@ -973,8 +1037,16 @@ pub fn segment_committed(
                 segment_id,
                 path,
                 unix_ms,
+                has_duration: duration_ms > 0,
                 duration_ms,
+                duration_exact,
                 bytes,
+                layout,
+                init_byterange,
+                segment_byterange,
+                base_decode_time,
+                fragment_count,
+                init_signature,
                 hidx_seq: materialized_hidx_seq,
                 status: SegmentStatus::Present,
                 delete_task_id: None,
@@ -2417,6 +2489,11 @@ pub fn mark_hour_deleted(
         .as_ref()
         .map(|hour| hour.hidx_path.clone())
         .unwrap_or_default();
+    let layout = existing_hour
+        .as_ref()
+        .map(|hour| hour.layout)
+        .or_else(|| existing_summary.as_ref().map(|summary| summary.layout))
+        .unwrap_or(HIDX_LAYOUT_UNKNOWN);
     let mut hour = existing_hour.unwrap_or_else(|| ActualHourState {
         volume_id: volume_id.clone(),
         camera: camera.clone(),
@@ -2424,6 +2501,7 @@ pub fn mark_hour_deleted(
         volume_root: volume_root.clone(),
         hour_path: hour_path.clone(),
         hidx_path,
+        layout,
         segments: HashMap::new(),
         generation,
         dirty_hidx: false,
@@ -2439,6 +2517,7 @@ pub fn mark_hour_deleted(
     });
     hour.volume_root = volume_root.clone();
     hour.hour_path = hour_path.clone();
+    hour.layout = layout;
     hour.segments = HashMap::new();
     hour.generation = generation;
     hour.dirty_hidx = false;
@@ -2623,6 +2702,7 @@ pub fn cidx_restore_entries(entries: Vec<CidxRestoreEntryTerm>) -> u64 {
         let summary = HourSummary {
             hour_key: entry.hour_key.clone(),
             hour_path: entry.hour_path.clone(),
+            layout: HIDX_LAYOUT_UNKNOWN,
             generation: entry.generation,
             hidx_source_generation: entry.hidx_generation,
             hidx_materialized_generation: entry.hidx_materialized_generation,
@@ -3437,8 +3517,16 @@ fn hidx_full_materialize_job(
             segment_id: segment.segment_id.clone(),
             filename: hidx_segment_filename(&segment.path, &segment.segment_id),
             unix_ms: segment.unix_ms,
+            has_duration: segment.has_duration,
             duration_ms: segment.duration_ms,
+            duration_exact: segment.duration_exact,
             bytes: segment.bytes,
+            layout: segment.layout,
+            init_byterange: segment.init_byterange.clone(),
+            segment_byterange: segment.segment_byterange.clone(),
+            base_decode_time: segment.base_decode_time,
+            fragment_count: segment.fragment_count,
+            init_signature: segment.init_signature.clone(),
             seq: (index as u64).saturating_add(2),
         })
         .collect::<Vec<_>>();
@@ -3450,6 +3538,7 @@ fn hidx_full_materialize_job(
             camera: hour.camera.clone(),
             hour_key: hour.hour_key.clone(),
             hidx_path: hour.hidx_path.clone(),
+            layout: hour.layout,
             generation: hour.generation,
             segments,
             bytes_total,
@@ -3527,7 +3616,7 @@ fn materialize_hidx_full_rewrite(job: &HidxFullMaterializeJob) -> Result<HidxHea
         .unwrap_or_else(|| now_ms() / 1_000);
     let updated_at_unix = now_ms() / 1_000;
     let metadata_frame =
-        encode_hidx_metadata_frame(1, &job.camera, &job.hour_key, created_at_unix)?;
+        encode_hidx_metadata_frame(1, &job.camera, &job.hour_key, job.layout, created_at_unix)?;
     let mut segment_frames = Vec::new();
     for segment in &job.segments {
         segment_frames.push(encode_hidx_segment_frame(segment)?);
@@ -3551,7 +3640,7 @@ fn materialize_hidx_full_rewrite(job: &HidxFullMaterializeJob) -> Result<HidxHea
         latest_segment_unix_ms: job.latest_segment_unix_ms,
         bytes_total: job.bytes_total,
         flags: 0,
-        layout: HIDX_LAYOUT_ARCHIVE_FMP4,
+        layout: job.layout,
         coverage_bitmap: job.coverage_bitmap,
     };
 
@@ -4101,6 +4190,7 @@ struct RepairFileSegment {
     unix_ms: i64,
     duration_ms: i64,
     bytes: u64,
+    layout: u16,
 }
 
 fn install_repair_file_hour(
@@ -4117,6 +4207,7 @@ fn install_repair_file_hour(
     let now = now_ms();
     let generation = next_generation();
     let hidx_path = repair_hidx_path(hour_path, writer_id);
+    let mut layout = HIDX_LAYOUT_UNKNOWN;
     let hour_key_struct = HourKey {
         volume_id: volume_id.to_string(),
         camera: camera.to_string(),
@@ -4130,14 +4221,23 @@ fn install_repair_file_hour(
                 segment_id: segment.segment_id,
                 path: segment.path,
                 unix_ms: segment.unix_ms,
+                has_duration: segment.duration_ms > 0,
                 duration_ms: segment.duration_ms,
+                duration_exact: true,
                 bytes: segment.bytes,
+                layout: segment.layout,
+                init_byterange: None,
+                segment_byterange: None,
+                base_decode_time: None,
+                fragment_count: None,
+                init_signature: None,
                 hidx_seq: 0,
                 status: SegmentStatus::Present,
                 delete_task_id: None,
                 updated_ms: now,
             },
         );
+        layout = hidx_merge_layout(layout, segment.layout);
     }
 
     let hour = ActualHourState {
@@ -4147,6 +4247,7 @@ fn install_repair_file_hour(
         volume_root: volume_root.to_string(),
         hour_path: path_string(hour_path),
         hidx_path,
+        layout,
         segments: segment_map,
         generation,
         dirty_hidx: true,
@@ -4272,6 +4373,7 @@ fn list_segment_files(hour_path: &Path) -> Result<Vec<RepairFileSegment>, String
             unix_ms,
             duration_ms: 0,
             bytes,
+            layout: hidx_layout_from_filename(name),
         });
     }
     result.sort_by(|left, right| {
@@ -4722,16 +4824,26 @@ fn install_loaded_hidx_hour(
     now: i64,
 ) -> ActualHourState {
     let mut segments = HashMap::new();
+    let mut layout = hidx_merge_layout(loaded.header.layout, loaded.metadata.layout);
     for segment in &loaded.segments {
         let segment_id = segment.filename.clone();
+        layout = hidx_merge_layout(layout, segment.layout);
         segments.insert(
             segment_id.clone(),
             SegmentRecord {
                 segment_id: segment_id.clone(),
                 path: join_path(&hour_path, &segment.filename),
                 unix_ms: segment.unix_ms,
+                has_duration: segment.has_duration,
                 duration_ms: segment.duration_ms,
+                duration_exact: segment.duration_exact,
                 bytes: segment.bytes,
+                layout: segment.layout,
+                init_byterange: segment.init_byterange.clone(),
+                segment_byterange: segment.segment_byterange.clone(),
+                base_decode_time: segment.base_decode_time,
+                fragment_count: segment.fragment_count,
+                init_signature: segment.init_signature.clone(),
                 hidx_seq: segment.seq,
                 status: SegmentStatus::Present,
                 delete_task_id: None,
@@ -4747,6 +4859,7 @@ fn install_loaded_hidx_hour(
         volume_root: volume_root.clone(),
         hour_path: hour_path.clone(),
         hidx_path: hidx_path.clone(),
+        layout,
         segments,
         generation: loaded.header.generation,
         dirty_hidx: false,
@@ -4802,6 +4915,7 @@ fn install_known_absent_hidx_hour(
         volume_root,
         hour_path,
         hidx_path,
+        layout: HIDX_LAYOUT_UNKNOWN,
         segments: HashMap::new(),
         generation,
         dirty_hidx: false,
@@ -5154,6 +5268,7 @@ fn hour_summary(hour: &ActualHourState) -> HourSummary {
     HourSummary {
         hour_key: hour.hour_key.clone(),
         hour_path: hour.hour_path.clone(),
+        layout: hour.layout,
         generation: hour.generation,
         hidx_source_generation: hour.generation,
         hidx_materialized_generation: hour.disk_generation,
@@ -5197,6 +5312,7 @@ fn materialized_hour_summary(
     Some(HourSummary {
         hour_key: actual_summary.hour_key.clone(),
         hour_path: actual_summary.hour_path.clone(),
+        layout: actual_summary.layout,
         generation: actual_summary.generation,
         hidx_source_generation: actual_summary.hidx_source_generation,
         hidx_materialized_generation: actual_summary.hidx_materialized_generation,
@@ -5245,6 +5361,7 @@ fn deleted_hour_summary(
     HourSummary {
         hour_key,
         hour_path,
+        layout: HIDX_LAYOUT_UNKNOWN,
         generation,
         hidx_source_generation: generation,
         hidx_materialized_generation,
@@ -5269,6 +5386,7 @@ fn cidx_disk_hour_summary(
     HourSummary {
         hour_key: entry.hour_key.clone(),
         hour_path: join_path(camera_path, &entry.hour_key),
+        layout: HIDX_LAYOUT_UNKNOWN,
         generation: cidx_generation,
         hidx_source_generation: entry.generation,
         hidx_materialized_generation: entry.generation,
@@ -5495,7 +5613,7 @@ fn hour_summary_index_term<'a>(
         .map_put("camera", camera.to_string())?
         .map_put("hour_key", summary.hour_key.clone())?
         .map_put("hour_path", summary.hour_path.clone())?
-        .map_put("layout", "archive_fmp4")?
+        .map_put("layout", hidx_layout_str(summary.layout))?
         .map_put("generation", summary.hidx_source_generation)?
         .map_put("summary", summary_term(env, summary)?)
 }
@@ -5520,16 +5638,43 @@ fn summary_term<'a>(env: Env<'a>, summary: &HourSummary) -> NifResult<Term<'a>> 
 }
 
 fn segment_term<'a>(env: Env<'a>, segment: &SegmentRecord) -> NifResult<Term<'a>> {
-    Term::map_new(env)
+    let mut term = Term::map_new(env)
         .map_put("filename", segment.segment_id.clone())?
         .map_put("unix", segment.unix_ms.div_euclid(1_000))?
         .map_put("unix_ms", segment.unix_ms)?
-        .map_put("duration", segment.duration_ms as f64 / 1_000.0)?
-        .map_put("duration_exact", true)?
         .map_put("size", segment.bytes)?
-        .map_put("layout", "archive_fmp4")?
+        .map_put("layout", hidx_layout_str(segment.layout))?
         .map_put("status", segment_status_str(segment.status))?
-        .map_put("hidxSeq", segment.hidx_seq)
+        .map_put("hidxSeq", segment.hidx_seq)?;
+
+    if segment.has_duration {
+        term = term
+            .map_put("duration", segment.duration_ms as f64 / 1_000.0)?
+            .map_put("duration_exact", segment.duration_exact)?;
+    }
+    if let Some(range) = &segment.init_byterange {
+        term = term.map_put("init_byterange", hidx_byterange_term(env, range)?)?;
+    }
+    if let Some(range) = &segment.segment_byterange {
+        term = term.map_put("segment_byterange", hidx_byterange_term(env, range)?)?;
+    }
+    if let Some(value) = segment.base_decode_time {
+        term = term.map_put("base_decode_time", value)?;
+    }
+    if let Some(value) = segment.fragment_count {
+        term = term.map_put("fragment_count", value)?;
+    }
+    if let Some(value) = &segment.init_signature {
+        term = term.map_put("init_signature", value.clone())?;
+    }
+
+    Ok(term)
+}
+
+fn hidx_byterange_term<'a>(env: Env<'a>, range: &HidxByteRange) -> NifResult<Term<'a>> {
+    Term::map_new(env)
+        .map_put("offset", range.offset)?
+        .map_put("length", range.length)
 }
 
 fn load_hidx_hour_from_file(path: &str) -> Result<Option<LoadedHidxHour>, String> {
@@ -5689,13 +5834,41 @@ fn decode_segment(seq: u64, payload: &[u8]) -> Result<LoadedHidxSegment, String>
     let unix_ms = read_i64_be(payload, 0).ok_or("hidx_segment_unix_ms")?;
     let duration_us = read_i64_be(payload, 16).ok_or("hidx_segment_duration")?;
     let bytes = read_u64_be(payload, 24).ok_or("hidx_segment_size")?;
+    let layout = read_u16_be(payload, 32).ok_or("hidx_segment_layout")?;
     let flags = read_u32_be(payload, 34).ok_or("hidx_segment_flags")?;
+    let init_byterange = if (flags & HIDX_FLAG_HAS_INIT_BYTERANGE) != 0 {
+        Some(HidxByteRange {
+            offset: read_u64_be(payload, 38).ok_or("hidx_segment_init_offset")?,
+            length: read_u32_be(payload, 46).ok_or("hidx_segment_init_length")?,
+        })
+    } else {
+        None
+    };
+    let segment_byterange = if (flags & HIDX_FLAG_HAS_SEGMENT_BYTERANGE) != 0 {
+        Some(HidxByteRange {
+            offset: read_u64_be(payload, 50).ok_or("hidx_segment_segment_offset")?,
+            length: read_u32_be(payload, 58).ok_or("hidx_segment_segment_length")?,
+        })
+    } else {
+        None
+    };
+    let base_decode_time = if (flags & HIDX_FLAG_HAS_BASE_DECODE_TIME) != 0 {
+        Some(read_u64_be(payload, 62).ok_or("hidx_segment_base_decode_time")?)
+    } else {
+        None
+    };
+    let fragment_count = if (flags & HIDX_FLAG_HAS_FRAGMENT_COUNT) != 0 {
+        Some(read_u32_be(payload, 70).ok_or("hidx_segment_fragment_count")?)
+    } else {
+        None
+    };
     let rest = &payload[HIDX_SEGMENT_FIXED_PAYLOAD_BYTES..];
     let (filename, tail) = take_sized_string(rest)?;
-    let (_init_signature, tail) = take_sized_string(tail)?;
+    let (init_signature, tail) = take_sized_string(tail)?;
     if !tail.is_empty() {
         return Err("hidx_segment_tail".to_string());
     }
+    let has_duration = (flags & HIDX_FLAG_HAS_DURATION) != 0 && duration_us > 0;
     let duration_ms = if (flags & HIDX_FLAG_HAS_DURATION) != 0 && duration_us > 0 {
         (duration_us / 1_000).max(1)
     } else {
@@ -5705,8 +5878,21 @@ fn decode_segment(seq: u64, payload: &[u8]) -> Result<LoadedHidxSegment, String>
         seq,
         filename,
         unix_ms,
+        has_duration,
         duration_ms,
+        duration_exact: (flags & HIDX_FLAG_DURATION_EXACT) != 0,
         bytes,
+        layout,
+        init_byterange,
+        segment_byterange,
+        base_decode_time,
+        fragment_count,
+        init_signature: if (flags & HIDX_FLAG_HAS_INIT_SIGNATURE) != 0 && !init_signature.is_empty()
+        {
+            Some(init_signature)
+        } else {
+            None
+        },
     })
 }
 
@@ -5867,6 +6053,74 @@ fn hidx_optional_i64(value: Option<i64>) -> i64 {
     value.unwrap_or(HIDX_NIL_I64)
 }
 
+fn hidx_optional_u64(value: i64) -> Option<u64> {
+    if value >= 0 {
+        Some(value as u64)
+    } else {
+        None
+    }
+}
+
+fn hidx_optional_u32(value: u64) -> Option<u32> {
+    if value > 0 && value <= u32::MAX as u64 {
+        Some(value as u32)
+    } else {
+        None
+    }
+}
+
+fn hidx_byterange_from_parts(offset: i64, length: i64) -> Option<HidxByteRange> {
+    if offset >= 0 && length >= 0 && length <= u32::MAX as i64 {
+        Some(HidxByteRange {
+            offset: offset as u64,
+            length: length as u32,
+        })
+    } else {
+        None
+    }
+}
+
+fn hidx_layout_code_from_str(value: &str) -> u16 {
+    match value {
+        "archive_fmp4" => HIDX_LAYOUT_ARCHIVE_FMP4,
+        "hls_passthrough" => HIDX_LAYOUT_HLS_PASSTHROUGH,
+        "mixed" => HIDX_LAYOUT_MIXED,
+        _ => HIDX_LAYOUT_UNKNOWN,
+    }
+}
+
+fn hidx_layout_str(value: u16) -> &'static str {
+    match value {
+        HIDX_LAYOUT_ARCHIVE_FMP4 => "archive_fmp4",
+        HIDX_LAYOUT_HLS_PASSTHROUGH => "hls_passthrough",
+        HIDX_LAYOUT_MIXED => "mixed",
+        _ => "unknown",
+    }
+}
+
+fn hidx_layout_from_filename(filename: &str) -> u16 {
+    if filename.ends_with(".ts") {
+        HIDX_LAYOUT_HLS_PASSTHROUGH
+    } else if filename.ends_with(".fmp4")
+        || filename.ends_with(".mp4")
+        || filename.ends_with(".m4s")
+    {
+        HIDX_LAYOUT_ARCHIVE_FMP4
+    } else {
+        HIDX_LAYOUT_UNKNOWN
+    }
+}
+
+fn hidx_merge_layout(left: u16, right: u16) -> u16 {
+    match (left, right) {
+        (HIDX_LAYOUT_UNKNOWN, value) => value,
+        (value, HIDX_LAYOUT_UNKNOWN) => value,
+        (HIDX_LAYOUT_MIXED, _) | (_, HIDX_LAYOUT_MIXED) => HIDX_LAYOUT_MIXED,
+        (left, right) if left == right => left,
+        _ => HIDX_LAYOUT_MIXED,
+    }
+}
+
 fn hidx_next_slot(slot: u16) -> u16 {
     if slot == 0 {
         1
@@ -5939,11 +6193,12 @@ fn encode_hidx_metadata_frame(
     seq: u64,
     camera: &str,
     hour_key: &str,
+    layout: u16,
     created_at_unix: i64,
 ) -> Result<Vec<u8>, String> {
     let mut payload = Vec::new();
     push_i64_be(&mut payload, created_at_unix);
-    push_u16_be(&mut payload, HIDX_LAYOUT_ARCHIVE_FMP4);
+    push_u16_be(&mut payload, layout);
     push_sized_binary(&mut payload, camera.as_bytes())?;
     push_sized_binary(&mut payload, hour_key.as_bytes())?;
     payload.push(0);
@@ -5957,27 +6212,89 @@ fn encode_hidx_metadata_frame(
 }
 
 fn encode_hidx_segment_frame(segment: &HidxFullSegment) -> Result<Vec<u8>, String> {
+    let mut flags = 0_u32;
+    if segment.has_duration {
+        flags |= HIDX_FLAG_HAS_DURATION;
+    }
+    if segment.duration_exact {
+        flags |= HIDX_FLAG_DURATION_EXACT;
+    }
+    if segment.init_byterange.is_some() {
+        flags |= HIDX_FLAG_HAS_INIT_BYTERANGE;
+    }
+    if segment.segment_byterange.is_some() {
+        flags |= HIDX_FLAG_HAS_SEGMENT_BYTERANGE;
+    }
+    if segment.base_decode_time.is_some() {
+        flags |= HIDX_FLAG_HAS_BASE_DECODE_TIME;
+    }
+    if segment.fragment_count.is_some() {
+        flags |= HIDX_FLAG_HAS_FRAGMENT_COUNT;
+    }
+    if segment
+        .init_signature
+        .as_ref()
+        .is_some_and(|value| !value.is_empty())
+    {
+        flags |= HIDX_FLAG_HAS_INIT_SIGNATURE;
+    }
+
     let mut payload = Vec::new();
     push_i64_be(&mut payload, segment.unix_ms);
     push_i64_be(&mut payload, segment.unix_ms / 1_000);
     push_i64_be(
         &mut payload,
-        segment.duration_ms.max(1).saturating_mul(1_000),
+        if segment.has_duration {
+            segment.duration_ms.max(1).saturating_mul(1_000)
+        } else {
+            0
+        },
     );
     push_u64_be(&mut payload, segment.bytes);
-    push_u16_be(&mut payload, HIDX_LAYOUT_ARCHIVE_FMP4);
-    push_u32_be(&mut payload, HIDX_FLAG_HAS_DURATION);
-    push_u64_be(&mut payload, 0);
-    push_u32_be(&mut payload, 0);
-    push_u64_be(&mut payload, 0);
-    push_u32_be(&mut payload, 0);
-    push_u64_be(&mut payload, 0);
-    push_u32_be(&mut payload, 0);
+    push_u16_be(&mut payload, segment.layout);
+    push_u32_be(&mut payload, flags);
+    push_u64_be(
+        &mut payload,
+        segment
+            .init_byterange
+            .as_ref()
+            .map(|range| range.offset)
+            .unwrap_or(0),
+    );
+    push_u32_be(
+        &mut payload,
+        segment
+            .init_byterange
+            .as_ref()
+            .map(|range| range.length)
+            .unwrap_or(0),
+    );
+    push_u64_be(
+        &mut payload,
+        segment
+            .segment_byterange
+            .as_ref()
+            .map(|range| range.offset)
+            .unwrap_or(0),
+    );
+    push_u32_be(
+        &mut payload,
+        segment
+            .segment_byterange
+            .as_ref()
+            .map(|range| range.length)
+            .unwrap_or(0),
+    );
+    push_u64_be(&mut payload, segment.base_decode_time.unwrap_or(0));
+    push_u32_be(&mut payload, segment.fragment_count.unwrap_or(0));
     if payload.len() != HIDX_SEGMENT_FIXED_PAYLOAD_BYTES {
         return Err("hidx_segment_payload_size_mismatch".to_string());
     }
     push_sized_binary(&mut payload, segment.filename.as_bytes())?;
-    push_sized_binary(&mut payload, b"")?;
+    push_sized_binary(
+        &mut payload,
+        segment.init_signature.as_deref().unwrap_or("").as_bytes(),
+    )?;
     encode_hidx_frame(
         HIDX_SEGMENT_APPEND_RECORD,
         HIDX_SEGMENT_VERSION,
@@ -7544,9 +7861,11 @@ mod tests {
         let unix_ms = 1_782_390_000_000_i64;
         let duration_us = 4_000_000_i64;
         let bytes = 1_234_567_u64;
+        let init_signature = "init-signature";
 
         let metadata_frame = test_hidx_metadata_frame(1, camera, hour_key, unix_ms / 1_000);
-        let segment_frame = test_hidx_segment_frame(2, filename, unix_ms, duration_us, bytes);
+        let segment_frame =
+            test_hidx_segment_frame(2, filename, unix_ms, duration_us, bytes, init_signature);
         let committed_offset = HIDX_RECORDS_OFFSET + metadata_frame.len() + segment_frame.len();
         let mut coverage_bitmap = [0_u8; HIDX_COVERAGE_BITMAP_BYTES];
         hidx_set_coverage_bit(&mut coverage_bitmap, 60);
@@ -7585,8 +7904,31 @@ mod tests {
         assert_eq!(loaded.segments[0].seq, 2);
         assert_eq!(loaded.segments[0].filename, filename);
         assert_eq!(loaded.segments[0].unix_ms, unix_ms);
+        assert!(loaded.segments[0].has_duration);
         assert_eq!(loaded.segments[0].duration_ms, 4_000);
+        assert!(loaded.segments[0].duration_exact);
         assert_eq!(loaded.segments[0].bytes, bytes);
+        assert_eq!(loaded.segments[0].layout, HIDX_LAYOUT_ARCHIVE_FMP4);
+        assert_eq!(
+            loaded.segments[0]
+                .init_byterange
+                .as_ref()
+                .map(|range| (range.offset, range.length)),
+            Some((0, 128))
+        );
+        assert_eq!(
+            loaded.segments[0]
+                .segment_byterange
+                .as_ref()
+                .map(|range| (range.offset, range.length)),
+            Some((128, 4_096))
+        );
+        assert_eq!(loaded.segments[0].base_decode_time, Some(90_000));
+        assert_eq!(loaded.segments[0].fragment_count, Some(3));
+        assert_eq!(
+            loaded.segments[0].init_signature.as_deref(),
+            Some(init_signature)
+        );
 
         let _ = std::fs::remove_file(path);
     }
@@ -7668,8 +8010,16 @@ mod tests {
                 segment_id: "first.fmp4".to_string(),
                 path: "/tmp/test/first.fmp4".to_string(),
                 unix_ms: 1_782_475_200_000,
+                has_duration: true,
                 duration_ms: 4_000,
+                duration_exact: true,
                 bytes: 100,
+                layout: HIDX_LAYOUT_ARCHIVE_FMP4,
+                init_byterange: None,
+                segment_byterange: None,
+                base_decode_time: None,
+                fragment_count: None,
+                init_signature: None,
                 hidx_seq: 2,
                 status: SegmentStatus::Deleted,
                 delete_task_id: None,
@@ -7682,8 +8032,16 @@ mod tests {
                 segment_id: "second.fmp4".to_string(),
                 path: "/tmp/test/second.fmp4".to_string(),
                 unix_ms: 1_782_475_204_000,
+                has_duration: true,
                 duration_ms: 4_000,
+                duration_exact: true,
                 bytes: 100,
+                layout: HIDX_LAYOUT_ARCHIVE_FMP4,
+                init_byterange: None,
+                segment_byterange: None,
+                base_decode_time: None,
+                fragment_count: None,
+                init_signature: None,
                 hidx_seq: 3,
                 status: SegmentStatus::Present,
                 delete_task_id: None,
@@ -7697,6 +8055,7 @@ mod tests {
             volume_root: "/tmp/test".to_string(),
             hour_path: "/tmp/test/cam/2026/06/26/12".to_string(),
             hidx_path: "/tmp/test/cam/2026/06/26/12/.hour_index.hidx".to_string(),
+            layout: HIDX_LAYOUT_ARCHIVE_FMP4,
             segments,
             generation: 43,
             dirty_hidx: true,
@@ -7805,6 +8164,7 @@ mod tests {
             volume_root: "/tmp/test-volume".to_string(),
             hour_path: "/tmp/test-volume/test-camera/2026/06/26/18".to_string(),
             hidx_path: "/tmp/test-volume/test-camera/2026/06/26/18/.hour_index.hidx".to_string(),
+            layout: HIDX_LAYOUT_ARCHIVE_FMP4,
             segments: HashMap::from([(
                 segment_id.clone(),
                 SegmentRecord {
@@ -7812,8 +8172,16 @@ mod tests {
                     path: "/tmp/test-volume/test-camera/2026/06/26/18/1782496800000.fmp4"
                         .to_string(),
                     unix_ms: 1_782_496_800_000,
+                    has_duration: true,
                     duration_ms: 4_000,
+                    duration_exact: true,
                     bytes: 123,
+                    layout: HIDX_LAYOUT_ARCHIVE_FMP4,
+                    init_byterange: None,
+                    segment_byterange: None,
+                    base_decode_time: None,
+                    fragment_count: None,
+                    init_signature: None,
                     hidx_seq: 1,
                     status: SegmentStatus::Present,
                     delete_task_id: None,
@@ -8092,6 +8460,15 @@ mod tests {
             1_782_475_200_000,
             60_000,
             1024,
+            true,
+            "archive_fmp4".to_string(),
+            -1,
+            -1,
+            -1,
+            -1,
+            -1,
+            0,
+            String::new(),
             "test".to_string(),
             materialized_hidx_generation,
             None,
@@ -8261,6 +8638,7 @@ mod tests {
         HourSummary {
             hour_key: hour_key.to_string(),
             hour_path: format!("/tmp/test/{hour_key}"),
+            layout: HIDX_LAYOUT_UNKNOWN,
             generation,
             hidx_source_generation: generation,
             hidx_materialized_generation: generation,
@@ -8328,6 +8706,7 @@ mod tests {
         unix_ms: i64,
         duration_us: i64,
         bytes: u64,
+        init_signature: &str,
     ) -> Vec<u8> {
         let mut payload = Vec::new();
         push_i64_be(&mut payload, unix_ms);
@@ -8335,16 +8714,25 @@ mod tests {
         push_i64_be(&mut payload, duration_us);
         push_u64_be(&mut payload, bytes);
         push_u16_be(&mut payload, 1);
-        push_u32_be(&mut payload, HIDX_FLAG_HAS_DURATION);
+        push_u32_be(
+            &mut payload,
+            HIDX_FLAG_DURATION_EXACT
+                | HIDX_FLAG_HAS_DURATION
+                | HIDX_FLAG_HAS_INIT_BYTERANGE
+                | HIDX_FLAG_HAS_SEGMENT_BYTERANGE
+                | HIDX_FLAG_HAS_BASE_DECODE_TIME
+                | HIDX_FLAG_HAS_INIT_SIGNATURE
+                | HIDX_FLAG_HAS_FRAGMENT_COUNT,
+        );
         push_u64_be(&mut payload, 0);
-        push_u32_be(&mut payload, 0);
-        push_u64_be(&mut payload, 0);
-        push_u32_be(&mut payload, 0);
-        push_u64_be(&mut payload, 0);
-        push_u32_be(&mut payload, 0);
+        push_u32_be(&mut payload, 128);
+        push_u64_be(&mut payload, 128);
+        push_u32_be(&mut payload, 4_096);
+        push_u64_be(&mut payload, 90_000);
+        push_u32_be(&mut payload, 3);
         assert_eq!(payload.len(), HIDX_SEGMENT_FIXED_PAYLOAD_BYTES);
         test_push_sized_binary(&mut payload, filename.as_bytes());
-        test_push_sized_binary(&mut payload, b"");
+        test_push_sized_binary(&mut payload, init_signature.as_bytes());
         test_hidx_frame(
             HIDX_SEGMENT_APPEND_RECORD,
             HIDX_SEGMENT_VERSION,

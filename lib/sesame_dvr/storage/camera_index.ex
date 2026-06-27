@@ -795,6 +795,7 @@ defmodule SesameDvr.Storage.CameraIndex do
       segment_byterange: Map.get(segment, :segment_byterange),
       init_signature: Map.get(segment, :init_signature),
       base_decode_time: Map.get(segment, :base_decode_time),
+      fragment_count: Map.get(segment, :fragment_count),
       layout: Map.get(segment, :layout) || index.layout,
       size: Map.get(segment, :size),
       volume_id: volume.id,

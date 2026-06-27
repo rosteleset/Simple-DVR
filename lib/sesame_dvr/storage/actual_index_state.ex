@@ -668,6 +668,15 @@ defmodule SesameDvr.Storage.ActualIndexState do
         unix_ms(metadata),
         duration_ms(metadata),
         bytes(metadata),
+        duration_exact(metadata),
+        layout_string(metadata),
+        byterange_offset(metadata, :init_byterange),
+        byterange_length(metadata, :init_byterange),
+        byterange_offset(metadata, :segment_byterange),
+        byterange_length(metadata, :segment_byterange),
+        base_decode_time(metadata),
+        fragment_count(metadata),
+        init_signature(metadata),
         to_string(Keyword.get(opts, :loaded_from, :ingest)),
         native_hidx_generation(metadata),
         native_hidx_header(metadata),
@@ -1796,9 +1805,28 @@ defmodule SesameDvr.Storage.ActualIndexState do
       size: int_value(segment, "size"),
       layout: layout_atom(string_value(segment, "layout"))
     }
+    |> maybe_put(:init_byterange, normalize_byterange(map_get(segment, "init_byterange")))
+    |> maybe_put(:segment_byterange, normalize_byterange(map_get(segment, "segment_byterange")))
+    |> maybe_put(:init_signature, non_empty_string(map_get(segment, "init_signature")))
+    |> maybe_put(:base_decode_time, non_negative_int(map_get(segment, "base_decode_time")))
+    |> maybe_put(:fragment_count, positive_int(map_get(segment, "fragment_count")))
   end
 
   defp normalize_segment(_segment), do: nil
+
+  defp normalize_byterange(%{} = range) do
+    offset = non_negative_int(map_get(range, "offset"))
+    length = non_negative_int(map_get(range, "length"))
+
+    if is_integer(offset) and is_integer(length) do
+      %{offset: offset, length: length}
+    end
+  end
+
+  defp normalize_byterange(_range), do: nil
+
+  defp maybe_put(map, _key, nil), do: map
+  defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
   defp maybe_put_hour_index(entry, nil), do: entry
   defp maybe_put_hour_index(entry, hour_index), do: Map.put(entry, :hour_index, hour_index)
@@ -1961,9 +1989,82 @@ defmodule SesameDvr.Storage.ActualIndexState do
     end
   end
 
+  defp duration_exact(metadata) do
+    case map_get(metadata, :duration_exact) do
+      false -> false
+      "false" -> false
+      _other -> duration_ms(metadata) > 0
+    end
+  end
+
+  defp layout_string(metadata) do
+    case map_get(metadata, :layout) do
+      :archive_fmp4 -> "archive_fmp4"
+      "archive_fmp4" -> "archive_fmp4"
+      :hls_passthrough -> "hls_passthrough"
+      "hls_passthrough" -> "hls_passthrough"
+      :mixed -> "mixed"
+      "mixed" -> "mixed"
+      _other -> "archive_fmp4"
+    end
+  end
+
+  defp byterange_offset(metadata, key), do: byterange_part(metadata, key, :offset)
+  defp byterange_length(metadata, key), do: byterange_part(metadata, key, :length)
+
+  defp byterange_part(metadata, key, part) do
+    case map_get(metadata, key) do
+      %{} = range ->
+        range
+        |> map_get(part)
+        |> int_value(-1)
+
+      _other ->
+        -1
+    end
+  end
+
+  defp base_decode_time(metadata) do
+    case map_get(metadata, :base_decode_time) do
+      value when is_integer(value) and value >= 0 -> value
+      _other -> -1
+    end
+  end
+
+  defp fragment_count(metadata) do
+    case map_get(metadata, :fragment_count) do
+      value when is_integer(value) and value > 0 -> value
+      _other -> 0
+    end
+  end
+
+  defp init_signature(metadata) do
+    case map_get(metadata, :init_signature) do
+      value when is_binary(value) -> value
+      _other -> ""
+    end
+  end
+
   defp duration_to_ms(value) when is_integer(value) and value >= 0, do: value * 1_000
   defp duration_to_ms(value) when is_float(value) and value > 0, do: round(value * 1_000)
   defp duration_to_ms(_value), do: 0
+
+  defp non_empty_string(value) when is_binary(value) and value != "", do: value
+  defp non_empty_string(_value), do: nil
+
+  defp non_negative_int(value) do
+    case int_value(value, -1) do
+      value when value >= 0 -> value
+      _other -> nil
+    end
+  end
+
+  defp positive_int(value) do
+    case int_value(value, 0) do
+      value when value > 0 -> value
+      _other -> nil
+    end
+  end
 
   defp layout_atom("archive_fmp4"), do: :archive_fmp4
   defp layout_atom("hls_passthrough"), do: :hls_passthrough

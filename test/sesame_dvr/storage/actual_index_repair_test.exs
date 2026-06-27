@@ -10,6 +10,70 @@ defmodule SesameDvr.Storage.ActualIndexRepairTest do
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.HourIndex
 
+  test "segment commit preserves hidx media metadata in actual snapshot" do
+    if FFmpegIngest.available?() do
+      suffix = System.unique_integer([:positive])
+      root = Path.join(System.tmp_dir!(), "sms_actual_index_metadata_#{suffix}")
+      camera = "cam#{suffix}"
+      volume = %Volume{id: "dvr-#{suffix}", root: root}
+      hour_key = "2026/05/09/17"
+      hour_path = Path.join([root, "segments", camera | String.split(hour_key, "/")])
+      unix_ms = 1_778_346_000_000
+      segment_path = Path.join(hour_path, "#{unix_ms}.fmp4")
+
+      File.mkdir_p!(hour_path)
+      File.write!(segment_path, "segment")
+
+      assert :ok =
+               ActualIndexState.segment_committed(
+                 volume,
+                 camera,
+                 hour_key,
+                 hour_path,
+                 segment_path,
+                 %{
+                   unix_ms: unix_ms,
+                   duration: 4.0,
+                   bytes: 7,
+                   duration_exact: true,
+                   layout: :archive_fmp4,
+                   init_byterange: %{offset: 0, length: 24},
+                   segment_byterange: %{offset: 24, length: 128},
+                   init_signature: "init-sig",
+                   base_decode_time: 90_000,
+                   fragment_count: 2
+                 }
+               )
+
+      assert {:ok, %{hour_index: %{segments: [segment]}}} =
+               ActualIndexState.hidx_hour_snapshot(volume, camera, hour_key, hour_path)
+
+      assert %{
+               filename: filename,
+               size: 7,
+               layout: :archive_fmp4,
+               duration: 4.0,
+               duration_exact: true,
+               init_byterange: %{offset: 0, length: 24},
+               segment_byterange: %{offset: 24, length: 128},
+               init_signature: "init-sig",
+               base_decode_time: 90_000,
+               fragment_count: 2
+             } = segment
+
+      assert filename == Path.basename(segment_path)
+
+      assert %{"failed" => 0, "written" => written} =
+               ActualIndexState.hidx_materialize_pending(16)
+
+      assert written >= 1
+
+      File.rm_rf!(root)
+    else
+      assert true
+    end
+  end
+
   test "native files repair populates actual state and materializes hidx disk mirror" do
     if FFmpegIngest.available?() do
       suffix = System.unique_integer([:positive])

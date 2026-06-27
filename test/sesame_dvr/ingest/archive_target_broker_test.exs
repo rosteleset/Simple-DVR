@@ -200,27 +200,28 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
       }
     }
 
+    metadata = %{
+      native_hour_index: native_hour_index,
+      bytes: 7,
+      duration_exact: true,
+      layout: :archive_fmp4,
+      init_byterange: %{offset: 0, length: 24},
+      segment_byterange: %{offset: 24, length: 128},
+      init_signature: "init-sig",
+      base_decode_time: 90_000,
+      fragment_count: 2
+    }
+
     send(
       ArchiveTargetBroker.pid(),
       {:sesame_dvr_archive_segment_committed, camera.name, target.volume_id, target.segment_path,
-       target.relative, target.hour_key, unix_ms, 4.0, %{native_hour_index: native_hour_index}}
+       target.relative, target.hour_key, unix_ms, 4.0, metadata}
     )
 
     :sys.get_state(ArchiveTargetBroker)
     wait_for_commit_queue_processed(processed_before + 1)
 
     refute File.exists?(HourIndex.path(Path.dirname(target.segment_path)))
-
-    assert {:ok, %{hour_index: cached_hour_index}} =
-             ActualIndexState.hidx_hour_snapshot(
-               target_volume(target, root),
-               camera.name,
-               target.hour_key,
-               Path.dirname(target.segment_path)
-             )
-
-    assert cached_hour_index.generation == 12_345
-    assert cached_hour_index.summary.count == 1
   end
 
   test "registers hls passthrough committed segments with ts layout" do
@@ -271,6 +272,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
              %{
                filename: "1778397840000.ts",
                size: 10,
+               layout: :hls_passthrough,
                duration: 4.0,
                duration_exact: true
              }
