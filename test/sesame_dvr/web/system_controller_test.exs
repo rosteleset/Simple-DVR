@@ -1655,11 +1655,18 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert name == camera.name
   end
 
-  test "system stream counts include recent native ingest activity" do
-    camera = %Camera{
-      name: "system_metrics_recent_ingest_#{System.unique_integer([:positive])}",
+  test "system stream counts keep archive writers separate from live-buffer-only ingest" do
+    archive_camera = %Camera{
+      name: "system_metrics_archive_#{System.unique_integer([:positive])}",
       source: "rtsp://example.invalid/recent-ingest",
       enabled: true
+    }
+
+    live_buffer_camera = %Camera{
+      name: "system_metrics_live_buffer_#{System.unique_integer([:positive])}",
+      source: "rtsp://example.invalid/live-buffer",
+      enabled: true,
+      archive_enabled: false
     }
 
     old_config = Store.get()
@@ -1667,22 +1674,41 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
     on_exit(fn ->
       :sys.replace_state(Store, fn _state -> old_config end)
-      RuntimeState.clear_status(camera.name)
+      RuntimeState.clear_status(archive_camera.name)
+      RuntimeState.clear_status(live_buffer_camera.name)
       DiskFlowMetrics.reset!()
     end)
 
-    :sys.replace_state(Store, fn _state -> %Config{cameras: [camera]} end)
+    :sys.replace_state(Store, fn _state ->
+      %Config{cameras: [archive_camera, live_buffer_camera]}
+    end)
 
-    RuntimeState.put_status(camera.name, %{
+    now_ms = System.system_time(:millisecond)
+
+    RuntimeState.put_status(archive_camera.name, %{
       running: true,
       ingest_producer: "ffmpeg_nif",
       ingest_stats: %{
-        lastPacketUnixMs: System.system_time(:millisecond),
+        lastPacketUnixMs: now_ms,
         packetsTotal: 10,
         bytesIn: 1024,
         writePacketNs: 1
       }
     })
+
+    RuntimeState.put_status(live_buffer_camera.name, %{
+      running: true,
+      ingest_producer: "ffmpeg_nif",
+      ingest_stats: %{
+        lastPacketUnixMs: now_ms,
+        packetsTotal: 10,
+        bytesIn: 1024,
+        writePacketNs: 1
+      }
+    })
+
+    DiskFlowMetrics.record_archive_bytes(archive_camera.name, 1024, now_ms)
+    DiskFlowMetrics.record_archive_bytes(live_buffer_camera.name, 1024, now_ms)
 
     snapshot =
       SystemMetrics.snapshot(
@@ -1695,7 +1721,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
         include_disks: false
       )
 
-    assert snapshot.streams.runtimeOn == 1
+    assert snapshot.streams.runtimeOn == 2
     assert snapshot.streams.archiveWriting == 1
     assert snapshot.streams.archiveNotWriting == 0
   end
