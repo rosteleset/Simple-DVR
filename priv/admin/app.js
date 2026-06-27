@@ -15702,7 +15702,7 @@
   });
   state.refreshTimer = window.setInterval(() => {
     if (!document.hidden && adminDataUnlocked()) {
-      guarded(() => loadStreams(true));
+      guarded(() => loadStreams(true, { refreshRanges: false }));
       if (state.activePage === "agents") guarded(() => loadAgents());
     }
   }, ADMIN_REFRESH_MS);
@@ -15717,7 +15717,7 @@
         }
         toast(error.message || String(error));
       });
-      guarded(() => loadStreams(true, { forceRender: true }));
+      guarded(() => loadStreams(true, { forceRender: true, refreshRanges: false }));
       if (state.activePage === "agents") guarded(() => loadAgents({ forceRender: true }));
     }
   });
