@@ -566,34 +566,35 @@ Runtime tuning доступен в UI `Настройки -> Runtime tuning` и 
 
 | Секция | Поле | Startup env | Что меняет |
 | --- | --- | --- | --- |
-| CameraIndex materializer | `enabled` | `SESAME_DVR_CAMERA_INDEX_MATERIALIZER_ENABLED` | Включает materialization из `HourIndexCache`. |
-| CameraIndex materializer | `idle_delay_ms` | `SESAME_DVR_CAMERA_INDEX_MATERIALIZER_IDLE_MS` | Пауза при отсутствии pending. |
-| CameraIndex materializer | `slice_delay_ms` | `SESAME_DVR_CAMERA_INDEX_MATERIALIZER_SLICE_DELAY_MS` | Пауза между slices при backlog. |
-| CameraIndex materializer | `max_cameras_per_slice` | `SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_CAMERAS_PER_SLICE` | Размер slice `{volume,camera}`. |
-| CameraIndex materializer | `max_workers` | `SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS` | Параллельные workers materializer-а. |
-| CameraIndex materializer | `max_workers_per_volume` | `SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS_PER_VOLUME` | Максимум параллельных workers на один volume; `1` означает один `.cidx` patch на диск. |
+| CIDX materializer | `enabled` | `SESAME_DVR_CAMERA_INDEX_MATERIALIZER_ENABLED` | Включает materialization CIDX disk mirror из CIDX actual state. |
+| CIDX materializer | `idle_delay_ms` | `SESAME_DVR_CAMERA_INDEX_MATERIALIZER_IDLE_MS` | Пауза при отсутствии pending. |
+| CIDX materializer | `slice_delay_ms` | `SESAME_DVR_CAMERA_INDEX_MATERIALIZER_SLICE_DELAY_MS` | Пауза между slices при backlog. |
+| CIDX materializer | `max_cameras_per_slice` | `SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_CAMERAS_PER_SLICE` | Размер slice `{volume,camera}`. |
+| CIDX materializer | `max_workers` | `SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS` | Параллельные workers materializer-а. |
+| CIDX materializer | `max_workers_per_volume` | `SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS_PER_VOLUME` | Максимум параллельных workers на один volume; `1` означает один `.cidx` patch на диск. |
 | Disk IO Scheduler | `max_active` | `SESAME_DVR_DISK_IO_MAX_ACTIVE` | Глобальный BEAM-side fan-out; `0` - без лимита. |
 | Disk IO Scheduler | `max_active_per_volume` | `SESAME_DVR_DISK_IO_MAX_ACTIVE_PER_VOLUME` | BEAM-side fan-out на один volume; `0` - без лимита. |
-| Disk IO Scheduler | `*_weight` | `SESAME_DVR_DISK_IO_<LANE>_WEIGHT` | Вес lane в weighted dispatch. В UI вынесены основные lanes: `archive_index_hour`, `camera_index_materializer`, `volume_index_materializer`, `retention_index`, `delete_file`, `delete_dir`. |
+| Disk IO Scheduler | `*_weight` | `SESAME_DVR_DISK_IO_<LANE>_WEIGHT` | Вес lane в weighted dispatch. В UI вынесены основные lanes: `archive_index_hour`, `camera_index_materializer`, `retention_index`, `delete_file`, `delete_dir`. |
 | Disk IO Scheduler | `*_max_active` | `SESAME_DVR_DISK_IO_<LANE>_MAX_ACTIVE` | Глобальный fan-out конкретной lane. |
 | Disk IO Scheduler | `*_max_per_volume` | `SESAME_DVR_DISK_IO_<LANE>_MAX_PER_VOLUME` | Fan-out конкретной lane на один volume. |
-| VolumeIndex materializer | `enabled` | `SESAME_DVR_VOLUME_INDEX_MATERIALIZER_ENABLED` | Включает materialization из `CameraIndexCache`. |
-| VolumeIndex materializer | `idle_delay_ms` | `SESAME_DVR_VOLUME_INDEX_MATERIALIZER_IDLE_MS` | Пауза при отсутствии pending. |
-| VolumeIndex materializer | `slice_delay_ms` | `SESAME_DVR_VOLUME_INDEX_MATERIALIZER_SLICE_DELAY_MS` | Пауза между slices при backlog. |
-| VolumeIndex materializer | `max_volumes_per_tick` | `SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_VOLUMES_PER_TICK` | Сколько volumes обойти за один tick volume cursor-а. |
-| VolumeIndex materializer | `max_cameras_per_slice` | `SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_CAMERAS_PER_SLICE` | Сколько самых старых camera summaries внутри выбранных volumes обработать за slice. |
 
 ## Runtime tuning: caches
 
 | Секция | Поле | Startup env | Что меняет |
 | --- | --- | --- | --- |
-| CameraIndex cache | `storage_camera_index_cache_ttl_ms` | `SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_TTL_MS` | TTL `.camera_index` cache. |
-| CameraIndex cache | `storage_camera_index_cache_max_size` | `SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE` | Max entries cache. |
-| CameraIndex cache | `storage_camera_index_cache_max_bytes` | `SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_BYTES` | Memory budget cache. |
-| CameraIndex volume delta cache | `storage_camera_index_delta_cache_max_size` | `SESAME_DVR_STORAGE_CAMERA_INDEX_DELTA_CACHE_MAX_SIZE` | Max pending rows для `VolumeIndexMaterializer`. Отдельного поля UI сейчас нет; если не задано, используется `storage_hour_index_cache_delta_max_size`. |
-| HourIndex cache | `storage_hour_index_cache_ttl_ms` | `SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_TTL_MS` | TTL latest/delta HourIndex cache. |
-| HourIndex cache | `storage_hour_index_cache_max_size` | `SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_MAX_SIZE` | Max latest HourIndex payload entries. |
-| HourIndex cache | `storage_hour_index_cache_delta_max_size` | `SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_DELTA_MAX_SIZE` | Max pending camera delta rows для `CameraIndexMaterializer`; также fallback limit для CameraIndex volume delta cache. |
+| Actual index state | `actual_index_hidx_actual_head_ttl_ms` | `SESAME_DVR_ACTUAL_INDEX_HIDX_ACTUAL_HEAD_TTL_MS` | TTL HIDX actual head hours. |
+| Actual index state | `actual_index_hidx_actual_tail_ttl_ms` | `SESAME_DVR_ACTUAL_INDEX_HIDX_ACTUAL_TAIL_TTL_MS` | TTL HIDX actual tail/delete hours. |
+| Actual index state | `actual_index_hidx_disk_mirror_ttl_ms` | `SESAME_DVR_ACTUAL_INDEX_HIDX_DISK_MIRROR_TTL_MS` | TTL HIDX disk mirror cache для diff actual vs disk. |
+| Actual index state | `actual_index_cidx_actual_ttl_ms` | `SESAME_DVR_ACTUAL_INDEX_CIDX_ACTUAL_TTL_MS` | TTL CIDX actual summaries. |
+| Actual index state | `actual_index_cidx_disk_mirror_ttl_ms` | `SESAME_DVR_ACTUAL_INDEX_CIDX_DISK_MIRROR_TTL_MS` | TTL CIDX disk mirror cache для diff actual vs disk. |
+| Actual index state | `actual_index_hidx_actual_max_entries` | `SESAME_DVR_ACTUAL_INDEX_HIDX_ACTUAL_MAX_ENTRIES` | Max HIDX actual hours. |
+| Actual index state | `actual_index_hidx_actual_max_bytes` | `SESAME_DVR_ACTUAL_INDEX_HIDX_ACTUAL_MAX_BYTES` | Memory budget HIDX actual cache. |
+| Actual index state | `actual_index_hidx_disk_mirror_max_entries` | `SESAME_DVR_ACTUAL_INDEX_HIDX_DISK_MIRROR_MAX_ENTRIES` | Max HIDX disk mirror hours. |
+| Actual index state | `actual_index_hidx_disk_mirror_max_bytes` | `SESAME_DVR_ACTUAL_INDEX_HIDX_DISK_MIRROR_MAX_BYTES` | Memory budget HIDX disk mirror cache. |
+| Actual index state | `actual_index_cidx_actual_max_entries` | `SESAME_DVR_ACTUAL_INDEX_CIDX_ACTUAL_MAX_ENTRIES` | Max CIDX actual hour summaries. |
+| Actual index state | `actual_index_cidx_actual_max_bytes` | `SESAME_DVR_ACTUAL_INDEX_CIDX_ACTUAL_MAX_BYTES` | Memory budget CIDX actual cache. |
+| Actual index state | `actual_index_cidx_disk_mirror_max_entries` | `SESAME_DVR_ACTUAL_INDEX_CIDX_DISK_MIRROR_MAX_ENTRIES` | Max CIDX disk mirror cameras. |
+| Actual index state | `actual_index_cidx_disk_mirror_max_bytes` | `SESAME_DVR_ACTUAL_INDEX_CIDX_DISK_MIRROR_MAX_BYTES` | Memory budget CIDX disk mirror cache. |
 | Recording status cache | `recording_status_cache_ttl_ms` | `SESAME_DVR_RECORDING_STATUS_CACHE_TTL_MS` | TTL merged ranges cache. |
 | Recording status cache | `recording_status_cache_max_entries` | `SESAME_DVR_RECORDING_STATUS_CACHE_MAX_ENTRIES` | Max camera entries. |
 

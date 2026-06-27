@@ -34,14 +34,19 @@ defmodule SesameDvr.RuntimeTuningTest do
       "SESAME_DVR_LIVE_BUFFER_SEGMENT_COUNT",
       "SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK",
       "SESAME_DVR_RETENTION_VOLUME_CLEANUP_CONCURRENCY",
-      "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_TTL_MS",
-      "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE",
-      "SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_SAFETY_HOURS",
-      "SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_LAYOUT_CACHE_TTL_MS",
-      "SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_LAYOUT_CACHE_MAX_SIZE",
-      "SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_TTL_MS",
-      "SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_MAX_SIZE",
-      "SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_DELTA_MAX_SIZE",
+      "SESAME_DVR_ACTUAL_INDEX_HIDX_ACTUAL_HEAD_TTL_MS",
+      "SESAME_DVR_ACTUAL_INDEX_HIDX_ACTUAL_TAIL_TTL_MS",
+      "SESAME_DVR_ACTUAL_INDEX_HIDX_DISK_MIRROR_TTL_MS",
+      "SESAME_DVR_ACTUAL_INDEX_CIDX_ACTUAL_TTL_MS",
+      "SESAME_DVR_ACTUAL_INDEX_CIDX_DISK_MIRROR_TTL_MS",
+      "SESAME_DVR_ACTUAL_INDEX_HIDX_ACTUAL_MAX_ENTRIES",
+      "SESAME_DVR_ACTUAL_INDEX_HIDX_ACTUAL_MAX_BYTES",
+      "SESAME_DVR_ACTUAL_INDEX_HIDX_DISK_MIRROR_MAX_ENTRIES",
+      "SESAME_DVR_ACTUAL_INDEX_HIDX_DISK_MIRROR_MAX_BYTES",
+      "SESAME_DVR_ACTUAL_INDEX_CIDX_ACTUAL_MAX_ENTRIES",
+      "SESAME_DVR_ACTUAL_INDEX_CIDX_ACTUAL_MAX_BYTES",
+      "SESAME_DVR_ACTUAL_INDEX_CIDX_DISK_MIRROR_MAX_ENTRIES",
+      "SESAME_DVR_ACTUAL_INDEX_CIDX_DISK_MIRROR_MAX_BYTES",
       "SESAME_DVR_RETENTION_SCHEDULER_ENABLED",
       "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_ENABLED",
       "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_IDLE_MS",
@@ -64,9 +69,6 @@ defmodule SesameDvr.RuntimeTuningTest do
       "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_ACTIVE",
       "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_PER_VOLUME",
       "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_WEIGHT",
-      "SESAME_DVR_DISK_IO_VOLUME_INDEX_MATERIALIZER_WEIGHT",
-      "SESAME_DVR_DISK_IO_VOLUME_INDEX_MATERIALIZER_MAX_ACTIVE",
-      "SESAME_DVR_DISK_IO_VOLUME_INDEX_MATERIALIZER_MAX_PER_VOLUME",
       "SESAME_DVR_DISK_IO_RETENTION_INDEX_WEIGHT",
       "SESAME_DVR_DISK_IO_RETENTION_INDEX_MAX_ACTIVE",
       "SESAME_DVR_DISK_IO_RETENTION_INDEX_MAX_PER_VOLUME",
@@ -89,15 +91,19 @@ defmodule SesameDvr.RuntimeTuningTest do
       Map.new(
         [
           :retention_volume_cleanup_concurrency,
-          :storage_camera_index_cache_ttl_ms,
-          :storage_camera_index_cache_max_size,
-          :storage_camera_index_cache_max_bytes,
-          :storage_camera_index_cidx_safety_hours,
-          :storage_camera_index_cidx_layout_cache_ttl_ms,
-          :storage_camera_index_cidx_layout_cache_max_size,
-          :storage_hour_index_cache_ttl_ms,
-          :storage_hour_index_cache_max_size,
-          :storage_hour_index_cache_delta_max_size,
+          :actual_index_hidx_actual_head_ttl_ms,
+          :actual_index_hidx_actual_tail_ttl_ms,
+          :actual_index_hidx_disk_mirror_ttl_ms,
+          :actual_index_cidx_actual_ttl_ms,
+          :actual_index_cidx_disk_mirror_ttl_ms,
+          :actual_index_hidx_actual_max_entries,
+          :actual_index_hidx_actual_max_bytes,
+          :actual_index_hidx_disk_mirror_max_entries,
+          :actual_index_hidx_disk_mirror_max_bytes,
+          :actual_index_cidx_actual_max_entries,
+          :actual_index_cidx_actual_max_bytes,
+          :actual_index_cidx_disk_mirror_max_entries,
+          :actual_index_cidx_disk_mirror_max_bytes,
           :recording_status_cache_ttl_ms,
           :recording_status_cache_max_entries,
           :timelapse_segments_cache_ttl_ms,
@@ -147,7 +153,7 @@ defmodule SesameDvr.RuntimeTuningTest do
       replace_state_if_running(Scheduler, old_scheduler_state)
       :sys.replace_state(DeleteQueue, fn _state -> old_delete_queue_state end)
       :sys.replace_state(CameraIndexMaterializer, fn _state -> old_camera_materializer_state end)
-      :sys.replace_state(CameraIndexDirtyJournal, fn _state -> old_dirty_journal_state end)
+      replace_state_if_running(CameraIndexDirtyJournal, old_dirty_journal_state)
       :sys.replace_state(VolumeIndexMaterializer, fn _state -> old_volume_materializer_state end)
       :sys.replace_state(DiskIoScheduler, fn _state -> old_disk_io_scheduler_state end)
       _ = Scheduler.update_runtime(%{}, 2_000)
@@ -188,7 +194,7 @@ defmodule SesameDvr.RuntimeTuningTest do
 
   defp ensure_camera_index_dirty_journal_started do
     case Process.whereis(CameraIndexDirtyJournal) do
-      nil -> start_supervised!({CameraIndexDirtyJournal, []})
+      nil -> start_supervised!({CameraIndexDirtyJournal, [camera_index_dirty_journal: true]})
       pid -> pid
     end
   end
@@ -327,8 +333,7 @@ defmodule SesameDvr.RuntimeTuningTest do
                  "retentionScheduler" => %{"enabled" => false},
                  "deleteQueue" => %{"enabled" => false},
                  "archiveCatalogQueue" => %{"enabled" => false},
-                 "cameraIndexMaterializer" => %{"enabled" => false},
-                 "volumeIndexMaterializer" => %{"enabled" => false}
+                 "cameraIndexMaterializer" => %{"enabled" => false}
                }
              })
 
@@ -341,7 +346,6 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert %{enabled: false, timer_ref: nil} = :sys.get_state(DeleteQueue, 2_000)
     assert %{enabled: false} = ArchiveCatalogQueue.stats()
     assert %{enabled: false, timer_ref: nil} = :sys.get_state(CameraIndexMaterializer, 2_000)
-    assert %{enabled: false, timer_ref: nil} = :sys.get_state(VolumeIndexMaterializer, 2_000)
 
     assert {:ok, snapshot} =
              RuntimeTuning.update(%{
@@ -349,8 +353,7 @@ defmodule SesameDvr.RuntimeTuningTest do
                  "retentionScheduler" => %{"enabled" => true},
                  "deleteQueue" => %{"enabled" => true},
                  "archiveCatalogQueue" => %{"enabled" => true},
-                 "cameraIndexMaterializer" => %{"enabled" => true},
-                 "volumeIndexMaterializer" => %{"enabled" => true}
+                 "cameraIndexMaterializer" => %{"enabled" => true}
                }
              })
 
@@ -363,7 +366,6 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert %{enabled: true} = DeleteQueue.stats(2_000)
     assert %{enabled: true} = ArchiveCatalogQueue.stats()
     assert %{enabled: true} = CameraIndexMaterializer.stats(2_000)
-    assert %{enabled: true} = VolumeIndexMaterializer.stats(2_000)
   end
 
   test "retention scheduler enabled stays configurable while scheduler metrics are unavailable" do
@@ -514,15 +516,6 @@ defmodule SesameDvr.RuntimeTuningTest do
                    "max_cameras_per_slice" => 5,
                    "max_workers" => 3,
                    "max_workers_per_volume" => 2
-                 },
-                 "volumeIndexMaterializer" => %{
-                   "idle_delay_ms" => 2_222,
-                   "slice_delay_ms" => 33,
-                   "max_volumes_per_tick" => 4,
-                   "max_cameras_per_slice" => 7
-                 },
-                 "cameraIndexDirtyJournal" => %{
-                   "flush_interval_ms" => 750
                  }
                }
              })
@@ -536,23 +529,8 @@ defmodule SesameDvr.RuntimeTuningTest do
            } =
              :sys.get_state(CameraIndexMaterializer, 2_000)
 
-    assert %{
-             idle_delay_ms: 2_222,
-             slice_delay_ms: 33,
-             max_volumes_per_tick: 4,
-             max_cameras_per_slice: 7
-           } =
-             :sys.get_state(VolumeIndexMaterializer, 2_000)
-
-    assert %{flush_interval_ms: 750} = :sys.get_state(CameraIndexDirtyJournal, 2_000)
-
     assert %{maxCamerasPerSlice: 5, maxWorkers: 3, maxWorkersPerVolume: 2, status: nil} =
              CameraIndexMaterializer.stats(1) |> Map.put_new(:status, nil)
-
-    assert %{maxVolumesPerTick: 4, maxCamerasPerSlice: 7, status: nil} =
-             VolumeIndexMaterializer.stats(1) |> Map.put_new(:status, nil)
-
-    assert %{flushIntervalMs: 750, running: true} = CameraIndexDirtyJournal.stats(1)
 
     assert "runtime_state" =
              snapshot
@@ -567,21 +545,6 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert "runtime_state" =
              snapshot
              |> field("cameraIndexMaterializer", "max_workers_per_volume")
-             |> Map.fetch!(:source)
-
-    assert "runtime_state" =
-             snapshot
-             |> field("volumeIndexMaterializer", "slice_delay_ms")
-             |> Map.fetch!(:source)
-
-    assert "runtime_state" =
-             snapshot
-             |> field("volumeIndexMaterializer", "max_volumes_per_tick")
-             |> Map.fetch!(:source)
-
-    assert "runtime_state" =
-             snapshot
-             |> field("cameraIndexDirtyJournal", "flush_interval_ms")
              |> Map.fetch!(:source)
 
     assert {:ok, reset_snapshot} = RuntimeTuning.reset()
@@ -682,19 +645,10 @@ defmodule SesameDvr.RuntimeTuningTest do
                2_000
              )
 
-    assert :ok =
-             VolumeIndexMaterializer.update_runtime(
-               %{max_volumes_per_tick: 3, max_cameras_per_slice: 11},
-               2_000
-             )
-
     camera_pid = Process.whereis(CameraIndexMaterializer)
-    volume_pid = Process.whereis(VolumeIndexMaterializer)
     assert is_pid(camera_pid)
-    assert is_pid(volume_pid)
 
     :sys.suspend(camera_pid)
-    :sys.suspend(volume_pid)
 
     try do
       assert {:ok, snapshot} =
@@ -704,10 +658,6 @@ defmodule SesameDvr.RuntimeTuningTest do
                      "max_cameras_per_slice" => 17,
                      "max_workers" => 5,
                      "max_workers_per_volume" => 3
-                   },
-                   "volumeIndexMaterializer" => %{
-                     "max_volumes_per_tick" => 4,
-                     "max_cameras_per_slice" => 19
                    }
                  }
                })
@@ -721,20 +671,10 @@ defmodule SesameDvr.RuntimeTuningTest do
       assert %{value: 3, source: "runtime_state"} =
                field(snapshot, "cameraIndexMaterializer", "max_workers_per_volume")
 
-      assert %{value: 4, source: "runtime_state"} =
-               field(snapshot, "volumeIndexMaterializer", "max_volumes_per_tick")
-
-      assert %{value: 19, source: "runtime_state"} =
-               field(snapshot, "volumeIndexMaterializer", "max_cameras_per_slice")
-
       assert %{running: true, maxCamerasPerSlice: 17, maxWorkers: 5, maxWorkersPerVolume: 3} =
                CameraIndexMaterializer.stats(1)
-
-      assert %{running: true, maxVolumesPerTick: 4, maxCamerasPerSlice: 19} =
-               VolumeIndexMaterializer.stats(1)
     after
       :sys.resume(camera_pid)
-      :sys.resume(volume_pid)
     end
   end
 
@@ -828,12 +768,10 @@ defmodule SesameDvr.RuntimeTuningTest do
 
   test "reads app-env runtime tuning fields from system env when app env is unset" do
     Application.delete_env(:sesame_dvr, :retention_volume_cleanup_concurrency)
-    Application.delete_env(:sesame_dvr, :storage_camera_index_cache_ttl_ms)
-    Application.delete_env(:sesame_dvr, :storage_hour_index_cache_ttl_ms)
+    Application.delete_env(:sesame_dvr, :actual_index_hidx_actual_head_ttl_ms)
 
     System.put_env("SESAME_DVR_RETENTION_VOLUME_CLEANUP_CONCURRENCY", "9")
-    System.put_env("SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_TTL_MS", "22222")
-    System.put_env("SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_TTL_MS", "555000")
+    System.put_env("SESAME_DVR_ACTUAL_INDEX_HIDX_ACTUAL_HEAD_TTL_MS", "22222")
 
     snapshot = RuntimeTuning.snapshot()
 
@@ -841,74 +779,78 @@ defmodule SesameDvr.RuntimeTuningTest do
              field(snapshot, "retentionScheduler", "retention_volume_cleanup_concurrency")
 
     assert %{value: 22_222, source: "env"} =
-             field(snapshot, "cameraIndexCache", "storage_camera_index_cache_ttl_ms")
-
-    assert %{value: 555_000, source: "env"} =
-             field(snapshot, "hourIndexCache", "storage_hour_index_cache_ttl_ms")
+             field(snapshot, "actualIndexState", "actual_index_hidx_actual_head_ttl_ms")
 
     assert {:ok, snapshot} =
              RuntimeTuning.update(%{
                "values" => %{
-                 "cameraIndexCache" => %{
-                   "storage_camera_index_cache_ttl_ms" => 33_333
+                 "actualIndexState" => %{
+                   "actual_index_hidx_actual_head_ttl_ms" => 33_333
                  }
                }
              })
 
     assert %{value: 33_333, source: "runtime_app_env"} =
-             field(snapshot, "cameraIndexCache", "storage_camera_index_cache_ttl_ms")
+             field(snapshot, "actualIndexState", "actual_index_hidx_actual_head_ttl_ms")
   end
 
-  test "uses production cache defaults when app env and system env are unset" do
-    Application.delete_env(:sesame_dvr, :storage_camera_index_cache_ttl_ms)
-    Application.delete_env(:sesame_dvr, :storage_camera_index_cache_max_size)
-    Application.delete_env(:sesame_dvr, :storage_camera_index_cache_max_bytes)
-    Application.delete_env(:sesame_dvr, :storage_camera_index_cidx_safety_hours)
-    Application.delete_env(:sesame_dvr, :storage_camera_index_cidx_layout_cache_ttl_ms)
-    Application.delete_env(:sesame_dvr, :storage_camera_index_cidx_layout_cache_max_size)
-    Application.delete_env(:sesame_dvr, :storage_hour_index_cache_ttl_ms)
-    Application.delete_env(:sesame_dvr, :storage_hour_index_cache_max_size)
-    Application.delete_env(:sesame_dvr, :storage_hour_index_cache_delta_max_size)
+  test "uses production actual index defaults when app env and system env are unset" do
+    Application.delete_env(:sesame_dvr, :actual_index_hidx_actual_head_ttl_ms)
+    Application.delete_env(:sesame_dvr, :actual_index_hidx_actual_tail_ttl_ms)
+    Application.delete_env(:sesame_dvr, :actual_index_hidx_disk_mirror_ttl_ms)
+    Application.delete_env(:sesame_dvr, :actual_index_cidx_actual_ttl_ms)
+    Application.delete_env(:sesame_dvr, :actual_index_cidx_disk_mirror_ttl_ms)
+    Application.delete_env(:sesame_dvr, :actual_index_hidx_actual_max_entries)
+    Application.delete_env(:sesame_dvr, :actual_index_hidx_actual_max_bytes)
+    Application.delete_env(:sesame_dvr, :actual_index_hidx_disk_mirror_max_entries)
+    Application.delete_env(:sesame_dvr, :actual_index_hidx_disk_mirror_max_bytes)
+    Application.delete_env(:sesame_dvr, :actual_index_cidx_actual_max_entries)
+    Application.delete_env(:sesame_dvr, :actual_index_cidx_actual_max_bytes)
+    Application.delete_env(:sesame_dvr, :actual_index_cidx_disk_mirror_max_entries)
+    Application.delete_env(:sesame_dvr, :actual_index_cidx_disk_mirror_max_bytes)
 
-    System.delete_env("SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_TTL_MS")
-    System.delete_env("SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE")
-    System.delete_env("SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_BYTES")
-    System.delete_env("SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_SAFETY_HOURS")
-    System.delete_env("SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_LAYOUT_CACHE_TTL_MS")
-    System.delete_env("SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_LAYOUT_CACHE_MAX_SIZE")
-    System.delete_env("SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_TTL_MS")
-    System.delete_env("SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_MAX_SIZE")
-    System.delete_env("SESAME_DVR_STORAGE_HOUR_INDEX_CACHE_DELTA_MAX_SIZE")
+    System.delete_env("SESAME_DVR_ACTUAL_INDEX_HIDX_ACTUAL_HEAD_TTL_MS")
+    System.delete_env("SESAME_DVR_ACTUAL_INDEX_HIDX_ACTUAL_TAIL_TTL_MS")
+    System.delete_env("SESAME_DVR_ACTUAL_INDEX_HIDX_DISK_MIRROR_TTL_MS")
+    System.delete_env("SESAME_DVR_ACTUAL_INDEX_CIDX_ACTUAL_TTL_MS")
+    System.delete_env("SESAME_DVR_ACTUAL_INDEX_CIDX_DISK_MIRROR_TTL_MS")
+    System.delete_env("SESAME_DVR_ACTUAL_INDEX_HIDX_ACTUAL_MAX_ENTRIES")
+    System.delete_env("SESAME_DVR_ACTUAL_INDEX_HIDX_ACTUAL_MAX_BYTES")
+    System.delete_env("SESAME_DVR_ACTUAL_INDEX_HIDX_DISK_MIRROR_MAX_ENTRIES")
+    System.delete_env("SESAME_DVR_ACTUAL_INDEX_HIDX_DISK_MIRROR_MAX_BYTES")
+    System.delete_env("SESAME_DVR_ACTUAL_INDEX_CIDX_ACTUAL_MAX_ENTRIES")
+    System.delete_env("SESAME_DVR_ACTUAL_INDEX_CIDX_ACTUAL_MAX_BYTES")
+    System.delete_env("SESAME_DVR_ACTUAL_INDEX_CIDX_DISK_MIRROR_MAX_ENTRIES")
+    System.delete_env("SESAME_DVR_ACTUAL_INDEX_CIDX_DISK_MIRROR_MAX_BYTES")
 
     snapshot = RuntimeTuning.snapshot()
-    default_camera_index_cache_max_bytes = 512 * 1024 * 1024
 
-    assert %{value: 3_600_000, source: "default"} =
-             field(snapshot, "cameraIndexCache", "storage_camera_index_cache_ttl_ms")
+    assert %{value: 7_200_000, source: "default"} =
+             field(snapshot, "actualIndexState", "actual_index_hidx_actual_head_ttl_ms")
 
-    assert %{value: 25_000, source: "default"} =
-             field(snapshot, "cameraIndexCache", "storage_camera_index_cache_max_size")
+    assert %{value: 0, source: "default"} =
+             field(snapshot, "actualIndexState", "actual_index_hidx_actual_tail_ttl_ms")
 
-    assert %{value: ^default_camera_index_cache_max_bytes, source: "default"} =
-             field(snapshot, "cameraIndexCache", "storage_camera_index_cache_max_bytes")
+    assert %{value: 7_200_000, source: "default"} =
+             field(snapshot, "actualIndexState", "actual_index_hidx_disk_mirror_ttl_ms")
 
-    assert %{value: 4, source: "default"} =
-             field(snapshot, "cameraIndexCidx", "storage_camera_index_cidx_safety_hours")
+    assert %{value: 7_200_000, source: "default"} =
+             field(snapshot, "actualIndexState", "actual_index_cidx_actual_ttl_ms")
 
-    assert %{value: 900_000, source: "default"} =
-             field(snapshot, "cameraIndexCidx", "storage_camera_index_cidx_layout_cache_ttl_ms")
+    assert %{value: 7_200_000, source: "default"} =
+             field(snapshot, "actualIndexState", "actual_index_cidx_disk_mirror_ttl_ms")
 
-    assert %{value: 8_192, source: "default"} =
-             field(snapshot, "cameraIndexCidx", "storage_camera_index_cidx_layout_cache_max_size")
+    assert %{value: 100_000, source: "default"} =
+             field(snapshot, "actualIndexState", "actual_index_hidx_actual_max_entries")
 
-    assert %{value: 3_600_000, source: "default"} =
-             field(snapshot, "hourIndexCache", "storage_hour_index_cache_ttl_ms")
+    assert %{value: 536_870_912, source: "default"} =
+             field(snapshot, "actualIndexState", "actual_index_hidx_actual_max_bytes")
 
-    assert %{value: 4_096, source: "default"} =
-             field(snapshot, "hourIndexCache", "storage_hour_index_cache_max_size")
+    assert %{value: 250_000, source: "default"} =
+             field(snapshot, "actualIndexState", "actual_index_cidx_actual_max_entries")
 
-    assert %{value: 65_536, source: "default"} =
-             field(snapshot, "hourIndexCache", "storage_hour_index_cache_delta_max_size")
+    assert %{value: 268_435_456, source: "default"} =
+             field(snapshot, "actualIndexState", "actual_index_cidx_disk_mirror_max_bytes")
   end
 
   test "persists current non-default runtime tuning to startup env file" do
@@ -922,6 +864,8 @@ defmodule SesameDvr.RuntimeTuningTest do
     # keep unrelated settings
     OTHER_SETTING='1'
     SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE='999'
+    SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_SAFETY_HOURS='8'
+    SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_VOLUMES_PER_TICK='6'
     SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK='99'
     """)
 
@@ -933,23 +877,15 @@ defmodule SesameDvr.RuntimeTuningTest do
                  "retentionScheduler" => %{
                    "retention_max_cameras_per_tick" => 7
                  },
-                 "cameraIndexCache" => %{
-                   "storage_camera_index_cache_ttl_ms" => 12_345
-                 },
-                 "cameraIndexCidx" => %{
-                   "storage_camera_index_cidx_safety_hours" => 8,
-                   "storage_camera_index_cidx_layout_cache_ttl_ms" => 222_222,
-                   "storage_camera_index_cidx_layout_cache_max_size" => 1_111
+                 "actualIndexState" => %{
+                   "actual_index_hidx_actual_head_ttl_ms" => 12_345,
+                   "actual_index_hidx_actual_max_entries" => 123_456,
+                   "actual_index_cidx_actual_ttl_ms" => 222_222,
+                   "actual_index_cidx_disk_mirror_max_entries" => 1_111
                  },
                  "cameraIndexMaterializer" => %{
                    "max_workers" => 13,
                    "max_workers_per_volume" => 2
-                 },
-                 "cameraIndexDirtyJournal" => %{
-                   "flush_interval_ms" => 750
-                 },
-                 "volumeIndexMaterializer" => %{
-                   "max_volumes_per_tick" => 6
                  },
                  "diskIoScheduler" => %{
                    "camera_index_materializer_max_active" => 13,
@@ -977,20 +913,15 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     assert result.startupConfig.path == env_file
     assert "SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK" in result.startupConfig.writtenKeys
-    assert "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_TTL_MS" in result.startupConfig.writtenKeys
-    assert "SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_SAFETY_HOURS" in result.startupConfig.writtenKeys
+    assert "SESAME_DVR_ACTUAL_INDEX_HIDX_ACTUAL_HEAD_TTL_MS" in result.startupConfig.writtenKeys
+    assert "SESAME_DVR_ACTUAL_INDEX_HIDX_ACTUAL_MAX_ENTRIES" in result.startupConfig.writtenKeys
+    assert "SESAME_DVR_ACTUAL_INDEX_CIDX_ACTUAL_TTL_MS" in result.startupConfig.writtenKeys
 
-    assert "SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_LAYOUT_CACHE_TTL_MS" in result.startupConfig.writtenKeys
-
-    assert "SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_LAYOUT_CACHE_MAX_SIZE" in result.startupConfig.writtenKeys
+    assert "SESAME_DVR_ACTUAL_INDEX_CIDX_DISK_MIRROR_MAX_ENTRIES" in result.startupConfig.writtenKeys
 
     assert "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS" in result.startupConfig.writtenKeys
 
     assert "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS_PER_VOLUME" in result.startupConfig.writtenKeys
-
-    assert "SESAME_DVR_CAMERA_INDEX_DIRTY_JOURNAL_FLUSH_INTERVAL_MS" in result.startupConfig.writtenKeys
-
-    assert "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_VOLUMES_PER_TICK" in result.startupConfig.writtenKeys
 
     assert "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_ACTIVE" in result.startupConfig.writtenKeys
 
@@ -1013,19 +944,20 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert "SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS" in result.startupConfig.writtenKeys
 
     assert "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE" in result.startupConfig.removedKeys
+    assert "SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_SAFETY_HOURS" in result.startupConfig.removedKeys
+
+    assert "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_VOLUMES_PER_TICK" in result.startupConfig.removedKeys
 
     data = File.read!(env_file)
 
     assert data =~ "OTHER_SETTING='1'"
     assert data =~ "SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK='7'"
-    assert data =~ "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_TTL_MS='12345'"
-    assert data =~ "SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_SAFETY_HOURS='8'"
-    assert data =~ "SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_LAYOUT_CACHE_TTL_MS='222222'"
-    assert data =~ "SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_LAYOUT_CACHE_MAX_SIZE='1111'"
+    assert data =~ "SESAME_DVR_ACTUAL_INDEX_HIDX_ACTUAL_HEAD_TTL_MS='12345'"
+    assert data =~ "SESAME_DVR_ACTUAL_INDEX_HIDX_ACTUAL_MAX_ENTRIES='123456'"
+    assert data =~ "SESAME_DVR_ACTUAL_INDEX_CIDX_ACTUAL_TTL_MS='222222'"
+    assert data =~ "SESAME_DVR_ACTUAL_INDEX_CIDX_DISK_MIRROR_MAX_ENTRIES='1111'"
     assert data =~ "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS='13'"
     assert data =~ "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS_PER_VOLUME='2'"
-    assert data =~ "SESAME_DVR_CAMERA_INDEX_DIRTY_JOURNAL_FLUSH_INTERVAL_MS='750'"
-    assert data =~ "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_VOLUMES_PER_TICK='6'"
     assert data =~ "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_ACTIVE='13'"
     assert data =~ "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_PER_VOLUME='1'"
     assert data =~ "SESAME_DVR_DISK_IO_DELETE_FILE_WEIGHT='5'"
@@ -1036,6 +968,8 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert data =~ "SESAME_DVR_ARCHIVE_INDEX_MAX_SEGMENTS_PER_BATCH='2000'"
     assert data =~ "SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS='8000'"
     refute data =~ "SESAME_DVR_STORAGE_CAMERA_INDEX_CACHE_MAX_SIZE"
+    refute data =~ "SESAME_DVR_STORAGE_CAMERA_INDEX_CIDX_SAFETY_HOURS"
+    refute data =~ "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_VOLUMES_PER_TICK"
     refute data =~ "SESAME_DVR_RECORDING_STATUS_CACHE_MAX_ENTRIES"
   end
 
@@ -1100,92 +1034,43 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert %{enabled: false} = :sys.get_state(archive_pid, 2_000)
   end
 
-  test "patches CameraIndex cache app env settings" do
+  test "patches actual index state app env settings" do
     assert {:ok, snapshot} =
              RuntimeTuning.update(%{
                "values" => %{
-                 "cameraIndexCache" => %{
-                   "storage_camera_index_cache_ttl_ms" => "12345",
-                   "storage_camera_index_cache_max_size" => 321,
-                   "storage_camera_index_cache_max_bytes" => 65_432_100
+                 "actualIndexState" => %{
+                   "actual_index_hidx_actual_head_ttl_ms" => "12345",
+                   "actual_index_hidx_actual_tail_ttl_ms" => 0,
+                   "actual_index_hidx_disk_mirror_max_bytes" => 65_432_100,
+                   "actual_index_cidx_actual_max_entries" => 321,
+                   "actual_index_cidx_disk_mirror_ttl_ms" => "345000"
                  }
                }
              })
 
-    assert Application.get_env(:sesame_dvr, :storage_camera_index_cache_ttl_ms) == 12_345
-    assert Application.get_env(:sesame_dvr, :storage_camera_index_cache_max_size) == 321
-    assert Application.get_env(:sesame_dvr, :storage_camera_index_cache_max_bytes) == 65_432_100
+    assert Application.get_env(:sesame_dvr, :actual_index_hidx_actual_head_ttl_ms) == 12_345
+    assert Application.get_env(:sesame_dvr, :actual_index_hidx_actual_tail_ttl_ms) == 0
+
+    assert Application.get_env(:sesame_dvr, :actual_index_hidx_disk_mirror_max_bytes) ==
+             65_432_100
+
+    assert Application.get_env(:sesame_dvr, :actual_index_cidx_actual_max_entries) == 321
+    assert Application.get_env(:sesame_dvr, :actual_index_cidx_disk_mirror_ttl_ms) == 345_000
 
     assert %{value: 12_345, source: "runtime_app_env"} =
-             field(snapshot, "cameraIndexCache", "storage_camera_index_cache_ttl_ms")
+             field(snapshot, "actualIndexState", "actual_index_hidx_actual_head_ttl_ms")
 
-    assert %{value: 321, source: "runtime_app_env"} =
-             field(snapshot, "cameraIndexCache", "storage_camera_index_cache_max_size")
+    assert %{value: 0, source: "runtime_app_env"} =
+             field(snapshot, "actualIndexState", "actual_index_hidx_actual_tail_ttl_ms")
 
     assert %{value: 65_432_100, source: "runtime_app_env"} =
-             field(snapshot, "cameraIndexCache", "storage_camera_index_cache_max_bytes")
-
-    assert {:ok, reset_snapshot} = RuntimeTuning.reset()
-    refute reset_snapshot.resetAvailable
-  end
-
-  test "patches CameraIndex cidx app env settings" do
-    assert {:ok, snapshot} =
-             RuntimeTuning.update(%{
-               "values" => %{
-                 "cameraIndexCidx" => %{
-                   "storage_camera_index_cidx_safety_hours" => 8,
-                   "storage_camera_index_cidx_layout_cache_ttl_ms" => "12345",
-                   "storage_camera_index_cidx_layout_cache_max_size" => 321
-                 }
-               }
-             })
-
-    assert Application.get_env(:sesame_dvr, :storage_camera_index_cidx_safety_hours) == 8
-
-    assert Application.get_env(:sesame_dvr, :storage_camera_index_cidx_layout_cache_ttl_ms) ==
-             12_345
-
-    assert Application.get_env(:sesame_dvr, :storage_camera_index_cidx_layout_cache_max_size) ==
-             321
-
-    assert %{value: 8, source: "runtime_app_env"} =
-             field(snapshot, "cameraIndexCidx", "storage_camera_index_cidx_safety_hours")
-
-    assert %{value: 12_345, source: "runtime_app_env"} =
-             field(snapshot, "cameraIndexCidx", "storage_camera_index_cidx_layout_cache_ttl_ms")
+             field(snapshot, "actualIndexState", "actual_index_hidx_disk_mirror_max_bytes")
 
     assert %{value: 321, source: "runtime_app_env"} =
-             field(snapshot, "cameraIndexCidx", "storage_camera_index_cidx_layout_cache_max_size")
-
-    assert {:ok, reset_snapshot} = RuntimeTuning.reset()
-    refute reset_snapshot.resetAvailable
-  end
-
-  test "patches HourIndex cache app env settings" do
-    assert {:ok, snapshot} =
-             RuntimeTuning.update(%{
-               "values" => %{
-                 "hourIndexCache" => %{
-                   "storage_hour_index_cache_ttl_ms" => "345000",
-                   "storage_hour_index_cache_max_size" => 4_096,
-                   "storage_hour_index_cache_delta_max_size" => 98_765
-                 }
-               }
-             })
-
-    assert Application.get_env(:sesame_dvr, :storage_hour_index_cache_ttl_ms) == 345_000
-    assert Application.get_env(:sesame_dvr, :storage_hour_index_cache_max_size) == 4_096
-    assert Application.get_env(:sesame_dvr, :storage_hour_index_cache_delta_max_size) == 98_765
+             field(snapshot, "actualIndexState", "actual_index_cidx_actual_max_entries")
 
     assert %{value: 345_000, source: "runtime_app_env"} =
-             field(snapshot, "hourIndexCache", "storage_hour_index_cache_ttl_ms")
-
-    assert %{value: 4_096, source: "runtime_app_env"} =
-             field(snapshot, "hourIndexCache", "storage_hour_index_cache_max_size")
-
-    assert %{value: 98_765, source: "runtime_app_env"} =
-             field(snapshot, "hourIndexCache", "storage_hour_index_cache_delta_max_size")
+             field(snapshot, "actualIndexState", "actual_index_cidx_disk_mirror_ttl_ms")
 
     assert {:ok, reset_snapshot} = RuntimeTuning.reset()
     refute reset_snapshot.resetAvailable

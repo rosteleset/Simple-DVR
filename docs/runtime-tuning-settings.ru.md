@@ -45,7 +45,7 @@ Runtime tuning нужен для аккуратной настройки жив�
 | `native_io_gateway_volume_max_inflight_bytes` | `8388608` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES` | Byte-budget активных операций на один volume. `0` отключает per-volume byte-limit. |
 | `native_io_gateway_archive_write_weight` | `16` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT` | Вес горячей записи packet data. Больше значение даёт archive writes большую долю permits при общей очереди. |
 | `native_io_gateway_archive_commit_weight` | `4` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT` | Вес commit/rename после закрытия сегмента. Слишком низкое значение увеличивает commit wait и задерживает видимость сегментов. |
-| `native_io_gateway_index_write_weight` | `3` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT` | Вес index writes и materializer IO. Увеличение ускоряет CameraIndex/VolumeIndex при ingest pressure. |
+| `native_io_gateway_index_write_weight` | `3` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT` | Вес index writes и materializer IO. Увеличение ускоряет HIDX/CIDX materializers при ingest pressure. |
 | `native_io_gateway_delete_file_weight` | `2` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT` | Вес удаления отдельных файлов в общем gateway. |
 | `native_io_gateway_delete_dir_weight` | `1` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT` | Вес удаления директорий в общем gateway. |
 | `native_io_gateway_repair_background_weight` | `1` | `env`, `SESAME_DVR_NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT` | Вес низкоприоритетного background IO в общем gateway: repair, preview и timelapse файловые операции. |
@@ -62,7 +62,7 @@ Runtime tuning нужен для аккуратной настройки жив�
 
 ## Disk IO Scheduler lanes
 
-`DiskIoScheduler` остаётся BEAM-side adapter'ом перед `NativeIoGateway` для index/materializer/delete/background операций. Preview и timelapse проходят в native gateway как `repair_background`: они остаются низкоприоритетными, но больше не обходят общий archive-write pressure gate. `priority` больше не является strict ordering для очереди: scheduler выбирает следующий grantable waiter по weighted grant counter, а `priority` используется только как tie-breaker. Иначе непрерывная `archive_index_hour` или retention lane могла бы скрывать CameraIndex/VolumeIndex materializers ещё до того, как они попадут в общий native gateway.
+`DiskIoScheduler` остаётся BEAM-side adapter'ом перед `NativeIoGateway` для index/materializer/delete/background операций. Preview и timelapse проходят в native gateway как `repair_background`: они остаются низкоприоритетными, но больше не обходят общий archive-write pressure gate. `priority` больше не является strict ordering для очереди: scheduler выбирает следующий grantable waiter по weighted grant counter, а `priority` используется только как tie-breaker. Иначе непрерывная `archive_index_hour` или retention lane могла бы скрывать CIDX materializer ещё до того, как он попадёт в общий native gateway.
 
 В UI секция `Disk IO Scheduler` показывает глобальные лимиты scheduler-а и
 основные lanes, которые конкурируют во время ingest/retention pressure. Для
@@ -76,12 +76,9 @@ Runtime tuning нужен для аккуратной настройки жив�
 | `archive_index_hour_weight` | `91` | `SESAME_DVR_DISK_IO_ARCHIVE_INDEX_HOUR_WEIGHT` | Вес HourIndex writes от archive ingest. |
 | `archive_index_hour_max_active` | `64` | `SESAME_DVR_DISK_IO_ARCHIVE_INDEX_HOUR_MAX_ACTIVE` | Глобальный fan-out HourIndex lane. |
 | `archive_index_hour_max_per_volume` | `1` | `SESAME_DVR_DISK_IO_ARCHIVE_INDEX_HOUR_MAX_PER_VOLUME` | Fan-out HourIndex lane на один volume. |
-| `camera_index_materializer_weight` | `69` | `SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_WEIGHT` | Вес CameraIndex materializer lane. |
-| `camera_index_materializer_max_active` | `12` | `SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_ACTIVE` | Глобальный fan-out CameraIndex materializer lane. |
-| `camera_index_materializer_max_per_volume` | `1` | `SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_PER_VOLUME` | Fan-out CameraIndex materializer lane на один volume. |
-| `volume_index_materializer_weight` | `65` | `SESAME_DVR_DISK_IO_VOLUME_INDEX_MATERIALIZER_WEIGHT` | Вес VolumeIndex materializer lane. |
-| `volume_index_materializer_max_active` | `4` | `SESAME_DVR_DISK_IO_VOLUME_INDEX_MATERIALIZER_MAX_ACTIVE` | Глобальный fan-out VolumeIndex materializer lane. |
-| `volume_index_materializer_max_per_volume` | `1` | `SESAME_DVR_DISK_IO_VOLUME_INDEX_MATERIALIZER_MAX_PER_VOLUME` | Fan-out VolumeIndex materializer lane на один volume. |
+| `camera_index_materializer_weight` | `69` | `SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_WEIGHT` | Вес CIDX materializer lane. |
+| `camera_index_materializer_max_active` | `12` | `SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_ACTIVE` | Глобальный fan-out CIDX materializer lane. |
+| `camera_index_materializer_max_per_volume` | `1` | `SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_PER_VOLUME` | Fan-out CIDX materializer lane на один volume. |
 | `retention_index_weight` | `61` | `SESAME_DVR_DISK_IO_RETENTION_INDEX_WEIGHT` | Вес retention index lane. |
 | `retention_index_max_active` | `8` | `SESAME_DVR_DISK_IO_RETENTION_INDEX_MAX_ACTIVE` | Глобальный fan-out retention index lane. |
 | `retention_index_max_per_volume` | `1` | `SESAME_DVR_DISK_IO_RETENTION_INDEX_MAX_PER_VOLUME` | Fan-out retention index lane на один volume. |
@@ -98,8 +95,8 @@ Runtime tuning нужен для аккуратной настройки жив�
 - `SESAME_DVR_DISK_IO_<LANE>_ARCHIVE_PRESSURE_MAX_ACTIVE`
 - `SESAME_DVR_DISK_IO_<LANE>_ARCHIVE_PRESSURE_MAX_PER_VOLUME`
 
-Пример lane name в env: `CAMERA_INDEX_MATERIALIZER`,
-`VOLUME_INDEX_MATERIALIZER`, `RETENTION_INDEX`, `DELETE_FILE`, `DELETE_DIR`.
+Пример lane name в env: `CAMERA_INDEX_MATERIALIZER`, `RETENTION_INDEX`,
+`DELETE_FILE`, `DELETE_DIR`.
 
 ## Retention scheduler / cleaner
 
@@ -162,47 +159,48 @@ Runtime tuning нужен для аккуратной настройки жив�
 
 ## Archive catalog queue
 
-`ArchiveCatalogQueue` coalesce-ит HourIndex/catalog updates от ingest и отдает изменения в `HourIndexCache`. CameraIndex и VolumeIndex обновляются отдельными materializers и могут отставать.
+`ArchiveCatalogQueue` coalesce-ит HourIndex/catalog updates от ingest и отдает изменения в native HIDX/CIDX actual state. CIDX disk mirror обновляется отдельным materializer-ом и может отставать от actual state.
 
 | Поле | Release default | Применение | Назначение |
 | --- | ---: | --- | --- |
 | `enabled` | `true` | `state` | Включает catalog queue flush. При выключении dirty HourIndex updates могут накапливаться и не попадать в cache/materializer pipeline. |
 | `catalog_flush_max_updates` | `1000` | `state` | Сколько distinct dirty hour updates shard может coalesce-ить до flush. Значение применяется per shard, не делится на число shards. |
-| `catalog_flush_max_cameras` | `25` | `state` | Сколько камер catalog flush обрабатывает за один batch. Ограничивает fan-out в HourIndexCache/materializer handoff. |
+| `catalog_flush_max_cameras` | `25` | `state` | Сколько камер catalog flush обрабатывает за один batch. Ограничивает fan-out передачи изменений в native actual indexes/materializers. |
 | `catalog_flush_delay_ms` | `600000` | `state` | Idle delay до catalog flush. Позволяет собрать много мелких ingest updates в один batch. |
 | `catalog_force_flush_ms` | `1200000` | `state` | Максимальный возраст dirty updates до принудительного flush, даже если обычный delay/batch еще не сработал. |
 
-## CameraIndex materializer
+## CIDX materializer
 
-`CameraIndexMaterializer` автономно материализует `CameraIndex` из накопленных `HourIndexCache` deltas. Он нужен, чтобы изменение HourIndex не переписывало CameraIndex синхронно в ingest/retention hotpath.
+`CameraIndexMaterializer` теперь является CIDX materializer: он материализует CIDX disk mirror из CIDX actual state после materialized HIDX changes. Он нужен, чтобы изменения HIDX/CIDX actual не переписывали `.cidx` синхронно в ingest/retention hotpath.
 
 | Поле | Release default | Применение | Назначение |
 | --- | ---: | --- | --- |
-| `enabled` | `true` | `state` | Включает materializer. При выключении pending deltas остаются в cache, а CameraIndex начинает отставать от HourIndex. |
+| `enabled` | `true` | `state` | Включает CIDX materializer. При выключении pending deltas остаются в CIDX actual, а CIDX disk mirror отстаёт от HIDX actual. |
 | `idle_delay_ms` | `5000` | `state` | Пауза перед следующим проходом, когда pending работы нет или slice закончился полностью. |
 | `slice_delay_ms` | `250` | `state` | Пауза между slices, когда pending работа еще есть. Меньше - быстрее догоняет backlog, но больше постоянного metadata IO. |
 | `max_cameras_per_slice` | `100` | `state` | Сколько `{volume,camera}` targets materializer обрабатывает за один slice. Больше - быстрее materialization, но длиннее один flush и больше IO burst. |
+| `max_workers` | `12` | `state` | Сколько CIDX targets materializer может обрабатывать параллельно. |
+| `max_workers_per_volume` | `1` | `state` | Сколько CIDX targets materializer может обрабатывать параллельно на одном volume. Обычно `1`, чтобы один диск не получил несколько конкурирующих `.cidx` patch. |
 
-## VolumeIndex materializer
+## Actual index state
 
-`VolumeIndexMaterializer` автономно обновляет volume-level summary из CameraIndex summaries. VolumeIndex используется как быстрый coarse index и может отставать от CameraIndex.
-
-| Поле | Release default | Применение | Назначение |
-| --- | ---: | --- | --- |
-| `enabled` | `true` | `state` | Включает materializer. При выключении VolumeIndex перестает догонять CameraIndex. |
-| `idle_delay_ms` | `10000` | `state` | Пауза, когда materializer не видит pending volume work. |
-| `slice_delay_ms` | `500` | `state` | Пауза между slices при наличии backlog. |
-| `max_cameras_per_slice` | `100` | `state` | Сколько camera summaries materializer может обработать за один slice. Увеличение ускоряет lag recovery, но увеличивает burst записи VolumeIndex. |
-
-## CameraIndex cache
-
-Эта секция управляет in-memory cache для `.camera_index` term файлов и списков paths. Cache используется playback/status/read paths, чтобы не читать и не декодировать CameraIndex с диска на каждый запрос.
+Эта секция управляет native HIDX/CIDX actual state и disk mirror cache. Для новой модели это единственная runtime-поверхность для HIDX/CIDX index cache limits: старые `CameraIndex cache`, `HourIndex cache`, `CIDX disk format` и `VolumeIndex materializer` настройки больше не показываются в UI и удаляются из startup env при сохранении runtime tuning.
 
 | Поле | Default | Применение | Назначение |
 | --- | ---: | --- | --- |
-| `storage_camera_index_cache_ttl_ms` | `10000` | `app_env` | TTL cache entry. `0` отключает cache. Больше - меньше disk reads, но больше вероятность короткого stale window. |
-| `storage_camera_index_cache_max_size` | `2048` | `app_env` | Максимальное число entries в cache. `0` отключает cache. |
-| `storage_camera_index_cache_max_bytes` | `536870912` | `app_env` | Приблизительный memory budget cache. При превышении cache pruning удаляет старые entries. |
+| `actual_index_hidx_actual_head_ttl_ms` | `7200000` | `app_env` | TTL для HIDX actual head hours. |
+| `actual_index_hidx_actual_tail_ttl_ms` | `0` | `app_env` | TTL для HIDX actual tail/delete hours; `0` означает native default/INF semantics для tail cache. |
+| `actual_index_hidx_disk_mirror_ttl_ms` | `7200000` | `app_env` | TTL для HIDX disk mirror cache, который нужен materializer-у для diff actual vs disk. |
+| `actual_index_cidx_actual_ttl_ms` | `7200000` | `app_env` | TTL для CIDX actual summaries. |
+| `actual_index_cidx_disk_mirror_ttl_ms` | `7200000` | `app_env` | TTL для CIDX disk mirror cache, который нужен CIDX materializer-у для diff actual vs disk. |
+| `actual_index_hidx_actual_max_entries` | `100000` | `app_env` | Max HIDX actual hours. |
+| `actual_index_hidx_actual_max_bytes` | `536870912` | `app_env` | Memory budget HIDX actual cache. |
+| `actual_index_hidx_disk_mirror_max_entries` | `100000` | `app_env` | Max HIDX disk mirror hours. |
+| `actual_index_hidx_disk_mirror_max_bytes` | `268435456` | `app_env` | Memory budget HIDX disk mirror cache. |
+| `actual_index_cidx_actual_max_entries` | `250000` | `app_env` | Max CIDX actual hour summaries. |
+| `actual_index_cidx_actual_max_bytes` | `536870912` | `app_env` | Memory budget CIDX actual cache. |
+| `actual_index_cidx_disk_mirror_max_entries` | `25000` | `app_env` | Max CIDX disk mirror cameras. |
+| `actual_index_cidx_disk_mirror_max_bytes` | `268435456` | `app_env` | Memory budget CIDX disk mirror cache. |
 
 ## Recording status cache
 
