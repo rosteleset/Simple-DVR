@@ -100,25 +100,13 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
       {:ok, ranges, freshness} ->
         touch_watched(camera_name)
         bump_counter(counter_key(freshness))
-
-        CameraIndex.overlay_actual_ranges(
-          config,
-          camera_name,
-          ranges,
-          recording_status_reader_opts(opts)
-        )
+        ranges
 
       {:stale, ranges} ->
         touch_watched(camera_name)
         bump_counter(:stale_hits)
         maybe_refresh_async(config, camera_name, key, opts)
-
-        CameraIndex.overlay_actual_ranges(
-          config,
-          camera_name,
-          ranges,
-          recording_status_reader_opts(opts)
-        )
+        ranges
 
       :miss ->
         started_ms = monotonic_ms()
@@ -187,7 +175,7 @@ defmodule SesameDvr.Storage.RecordingStatusCache do
   end
 
   defp build_ranges(%Config{} = config, camera_name, opts) do
-    CameraIndex.ranges_with_actual_overlay(
+    CameraIndex.ranges(
       config,
       camera_name,
       recording_status_reader_opts(opts)

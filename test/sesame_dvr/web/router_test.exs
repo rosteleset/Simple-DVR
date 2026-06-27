@@ -36,7 +36,7 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.Web.SegmentPartCache
   alias SesameDvr.Web.StatusController
   alias SesameDvr.Storage.CameraIndexCache
-  alias SesameDvr.Storage.CameraIndex
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CatalogAudit
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.HourIndex
@@ -2159,7 +2159,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert %{syncBuilds: 1} = RecordingStatusCache.stats()
   end
 
-  test "recording status hides actual delete state before cidx catches up", %{
+  test "recording status reads CIDX actual without legacy delete-state overlay", %{
     camera_name: camera_name,
     dvr_root: dvr_root
   } do
@@ -2168,7 +2168,6 @@ defmodule SesameDvr.Web.RouterTest do
     first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
     second_ms = first_ms + 4_000
     first_unix = div(first_ms, 1_000)
-    second_unix = div(second_ms, 1_000)
     hour_path = Path.join([volume.root, "segments", camera_name | String.split(hour_key, "/")])
     first_path = Path.join(hour_path, "#{first_ms}.fmp4")
     second_path = Path.join(hour_path, "#{second_ms}.fmp4")
@@ -2191,8 +2190,35 @@ defmodule SesameDvr.Web.RouterTest do
 
     config = Store.get()
 
-    assert {:ok, %{segment_count: 2}} =
-             CameraIndex.rebuild(volume, camera_name, rebuild_preview_indexes: false)
+    assert :ok =
+             ActualIndexState.segment_committed(
+               volume,
+               camera_name,
+               hour_key,
+               hour_path,
+               first_path,
+               %{
+                 unix_ms: first_ms,
+                 duration_ms: 4_000,
+                 bytes: 7,
+                 native_hour_index: %{generation: 1}
+               }
+             )
+
+    assert :ok =
+             ActualIndexState.segment_committed(
+               volume,
+               camera_name,
+               hour_key,
+               hour_path,
+               second_path,
+               %{
+                 unix_ms: second_ms,
+                 duration_ms: 4_000,
+                 bytes: 7,
+                 native_hour_index: %{generation: 2}
+               }
+             )
 
     assert [%{from: ^first_unix, duration: 8}] =
              RecordingStatusCache.ranges(config, camera_name, status_snapshot: status_snapshot)
@@ -2207,7 +2233,7 @@ defmodule SesameDvr.Web.RouterTest do
         hour_path: hour_path
       })
 
-    assert [%{from: ^second_unix, duration: 4}] =
+    assert [%{from: ^first_unix, duration: 8}] =
              RecordingStatusCache.ranges(config, camera_name, status_snapshot: status_snapshot)
 
     :ok =
@@ -2236,10 +2262,11 @@ defmodule SesameDvr.Web.RouterTest do
     first_ms = DateTime.to_unix(~U[2026-05-09 12:00:00Z], :millisecond)
     unix = div(first_ms, 1_000)
     hour_path = Path.join([volume.root, "segments", camera_name | String.split(hour_key, "/")])
+    segment_path = Path.join(hour_path, "#{first_ms}.fmp4")
     status_snapshot = %{volumes: [%{id: volume.id, online: true, writable: true}]}
 
     File.mkdir_p!(hour_path)
-    File.write!(Path.join(hour_path, "#{first_ms}.fmp4"), "segment")
+    File.write!(segment_path, "segment")
 
     :sys.replace_state(Store, fn config ->
       %{
@@ -2257,9 +2284,19 @@ defmodule SesameDvr.Web.RouterTest do
     assert {:ok, _stale_volume_index} =
              SesameDvr.Storage.VolumeIndex.save(volume, %{cameras: %{}})
 
-    assert {:ok, %{segment_count: 1}} =
-             SesameDvr.Storage.CameraIndex.rebuild(volume, camera_name,
-               rebuild_preview_indexes: false
+    assert :ok =
+             ActualIndexState.segment_committed(
+               volume,
+               camera_name,
+               hour_key,
+               hour_path,
+               segment_path,
+               %{
+                 unix_ms: first_ms,
+                 duration_ms: 4_000,
+                 bytes: 7,
+                 native_hour_index: %{generation: 1}
+               }
              )
 
     assert [%{from: ^unix, duration: 4}] =
