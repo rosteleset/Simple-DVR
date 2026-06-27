@@ -616,14 +616,135 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
         )
 
       native_hour_index_segment?(segment_metadata) ->
-        FileContract.register_archive_segments(
-          [{target, opts}],
-          opts
-        )
+        register_native_hour_index_segment(config, target, segment_metadata, opts)
 
       true ->
         FileContract.register_archive_segments([{target, opts}], opts)
     end
+  end
+
+  defp register_native_hour_index_segment(config, target, segment_metadata, opts) do
+    case native_hour_index_from_segment_metadata(segment_metadata, target) do
+      {:ok, hour_index} ->
+        index_opts =
+          opts
+          |> Keyword.put_new(:assume_index_dir_exists, true)
+          |> Keyword.put_new(:cache_loaded_index, true)
+          |> Keyword.put_new(:compression_level, 0)
+          |> Keyword.put_new(:clear_reader_cache, false)
+          |> Keyword.put_new(:fast_summary_append, true)
+          |> Keyword.put_new(:fingerprint_dir_stat, false)
+          |> Keyword.put_new(:fingerprint_samples, false)
+          |> Keyword.put_new(:hour_index_writer_id, HourIndex.writer_id_for_volume(target.volume))
+          |> Keyword.put_new(:io_lane, :archive_index_hour)
+          |> Keyword.put_new(:io_volume, target.volume)
+          |> Keyword.put_new(:load_writer_only, true)
+          |> Keyword.put(:segment_duration, config.segment_duration)
+          |> Keyword.put_new(:validate_loaded_placements, false)
+          |> Keyword.put_new(:validate_loaded_segments, false)
+          |> Keyword.put_new(:camera, target.camera)
+          |> Keyword.put_new(:hour_key, target.hour_key)
+          |> Keyword.put_new(:volume_root, target.volume.root)
+          |> maybe_put_native_cidx_already_enqueued(hour_index)
+
+        HourIndex.invalidate_writer_cache(target.hour_path, index_opts)
+        HourIndexCache.put_latest(target.volume_id, target.hour_path, hour_index, index_opts)
+        :ok
+
+      :error ->
+        FileContract.register_archive_segments([{target, opts}], opts)
+    end
+  end
+
+  defp native_hour_index_from_segment_metadata(%{native_hour_index: %{} = hour_index}, target),
+    do: normalize_native_hour_index(hour_index, target)
+
+  defp native_hour_index_from_segment_metadata(
+         %{"native_hour_index" => %{} = hour_index},
+         target
+       ),
+       do: normalize_native_hour_index(hour_index, target)
+
+  defp native_hour_index_from_segment_metadata(_metadata, _target), do: :error
+
+  defp normalize_native_hour_index(index, target) when is_map(index) do
+    hour_index = %{
+      version: map_get(index, :version, 1),
+      camera: map_get(index, :camera),
+      hour_key: map_get(index, :hour_key),
+      layout: normalize_native_layout(map_get(index, :layout)),
+      generation: map_get(index, :generation),
+      created_at_unix: map_get(index, :created_at_unix),
+      updated_at_unix: map_get(index, :updated_at_unix),
+      native_cidx_enqueued?: map_get(index, :native_cidx_enqueued) == true,
+      folder_fingerprint: normalize_native_fingerprint(map_get(index, :folder_fingerprint, %{})),
+      summary: normalize_native_summary(map_get(index, :summary, %{}))
+    }
+
+    if valid_native_hour_index?(hour_index, target), do: {:ok, hour_index}, else: :error
+  end
+
+  defp valid_native_hour_index?(hour_index, target) do
+    hour_index.camera == target.camera and
+      hour_index.hour_key == target.hour_key and
+      is_integer(hour_index.generation) and
+      hour_index.generation > 0 and
+      is_map(hour_index.summary)
+  end
+
+  defp maybe_put_native_cidx_already_enqueued(opts, %{native_cidx_enqueued?: true}),
+    do: Keyword.put(opts, :native_cidx_already_enqueued, true)
+
+  defp maybe_put_native_cidx_already_enqueued(opts, _hour_index), do: opts
+
+  defp normalize_native_summary(summary) when is_map(summary) do
+    %{
+      count: map_get(summary, :count, 0),
+      from_unix_ms: map_get(summary, :from_unix_ms),
+      to_unix_ms: map_get(summary, :to_unix_ms),
+      ranges: normalize_native_ranges(map_get(summary, :ranges, [])),
+      bytes: map_get(summary, :bytes, 0)
+    }
+  end
+
+  defp normalize_native_summary(_summary),
+    do: %{count: 0, from_unix_ms: nil, to_unix_ms: nil, ranges: [], bytes: 0}
+
+  defp normalize_native_ranges(ranges) when is_list(ranges) do
+    Enum.flat_map(ranges, fn
+      %{from: from, duration: duration}
+      when is_integer(from) and is_number(duration) and duration > 0 ->
+        [%{from: from, duration: duration}]
+
+      %{"from" => from, "duration" => duration}
+      when is_integer(from) and is_number(duration) and duration > 0 ->
+        [%{from: from, duration: duration}]
+
+      _other ->
+        []
+    end)
+  end
+
+  defp normalize_native_ranges(_ranges), do: []
+
+  defp normalize_native_fingerprint(fingerprint) when is_map(fingerprint) do
+    %{
+      mtime: map_get(fingerprint, :mtime),
+      size: map_get(fingerprint, :size),
+      file_count: map_get(fingerprint, :file_count, 0),
+      samples: map_get(fingerprint, :samples, [])
+    }
+  end
+
+  defp normalize_native_fingerprint(_fingerprint),
+    do: %{mtime: nil, size: nil, file_count: 0, samples: []}
+
+  defp normalize_native_layout(:archive_fmp4), do: :archive_fmp4
+  defp normalize_native_layout("archive_fmp4"), do: :archive_fmp4
+  defp normalize_native_layout(_layout), do: nil
+
+  defp map_get(map, key, default \\ nil) when is_map(map) and is_atom(key) do
+    Map.get(map, key, Map.get(map, Atom.to_string(key), default))
   end
 
   defp native_hour_index_segment?(%{native_hour_index: hour_index}) when is_map(hour_index),
