@@ -12,6 +12,7 @@ defmodule SesameDvr.Web.PreviewController do
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.PreviewCameraIndex
   alias SesameDvr.Storage.PreviewIndexCache
@@ -107,7 +108,7 @@ defmodule SesameDvr.Web.PreviewController do
   end
 
   defp latest_preview_path(%Config{storage: %Config.Storage{}} = config, camera_name, format) do
-    with {:error, _reason} <- latest_preview_path_from_hot_index(config, camera_name, format),
+    with {:error, _reason} <- latest_preview_path_from_actual_index(config, camera_name, format),
          {:error, _reason} <-
            PreviewCameraIndex.latest_preview_path(config, camera_name, format),
          {:error, _reason} <-
@@ -126,8 +127,8 @@ defmodule SesameDvr.Web.PreviewController do
     end
   end
 
-  defp latest_preview_path_from_hot_index(%Config{} = config, camera_name, format) do
-    case SegmentIndex.hot_latest_entry(camera_name, 100) do
+  defp latest_preview_path_from_actual_index(%Config{} = config, camera_name, format) do
+    case CatalogReader.latest_entry(config, camera_name, preview_catalog_reader_opts()) do
       %{relative: _relative} = entry ->
         preview_path_from_entry(config, camera_name, entry, format)
 
@@ -330,8 +331,8 @@ defmodule SesameDvr.Web.PreviewController do
     end
   end
 
-  defp latest_segment_path(%Config{storage: %Config.Storage{}}, camera_name) do
-    case SegmentIndex.hot_latest_entry(camera_name, 100) do
+  defp latest_segment_path(%Config{storage: %Config.Storage{}} = config, camera_name) do
+    case CatalogReader.latest_entry(config, camera_name, preview_catalog_reader_opts()) do
       entry when is_map(entry) -> segment_path_from_entry(entry)
       _other -> {:error, :preview_not_found}
     end
@@ -340,6 +341,15 @@ defmodule SesameDvr.Web.PreviewController do
   end
 
   defp latest_segment_path(_config, camera_name), do: latest_segment_path(camera_name)
+
+  defp preview_catalog_reader_opts do
+    [
+      direct_hour_index_lookup: true,
+      validate_loaded_placements: false,
+      validate_loaded_segments: false,
+      log_conflicts: false
+    ]
+  end
 
   defp latest_segment_path(camera_name) do
     case SegmentIndex.latest_entry(camera_name) do

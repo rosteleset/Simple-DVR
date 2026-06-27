@@ -20,6 +20,7 @@ defmodule SesameDvr.Web.ArchiveController do
   alias SesameDvr.Profiling
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeManager
@@ -190,9 +191,9 @@ defmodule SesameDvr.Web.ArchiveController do
   defp send_segment_part(conn, config, camera_name, relative, offset, length) do
     if Map.get(conn.query_params, "volume") == LiveBuffer.memory_volume_id() do
       with {:ok, %{payload: payload}} when is_binary(payload) <-
-             SegmentIndex.hot_segment_payload(
+             ActualIndexState.live_buffer_memory_payload(
+               LiveBuffer.memory_volume(config),
                camera_name,
-               LiveBuffer.memory_volume_id(),
                relative
              ),
            true <- offset + length <= byte_size(payload) do

@@ -5,9 +5,9 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   @segment_apply_batch_size 100
   @metadata_sync_segment_count 100
-  @catalog_hot_overlay_min_entries 64
-  @catalog_hot_overlay_live_window_multiplier 2
-  @catalog_hot_overlay_trim_multiplier 2
+  @local_live_cache_min_entries 64
+  @local_live_cache_live_window_multiplier 2
+  @local_live_cache_trim_multiplier 2
   @live_snapshot_call_timeout_ms 1_000
   @live_hls_timeline_session_ttl_ms 180_000
   @live_hls_timeline_max_sessions 512
@@ -65,26 +65,10 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp catalog_live_entries_snapshot_reply(camera_name, window) do
     case catalog_live_entries_snapshot(camera_name, window) do
       {:ok, %{entries: entries, total_count: total_count}} ->
-        case call_segment_index(
-               camera_name,
-               {:catalog_live_entries_snapshot, entries, total_count, window}
-             ) do
-          %{entries: _entries, total_count: _total_count} = reply -> reply
-          _other -> %{entries: entries, total_count: total_count}
-        end
+        %{entries: entries, total_count: total_count}
 
       :error ->
-        case hot_live_entries_snapshot(camera_name, window) do
-          {:ok, reply} -> reply
-          :error -> %{entries: [], total_count: 0}
-        end
-    end
-  end
-
-  defp hot_live_entries_snapshot(camera_name, window) do
-    case call_segment_index(camera_name, {:hot_live_entries_snapshot, window}) do
-      %{entries: _entries, total_count: _total_count} = reply -> {:ok, reply}
-      _other -> :error
+        %{entries: [], total_count: 0}
     end
   end
 
@@ -123,13 +107,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     opts = normalize_live_playlist_opts(opts)
 
     if explicit_storage_mode?() do
-      case hot_live_playlist_snapshot(camera_name, window, opts) do
-        {:ok, playlist} ->
-          {:ok, playlist}
-
-        :error ->
-          catalog_live_playlist_snapshot(camera_name, window, opts)
-      end
+      catalog_live_playlist_snapshot(camera_name, window, opts)
     else
       segment_index_call(camera_name, {:live_playlist, window, opts})
     end
@@ -157,23 +135,10 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   def latest_entry(camera_name) when is_binary(camera_name) do
     if explicit_storage_mode?() do
-      catalog_entry = catalog_latest_entry_snapshot(camera_name)
-      hot_entry = hot_latest_entry_snapshot(camera_name)
-      newer_entry(catalog_entry, hot_entry)
+      catalog_latest_entry_snapshot(camera_name)
     else
       segment_index_call(camera_name, :latest_entry)
     end
-  end
-
-  def hot_latest_entry(camera_name, timeout_ms \\ 500) when is_binary(camera_name) do
-    segment_index_call(camera_name, :hot_latest_entry, timeout_ms)
-  end
-
-  def hot_segment_payload(camera_name, volume_id, relative, timeout_ms \\ 500)
-      when is_binary(camera_name) and is_binary(volume_id) and is_binary(relative) do
-    segment_index_call(camera_name, {:hot_segment_payload, volume_id, relative}, timeout_ms)
-  catch
-    :exit, _reason -> :error
   end
 
   def ranges(camera_name) when is_binary(camera_name) do
@@ -182,12 +147,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
     else
       segment_index_call(camera_name, :ranges)
     end
-  end
-
-  def hot_ranges(camera_name, timeout_ms \\ 500) when is_binary(camera_name) do
-    segment_index_call(camera_name, :hot_ranges, timeout_ms)
-  catch
-    :exit, _reason -> nil
   end
 
   def pid(camera_name) when is_binary(camera_name) do
@@ -508,44 +467,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   @impl true
-  def handle_call({:hot_live_entries_snapshot, window}, _from, state) do
-    reply =
-      Profiling.span(
-        "dvr.segment_index.hot_live_entries_snapshot",
-        %{camera: state.camera.name, total_count: state.total_count, window: window},
-        fn ->
-          case live_entries_reply_elixir(state, window) do
-            %{entries: entries} = reply when entries != [] -> reply
-            _other -> :error
-          end
-        end
-      )
-
-    {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
-  end
-
-  @impl true
-  def handle_call({:hot_entries_in_range_snapshot, from_unix, to_unix}, _from, state) do
-    reply =
-      Profiling.span(
-        "dvr.segment_index.hot_entries_in_range_snapshot",
-        %{
-          camera: state.camera.name,
-          from_unix: from_unix,
-          to_unix: to_unix,
-          total_count: state.total_count
-        },
-        fn ->
-          state.entries_array
-          |> entries_in_range(state.total_count, from_unix, to_unix)
-          |> hydrate_entries(state)
-        end
-      )
-
-    {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
-  end
-
-  @impl true
   def handle_call({:live_playlist, window}, _from, state) do
     live_playlist_handle_call(state, window, [])
   end
@@ -553,16 +474,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
   @impl true
   def handle_call({:live_playlist, window, opts}, _from, state) do
     live_playlist_handle_call(state, window, normalize_live_playlist_opts(opts))
-  end
-
-  @impl true
-  def handle_call({:hot_live_playlist_snapshot, window}, _from, state) do
-    hot_live_playlist_snapshot_handle_call(state, window, [])
-  end
-
-  @impl true
-  def handle_call({:hot_live_playlist_snapshot, window, opts}, _from, state) do
-    hot_live_playlist_snapshot_handle_call(state, window, normalize_live_playlist_opts(opts))
   end
 
   @impl true
@@ -626,47 +537,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   @impl true
-  def handle_call(:hot_latest_entry, _from, state) do
-    {:reply, hydrate_entry(state.latest_entry, state), maybe_schedule_heap_shrink(state),
-     :hibernate}
-  end
-
-  @impl true
-  def handle_call({:hot_segment_payload, volume_id, relative}, _from, state) do
-    entry =
-      state.entries_array
-      |> entries_array_to_list()
-      |> Enum.find(fn
-        %{volume_id: ^volume_id, relative: ^relative, payload: payload} when is_binary(payload) ->
-          true
-
-        %{volume_id: ^volume_id, relative: ^relative, payload_ref: payload_ref}
-        when is_binary(payload_ref) ->
-          true
-
-        _other ->
-          false
-      end)
-
-    reply =
-      case entry do
-        nil -> :error
-        entry -> hot_segment_payload_reply(entry, state)
-      end
-
-    {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
-  end
-
-  @impl true
   def handle_call(:ranges, _from, state) do
     {:reply, ranges_reply(state), maybe_schedule_heap_shrink(state), :hibernate}
-  end
-
-  @impl true
-  def handle_call(:hot_ranges, _from, state) do
-    ranges = if state.catalog_storage_mode, do: state.ranges, else: []
-
-    {:reply, ranges, maybe_schedule_heap_shrink(state), :hibernate}
   end
 
   defp live_playlist_handle_call(state, window, opts) do
@@ -680,22 +552,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
           live_hls_session: not is_nil(Keyword.get(opts, :live_hls_session))
         },
         fn -> live_playlist_reply_with_state(state, window, opts) end
-      )
-
-    {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
-  end
-
-  defp hot_live_playlist_snapshot_handle_call(state, window, opts) do
-    {reply, state} =
-      Profiling.span(
-        "dvr.segment_index.hot_live_playlist_snapshot",
-        %{
-          camera: state.camera.name,
-          total_count: state.total_count,
-          window: window,
-          live_hls_session: not is_nil(Keyword.get(opts, :live_hls_session))
-        },
-        fn -> hot_live_playlist_snapshot_reply_with_state(state, window, opts) end
       )
 
     {:reply, reply, maybe_schedule_heap_shrink(state), :hibernate}
@@ -1246,16 +1102,16 @@ defmodule SesameDvr.DVR.SegmentIndex do
     %{entries: entries, total_count: state.total_count}
   end
 
-  defp catalog_live_entries_snapshot_reply(state, entries, total_count, window)
+  defp catalog_live_entries_snapshot_reply(_state, entries, total_count, _window)
        when is_list(entries) and is_integer(total_count) do
-    overlay_live_entries(%{entries: entries, total_count: total_count}, state, window)
+    %{entries: entries, total_count: total_count}
   end
 
   defp catalog_live_entries_snapshot_reply(_state, _entries, _total_count, _window), do: :error
 
   defp live_playlist_reply_with_state(%{native_resource: resource} = state, window, opts)
        when not is_nil(resource) do
-    case hls_passthrough_hot_live_playlist(state, window, opts) do
+    case hls_passthrough_local_live_playlist(state, window, opts) do
       {:ok, playlist, state} ->
         {{:ok, playlist}, state}
 
@@ -1283,7 +1139,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp live_playlist_reply_with_state(state, window, opts) do
-    case hls_passthrough_hot_live_playlist(state, window, opts) do
+    case hls_passthrough_local_live_playlist(state, window, opts) do
       {:ok, playlist, state} ->
         {{:ok, playlist}, state}
 
@@ -1295,7 +1151,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
-  defp hot_live_playlist_snapshot_reply_with_state(
+  defp local_live_playlist_snapshot_reply_with_state(
          %{total_count: total_count} = state,
          window,
          opts
@@ -1315,14 +1171,14 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
-  defp hot_live_playlist_snapshot_reply_with_state(state, _window, _opts), do: {:error, state}
+  defp local_live_playlist_snapshot_reply_with_state(state, _window, _opts), do: {:error, state}
 
-  defp hls_passthrough_hot_live_playlist(%{camera: camera} = state, window, opts) do
+  defp hls_passthrough_local_live_playlist(%{camera: camera} = state, window, opts) do
     if hls_passthrough_camera?(camera) do
       with %Config{} = config <- Store.get(),
            {{:ok, entries, media_sequence, segment_duration, base_time_us, fragment_sequence},
             state} <-
-             hot_live_playlist_snapshot_reply_with_state(state, window, opts),
+             local_live_playlist_snapshot_reply_with_state(state, window, opts),
            true <- hls_passthrough_playlist?(entries),
            {:ok, playlist} <-
              build_live_playlist(
@@ -1355,20 +1211,14 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp hls_passthrough_camera?(_camera), do: false
 
-  defp catalog_live_playlist_snapshot_reply_with_state(state, entries, total_count, window, opts)
+  defp catalog_live_playlist_snapshot_reply_with_state(state, entries, total_count, _window, opts)
        when is_list(entries) and is_integer(total_count) do
-    case overlay_live_entries(%{entries: entries, total_count: total_count}, state, window) do
-      %{entries: entries, total_count: total_count} ->
-        {media_sequence, state} = assign_live_media_sequence(state, entries, total_count)
-        {base_time_us, fragment_sequence, state} = assign_live_hls_timeline(state, entries, opts)
-        state = remember_live_hls_timeline(state, entries, base_time_us, fragment_sequence, opts)
+    {media_sequence, state} = assign_live_media_sequence(state, entries, total_count)
+    {base_time_us, fragment_sequence, state} = assign_live_hls_timeline(state, entries, opts)
+    state = remember_live_hls_timeline(state, entries, base_time_us, fragment_sequence, opts)
 
-        {{:ok, entries, media_sequence, state.segment_duration, base_time_us, fragment_sequence},
-         state}
-
-      _other ->
-        {:error, state}
-    end
+    {{:ok, entries, media_sequence, state.segment_duration, base_time_us, fragment_sequence},
+     state}
   end
 
   defp catalog_live_playlist_snapshot_reply_with_state(
@@ -1515,7 +1365,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
           catalog_reader_opts()
         )
 
-      {:ok, overlay_range_entries(entries, state, from_unix, to_unix)}
+      {:ok, entries}
     end
   rescue
     _error -> :error
@@ -1528,14 +1378,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
          opts <- catalog_reader_opts(),
          %{entries: entries, total_count: total_count} <-
            CatalogReader.live_entries(config, state.camera.name, window, opts) do
-      {:ok,
-       overlay_live_entries(
-         %{entries: entries, total_count: total_count},
-         state,
-         window,
-         config,
-         opts
-       )}
+      {:ok, %{entries: entries, total_count: total_count}}
     else
       _other -> :error
     end
@@ -1550,14 +1393,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
          reader_opts <- catalog_reader_opts(),
          %{entries: entries, total_count: total_count} <-
            CatalogReader.live_entries(config, state.camera.name, window, reader_opts),
-         %{entries: entries, total_count: total_count} <-
-           overlay_live_entries(
-             %{entries: entries, total_count: total_count},
-             state,
-             window,
-             config,
-             reader_opts
-           ),
          hls_passthrough? <- hls_passthrough_playlist?(entries),
          {media_sequence, state} <- assign_live_media_sequence(state, entries, total_count),
          {base_time_us, fragment_sequence, state} <-
@@ -1620,11 +1455,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   defp catalog_ranges(state) do
     with {:ok, config} <- explicit_storage_config() do
-      ranges =
-        CatalogReader.ranges(config, state.camera.name, catalog_reader_opts())
-        |> overlay_ranges(state)
-
-      {:ok, ranges}
+      {:ok, CatalogReader.ranges(config, state.camera.name, catalog_reader_opts())}
     end
   rescue
     _error -> :error
@@ -1636,7 +1467,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     with {:ok, config} <- explicit_storage_config(),
          %{relative: _relative} = entry <-
            CatalogReader.latest_entry(config, state.camera.name, catalog_reader_opts()) do
-      {:ok, newer_entry(entry, hydrate_entry(state.latest_entry, state))}
+      {:ok, entry}
     else
       _other ->
         if state.catalog_storage_mode do
@@ -1689,21 +1520,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp catalog_entries_in_range_snapshot_reply(camera_name, from_unix, to_unix) do
-    catalog_entries = catalog_entries_in_range_snapshot(camera_name, from_unix, to_unix)
-    hot_entries = hot_entries_in_range_snapshot(camera_name, from_unix, to_unix)
-
-    merge_reply_entries(catalog_entries, hot_entries)
-  end
-
-  defp hot_entries_in_range_snapshot(camera_name, from_unix, to_unix) do
-    case call_segment_index(camera_name, {:hot_entries_in_range_snapshot, from_unix, to_unix}) do
-      entries when is_list(entries) -> entries
-      _other -> []
-    end
-  rescue
-    _error -> []
-  catch
-    :exit, _reason -> []
+    catalog_entries_in_range_snapshot(camera_name, from_unix, to_unix)
   end
 
   defp catalog_archive_playlist_snapshot(camera_name, from_unix, to_unix, mode) do
@@ -1757,17 +1574,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
     :exit, _reason -> nil
   end
 
-  defp hot_latest_entry_snapshot(camera_name) do
-    case call_segment_index(camera_name, :hot_latest_entry) do
-      %{relative: _relative} = entry -> entry
-      _other -> nil
-    end
-  rescue
-    _error -> nil
-  catch
-    :exit, _reason -> nil
-  end
-
   defp catalog_ranges_snapshot(camera_name) do
     with {:ok, config} <- explicit_storage_config(),
          ranges when is_list(ranges) <-
@@ -1788,29 +1594,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
          %{entries: entries, total_count: total_count} <-
            CatalogReader.live_entries(config, camera_name, window, opts) do
       {:ok, %{config: config, entries: entries, total_count: total_count}}
-    else
-      _other -> :error
-    end
-  rescue
-    _error -> :error
-  catch
-    :exit, _reason -> :error
-  end
-
-  defp hot_live_playlist_snapshot(camera_name, window, opts) do
-    with {:ok, config} <- explicit_storage_config(),
-         {:ok, entries, media_sequence, segment_duration, base_time_us, fragment_sequence} <-
-           call_segment_index(camera_name, {:hot_live_playlist_snapshot, window, opts}) do
-      build_live_playlist(
-        config,
-        camera_name,
-        entries,
-        media_sequence,
-        segment_duration,
-        base_time_us,
-        fragment_sequence,
-        opts
-      )
     else
       _other -> :error
     end
@@ -1968,232 +1751,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp live_hls_fallback_base_time_us(_media_sequence, _segment_duration), do: 0
-
-  defp overlay_live_entries(
-         %{entries: entries, total_count: total_count},
-         state,
-         window
-       ) do
-    hot_entries =
-      state.entries_array
-      |> take_last_entries(state.total_count, window)
-      |> hydrate_entries(state)
-
-    hot_missing_count = snapshot_hot_missing_count(hot_entries, entries, total_count, state)
-
-    %{
-      entries: merge_reply_entries(entries, hot_entries) |> take_recent_entries(window),
-      total_count: total_count + hot_missing_count
-    }
-  end
-
-  defp overlay_live_entries(
-         %{entries: entries, total_count: total_count},
-         state,
-         window,
-         config,
-         opts
-       ) do
-    hot_all_entries =
-      state.entries_array
-      |> entries_array_to_list()
-      |> hydrate_entries(state)
-
-    hot_entries =
-      state.entries_array
-      |> take_last_entries(state.total_count, window)
-      |> hydrate_entries(state)
-
-    hot_missing_count =
-      count_hot_entries_missing_from_catalog(hot_all_entries, entries, state, config, opts)
-
-    %{
-      entries: merge_reply_entries(entries, hot_entries) |> take_recent_entries(window),
-      total_count: total_count + hot_missing_count
-    }
-  end
-
-  defp overlay_range_entries(entries, state, from_unix, to_unix) do
-    hot_entries =
-      state.entries_array
-      |> entries_in_range(state.total_count, from_unix, to_unix)
-      |> hydrate_entries(state)
-
-    merge_reply_entries(entries, hot_entries)
-  end
-
-  defp overlay_ranges(ranges, %{total_count: 0}), do: ranges
-
-  defp overlay_ranges(ranges, state) do
-    RangeBuilder.merge(ranges, state.ranges, state.segment_duration)
-  end
-
-  defp count_missing_entries(entries, existing_entries) do
-    existing_identities = MapSet.new(existing_entries, &reply_entry_identity/1)
-    Enum.count(entries, &(not MapSet.member?(existing_identities, reply_entry_identity(&1))))
-  end
-
-  defp snapshot_hot_missing_count([], _entries, _total_count, _state), do: 0
-
-  defp snapshot_hot_missing_count(_hot_entries, [], total_count, %{total_count: hot_total_count})
-       when is_integer(total_count) and is_integer(hot_total_count) and
-              total_count >= hot_total_count do
-    0
-  end
-
-  defp snapshot_hot_missing_count(hot_entries, entries, _total_count, _state) do
-    count_missing_entries(hot_entries, entries)
-  end
-
-  defp count_hot_entries_missing_from_catalog([], _visible_entries, _state, _config, _opts), do: 0
-
-  defp count_hot_entries_missing_from_catalog(
-         hot_entries,
-         visible_entries,
-         state,
-         %Config{} = config,
-         opts
-       ) do
-    cond do
-      catalog_latest_covers_hot_entries?(hot_entries, state, config, opts) ->
-        0
-
-      true ->
-        case catalog_entries_for_hot_overlay(hot_entries, state, config, opts) do
-          {:ok, catalog_entries} ->
-            count_missing_entries(
-              hot_entries,
-              merge_reply_entries(visible_entries, catalog_entries)
-            )
-
-          :error ->
-            count_missing_entries(hot_entries, visible_entries)
-        end
-    end
-  end
-
-  defp count_hot_entries_missing_from_catalog(
-         hot_entries,
-         visible_entries,
-         _state,
-         _config,
-         _opts
-       ) do
-    count_missing_entries(hot_entries, visible_entries)
-  end
-
-  defp catalog_entries_for_hot_overlay(hot_entries, state, %Config{} = config, opts) do
-    with {:ok, from_unix, to_unix} <- hot_entries_range(hot_entries, state.segment_duration) do
-      entries =
-        CatalogReader.entries_in_range(
-          config,
-          state.camera.name,
-          from_unix,
-          to_unix,
-          opts
-        )
-
-      {:ok, entries}
-    end
-  rescue
-    _error -> :error
-  catch
-    :exit, _reason -> :error
-  end
-
-  defp catalog_latest_covers_hot_entries?(hot_entries, state, %Config{} = config, opts) do
-    with hot_latest_ms when is_integer(hot_latest_ms) <- hot_latest_unix_ms(hot_entries),
-         catalog_latest_ms when is_integer(catalog_latest_ms) <-
-           catalog_latest_unix_ms(config, state.camera.name, opts) do
-      catalog_latest_ms >= hot_latest_ms
-    else
-      _other -> false
-    end
-  rescue
-    _error -> false
-  catch
-    :exit, _reason -> false
-  end
-
-  defp catalog_latest_unix_ms(config, camera_name, opts) do
-    case CatalogReader.latest_summary_entry(config, camera_name, opts) do
-      %{unix_ms: unix_ms} when is_integer(unix_ms) ->
-        unix_ms
-
-      %{unix: unix} when is_integer(unix) ->
-        unix * 1_000
-
-      _other ->
-        nil
-    end
-  end
-
-  defp hot_latest_unix_ms(entries) do
-    entries
-    |> Enum.map(fn entry ->
-      Map.get(entry, :unix_ms, Map.get(entry, :unix) && entry.unix * 1_000)
-    end)
-    |> Enum.filter(&is_integer/1)
-    |> Enum.max(fn -> nil end)
-  end
-
-  defp hot_entries_range(entries, segment_duration) do
-    ranges =
-      entries
-      |> Enum.flat_map(fn entry ->
-        case Map.get(entry, :unix) do
-          unix when is_integer(unix) and unix >= 0 ->
-            duration = hot_entry_duration(entry, segment_duration)
-            [{unix, unix + duration + 1}]
-
-          _other ->
-            []
-        end
-      end)
-
-    case ranges do
-      [] ->
-        :error
-
-      _non_empty ->
-        {from_unix, _from_to} = Enum.min_by(ranges, &elem(&1, 0))
-        {_to_from, to_unix} = Enum.max_by(ranges, &elem(&1, 1))
-        {:ok, max(from_unix - 1, 0), max(to_unix, from_unix + 1)}
-    end
-  end
-
-  defp hot_entry_duration(entry, fallback_duration) do
-    case Map.get(entry, :duration) do
-      duration when is_number(duration) and duration > 0 ->
-        max(1, ceil(duration))
-
-      _other when is_number(fallback_duration) and fallback_duration > 0 ->
-        max(1, ceil(fallback_duration))
-
-      _other ->
-        1
-    end
-  end
-
-  defp merge_reply_entries(entries, []), do: entries
-  defp merge_reply_entries([], entries), do: Enum.sort_by(entries, &reply_entry_sort_key/1)
-
-  defp merge_reply_entries(entries, hot_entries) do
-    entries
-    |> Kernel.++(hot_entries)
-    |> Enum.reverse()
-    |> Enum.uniq_by(&reply_entry_identity/1)
-    |> Enum.sort_by(&reply_entry_sort_key/1)
-  end
-
-  defp take_recent_entries(_entries, 0), do: []
-
-  defp take_recent_entries(entries, window) do
-    entries
-    |> Enum.reverse()
-    |> Enum.take(window)
-    |> Enum.reverse()
-  end
 
   defp assign_live_media_sequence(state, [], total_count) do
     media_sequence = max(total_count, 0)
@@ -2404,8 +1961,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
       Map.get(entry, :unix_ms, Map.get(entry, :unix) && Map.get(entry, :unix) * 1_000)
     }
   end
-
-  defp reply_entry_sort_key(entry), do: StorageLayout.entry_sort_key(entry)
 
   defp newer_entry(entry, nil), do: entry
 
@@ -3949,7 +3504,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     case fast_append_segment_entry(state, hour_key, entry) do
       {:ok, next_state} ->
         next_state
-        |> maybe_trim_catalog_hot_overlay()
+        |> maybe_trim_local_live_cache()
         |> finalize_segment_entry(entry)
 
       :fallback ->
@@ -3957,7 +3512,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         |> entries_array_to_list()
         |> Kernel.++([entry])
         |> canonical_entries()
-        |> trim_catalog_hot_overlay(state)
+        |> trim_local_live_cache(state)
         |> then(&rebuild_from_entries(state, &1))
         |> finalize_segment_entry(entry)
     end
@@ -3985,8 +3540,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
-  defp trim_catalog_hot_overlay(entries, state) when is_list(entries) do
-    limit = catalog_hot_overlay_limit(state)
+  defp trim_local_live_cache(entries, state) when is_list(entries) do
+    limit = local_live_cache_limit(state)
 
     if length(entries) > limit do
       Enum.take(entries, -limit)
@@ -3995,9 +3550,9 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
-  defp maybe_trim_catalog_hot_overlay(state) do
-    limit = catalog_hot_overlay_limit(state)
-    hard_limit = limit * @catalog_hot_overlay_trim_multiplier
+  defp maybe_trim_local_live_cache(state) do
+    limit = local_live_cache_limit(state)
+    hard_limit = limit * @local_live_cache_trim_multiplier
 
     if state.total_count > hard_limit do
       state.entries_array
@@ -4008,7 +3563,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     end
   end
 
-  defp catalog_hot_overlay_limit(state) do
+  defp local_live_cache_limit(state) do
     live_window =
       case Map.get(state, :live_window, 0) do
         value when is_integer(value) -> max(value, 0)
@@ -4016,8 +3571,8 @@ defmodule SesameDvr.DVR.SegmentIndex do
       end
 
     max(
-      @catalog_hot_overlay_min_entries,
-      live_window * @catalog_hot_overlay_live_window_multiplier
+      @local_live_cache_min_entries,
+      live_window * @local_live_cache_live_window_multiplier
     )
   end
 
@@ -4933,23 +4488,6 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp hydrate_entry(entry, _state), do: entry
-
-  defp hot_segment_payload_reply(%{payload: payload} = entry, state) when is_binary(payload) do
-    {:ok, hydrate_entry(entry, state)}
-  end
-
-  defp hot_segment_payload_reply(%{payload_ref: payload_ref} = entry, state)
-       when is_binary(payload_ref) do
-    case FFmpegIngest.live_buffer_payload_get(payload_ref) do
-      {:ok, payload} when is_binary(payload) ->
-        {:ok, entry |> hydrate_entry(state) |> Map.put(:payload, payload)}
-
-      _other ->
-        :error
-    end
-  end
-
-  defp hot_segment_payload_reply(_entry, _state), do: :error
 
   defp release_live_buffer_payload_refs(entries) when is_list(entries) do
     Enum.each(entries, &release_live_buffer_payload_ref/1)

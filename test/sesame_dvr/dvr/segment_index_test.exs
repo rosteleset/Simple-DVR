@@ -487,7 +487,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
-  test "updates explicit storage hot cache before deferred catalog files are written", %{
+  test "updates explicit storage local cache before deferred catalog files are written", %{
     dvr_root: dvr_root,
     camera: camera
   } do
@@ -551,7 +551,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
-  test "keeps live-buffer memory payload in hot entries", %{
+  test "keeps live-buffer memory payload in local entries", %{
     dvr_root: dvr_root,
     camera: camera
   } do
@@ -596,12 +596,13 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
 
     wait_for_total_count(camera.name, 1)
 
-    assert {:ok,
-            %{
-              payload: ^payload,
-              init_byterange: %{offset: 0, length: 16},
-              segment_byterange: %{offset: 16}
-            }} = SegmentIndex.hot_segment_payload(camera.name, volume.id, relative)
+    assert [
+             %{
+               payload: ^payload,
+               init_byterange: %{offset: 0, length: 16},
+               segment_byterange: %{offset: 16}
+             }
+           ] = segment_index_state_entries(pid)
 
     RawFileIO.reset_stats()
 
@@ -610,7 +611,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     })
 
     wait_for_state_total_count(pid, 0)
-    assert :error = SegmentIndex.hot_segment_payload(camera.name, volume.id, relative)
+    assert [] = segment_index_state_entries(pid)
 
     refute Enum.any?(RawFileIO.stats().sourceBreakdown, fn row ->
              row.operation == "stat" and
@@ -767,12 +768,11 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     assert [%{volume_id: "dvr-a", relative: ^relative}] = state_entries
     refute Map.has_key?(hd(state_entries), :payload_ref)
     assert :sys.get_state(pid).ranges == [%{from: segment_unix, duration: 4}]
-    assert :error = SegmentIndex.hot_segment_payload(camera.name, volume.id, relative)
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
-  test "drops disk live-buffer paths from hot entries when pruned", %{
+  test "drops disk live-buffer paths from local entries when pruned", %{
     dvr_root: dvr_root,
     camera: camera
   } do
@@ -830,7 +830,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
-  test "builds live playlists for hls passthrough hot entries without fmp4 rewrite", %{
+  test "builds live playlists for hls passthrough local entries without fmp4 rewrite", %{
     dvr_root: dvr_root,
     camera: camera
   } do
@@ -895,7 +895,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
-  test "drops retention-deleted explicit storage hot entries", %{
+  test "drops retention-deleted explicit storage local entries", %{
     dvr_root: dvr_root,
     camera: camera
   } do
@@ -940,7 +940,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     })
 
     wait_for_total_count(camera.name, 1)
-    assert SegmentIndex.hot_ranges(camera.name) == [%{from: segment_unix, duration: 4}]
+    assert :sys.get_state(pid).ranges == [%{from: segment_unix, duration: 4}]
 
     File.rm!(segment_path)
 
@@ -950,12 +950,12 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     })
 
     wait_for_total_count(camera.name, 0)
-    assert SegmentIndex.hot_ranges(camera.name, 2_000) in [[], nil]
+    assert :sys.get_state(pid).ranges == []
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
-  test "dedupes catalog entries and hot overlay entries by segment path", %{
+  test "dedupes catalog entries and local live entries by segment path", %{
     dvr_root: dvr_root,
     camera: camera
   } do
@@ -1063,7 +1063,7 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
     if Process.alive?(pid), do: GenServer.stop(pid)
   end
 
-  test "keeps explicit storage hot overlay bounded before catalog files are written", %{
+  test "keeps explicit storage local live cache bounded before catalog files are written", %{
     dvr_root: dvr_root,
     camera: camera
   } do
@@ -1640,6 +1640,14 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
       Process.sleep(25)
       wait_for_state_total_count(pid, expected_count, attempts - 1)
     end
+  end
+
+  defp segment_index_state_entries(pid) do
+    pid
+    |> :sys.get_state()
+    |> Map.fetch!(:entries_array)
+    |> :array.to_list()
+    |> Enum.reject(&is_nil/1)
   end
 
   defp wait_for_log_event(event_name, camera_name, attempts \\ 40)

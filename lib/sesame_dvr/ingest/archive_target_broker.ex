@@ -20,6 +20,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.ActualIndexState
+  alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
   alias SesameDvr.Timelapse.Metrics, as: TimelapseMetrics
@@ -63,7 +65,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   if Code.ensure_loaded?(Mix) and Mix.env() == :test do
     @doc false
     def mark_live_buffer_ring_pruned_for_test(entries) when is_list(entries) do
-      mark_live_buffer_ring_pruned(entries, new_live_buffer_ring_prune_result())
+      mark_live_buffer_ring_pruned("__test__", entries, new_live_buffer_ring_prune_result())
     end
   end
 
@@ -405,6 +407,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
            segment_path: segment_path
          },
          segment_metadata <- segment_metadata(duration, metadata),
+         {:ok, segment_metadata} <- ensure_live_buffer_payload_ref(segment_metadata, volume_id),
          segment_index_metadata <-
            segment_metadata
            |> Map.take([
@@ -461,6 +464,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
          live_buffer_segments
        ) do
     if live_buffer_catalog_bypass?(camera) do
+      :ok = register_live_buffer_segment_for_camera(camera, target, segment_metadata)
       DiskIoScheduler.record(:archive_write, volume, archive_write_metrics(segment_metadata))
       notify_segment_index(context, camera.name, target.segment_path, segment_index_metadata)
       maybe_generate_timelapse(config, camera, segment_index_metadata)
@@ -478,6 +482,52 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
         maybe_prune_live_buffer_archive(context, camera, target)
         {:ok, live_buffer_segments}
       end
+    end
+  end
+
+  defp register_live_buffer_segment_for_camera(%Camera{} = camera, target, segment_metadata) do
+    metadata =
+      segment_metadata
+      |> Map.put(:unix_ms, target.unix_ms)
+      |> Map.put(:relative, target.relative)
+      |> Map.put(:volume_id, target.volume_id)
+      |> Map.put(:layout, target.layout)
+      |> Map.put_new(:bytes, metadata_bytes(segment_metadata))
+
+    ActualIndexState.live_buffer_segment_committed(
+      target.volume,
+      camera.name,
+      target.hour_key,
+      target.hour_path,
+      target.segment_path,
+      metadata,
+      actual_index_live_buffer_opts()
+    )
+  end
+
+  defp ensure_live_buffer_payload_ref(metadata, volume_id) do
+    cond do
+      volume_id != LiveBuffer.memory_volume_id() ->
+        {:ok, metadata}
+
+      is_binary(Map.get(metadata, :payload_ref)) ->
+        {:ok, Map.delete(metadata, :payload)}
+
+      is_binary(Map.get(metadata, :payload)) ->
+        case FFmpegIngest.live_buffer_payload_put(Map.fetch!(metadata, :payload)) do
+          {:ok, %{payload_ref: payload_ref, payload_bytes: payload_bytes}} ->
+            {:ok,
+             metadata
+             |> Map.delete(:payload)
+             |> Map.put(:payload_ref, payload_ref)
+             |> Map.put(:payload_bytes, payload_bytes)}
+
+          other ->
+            {:error, {:live_buffer_payload_put_failed, other}}
+        end
+
+      true ->
+        {:ok, metadata}
     end
   end
 
@@ -800,7 +850,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     stale_count = max(length(entries) - limit, 0)
     {stale_entries, kept_entries} = Enum.split(entries, stale_count)
 
-    result = enqueue_live_buffer_ring_deletes(stale_entries)
+    result = enqueue_live_buffer_ring_deletes(camera_name, stale_entries)
     notify_live_buffer_pruned(camera_name, result)
 
     if kept_entries == [] do
@@ -831,25 +881,30 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
          is_binary(Map.get(segment_metadata, :payload_ref)))
   end
 
-  defp enqueue_live_buffer_ring_deletes([]), do: new_live_buffer_ring_prune_result()
+  defp enqueue_live_buffer_ring_deletes(_camera_name, []), do: new_live_buffer_ring_prune_result()
 
-  defp enqueue_live_buffer_ring_deletes(entries) do
+  defp enqueue_live_buffer_ring_deletes(camera_name, entries) do
     {memory_entries, file_entries} =
       Enum.split_with(entries, &Map.get(&1, :memory_avio, false))
 
-    result = mark_live_buffer_ring_pruned(memory_entries, new_live_buffer_ring_prune_result())
+    result =
+      mark_live_buffer_ring_pruned(
+        camera_name,
+        memory_entries,
+        new_live_buffer_ring_prune_result()
+      )
 
-    enqueue_live_buffer_file_deletes(file_entries, result)
+    enqueue_live_buffer_file_deletes(camera_name, file_entries, result)
   end
 
-  defp enqueue_live_buffer_file_deletes([], result), do: result
+  defp enqueue_live_buffer_file_deletes(_camera_name, [], result), do: result
 
-  defp enqueue_live_buffer_file_deletes(entries, result) do
+  defp enqueue_live_buffer_file_deletes(camera_name, entries, result) do
     tasks = Enum.map(entries, &live_buffer_delete_queue_task/1)
 
     case DeleteQueue.enqueue_many_async(tasks, bypass_queue_limits?: true) do
       :ok ->
-        mark_live_buffer_ring_pruned(entries, result)
+        mark_live_buffer_ring_pruned(camera_name, entries, result)
 
       {:error, reason} ->
         Logger.warning(
@@ -860,12 +915,31 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end
   end
 
-  defp mark_live_buffer_ring_pruned(entries, result) do
+  defp mark_live_buffer_ring_pruned(camera_name, entries, result) do
     Enum.reduce(entries, result, fn entry, result ->
+      mark_live_buffer_ring_entry_deleted(camera_name, entry)
       release_live_buffer_payload_ref(entry)
       Map.update!(result, :deleted_segment_paths, &MapSet.put(&1, entry.segment_path))
     end)
   end
+
+  defp mark_live_buffer_ring_entry_deleted(camera_name, entry) do
+    delete_task_id = live_buffer_ring_delete_task_id(entry)
+
+    mark_live_buffer_segment_delete_queued(
+      Map.get(entry, :volume_id),
+      camera_name,
+      Map.get(entry, :hour_key),
+      Map.get(entry, :filename),
+      delete_task_id
+    )
+
+    mark_live_buffer_segment_delete_done(delete_task_id)
+  end
+
+  defp live_buffer_ring_delete_task_id(%{segment_path: path}) when is_binary(path), do: path
+
+  defp live_buffer_ring_delete_task_id(entry), do: "live-buffer-prune:" <> inspect(entry)
 
   defp release_live_buffer_payload_ref(%{payload_ref: payload_ref}) when is_binary(payload_ref) do
     FFmpegIngest.live_buffer_payload_release(payload_ref)
@@ -1213,6 +1287,23 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
   defp mark_live_buffer_segment_delete_queued(
          %Volume{id: volume_id},
+         camera_name,
+         hour_key,
+         segment_id,
+         delete_task_id
+       )
+       when is_binary(volume_id) do
+    mark_live_buffer_segment_delete_queued(
+      volume_id,
+      camera_name,
+      hour_key,
+      segment_id,
+      delete_task_id
+    )
+  end
+
+  defp mark_live_buffer_segment_delete_queued(
+         volume_id,
          camera_name,
          hour_key,
          segment_id,

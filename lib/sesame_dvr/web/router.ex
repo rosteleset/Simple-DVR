@@ -37,9 +37,9 @@ defmodule SesameDvr.Web.Router do
   alias SesameDvr.Web.WhepController
   alias SesameDvr.DVR.FMP4TimelineRewriter
   alias SesameDvr.DVR.MP4SegmentInfo
-  alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.RawFileIO
 
   @default_video_timescale 90_000
@@ -659,7 +659,7 @@ defmodule SesameDvr.Web.Router do
         send_resp(conn, 404, "Not found")
 
       volume_id == LiveBuffer.memory_volume_id() ->
-        send_live_buffer_memory_segment(conn, camera, relative, [camera | relative_parts])
+        send_live_buffer_memory_segment(conn, config, camera, relative, [camera | relative_parts])
 
       true ->
         case ArchiveStorage.volume(config, volume_id) do
@@ -863,12 +863,16 @@ defmodule SesameDvr.Web.Router do
 
   defp send_dvr_file(conn, _full_path, _path_parts), do: send_resp(conn, 404, "Not found")
 
-  defp send_live_buffer_memory_segment(conn, camera, relative, path_parts)
+  defp send_live_buffer_memory_segment(conn, config, camera, relative, path_parts)
        when is_binary(camera) and is_binary(relative) do
     with :ok <- authorize_dvr_request(conn, path_parts),
          relative <- String.replace_suffix(relative, ".mp4", ".fmp4"),
          {:ok, %{payload: payload} = entry} when is_binary(payload) <-
-           SegmentIndex.hot_segment_payload(camera, LiveBuffer.memory_volume_id(), relative) do
+           ActualIndexState.live_buffer_memory_payload(
+             LiveBuffer.memory_volume(config),
+             camera,
+             relative
+           ) do
       track_dvr_request(conn, path_parts)
       send_dvr_memory_media(conn, payload, entry, path_parts)
     else
@@ -880,7 +884,7 @@ defmodule SesameDvr.Web.Router do
     end
   end
 
-  defp send_live_buffer_memory_segment(conn, _camera, _relative, _path_parts),
+  defp send_live_buffer_memory_segment(conn, _config, _camera, _relative, _path_parts),
     do: send_resp(conn, 404, "Not found")
 
   defp send_dvr_media_file(conn, full_path, size, path_parts) do

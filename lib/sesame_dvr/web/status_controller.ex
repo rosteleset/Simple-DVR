@@ -183,8 +183,7 @@ defmodule SesameDvr.Web.StatusController do
        ) do
     window = explicit_window(params)
     cached_ranges = storage_archive_ranges(config, camera_name, status_snapshot)
-    hot_ranges = hot_archive_ranges(camera_name) || []
-    base_ranges = merge_ranges(cached_ranges, hot_ranges)
+    base_ranges = merge_ranges(cached_ranges, [])
 
     storage_ranges =
       case window do
@@ -195,7 +194,7 @@ defmodule SesameDvr.Web.StatusController do
                window_to
              ) do
             case direct_archive_ranges(config, camera_name, window_from, window_to) do
-              {:ok, ranges} -> merge_ranges(ranges, hot_ranges)
+              {:ok, ranges} -> merge_ranges(ranges, [])
               :error -> base_ranges
             end
           else
@@ -213,17 +212,6 @@ defmodule SesameDvr.Web.StatusController do
 
   defp runtime_archive_ranges(camera_name) do
     case SegmentIndex.ranges(camera_name) do
-      ranges when is_list(ranges) -> ranges
-      _other -> nil
-    end
-  rescue
-    _error -> nil
-  catch
-    :exit, _reason -> nil
-  end
-
-  defp hot_archive_ranges(camera_name) do
-    case SegmentIndex.hot_ranges(camera_name) do
       ranges when is_list(ranges) -> ranges
       _other -> nil
     end

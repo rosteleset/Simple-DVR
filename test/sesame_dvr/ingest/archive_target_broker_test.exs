@@ -792,11 +792,19 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
   defp wait_for_hot_payload(camera_name, relative, attempts \\ 40)
 
   defp wait_for_hot_payload(camera_name, relative, 0) do
-    SegmentIndex.hot_segment_payload(camera_name, LiveBuffer.memory_volume_id(), relative)
+    ActualIndexState.live_buffer_memory_payload(
+      LiveBuffer.memory_volume(Store.get()),
+      camera_name,
+      relative
+    )
   end
 
   defp wait_for_hot_payload(camera_name, relative, attempts) do
-    case SegmentIndex.hot_segment_payload(camera_name, LiveBuffer.memory_volume_id(), relative) do
+    case ActualIndexState.live_buffer_memory_payload(
+           LiveBuffer.memory_volume(Store.get()),
+           camera_name,
+           relative
+         ) do
       {:ok, _entry} = ok ->
         ok
 
@@ -809,11 +817,19 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
   defp wait_for_hot_payload_missing(camera_name, relative, attempts \\ 40)
 
   defp wait_for_hot_payload_missing(camera_name, relative, 0) do
-    SegmentIndex.hot_segment_payload(camera_name, LiveBuffer.memory_volume_id(), relative)
+    ActualIndexState.live_buffer_memory_payload(
+      LiveBuffer.memory_volume(Store.get()),
+      camera_name,
+      relative
+    )
   end
 
   defp wait_for_hot_payload_missing(camera_name, relative, attempts) do
-    case SegmentIndex.hot_segment_payload(camera_name, LiveBuffer.memory_volume_id(), relative) do
+    case ActualIndexState.live_buffer_memory_payload(
+           LiveBuffer.memory_volume(Store.get()),
+           camera_name,
+           relative
+         ) do
       :error ->
         :error
 

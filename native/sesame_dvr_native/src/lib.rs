@@ -4379,6 +4379,13 @@ struct HidxSummaryIndex {
     header: HidxHeader,
 }
 
+#[derive(rustler::NifMap)]
+struct ActualSegmentCommitContextTerm {
+    durable_indexed: bool,
+    payload_ref: String,
+    payload_bytes: u64,
+}
+
 #[derive(Clone)]
 struct HidxHeader {
     slot: u16,
@@ -7020,6 +7027,16 @@ fn nif_live_buffer_payload_get<'a>(env: Env<'a>, payload_ref: String) -> NifResu
     }
 }
 
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_live_buffer_payload_put<'a>(env: Env<'a>, payload: Binary<'a>) -> NifResult<Term<'a>> {
+    let data = payload.as_slice().to_vec();
+
+    match live_buffer_payload_store_put(data) {
+        Some(handle) => Ok((atoms::ok(), handle.id, handle.bytes as u64).encode(env)),
+        None => Ok((atoms::error(), "live_buffer_payload_rejected").encode(env)),
+    }
+}
+
 fn ok_binary_term<'a>(
     env: Env<'a>,
     payload: Vec<u8>,
@@ -7265,7 +7282,16 @@ fn nif_actual_index_segment_committed(
     materialized_summary_to_unix_ms: i64,
     materialized_summary_bytes: u64,
     materialized_summary_ranges: Vec<(i64, i64)>,
+    commit_context: Term,
 ) -> Atom {
+    let commit_context = actual_segment_commit_context_from_term(commit_context).unwrap_or(
+        ActualSegmentCommitContextTerm {
+            durable_indexed: true,
+            payload_ref: String::new(),
+            payload_bytes: 0,
+        },
+    );
+
     actual_index_state::segment_committed(
         volume_id,
         camera,
@@ -7297,8 +7323,17 @@ fn nif_actual_index_segment_committed(
         materialized_summary_to_unix_ms,
         materialized_summary_bytes,
         materialized_summary_ranges,
+        commit_context.durable_indexed,
+        commit_context.payload_ref,
+        commit_context.payload_bytes,
     );
     atoms::ok()
+}
+
+fn actual_segment_commit_context_from_term(
+    term: Term,
+) -> Result<ActualSegmentCommitContextTerm, rustler::Error> {
+    term.decode()
 }
 
 #[rustler::nif]

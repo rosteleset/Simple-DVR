@@ -15,7 +15,6 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.Config.RetentionDuration
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Writer
-  alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.EdgeAgents
   alias SesameDvr.EventLogStore
   alias SesameDvr.Failover.Feature, as: FailoverFeature
@@ -47,8 +46,6 @@ defmodule SesameDvr.Streams do
   @live_ingest_activity_window_ms 30_000
   @stream_warning_window_seconds 300
   @default_bulk_runtime_concurrency 20
-  @list_latest_entry_concurrency 100
-  @list_latest_entry_timeout_ms 50
   @list_onvif_status_timeout_ms 750
   @list_cache_table __MODULE__.ListCache
   @default_list_cache_ttl_ms 2_000
@@ -193,7 +190,7 @@ defmodule SesameDvr.Streams do
     runtime_statuses = RuntimeState.runtime_statuses(config.cameras)
     active_writes = active_archive_writes_by_camera(config, runtime_statuses)
     onvif_statuses = onvif_statuses(config)
-    latest_entries = latest_archive_entries(config, config.cameras, catalog: false, hot: true)
+    latest_entries = latest_archive_entries(config, config.cameras)
     warning_statuses = stream_warning_statuses(config.cameras)
 
     Enum.map(
@@ -1499,16 +1496,11 @@ defmodule SesameDvr.Streams do
   defp problem_message(_problem), do: nil
 
   defp latest_archive_entries(%Config{} = config, cameras, opts \\ []) do
-    catalog_entries =
-      if Keyword.get(opts, :catalog, true) do
-        catalog_latest_archive_entries(config, cameras)
-      else
-        %{}
-      end
-
-    catalog_entries
-    |> merge_latest_archive_entries(metrics_latest_archive_entries(cameras))
-    |> maybe_merge_hot_latest_archive_entries(cameras, opts)
+    if Keyword.get(opts, :catalog, true) do
+      catalog_latest_archive_entries(config, cameras)
+    else
+      %{}
+    end
   end
 
   defp catalog_latest_archive_entries(%Config{storage: %Config.Storage{}} = config, cameras) do
@@ -1574,85 +1566,13 @@ defmodule SesameDvr.Streams do
 
   defp volume_latest_summary_entry(_volume, _summary), do: nil
 
-  defp metrics_latest_archive_entries(cameras) do
-    cameras
-    |> Enum.flat_map(fn %Camera{name: name} ->
-      case metrics_latest_archive_entry(name) do
-        nil -> []
-        entry -> [{name, entry}]
-      end
-    end)
-    |> Map.new()
-  end
-
-  defp metrics_latest_archive_entry(camera_name) do
-    unix_ms =
-      DiskFlowMetrics.archive_stream_last_segment_unix_ms(camera_name) ||
-        DiskFlowMetrics.archive_commit_unix_ms(camera_name)
-
-    case unix_ms do
-      value when is_integer(value) and value >= 0 ->
-        %{unix_ms: value, unix: div(value, 1_000)}
-
-      _other ->
-        nil
-    end
-  end
-
-  defp maybe_merge_hot_latest_archive_entries(entries, cameras, opts) do
-    if Keyword.get(opts, :hot, true) do
-      merge_latest_archive_entries(entries, hot_latest_archive_entries(cameras))
-    else
-      entries
-    end
-  end
-
-  defp merge_latest_archive_entries(left, right) when is_map(left) and is_map(right) do
-    Map.merge(left, right, fn _name, left_entry, right_entry ->
-      newer_latest_entry(left_entry, right_entry)
-    end)
-  end
-
-  defp hot_latest_archive_entries(cameras) do
-    cameras
-    |> Task.async_stream(
-      fn %Camera{name: name} ->
-        {name, hot_latest_archive_entry(name, @list_latest_entry_timeout_ms)}
-      end,
-      max_concurrency: @list_latest_entry_concurrency,
-      timeout: @list_latest_entry_timeout_ms + 100,
-      on_timeout: :kill_task,
-      ordered: false
-    )
-    |> Enum.reduce(%{}, fn
-      {:ok, {name, entry}}, acc -> Map.put(acc, name, entry)
-      {:exit, _reason}, acc -> acc
-    end)
-  end
-
   defp latest_archive_entry(%Config{storage: %Config.Storage{}} = config, camera_name) do
-    catalog_entry =
-      Map.get(catalog_latest_archive_entries(config, [%Camera{name: camera_name}]), camera_name)
-
-    metrics_entry = metrics_latest_archive_entry(camera_name)
-    hot_entry = hot_latest_archive_entry(camera_name)
-
-    catalog_entry
-    |> newer_latest_entry(metrics_entry)
-    |> newer_latest_entry(hot_entry)
+    Map.get(catalog_latest_archive_entries(config, [%Camera{name: camera_name}]), camera_name)
   end
 
   defp latest_archive_entry(_config, camera_name) do
     camera_name
     |> SegmentIndex.latest_entry()
-    |> normalize_latest_entry()
-  catch
-    :exit, _reason -> nil
-  end
-
-  defp hot_latest_archive_entry(camera_name, timeout_ms \\ 500) do
-    camera_name
-    |> SegmentIndex.hot_latest_entry(timeout_ms)
     |> normalize_latest_entry()
   catch
     :exit, _reason -> nil

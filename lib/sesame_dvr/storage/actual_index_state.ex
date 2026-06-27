@@ -2,6 +2,8 @@ defmodule SesameDvr.Storage.ActualIndexState do
   @moduledoc false
 
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.DVR.StorageLayout
+  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ArchiveStorage
@@ -686,10 +688,16 @@ defmodule SesameDvr.Storage.ActualIndexState do
         native_hidx_summary_from_unix_ms(metadata),
         native_hidx_summary_to_unix_ms(metadata),
         native_hidx_summary_bytes(metadata),
-        native_hidx_summary_ranges(metadata)
+        native_hidx_summary_ranges(metadata),
+        durable_indexed?(opts),
+        payload_ref(metadata),
+        payload_bytes(metadata)
       )
 
-    persist_cidx_actual_journal(volume_id(volume), camera, opts)
+    if durable_indexed?(opts) and persist_cidx_actual_journal?(volume_id(volume), opts) do
+      persist_cidx_actual_journal(volume_id(volume), camera, opts)
+    end
+
     result
   end
 
@@ -703,6 +711,24 @@ defmodule SesameDvr.Storage.ActualIndexState do
         _opts
       ),
       do: :ok
+
+  def live_buffer_segment_committed(
+        volume,
+        camera,
+        hour_key,
+        hour_path,
+        segment_path,
+        metadata,
+        opts \\ []
+      ) do
+    opts =
+      opts
+      |> Keyword.put(:durable_indexed, false)
+      |> Keyword.put_new(:loaded_from, :live_buffer)
+      |> Keyword.put_new(:persist_cidx_journal?, false)
+
+    segment_committed(volume, camera, hour_key, hour_path, segment_path, metadata, opts)
+  end
 
   defp ensure_cidx_disk_baseline(volume, camera, opts)
 
@@ -740,11 +766,48 @@ defmodule SesameDvr.Storage.ActualIndexState do
       )
       |> normalize_hidx_snapshot()
 
-    persist_cidx_actual_journal(volume_id, camera, opts)
+    if persist_cidx_actual_journal?(volume_id, opts) do
+      persist_cidx_actual_journal(volume_id, camera, opts)
+    end
+
     result
   end
 
   def hidx_hour_snapshot(_volume, _camera, _hour_key, _hour_path, _opts), do: :not_found
+
+  def live_buffer_memory_payload(volume, camera, relative, opts \\ [])
+
+  def live_buffer_memory_payload(%Volume{} = volume, camera, relative, opts)
+      when is_binary(camera) and is_binary(relative) do
+    with {:ok, %{hour_key: hour_key, filename: filename}} <-
+           StorageLayout.segment_entry_from_relative(relative),
+         hour_path <- ArchiveStorage.hour_path(volume, camera, hour_key),
+         {:ok, %{hour_index: %{segments: segments}}} <-
+           hidx_hour_snapshot(
+             volume,
+             camera,
+             hour_key,
+             hour_path,
+             Keyword.put(opts, :persist_cidx_journal?, false)
+           ),
+         %{payload_ref: payload_ref} = entry when is_binary(payload_ref) <-
+           Enum.find(segments, fn segment ->
+             Map.get(segment, :filename) == filename and
+               Map.get(segment, :status, "present") == "present"
+           end),
+         {:ok, payload} <- FFmpegIngest.live_buffer_payload_get(payload_ref) do
+      {:ok,
+       entry
+       |> Map.put(:payload, payload)
+       |> Map.put(:relative, relative)
+       |> Map.put(:volume_id, volume_id(volume))
+       |> Map.put(:full_path, ArchiveStorage.segment_path(volume, camera, relative))}
+    else
+      _other -> :error
+    end
+  end
+
+  def live_buffer_memory_payload(_volume, _camera, _relative, _opts), do: :error
 
   def retention_candidates(volume_id, camera, cutoff_ms, limit \\ 512)
 
@@ -811,7 +874,10 @@ defmodule SesameDvr.Storage.ActualIndexState do
         delete_task_id
       )
 
-    persist_cidx_actual_journal(volume_id, camera, [])
+    if persist_cidx_actual_journal?(volume_id) do
+      persist_cidx_actual_journal(volume_id, camera, [])
+    end
+
     result
   end
 
@@ -828,7 +894,10 @@ defmodule SesameDvr.Storage.ActualIndexState do
         cidx_actual_ttl_ms()
       )
 
-    persist_cidx_actual_journal(volume_id, camera, [])
+    if persist_cidx_actual_journal?(volume_id) do
+      persist_cidx_actual_journal(volume_id, camera, [])
+    end
+
     result
   end
 
@@ -844,6 +913,7 @@ defmodule SesameDvr.Storage.ActualIndexState do
     entries
     |> Enum.flat_map(&mark_entry_camera_key/1)
     |> Enum.uniq()
+    |> Enum.reject(fn {volume_id, _camera} -> live_buffer_volume_id?(volume_id) end)
     |> Enum.each(fn {volume_id, camera} ->
       persist_cidx_actual_journal(volume_id, camera, [])
     end)
@@ -886,7 +956,10 @@ defmodule SesameDvr.Storage.ActualIndexState do
         cidx_actual_ttl_ms()
       )
 
-    persist_cidx_actual_journal(volume_id, camera, [])
+    if persist_cidx_actual_journal?(volume_id) do
+      persist_cidx_actual_journal(volume_id, camera, [])
+    end
+
     result
   end
 
@@ -1782,7 +1855,8 @@ defmodule SesameDvr.Storage.ActualIndexState do
       from_unix_ms: nullable_ms(summary, "from_unix_ms"),
       to_unix_ms: nullable_ms(summary, "to_unix_ms"),
       ranges: Enum.map(list_value(summary, "ranges"), &normalize_range/1),
-      bytes: int_value(summary, "bytes")
+      bytes: int_value(summary, "bytes"),
+      durable_indexed?: bool_value(summary, "durable_indexed")
     }
   end
 
@@ -1803,13 +1877,17 @@ defmodule SesameDvr.Storage.ActualIndexState do
       duration: number_value(segment, "duration"),
       duration_exact: bool_value(segment, "duration_exact"),
       size: int_value(segment, "size"),
-      layout: layout_atom(string_value(segment, "layout"))
+      layout: layout_atom(string_value(segment, "layout")),
+      status: string_value(segment, "status"),
+      durable_indexed?: bool_value(segment, "durable_indexed")
     }
     |> maybe_put(:init_byterange, normalize_byterange(map_get(segment, "init_byterange")))
     |> maybe_put(:segment_byterange, normalize_byterange(map_get(segment, "segment_byterange")))
     |> maybe_put(:init_signature, non_empty_string(map_get(segment, "init_signature")))
     |> maybe_put(:base_decode_time, non_negative_int(map_get(segment, "base_decode_time")))
     |> maybe_put(:fragment_count, positive_int(map_get(segment, "fragment_count")))
+    |> maybe_put(:payload_ref, non_empty_string(map_get(segment, "payload_ref")))
+    |> maybe_put(:payload_bytes, positive_int(map_get(segment, "payload_bytes")))
   end
 
   defp normalize_segment(_segment), do: nil
@@ -1988,6 +2066,33 @@ defmodule SesameDvr.Storage.ActualIndexState do
         |> int_value(0)
     end
   end
+
+  defp payload_ref(metadata) do
+    case map_get(metadata, :payload_ref) do
+      value when is_binary(value) -> value
+      _other -> ""
+    end
+  end
+
+  defp payload_bytes(metadata) do
+    metadata
+    |> map_get(:payload_bytes)
+    |> int_value(0)
+  end
+
+  defp durable_indexed?(opts) do
+    Keyword.get(opts, :durable_indexed, Keyword.get(opts, :materialize?, true)) != false
+  end
+
+  defp persist_cidx_actual_journal?(volume_id, opts \\ []) do
+    Keyword.get(opts, :persist_cidx_journal?, true) and not live_buffer_volume_id?(volume_id)
+  end
+
+  defp live_buffer_volume_id?(volume_id) when is_binary(volume_id) do
+    volume_id == LiveBuffer.memory_volume_id() or LiveBuffer.disk_volume?(volume_id)
+  end
+
+  defp live_buffer_volume_id?(_volume_id), do: false
 
   defp duration_exact(metadata) do
     case map_get(metadata, :duration_exact) do

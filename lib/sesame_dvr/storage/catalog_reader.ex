@@ -519,6 +519,10 @@ defmodule SesameDvr.Storage.CatalogReader do
       base_decode_time: Map.get(segment, :base_decode_time),
       fragment_count: Map.get(segment, :fragment_count),
       layout: Map.get(segment, :layout) || index.layout,
+      status: Map.get(segment, :status),
+      durable_indexed?: Map.get(segment, :durable_indexed?),
+      payload_ref: Map.get(segment, :payload_ref),
+      payload_bytes: Map.get(segment, :payload_bytes),
       size: Map.get(segment, :size),
       volume_id: volume.id,
       full_path: ArchiveStorage.segment_path(volume, index.camera, relative)

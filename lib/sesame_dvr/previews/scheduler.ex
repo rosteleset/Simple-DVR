@@ -282,7 +282,7 @@ defmodule SesameDvr.Previews.Scheduler do
        ) do
     config
     |> runtime_preview_cameras(cameras)
-    |> preview_candidates_from_hot_segment_index(
+    |> preview_candidates_from_segment_index(
       latest_seen,
       last_attempted_at_ms,
       now_ms,
@@ -328,27 +328,6 @@ defmodule SesameDvr.Previews.Scheduler do
       min_interval_ms,
       camera_cursor,
       &segment_index_latest_preview_entry/1,
-      max_candidates
-    )
-  end
-
-  defp preview_candidates_from_hot_segment_index(
-         cameras,
-         latest_seen,
-         last_attempted_at_ms,
-         now_ms,
-         min_interval_ms,
-         camera_cursor,
-         max_candidates
-       ) do
-    preview_candidates_from_latest(
-      cameras,
-      latest_seen,
-      last_attempted_at_ms,
-      now_ms,
-      min_interval_ms,
-      camera_cursor,
-      &segment_index_hot_preview_entry/1,
       max_candidates
     )
   end
@@ -426,21 +405,6 @@ defmodule SesameDvr.Previews.Scheduler do
 
   defp segment_index_latest_preview_entry(%{name: camera_name} = camera) do
     case SegmentIndex.latest_entry(camera_name) do
-      %{relative: _relative, unix: _unix, full_path: _full_path} = entry ->
-        case Generator.preview_key(camera, entry) do
-          nil -> nil
-          latest_key -> {latest_key, entry}
-        end
-
-      _other ->
-        nil
-    end
-  catch
-    :exit, _reason -> nil
-  end
-
-  defp segment_index_hot_preview_entry(%{name: camera_name} = camera) do
-    case SegmentIndex.hot_latest_entry(camera_name, 100) do
       %{relative: _relative, unix: _unix, full_path: _full_path} = entry ->
         case Generator.preview_key(camera, entry) do
           nil -> nil

@@ -188,9 +188,9 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
       "root" => Path.expand(root)
     }
 
-    # Live-buffer segments are transient and are indexed only in SegmentIndex.
-    # Passing a writer id here makes native close append .hidx on every no-archive
-    # segment, which defeats the live-buffer catalog bypass.
+    # Live-buffer segments are transient Actual entries. Passing a writer id here
+    # makes native close append .hidx on every no-archive segment, which defeats
+    # the live-buffer catalog bypass.
     if output_mode == @live_buffer_archive_mode do
       if id == LiveBuffer.memory_volume_id() do
         Map.put(entry, "memoryAvio", true)

@@ -5,7 +5,6 @@ defmodule SesameDvr.Failover.Health do
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
-  alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.VolumeManager
 
@@ -64,15 +63,10 @@ defmodule SesameDvr.Failover.Health do
   end
 
   defp latest_archive_entry(%Config{} = config, camera_name, status_snapshot) do
-    catalog =
-      CatalogReader.latest_summary_entry(config, camera_name,
-        status_snapshot: status_snapshot,
-        use_volume_index: false
-      )
-
-    hot = SegmentIndex.hot_latest_entry(camera_name, 50)
-
-    newer_latest_entry(catalog, hot)
+    CatalogReader.latest_summary_entry(config, camera_name,
+      status_snapshot: status_snapshot,
+      use_volume_index: false
+    )
   rescue
     _error ->
       nil
@@ -80,17 +74,6 @@ defmodule SesameDvr.Failover.Health do
     :exit, _reason ->
       nil
   end
-
-  defp newer_latest_entry(nil, entry), do: entry
-  defp newer_latest_entry(entry, nil), do: entry
-
-  defp newer_latest_entry(left, right) do
-    if latest_entry_sort_key(right) > latest_entry_sort_key(left), do: right, else: left
-  end
-
-  defp latest_entry_sort_key(%{unix_ms: unix_ms}) when is_integer(unix_ms), do: unix_ms
-  defp latest_entry_sort_key(%{unix: unix}) when is_integer(unix), do: unix * 1_000
-  defp latest_entry_sort_key(_entry), do: -1
 
   defp latest_entry_unix_ms(%{unix_ms: unix_ms}) when is_integer(unix_ms), do: unix_ms
   defp latest_entry_unix_ms(%{unix: unix}) when is_integer(unix), do: unix * 1_000

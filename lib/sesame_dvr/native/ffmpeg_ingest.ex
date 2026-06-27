@@ -124,7 +124,10 @@ defmodule SesameDvr.Native.FFmpegIngest do
         materialized_summary_from_unix_ms \\ 0,
         materialized_summary_to_unix_ms \\ 0,
         materialized_summary_bytes \\ 0,
-        materialized_summary_ranges \\ []
+        materialized_summary_ranges \\ [],
+        durable_indexed \\ true,
+        payload_ref \\ "",
+        payload_bytes \\ 0
       ) do
     case nif_actual_index_segment_committed(
            to_string(volume_id || ""),
@@ -156,7 +159,12 @@ defmodule SesameDvr.Native.FFmpegIngest do
            normalize_int(materialized_summary_from_unix_ms, 0),
            normalize_int(materialized_summary_to_unix_ms, 0),
            normalize_int(materialized_summary_bytes, 0),
-           normalize_ranges(materialized_summary_ranges)
+           normalize_ranges(materialized_summary_ranges),
+           %{
+             durable_indexed: durable_indexed == true,
+             payload_ref: to_string(payload_ref || ""),
+             payload_bytes: normalize_int(payload_bytes, 0)
+           }
          ) do
       :ok -> :ok
       {:error, reason} -> {:error, reason}
@@ -733,6 +741,23 @@ defmodule SesameDvr.Native.FFmpegIngest do
       :missing -> :missing
       {:error, reason} -> {:error, reason}
       other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def live_buffer_payload_put(payload) when is_binary(payload) do
+    case nif_live_buffer_payload_put(payload) do
+      {:ok, payload_ref, payload_bytes} when is_binary(payload_ref) ->
+        {:ok, %{payload_ref: payload_ref, payload_bytes: normalize_int(payload_bytes, 0)}}
+
+      {:error, reason} ->
+        {:error, reason}
+
+      other ->
+        {:error, {:unexpected_result, other}}
     end
   rescue
     _error -> :unavailable
@@ -2297,7 +2322,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _materialized_summary_from_unix_ms,
          _materialized_summary_to_unix_ms,
          _materialized_summary_bytes,
-         _materialized_summary_ranges
+         _materialized_summary_ranges,
+         _commit_context
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 
@@ -2537,6 +2563,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_live_buffer_payload_get(_payload_ref),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_live_buffer_payload_put(_payload),
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_live_buffer_payload_release(_payload_ref),

@@ -9,7 +9,6 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
   alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
-  alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.EventLogStore
   alias SesameDvr.LicenseGuard
@@ -81,7 +80,7 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
     supervisor_running? = Manager.supervisor_running?(camera.name)
 
     with :ok <- maybe_ensure_index(camera, desired?) do
-      cycle = maybe_cleanup_stopped_runtime_hot_state(camera.name, supervisor_running?, cycle)
+      cycle = maybe_cleanup_stopped_runtime_state(camera.name, supervisor_running?, cycle)
 
       cond do
         match?({:error, _reason}, license) and supervisor_running? ->
@@ -145,11 +144,11 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
     end
   end
 
-  defp maybe_cleanup_stopped_runtime_hot_state(camera_name, true, cycle) do
+  defp maybe_cleanup_stopped_runtime_state(camera_name, true, cycle) do
     Map.update!(cycle, :runtime_stop_cleanups, &Map.delete(&1, camera_name))
   end
 
-  defp maybe_cleanup_stopped_runtime_hot_state(camera_name, false, cycle) do
+  defp maybe_cleanup_stopped_runtime_state(camera_name, false, cycle) do
     cleanups = Map.get(cycle, :runtime_stop_cleanups, %{})
 
     if Map.has_key?(cleanups, camera_name) do
@@ -344,8 +343,6 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
 
   defp hevc?(_summary), do: false
 
-  defp latest_archive_unix_lookup(%{storage: %SesameDvr.Config.Storage{}}), do: :runtime_hot
-
   defp latest_archive_unix_lookup(_config), do: :segment_index
 
   defp archive_stale_restart_jitter(camera_name, %{jitter: jitter} = cycle) do
@@ -375,22 +372,6 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
   end
 
   defp latest_archive_unix(camera_name, :segment_index), do: latest_archive_unix(camera_name)
-
-  defp latest_archive_unix(camera_name, :runtime_hot) do
-    case DiskFlowMetrics.archive_commit_unix_ms(camera_name) do
-      unix_ms when is_integer(unix_ms) -> div(unix_ms, 1_000)
-      _other -> latest_hot_archive_unix(camera_name)
-    end
-  end
-
-  defp latest_hot_archive_unix(camera_name) do
-    case SegmentIndex.hot_latest_entry(camera_name, 100) do
-      %{unix: unix} when is_integer(unix) -> unix
-      _entry -> nil
-    end
-  catch
-    :exit, _reason -> nil
-  end
 
   defp new_cycle(state) do
     %{

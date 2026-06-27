@@ -2,9 +2,11 @@ defmodule SesameDvr.Storage.CameraIndex do
   @moduledoc false
 
   alias SesameDvr.Config
+  alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CameraIndexCache
@@ -346,7 +348,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     hour_keys = hour_keys_for_range(from_unix, to_unix, segment_duration)
 
     config
-    |> online_storage_volumes(opts)
+    |> online_storage_volumes(camera_name, opts)
     |> Enum.flat_map(fn volume ->
       Enum.flat_map(hour_keys, fn hour_key ->
         direct_hour_entries_in_range(
@@ -362,7 +364,7 @@ defmodule SesameDvr.Storage.CameraIndex do
     end)
   end
 
-  defp online_storage_volumes(%Config{} = config, opts) do
+  defp online_storage_volumes(%Config{} = config, camera_name, opts) do
     online_ids = online_volume_ids(Keyword.get(opts, :status_snapshot))
 
     # Direct hour lookup already probes a bounded set of deterministic
@@ -370,10 +372,8 @@ defmodule SesameDvr.Storage.CameraIndex do
     # present turns cold playback reads into multi-megabyte index reads, which
     # is exactly the hot-path work this mode is meant to avoid.
     config
-    |> Config.storage_volumes()
-    |> Enum.filter(fn volume ->
-      volume.enabled != false and (is_nil(online_ids) or MapSet.member?(online_ids, volume.id))
-    end)
+    |> storage_read_volumes(camera_name)
+    |> Enum.filter(&read_volume_online?(&1, online_ids))
   end
 
   defp direct_hour_entries_in_range(
@@ -628,15 +628,14 @@ defmodule SesameDvr.Storage.CameraIndex do
     online_ids = online_volume_ids(Keyword.get(opts, :status_snapshot))
 
     config
-    |> Config.storage_volumes()
-    |> Enum.filter(fn volume ->
-      volume.enabled != false and (is_nil(online_ids) or MapSet.member?(online_ids, volume.id))
-    end)
+    |> storage_read_volumes(camera_name)
+    |> Enum.filter(&read_volume_online?(&1, online_ids))
     |> Enum.filter(&volume_may_have_camera?(&1, camera_name, opts))
   end
 
   defp volume_may_have_camera?(volume, camera_name, opts) do
-    if Keyword.get(opts, :use_volume_index, true) == false do
+    if match?(%Volume{role: "live_buffer"}, volume) or
+         Keyword.get(opts, :use_volume_index, true) == false do
       true
     else
       case load_volume_index_for_read(volume, camera_name, opts) do
@@ -797,12 +796,69 @@ defmodule SesameDvr.Storage.CameraIndex do
       base_decode_time: Map.get(segment, :base_decode_time),
       fragment_count: Map.get(segment, :fragment_count),
       layout: Map.get(segment, :layout) || index.layout,
+      status: Map.get(segment, :status),
+      durable_indexed?: Map.get(segment, :durable_indexed?),
+      payload_ref: Map.get(segment, :payload_ref),
+      payload_bytes: Map.get(segment, :payload_bytes),
       size: Map.get(segment, :size),
       volume_id: volume.id,
       full_path: ArchiveStorage.segment_path(volume, index.camera, relative)
     }
     |> drop_nil_values()
   end
+
+  defp storage_read_volumes(%Config{} = config, camera_name) do
+    volumes = Config.storage_volumes(config)
+
+    volumes ++ live_buffer_read_volumes(config, camera_name, volumes)
+  end
+
+  defp live_buffer_read_volumes(%Config{} = config, camera_name, storage_volumes)
+       when is_binary(camera_name) do
+    case Config.fetch_camera(config, camera_name) do
+      {:ok, %Camera{archive_enabled: false} = camera} ->
+        cond do
+          Camera.static_image?(camera) ->
+            []
+
+          LiveBuffer.memory_mode?() ->
+            [LiveBuffer.memory_volume(config)]
+
+          true ->
+            Enum.map(storage_volumes, &LiveBuffer.disk_volume/1)
+        end
+
+      _other ->
+        []
+    end
+  end
+
+  defp live_buffer_read_volumes(_config, _camera_name, _storage_volumes), do: []
+
+  defp read_volume_online?(%Volume{enabled: false}, _online_ids), do: false
+  defp read_volume_online?(_volume, nil), do: true
+
+  defp read_volume_online?(%Volume{id: id} = volume, online_ids) when is_binary(id) do
+    MapSet.member?(online_ids, id) or live_buffer_volume_online?(volume, online_ids)
+  end
+
+  defp read_volume_online?(_volume, _online_ids), do: false
+
+  defp live_buffer_volume_online?(%Volume{id: id, role: "live_buffer"}, online_ids)
+       when is_binary(id) do
+    cond do
+      id == LiveBuffer.memory_volume_id() ->
+        true
+
+      LiveBuffer.disk_volume?(id) ->
+        MapSet.member?(online_ids, LiveBuffer.base_disk_volume_id(id))
+
+      true ->
+        false
+    end
+  end
+
+  defp live_buffer_volume_online?(_volume, _online_ids), do: false
 
   defp load_or_ensure_hour_index(volume, camera_name, hour_key, hour_path, opts) do
     cond do
