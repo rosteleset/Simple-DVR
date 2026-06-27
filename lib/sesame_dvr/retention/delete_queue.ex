@@ -1353,7 +1353,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp enqueue_opts(opts) when is_list(opts) do
     [
-      bypass_queue_limits?: Keyword.get(opts, :bypass_queue_limits?, false)
+      bypass_queue_limits?: Keyword.get(opts, :bypass_queue_limits?, false),
+      report?: Keyword.get(opts, :report?, false)
     ]
   end
 
