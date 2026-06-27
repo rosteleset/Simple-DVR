@@ -1374,7 +1374,6 @@
     const retention = source.retention || base.retention || {};
     const writeQueue = source.writeQueue || base.writeQueue || {};
     const deleteQueue = retention.deleteQueue || {};
-    const indexQueue = retention.indexMutationQueue || {};
     const cameraMaterializer = retention.cameraIndexMaterializer || {};
     const volumeMaterializer = retention.volumeIndexMaterializer || {};
     const nativeGateway = debugSnapshot ? debugSnapshot.nativeIoGateway || {} : debugSnapshotPlaceholder(snapshot);
@@ -1445,12 +1444,6 @@
         ["archive phase", formatMs(retention.archive && retention.archive.durationMs)],
         ["work", retentionWorkText(retention.archive || {})]
       ]),
-      indexMutation: lifecycleCard("index-mutation", "IndexMutationQueue", "HourIndex delete/tombstone", [
-        ["pending", formatCount(indexQueue.pending)],
-        ["flush last", formatMs(indexQueue.lastFlushMs)],
-        ["flush max", formatMs(indexQueue.maxFlushMs)],
-        ["failures", formatCount(indexQueue.failures)]
-      ], { compact: true }),
       deleteQueue: lifecycleCard("delete-queue", "DeleteQueue", "physical delete", [
         ["pending", deleteQueuePendingSplitText(deleteQueue)],
         ["active", `${formatCount(deleteQueue.activeTasks)} tasks · ${formatCount(deleteQueue.activeWorkers)} workers`],
@@ -1514,13 +1507,7 @@
         "expired work enqueue",
         retentionWorkText(retention.archive || {})
       ),
-      lifecyclePipelineSplit(stages.deleteQueue, [
-        lifecycleBranch(
-          "missing dir / tombstone feedback",
-          `${formatCount(deleteQueue.missingDirIndexEnqueued)} enqueued · ${formatCount(deleteQueue.missingDirIndexSkipped)} skipped`,
-          stages.indexMutation
-        )
-      ])
+      lifecyclePipelineStage(stages.deleteQueue)
     );
 
     const note = document.createElement("p");
@@ -1678,7 +1665,6 @@
       ["volume-index", "VolumeIndex"],
       ["planner", "Planner"],
       ["delete-queue", "DeleteQueue"],
-      ["index-feedback", "Index feedback"],
       ["failed", "Ошибка"],
       ["other", "Прочее"]
     ];
@@ -1695,7 +1681,6 @@
     if (stage.startsWith("camera_materializer") || stage.includes("camera_index")) return "camera-index";
     if (stage.startsWith("volume_materializer") || stage.includes("volume_index")) return "volume-index";
     if (stage.startsWith("delete_queue")) return "delete-queue";
-    if (stage.includes("index_feedback") || stage.includes("index_tombstone")) return "index-feedback";
     if (stage.includes("retention") || stage.includes("planner")) return "planner";
     return "other";
   }
@@ -2431,7 +2416,6 @@
 
     const retention = snapshot.retention || {};
     const deleteQueue = retention.deleteQueue || {};
-    const indexQueue = retention.indexMutationQueue || {};
     const cameraMaterializer = retention.cameraIndexMaterializer || {};
     const volumeMaterializer = retention.volumeIndexMaterializer || {};
     const recordingStatusCache = retention.recordingStatusCache || {};
@@ -2464,11 +2448,11 @@
     const actualIndexState = caches.actualIndexState || {};
     const writeQueue = snapshot.writeQueue || {};
     const partialRefresh = options.onlyKeys && options.onlyKeys.size > 0;
-    const verdict = retentionDiagnosticsVerdict(retention, deleteQueue, indexQueue);
+    const verdict = retentionDiagnosticsVerdict(retention, deleteQueue);
 
     if (!partialRefresh) {
       setRetentionDiagnosticsVerdict(verdict.label, verdict.className);
-      setText(els.retentionDiagnosticsSummary, retentionDiagnosticsSummary(retention, deleteQueue, indexQueue, latestHistory));
+      setText(els.retentionDiagnosticsSummary, retentionDiagnosticsSummary(retention, deleteQueue, latestHistory));
     }
 
     if (!els.retentionDiagnosticsGrid) return;
@@ -2546,8 +2530,6 @@
       "retention_index",
       tr("retentionIndex", "Retention index"),
       [
-        ["Index pending", formatCount(indexQueue.pending)],
-        ["Index flush", retentionIndexFlushText(indexQueue)],
         ["Camera materializer", retentionCameraMaterializerText(cameraMaterializer)],
         ["Camera materializer flush", retentionIndexFlushText(cameraMaterializer)],
         ["Camera materializer phases", retentionCameraMaterializerPhaseText(cameraMaterializer)],
@@ -4087,10 +4069,9 @@
     els.retentionDiagnosticsVerdict.className = ["retention-diagnostics-verdict", className].filter(Boolean).join(" ");
   }
 
-  function retentionDiagnosticsVerdict(retention, deleteQueue, indexQueue) {
+  function retentionDiagnosticsVerdict(retention, deleteQueue) {
     const pending = numberOrNull(deleteQueue.pending) || 0;
     const active = numberOrNull(deleteQueue.activeDeleteTasks) || 0;
-    const indexPending = numberOrNull(indexQueue.pending) || 0;
     const cameraMaterializerPending = numberOrNull(retention.cameraIndexMaterializer && retention.cameraIndexMaterializer.pending) || 0;
     const volumeMaterializerPending = numberOrNull(retention.volumeIndexMaterializer && retention.volumeIndexMaterializer.pending) || 0;
     const archive = retention.archive || {};
@@ -4104,9 +4085,6 @@
     }
     if (pending > 0 || active > 0) {
       return { label: tr("physicalDeleteBacklog", "physical delete backlog"), className: "is-busy" };
-    }
-    if (indexPending > 0) {
-      return { label: tr("retentionIndexPending", "index mutations pending"), className: "is-busy" };
     }
     if (cameraMaterializerPending > 0 || volumeMaterializerPending > 0) {
       return { label: tr("retentionMaterializerPending", "index materialization pending"), className: "is-busy" };
@@ -4126,19 +4104,18 @@
     return { label: tr("waitingPlannerTick", "waiting planner tick"), className: "is-neutral" };
   }
 
-  function retentionDiagnosticsSummary(retention, deleteQueue, indexQueue, latestHistory) {
+  function retentionDiagnosticsSummary(retention, deleteQueue, latestHistory) {
     const parts = [
-      retentionLimiterText(retention, deleteQueue, indexQueue),
+      retentionLimiterText(retention, deleteQueue),
       latestHistory ? historyDeleteRatesText(latestHistory) : null,
       retentionNextTickText(retention)
     ].filter(Boolean);
     return parts.length === 0 ? "-" : parts.join(" · ");
   }
 
-  function retentionLimiterText(retention, deleteQueue, indexQueue) {
+  function retentionLimiterText(retention, deleteQueue) {
     const pending = numberOrNull(deleteQueue.pending) || 0;
     const active = numberOrNull(deleteQueue.activeDeleteTasks) || 0;
-    const indexPending = numberOrNull(indexQueue.pending) || 0;
     const cameraMaterializerPending = numberOrNull(retention.cameraIndexMaterializer && retention.cameraIndexMaterializer.pending) || 0;
     const volumeMaterializerPending = numberOrNull(retention.volumeIndexMaterializer && retention.volumeIndexMaterializer.pending) || 0;
     const archive = retention.archive || {};
@@ -4148,11 +4125,6 @@
       return tr("limitedByPhysicalDelete", "сейчас ограничивает physical delete: pending {pending}, active {active}", {
         pending: formatCount(pending),
         active: formatCount(active)
-      });
-    }
-    if (indexPending > 0) {
-      return tr("limitedByIndexMutationQueue", "после planner ждёт index queue: {pending}", {
-        pending: formatCount(indexPending)
       });
     }
     if (cameraMaterializerPending > 0 || volumeMaterializerPending > 0) {
@@ -4356,9 +4328,6 @@
       `${formatCount(queue.deletedFiles)} files`,
       `${formatCount(queue.deletedDirs)} dirs`,
       queue.missingDirs != null ? `${formatCount(queue.missingDirs)} missing dirs` : null,
-      queue.missingDirIndexEnqueues != null ? `${formatCount(queue.missingDirIndexEnqueues)} hour-dir feedback enqueued` : null,
-      queue.missingDirIndexErrors ? `${formatCount(queue.missingDirIndexErrors)} hour-dir feedback errors` : null,
-      queue.missingDirIndexSkipped ? `${formatCount(queue.missingDirIndexSkipped)} hour-dir feedback skipped` : null,
       queue.deletedBytesUnknownDirs != null ? `${formatCount(queue.deletedBytesUnknownDirs)} unknown-size dirs` : null,
       queue.deletedHours != null ? `${formatCount(queue.deletedHours)} hours` : null
     ].filter(Boolean).join(" · ");

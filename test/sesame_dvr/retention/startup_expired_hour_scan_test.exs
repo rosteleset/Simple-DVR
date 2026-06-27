@@ -8,13 +8,11 @@ defmodule SesameDvr.Retention.StartupExpiredHourScanTest do
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Onvif.MotionEventRangeStore
   alias SesameDvr.Retention.DeleteQueue
-  alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Retention.StartupExpiredHourScan
   alias SesameDvr.Storage.CameraIndex
 
   setup do
     _ = DeleteQueue.flush()
-    _ = IndexMutationQueue.flush()
 
     root =
       Path.join(
@@ -24,7 +22,6 @@ defmodule SesameDvr.Retention.StartupExpiredHourScanTest do
 
     on_exit(fn ->
       _ = DeleteQueue.flush()
-      _ = IndexMutationQueue.flush()
       File.rm_rf!(root)
     end)
 

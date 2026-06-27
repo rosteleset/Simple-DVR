@@ -1101,7 +1101,6 @@
     "licenseDisabled": "라이센스에 의해 비활성화됨",
     "licenseFeatureDisabled": "라이선스로 인해 비활성화된 기능: {feature}",
     "limitedByIndexMaterializers": "플래너 이후 구체화자를 기다리는 중: 카메라 {camera}, 볼륨 {volume}",
-    "limitedByIndexMutationQueue": "플래너 이후 인덱스 큐 대기 중: {pending}",
     "limitedByPhysicalDelete": "현재 물리적 삭제로 제한됨: 보류 중인 {pending}, 활성 {active}",
     "limitedByPlannerBudget": "플래너 예산 초과: {count}",
     "limitedByPlannerCursor": "플래너가 아직 카메라를 검색하고 있습니다: {cursor}",

@@ -24,7 +24,6 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Retention.CatalogWarmup, as: RetentionCatalogWarmup
   alias SesameDvr.Retention.Cleaner, as: RetentionCleaner
   alias SesameDvr.Retention.DeleteQueue, as: RetentionDeleteQueue
-  alias SesameDvr.Retention.IndexMutationQueue, as: RetentionIndexMutationQueue
   alias SesameDvr.Retention.Scheduler, as: RetentionScheduler
   alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CameraIndexCidx
@@ -1460,19 +1459,11 @@ defmodule SesameDvr.SystemMetrics do
     end
   end
 
-  defp retention_snapshot(opts) do
+  defp retention_snapshot(_opts) do
     RetentionScheduler.metrics()
     |> Map.put(:deleteQueue, RetentionDeleteQueue.stats(@retention_queue_snapshot_timeout_ms))
     |> Map.put(:catalogCache, RetentionCleaner.retention_catalog_cache_stats())
     |> Map.put(:catalogWarmup, RetentionCatalogWarmup.stats())
-    |> Map.put(
-      :indexMutationQueue,
-      RetentionIndexMutationQueue.stats(
-        timeout: @retention_queue_snapshot_timeout_ms,
-        source: :system_metrics_retention_snapshot,
-        include_shards: opts.include_retention_details
-      )
-    )
     |> Map.put(
       :cameraIndexMaterializer,
       CameraIndexMaterializer.stats(@retention_queue_snapshot_timeout_ms)

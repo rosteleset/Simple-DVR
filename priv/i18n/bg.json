@@ -1101,7 +1101,6 @@
     "licenseDisabled": "деактивиран от лиценз",
     "licenseFeatureDisabled": "Функцията е деактивирана от лиценз: {feature}",
     "limitedByIndexMaterializers": "изчакване на материализатори след планиране: камера {camera}, обем {volume}",
-    "limitedByIndexMutationQueue": "изчакване на опашка за индексиране след планиране: {pending}",
     "limitedByPhysicalDelete": "в момента е ограничено от физическо изтриване: чакащо {pending}, активно {active}",
     "limitedByPlannerBudget": "плановик достигна бюджета: {count}",
     "limitedByPlannerCursor": "плановик все още сканира камери: {cursor}",

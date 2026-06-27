@@ -1101,7 +1101,6 @@
     "licenseDisabled": "անջատված է լիցենզիայով",
     "licenseFeatureDisabled": "Գործառույթն անջատված է լիցենզիայի կողմից՝ {feature}",
     "limitedByIndexMaterializers": "սպասում է նյութականացնողներին պլանավորողից հետո. տեսախցիկ {camera}, ծավալը {volume}",
-    "limitedByIndexMutationQueue": "պլանավորողից հետո սպասում է ինդեքսային հերթին՝ {pending}",
     "limitedByPhysicalDelete": "ներկայումս սահմանափակված է ֆիզիկական ջնջմամբ՝ առկախ {pending}, ակտիվ {active}",
     "limitedByPlannerBudget": "պլանավորող բյուջեն՝ {count}",
     "limitedByPlannerCursor": "պլանավորողը դեռ սկանավորում է տեսախցիկները՝ {cursor}",

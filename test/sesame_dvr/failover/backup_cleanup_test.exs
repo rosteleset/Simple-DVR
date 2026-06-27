@@ -10,11 +10,8 @@ defmodule SesameDvr.Failover.BackupCleanupTest do
   alias SesameDvr.Config.Store
   alias SesameDvr.Failover.BackupCleanup
   alias SesameDvr.Failover.EventStore
-  alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Storage.ArchiveStorage
-  alias SesameDvr.Storage.CameraIndex
-  alias SesameDvr.Storage.CameraIndexMaterializer
-  alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.ActualIndexState
 
   @first_unix DateTime.to_unix(~U[2024-02-28 10:00:00Z])
   @second_unix @first_unix + 4
@@ -213,7 +210,7 @@ defmodule SesameDvr.Failover.BackupCleanupTest do
     assert File.exists?(active_path)
   end
 
-  test "trims volume-specific hour index for standby hot-buffer cleanup", %{
+  test "trims volume-specific actual HIDX for standby hot-buffer cleanup", %{
     camera: camera,
     config: config
   } do
@@ -223,7 +220,6 @@ defmodule SesameDvr.Failover.BackupCleanupTest do
     segments_root = ArchiveStorage.segments_root(volume)
     hour_key = "2024/02/28/10"
     hour_path = Path.join([segments_root, camera.name, hour_key])
-    writer_id = HourIndex.writer_id_for_volume(volume)
 
     camera = %{
       camera
@@ -234,56 +230,21 @@ defmodule SesameDvr.Failover.BackupCleanupTest do
         }
     }
 
-    stale_path = write_fmp4(segments_root, camera.name, relative(@first_unix), 100)
-    active_path = write_fmp4(segments_root, camera.name, relative(@third_unix), 300)
+    stale_path = write_fmp4(volume, camera.name, relative(@first_unix), 100)
+    active_path = write_fmp4(volume, camera.name, relative(@third_unix), 300)
 
-    {:ok, _index} =
-      HourIndex.upsert_segment(
-        camera.name,
-        hour_key,
-        hour_path,
-        %{filename: "#{@first_unix * 1_000}.fmp4", unix: @first_unix, size: 100},
-        hour_index_writer_id: writer_id
-      )
-
-    {:ok, _index} =
-      HourIndex.upsert_segment(
-        camera.name,
-        hour_key,
-        hour_path,
-        %{filename: "#{@third_unix * 1_000}.fmp4", unix: @third_unix, size: 300},
-        hour_index_writer_id: writer_id
-      )
-
-    assert {:ok, before_index} =
-             HourIndex.load(hour_path,
-               load_writer_only: true,
-               hour_index_writer_id: writer_id,
-               validate_loaded_segments: false
-             )
+    assert {:ok, %{hour_index: before_index}} =
+             ActualIndexState.hidx_hour_snapshot(volume, camera.name, hour_key, hour_path)
 
     assert Enum.map(before_index.segments, & &1.filename) == [
              "#{@first_unix * 1_000}.fmp4",
              "#{@third_unix * 1_000}.fmp4"
            ]
 
-    before_hour_update = %{
-      camera: camera.name,
-      hour_key: hour_key,
-      hour_path: hour_path,
-      hour_index: Map.take(before_index, [:generation, :folder_fingerprint, :summary])
-    }
-
-    assert {:ok, _camera_indexes} = CameraIndex.upsert_hours(volume, [before_hour_update])
-
     assert {:ok, %{hours: before_hours}} =
-             CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
+             ActualIndexState.cidx_camera_snapshot(volume, camera.name)
 
-    assert [%{summary: %{count: 2}}] = Map.fetch!(before_hours, hour_key)
-
-    assert :ok = IndexMutationQueue.flush(timeout: 5_000)
-    assert :ok = CameraIndexMaterializer.flush(timeout: 5_000)
-    before_queue_stats = IndexMutationQueue.stats()
+    assert %{hour_index: %{summary: %{count: 2}}} = Map.fetch!(before_hours, hour_key)
 
     assert {:ok, summary} =
              BackupCleanup.run_once(camera,
@@ -297,29 +258,15 @@ defmodule SesameDvr.Failover.BackupCleanupTest do
     refute File.exists?(stale_path)
     assert File.exists?(active_path)
 
-    assert {:ok, after_index} =
-             HourIndex.load(hour_path,
-               load_writer_only: true,
-               hour_index_writer_id: writer_id,
-               validate_loaded_segments: false
-             )
+    assert {:ok, %{hour_index: after_index}} =
+             ActualIndexState.hidx_hour_snapshot(volume, camera.name, hour_key, hour_path)
 
     assert Enum.map(after_index.segments, & &1.filename) == ["#{@third_unix * 1_000}.fmp4"]
 
-    assert :ok = IndexMutationQueue.flush(timeout: 5_000)
-    after_queue_stats = IndexMutationQueue.stats()
-
-    assert after_queue_stats.upsertedHours - before_queue_stats.upsertedHours == 1
-
-    assert after_queue_stats.cameraMaterializerEnqueues -
-             before_queue_stats.cameraMaterializerEnqueues == 1
-
-    assert :ok = CameraIndexMaterializer.flush(timeout: 5_000)
-
     assert {:ok, %{hours: after_hours}} =
-             CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
+             ActualIndexState.cidx_camera_snapshot(volume, camera.name)
 
-    assert [%{summary: %{count: 1}}] = Map.fetch!(after_hours, hour_key)
+    assert %{hour_index: %{summary: %{count: 1}}} = Map.fetch!(after_hours, hour_key)
   end
 
   test "enforces separate hot-buffer byte quota", %{
@@ -435,11 +382,41 @@ defmodule SesameDvr.Failover.BackupCleanupTest do
 
   defp relative(unix), do: "2024/02/28/10/#{unix * 1_000}.fmp4"
 
-  defp write_fmp4(segments_root, camera_name, relative, base_decode_time) do
-    path = Path.join([segments_root, camera_name, relative])
+  defp write_fmp4(%Volume{} = volume, camera_name, relative, base_decode_time) do
+    path = Path.join([ArchiveStorage.segments_root(volume), camera_name, relative])
     File.mkdir_p!(Path.dirname(path))
-    File.write!(path, fmp4_body(base_decode_time))
+    body = fmp4_body(base_decode_time)
+    File.write!(path, body)
+    commit_actual_segment(volume, camera_name, relative, path, byte_size(body))
     path
+  end
+
+  defp write_fmp4(segments_root, camera_name, relative, base_decode_time) do
+    volume = %Volume{id: "default", root: Path.dirname(segments_root)}
+    write_fmp4(volume, camera_name, relative, base_decode_time)
+  end
+
+  defp commit_actual_segment(%Volume{} = volume, camera_name, relative, path, bytes) do
+    [year, month, day, hour, filename] = String.split(relative, "/", trim: true)
+    hour_key = Path.join([year, month, day, hour])
+    hour_path = Path.dirname(path)
+    unix_ms = filename |> Path.basename(".fmp4") |> String.to_integer()
+
+    assert :ok =
+             ActualIndexState.segment_committed(
+               volume,
+               camera_name,
+               hour_key,
+               hour_path,
+               path,
+               %{
+                 unix_ms: unix_ms,
+                 duration_ms: 1_000,
+                 bytes: bytes
+               },
+               hidx_actual_ttl_ms: :infinity,
+               cidx_actual_ttl_ms: :infinity
+             )
   end
 
   defp fmp4_body(base_decode_time) do

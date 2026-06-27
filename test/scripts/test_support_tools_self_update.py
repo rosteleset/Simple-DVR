@@ -139,9 +139,6 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         self.assertIn("async_stop_pending", script)
         self.assertIn("safe_stats = fn module, fun, args ->", script)
         self.assertIn("call_stage = fn module, fun, args ->", script)
-        self.assertIn("index_mutation_flush_args =", script)
-        self.assertIn("function_exported?(SesameDvr.Retention.IndexMutationQueue, :flush, 2)", script)
-        self.assertIn("[timeout, [cascade_materializers: false, source: :update_pre_stop_drain]]", script)
         self.assertIn("retention_delete_queue_stats_line()", script)
         self.assertIn("legacy_missing_delete_queue", script)
         self.assertIn("Code.ensure_loaded?(delete_queue)", script)
@@ -153,7 +150,7 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         self.assertNotIn("System.halt(0)", script)
         self.assertIn("running_pid = Map.get(state, :running_pid)", script)
         self.assertIn(
-            'stream writes stopped and storage write/delete/index/materializer queues drained',
+            'stream writes stopped and storage write/delete/materializer queues drained',
             script,
         )
         self.assertIn("resume_runtime_reconciler || true", script)

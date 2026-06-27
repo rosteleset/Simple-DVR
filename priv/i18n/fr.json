@@ -1101,7 +1101,6 @@
     "licenseDisabled": "désactivé par licence",
     "licenseFeatureDisabled": "Fonctionnalité désactivée par licence : {feature}",
     "limitedByIndexMaterializers": "en attente des matérialiseurs après planificateur : caméra {camera}, volume {volume}",
-    "limitedByIndexMutationQueue": "en attente de la file d'attente d'index après le planificateur : {pending}",
     "limitedByPhysicalDelete": "actuellement limité par une suppression physique : en attente {pending}, actif {active}",
     "limitedByPlannerBudget": "budget atteint par le planificateur : {count}",
     "limitedByPlannerCursor": "le planificateur est toujours en train de scanner les caméras : {cursor}",

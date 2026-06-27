@@ -48,7 +48,6 @@ defmodule SesameDvr.HotPatch do
     SesameDvr.Ingest.ArchiveTargetBroker,
     SesameDvr.Ingest.FFmpegNifProducer,
     SesameDvr.Retention.DeleteQueue,
-    SesameDvr.Retention.IndexMutationQueue,
     SesameDvr.Camera.Manager,
     SesameDvr.Camera.FFmpegRunner,
     SesameDvr.Native.FFmpegIngest

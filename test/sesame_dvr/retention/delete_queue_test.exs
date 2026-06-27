@@ -7,11 +7,8 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
   alias SesameDvr.Retention.PathDeleteBlockState
   alias SesameDvr.Retention.DeletePendingJournal
   alias SesameDvr.Retention.DeleteQueue
-  alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Storage.ActualIndexState
-  alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.RawFileIO
-  alias SesameDvr.Storage.VolumeIndexMaterializer
 
   setup do
     env_keys = [
@@ -434,9 +431,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
          drain_interval_ms: 60_000,
          max_workers: 1,
          max_tasks_per_worker: 2,
-         max_dirs_per_worker: 2,
-         index_feedback_fun: fn _changes -> :ok end,
-         index_feedback_flush_fun: fn -> :ok end}
+         max_dirs_per_worker: 2}
       )
 
     :ok =
@@ -481,9 +476,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
          drain_interval_ms: 60_000,
          max_workers: 1,
          max_tasks_per_worker: 2,
-         max_dirs_per_worker: 2,
-         index_feedback_fun: fn _changes -> :ok end,
-         index_feedback_flush_fun: fn -> :ok end}
+         max_dirs_per_worker: 2}
       )
 
     :ok =
@@ -539,9 +532,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
          name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
          drain_interval_ms: 60_000,
          max_workers: 1,
-         max_tasks_per_worker: 1,
-         index_feedback_fun: fn _changes -> :ok end,
-         index_feedback_flush_fun: fn -> :ok end}
+         max_tasks_per_worker: 1}
       )
 
     :ok =
@@ -579,7 +570,6 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     File.mkdir_p!(empty_day)
     File.mkdir_p!(non_empty_day)
     File.write!(Path.join(non_empty_day, "segment.fmp4"), "segment")
-    parent = self()
 
     pid =
       start_supervised!(
@@ -587,12 +577,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
          name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
          drain_interval_ms: 60_000,
          max_workers: 1,
-         max_tasks_per_worker: 1,
-         index_feedback_fun: fn changes ->
-           send(parent, {:index_feedback, changes})
-           :ok
-         end,
-         index_feedback_flush_fun: fn -> :ok end}
+         max_tasks_per_worker: 1}
       )
 
     :ok =
@@ -615,7 +600,6 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     assert File.dir?(Path.join(camera_root, "2026/06"))
     assert File.dir?(non_empty_day)
     assert File.exists?(Path.join(non_empty_day, "segment.fmp4"))
-    refute_received {:unexpected_index_feedback, _changes}
   end
 
   test "indexed dir task removes unindexed remainder after non-empty hour rmdir" do
@@ -635,20 +619,13 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     File.write!(index_path, "index")
     File.write!(unexpected_path, "unexpected")
 
-    parent = self()
-
     pid =
       start_supervised!(
         {DeleteQueue,
          name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
          drain_interval_ms: 60_000,
          max_workers: 1,
-         max_tasks_per_worker: 1,
-         index_feedback_fun: fn changes ->
-           send(parent, {:index_feedback, changes})
-           :ok
-         end,
-         index_feedback_flush_fun: fn -> :ok end}
+         max_tasks_per_worker: 1}
       )
 
     :ok =
@@ -685,16 +662,6 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     assert log =~ "removing unindexed remainder"
     assert log =~ "camera=camera"
     assert log =~ "hour=\"2026/06/02/03\""
-
-    assert_receive {:index_feedback,
-                    [
-                      %{
-                        volume: ^volume,
-                        deletes_by_camera: %{"camera" => ["2026/06/02/03"]},
-                        upserts: %{}
-                      }
-                    ]},
-                   1_000
   end
 
   test "suppresses repeated completed file tasks through path delete block state" do
@@ -748,8 +715,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
            end)
   end
 
-  test "missing hour directory enqueues index tombstone and completed-cache blocks repeats" do
-    parent = self()
+  test "missing hour directory does not synthesize index feedback and completed-cache blocks repeats" do
     root = Path.join(System.tmp_dir!(), "sesame_delete_queue_missing_hour_#{unique_id()}")
     on_exit(fn -> File.rm_rf(root) end)
     put_storage_volumes(root, [{"volume-a", true}])
@@ -762,38 +728,21 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
          name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
          drain_interval_ms: 60_000,
          completed_cache_ttl_ms: 60_000,
-         completed_cache_max: 10,
-         index_feedback_fun: fn changes ->
-           send(parent, {:index_feedback, changes})
-           :ok
-         end}
+         completed_cache_max: 10}
       )
 
     :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: path, bytes: :unknown}})
     send(pid, :drain)
-
-    assert_receive {:index_feedback,
-                    [
-                      %{
-                        volume: %{id: "volume-a", root: volume_root},
-                        deletes_by_camera: %{"cam-a" => ["2026/04/27/10"]},
-                        upserts: %{}
-                      }
-                    ]},
-                   1_000
-
-    assert volume_root == Path.join(root, "volume-a")
 
     assert wait_until(fn ->
              %{
                pending: pending,
                missingDirs: missing_dirs,
                deletedDirs: deleted_dirs,
-               missingDirIndexEnqueues: index_enqueues,
                completedCacheSize: completed_cache_size
              } = GenServer.call(pid, :stats, 5_000)
 
-             pending == 0 and missing_dirs == 0 and deleted_dirs == 1 and index_enqueues == 1 and
+             pending == 0 and missing_dirs == 0 and deleted_dirs == 1 and
                completed_cache_size == 1
            end)
 
@@ -805,8 +754,6 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
              pending == 0 and skipped_completed == 1
            end)
-
-    refute_receive {:index_feedback, _changes}, 100
   end
 
   test "indexed file batch deletes physically and commits Actual state in native batch" do
@@ -879,8 +826,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              )
   end
 
-  test "coalesces batched hour directory index feedback by volume and camera" do
-    parent = self()
+  test "batched path-only hour directory deletes do not synthesize index feedback" do
     root = Path.join(System.tmp_dir!(), "sesame_delete_queue_dir_feedback_batch_#{unique_id()}")
     on_exit(fn -> File.rm_rf(root) end)
     put_storage_volumes(root, [{"volume-a", true}])
@@ -904,11 +850,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
          max_dirs_per_drain: 16,
          max_dirs_per_worker: 16,
          completed_cache_ttl_ms: 60_000,
-         completed_cache_max: 10,
-         index_feedback_fun: fn changes ->
-           send(parent, {:index_feedback, changes})
-           :ok
-         end}
+         completed_cache_max: 10}
       )
 
     Enum.each(paths, fn path ->
@@ -917,72 +859,15 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     send(pid, :drain)
 
-    assert_receive {:index_feedback,
-                    [
-                      %{
-                        volume: %{id: "volume-a", root: ^volume_root},
-                        deletes_by_camera: %{
-                          "cam-a" => ["2026/04/27/10", "2026/04/27/11"],
-                          "cam-b" => ["2026/04/27/10"]
-                        },
-                        upserts: %{}
-                      }
-                    ]},
-                   1_000
-
-    refute_receive {:index_feedback, _changes}, 100
-
     assert wait_until(fn ->
              %{
                pending: pending,
                deletedDirs: deleted_dirs,
-               missingDirs: missing_dirs,
-               missingDirIndexEnqueues: index_enqueues
+               missingDirs: missing_dirs
              } = GenServer.call(pid, :stats, 5_000)
 
-             pending == 0 and deleted_dirs == 3 and missing_dirs == 0 and index_enqueues == 3
+             pending == 0 and deleted_dirs == 3 and missing_dirs == 0
            end)
-  end
-
-  test "flushes missing-dir index feedback without cascading materializers" do
-    assert :ok = IndexMutationQueue.flush(timeout: 5_000)
-    assert :ok = CameraIndexMaterializer.flush(timeout: 5_000)
-    assert :ok = VolumeIndexMaterializer.flush(timeout: 5_000)
-
-    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_feedback_flush_#{unique_id()}")
-
-    on_exit(fn ->
-      _ = IndexMutationQueue.flush(timeout: 5_000)
-      _ = CameraIndexMaterializer.flush(timeout: 5_000)
-      _ = VolumeIndexMaterializer.flush(timeout: 5_000)
-      File.rm_rf(root)
-    end)
-
-    put_storage_volumes(root, [{"volume-a", true}])
-    path = Path.join([root, "volume-a", "segments", "cam-a", "2026", "04", "27", "11"])
-
-    pid =
-      start_supervised!(
-        {DeleteQueue,
-         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
-         drain_interval_ms: 60_000,
-         completed_cache_ttl_ms: 60_000,
-         completed_cache_max: 10}
-      )
-
-    :ok = GenServer.cast(pid, {:enqueue, %{type: :dir, path: path, bytes: :unknown}})
-    send(pid, :drain)
-
-    assert wait_until(fn ->
-             %{pending: pending, missingDirIndexEnqueues: index_enqueues} =
-               GenServer.call(pid, :stats, 5_000)
-
-             pending == 0 and index_enqueues == 1
-           end)
-
-    assert :ok = GenServer.call(pid, :flush, 5_000)
-    assert %{pending: 0} = IndexMutationQueue.stats(timeout: 5_000)
-    assert %{pending: 0} = CameraIndexMaterializer.stats(5_000)
   end
 
   test "drops queued child file tasks when parent directory delete is queued" do
@@ -2323,8 +2208,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     {:ok, final_pid} =
       DeleteQueue.start_link(
         name: name,
-        drain_interval_ms: 60_000,
-        restore_actual_index_feedback?: false
+        drain_interval_ms: 60_000
       )
 
     assert %{
@@ -2534,8 +2418,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     :ok = GenServer.stop(pid)
   end
 
-  test "does not restore completed hour directory index tombstone from journal after restart" do
-    parent = self()
+  test "does not restore completed actual index feedback from journal after restart" do
     root = Path.join(System.tmp_dir!(), "sesame_delete_queue_journal_done_dir_#{unique_id()}")
     on_exit(fn -> File.rm_rf(root) end)
     put_storage_volumes(root, [{"volume-a", true}])
@@ -2561,21 +2444,11 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     {:ok, pid} =
       DeleteQueue.start_link(
         name: name,
-        drain_interval_ms: 60_000,
-        restore_actual_index_feedback?: false,
-        index_feedback_fun: fn changes ->
-          send(parent, {:index_feedback, changes})
-          :ok
-        end,
-        index_feedback_flush_fun: fn -> :ok end
+        drain_interval_ms: 60_000
       )
-
-    refute_receive {:index_feedback, _changes}, 100
 
     assert %{
              pending: 0,
-             missingDirIndexEnqueues: 0,
-             missingDirIndexErrors: 0,
              pathDeleteBlockState: %{entries: 0, deleted: 0},
              deletePendingJournal: %{
                recoveredCompletedTasks: 1,

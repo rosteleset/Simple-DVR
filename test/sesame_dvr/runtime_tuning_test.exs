@@ -3,7 +3,6 @@ defmodule SesameDvr.RuntimeTuningTest do
 
   alias SesameDvr.DiskIoScheduler
   alias SesameDvr.Retention.DeleteQueue
-  alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Retention.Scheduler
   alias SesameDvr.RuntimeTuning
   alias SesameDvr.Storage.CameraIndexDirtyJournal
@@ -126,15 +125,12 @@ defmodule SesameDvr.RuntimeTuningTest do
           :volume_index_materializer_idle_ms,
           :volume_index_materializer_slice_delay_ms,
           :volume_index_materializer_max_volumes_per_tick,
-          :volume_index_materializer_max_cameras_per_slice,
-          :retention_index_mutation_flush_ms,
-          :retention_index_mutation_force_flush_ms
+          :volume_index_materializer_max_cameras_per_slice
         ],
         &{&1, Application.fetch_env(:sesame_dvr, &1)}
       )
 
     ensure_retention_scheduler_started()
-    ensure_retention_index_queue_started()
     ensure_disk_io_scheduler_started()
     ensure_camera_index_dirty_journal_started()
     old_scheduler_state = :sys.get_state(Scheduler, 2_000)
@@ -158,7 +154,6 @@ defmodule SesameDvr.RuntimeTuningTest do
       :sys.replace_state(VolumeIndexMaterializer, fn _state -> old_volume_materializer_state end)
       :sys.replace_state(DiskIoScheduler, fn _state -> old_disk_io_scheduler_state end)
       _ = Scheduler.update_runtime(%{}, 2_000)
-      _ = IndexMutationQueue.update_runtime(%{}, 2_000)
       _ = CameraIndexMaterializer.update_runtime(%{}, 2_000)
       _ = VolumeIndexMaterializer.update_runtime(%{}, 2_000)
       _ = DiskIoScheduler.update_runtime(%{}, 2_000)
@@ -175,13 +170,6 @@ defmodule SesameDvr.RuntimeTuningTest do
   defp ensure_retention_scheduler_started do
     case Process.whereis(Scheduler) do
       nil -> start_supervised!({Scheduler, []})
-      pid -> pid
-    end
-  end
-
-  defp ensure_retention_index_queue_started do
-    case Process.whereis(IndexMutationQueue) do
-      nil -> start_supervised!({IndexMutationQueue, []})
       pid -> pid
     end
   end
@@ -382,46 +370,6 @@ defmodule SesameDvr.RuntimeTuningTest do
     after
       :sys.resume(pid)
     end
-  end
-
-  test "patches retention index queue flush settings across shards" do
-    old_stats = IndexMutationQueue.stats()
-    assert old_stats.running
-
-    assert {:ok, snapshot} =
-             RuntimeTuning.update(%{
-               "values" => %{
-                 "retentionIndexQueue" => %{
-                   "flush_delay_ms" => 1_234,
-                   "force_flush_ms" => 5_678
-                 }
-               }
-             })
-
-    stats = IndexMutationQueue.stats()
-    assert stats.flushDelayMs == 1_234
-    assert stats.forceFlushMs == 5_678
-
-    assert Enum.all?(stats.shards, fn shard ->
-             shard.flushDelayMs == 1_234 and shard.forceFlushMs == 5_678
-           end)
-
-    assert "runtime_state" =
-             snapshot
-             |> field("retentionIndexQueue", "flush_delay_ms")
-             |> Map.fetch!(:source)
-
-    assert "SESAME_DVR_RETENTION_INDEX_MUTATION_FLUSH_MS" =
-             snapshot
-             |> field("retentionIndexQueue", "flush_delay_ms")
-             |> Map.fetch!(:startupEnvName)
-
-    assert {:ok, reset_snapshot} = RuntimeTuning.reset()
-    refute reset_snapshot.resetAvailable
-
-    restored = IndexMutationQueue.stats()
-    assert restored.flushDelayMs == old_stats.flushDelayMs
-    assert restored.forceFlushMs == old_stats.forceFlushMs
   end
 
   test "patches autonomous materializer runtime settings" do

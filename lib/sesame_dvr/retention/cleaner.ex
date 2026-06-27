@@ -16,7 +16,6 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.Onvif.MotionEventRangeStore
   alias SesameDvr.Retention.PathDeleteBlockState
   alias SesameDvr.Retention.DeleteQueue
-  alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.ActualIndexState
@@ -2108,14 +2107,6 @@ defmodule SesameDvr.Retention.Cleaner do
     result
   end
 
-  defp refresh_storage_preview_indexes(
-         _volume,
-         _camera_name,
-         %{index_flush_mode: :async} = result
-       ) do
-    result
-  end
-
   defp refresh_storage_preview_indexes(volume, camera_name, result) do
     changed_hour_keys =
       result.changed_hour_keys
@@ -2740,14 +2731,6 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp retention_index_flush_mode(opts) do
-    case Keyword.get(opts, :retention_index_flush_mode) do
-      :async -> :async
-      :sync -> :sync
-      _other -> :sync
-    end
-  end
-
   defp cached_retention_catalog(volume, _now_ms, ttl_ms, camera_ttl_ms) when ttl_ms <= 0 do
     retention_catalog(volume, camera_ttl_ms)
   end
@@ -2775,12 +2758,6 @@ defmodule SesameDvr.Retention.Cleaner do
   defp retention_catalog_handle(key, volume, camera_ttl_ms) do
     %{cache_key: key, volume: volume, camera_cache_ttl_ms: camera_ttl_ms}
   end
-
-  def record_retention_catalog_deleted_hours(%Volume{}, camera_name, _hour_keys)
-      when is_binary(camera_name),
-      do: :ok
-
-  def record_retention_catalog_deleted_hours(_volume, _camera_name, _hour_keys), do: :ok
 
   defp retention_catalog_cache_active?(table, key) do
     case :ets.lookup(table, retention_catalog_meta_key(key)) do
@@ -6924,84 +6901,20 @@ defmodule SesameDvr.Retention.Cleaner do
     end)
   end
 
-  defp flush_retention_catalog_changes(changes, opts) when is_map(changes) do
-    if retention_index_flush_mode(opts) == :async do
-      enqueue_retention_catalog_changes(changes)
-    else
-      flush_retention_catalog_changes_sync(changes)
-    end
-  end
-
-  defp enqueue_retention_catalog_changes(changes) when is_map(changes) do
-    report = new_retention_report(:storage)
-
-    if map_size(changes) == 0 do
-      report
-    else
-      enqueue_retention_catalog_changes(changes, report)
-    end
-  end
-
-  defp enqueue_retention_catalog_changes(changes, report) when is_map(changes) do
-    changes =
-      Map.new(changes, fn {key, change} ->
-        sorted_upserts =
-          change.upserts
-          |> Map.values()
-          |> Enum.sort_by(&{&1.camera, &1.hour_key, &1.hour_path})
-
-        update_retention_catalog_cache(change, sorted_upserts)
-        {key, %{change | upserts: sorted_upserts}}
-      end)
-
-    {enqueue_result, report} =
-      timed_retention_report(report, :catalog_flush_ms, :catalog_flush_count, fn ->
-        IndexMutationQueue.enqueue(changes)
-      end)
-
-    case enqueue_result do
-      :ok ->
-        report
-
-      {:error, reason} ->
-        report
-        |> increment_report(:catalog_write_errors, 1)
-        |> increment_report(:edquot_errors, if(edquot_reason?(reason), do: 1, else: 0))
-
-      _other ->
-        increment_report(report, :catalog_write_errors, 1)
-    end
-  end
-
-  defp flush_retention_catalog_changes_sync(changes) when is_map(changes) do
+  defp flush_retention_catalog_changes(changes, _opts) when is_map(changes) do
     Enum.reduce(changes, new_retention_report(:storage), fn {_key, change}, report ->
-      sorted_upserts =
-        change.upserts
-        |> Map.values()
-        |> Enum.sort_by(&{&1.camera, &1.hour_key, &1.hour_path})
-
-      {catalog_result, report} =
+      {_result, report} =
         timed_retention_report(report, :catalog_flush_ms, :catalog_flush_count, fn ->
-          change = %{change | upserts: sorted_upserts}
+          sorted_upserts =
+            change.upserts
+            |> Map.values()
+            |> Enum.sort_by(&{&1.camera, &1.hour_key, &1.hour_path})
 
-          with :ok <- IndexMutationQueue.enqueue([change]) do
-            IndexMutationQueue.flush(source: :retention_index_sync_flush)
-          end
+          update_retention_catalog_cache(change, sorted_upserts)
+          :ok
         end)
 
-      case catalog_result do
-        :ok ->
-          update_retention_catalog_cache(change, sorted_upserts)
-          report
-
-        {:error, reason} ->
-          report
-          |> increment_report(:catalog_write_errors, 1)
-          |> increment_report(:edquot_errors, if(edquot_reason?(reason), do: 1, else: 0))
-
-        _other ->
-          increment_report(report, :catalog_write_errors, 1)
-      end
+      report
     end)
   end
 
@@ -7217,7 +7130,6 @@ defmodule SesameDvr.Retention.Cleaner do
     %{
       deleted?: false,
       delete_mode: retention_delete_mode(opts),
-      index_flush_mode: retention_index_flush_mode(opts),
       segment_duration_ms:
         opts
         |> Keyword.get(:segment_duration, 4)

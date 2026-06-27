@@ -1101,7 +1101,6 @@
     "licenseDisabled": "wyłączone przez licencję",
     "licenseFeatureDisabled": "Funkcja wyłączona przez licencję: {feature}",
     "limitedByIndexMaterializers": "oczekiwanie na materializatorów po planerze: kamera {camera}, objętość {volume}",
-    "limitedByIndexMutationQueue": "oczekiwanie na kolejkę indeksu po planiście: {pending}",
     "limitedByPhysicalDelete": "aktualnie ograniczone przez fizyczne usunięcie: oczekujące {pending}, aktywne {active}",
     "limitedByPlannerBudget": "budżet zrealizowany przez planistę: {count}",
     "limitedByPlannerCursor": "planista nadal skanuje kamery: {cursor}",

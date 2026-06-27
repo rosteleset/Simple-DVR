@@ -691,8 +691,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
       drain_budget: nil,
       inflight: %{},
       worker_monitors: %{},
-      flush_waiters: [],
-      index_feedback_pending: false
+      flush_waiters: []
     })
   end
 

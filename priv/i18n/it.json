@@ -1101,7 +1101,6 @@
     "licenseDisabled": "disabilitato per licenza",
     "licenseFeatureDisabled": "Funzionalità disabilitata dalla licenza: {feature}",
     "limitedByIndexMaterializers": "in attesa dei materializzatori dopo il pianificatore: telecamera {camera}, volume {volume}",
-    "limitedByIndexMutationQueue": "in attesa della coda dell'indice dopo il pianificatore: {pending}",
     "limitedByPhysicalDelete": "attualmente limitato dall'eliminazione fisica: in sospeso {pending}, attivo {active}",
     "limitedByPlannerBudget": "budget raggiunto dal pianificatore: {count}",
     "limitedByPlannerCursor": "il pianificatore sta ancora scansionando le telecamere: {cursor}",

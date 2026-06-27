@@ -1474,25 +1474,6 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert full["processes"]["summary"]["total"] >= light["processes"]["summary"]["total"]
   end
 
-  test "system status keeps retention index mutation shard diagnostics opt-in" do
-    Application.put_env(:sesame_dvr, :debug_enabled, true)
-
-    light_conn = conn(:get, "/api/system/status?cache_ttl_ms=0") |> Router.call([])
-    debug_conn = conn(:get, "/api/system/status?debug=1&cache_ttl_ms=0") |> Router.call([])
-
-    assert light_conn.status == 200
-    assert debug_conn.status == 200
-
-    light_retention = Jason.decode!(light_conn.resp_body)["retention"]
-    debug_queue = Jason.decode!(debug_conn.resp_body)["retention"]["indexMutationQueue"]
-
-    assert light_retention["status"] == "disabled"
-
-    if debug_queue["running"] != false do
-      assert is_list(debug_queue["shards"])
-    end
-  end
-
   test "system status exposes retention catalog cache effectiveness metrics in debug mode" do
     Application.put_env(:sesame_dvr, :debug_enabled, true)
 

@@ -328,9 +328,7 @@ status_sample() {
           totalMs: .retention.totalMs,
           archiveMs: .retention.archiveMs,
           deletePending: .retention.deleteQueue.pending,
-          deleteFailures: .retention.deleteQueue.failures,
-          indexPending: .retention.indexMutationQueue.pending,
-          indexFailures: .retention.indexMutationQueue.failures
+          deleteFailures: .retention.deleteQueue.failures
         }
       }' "$raw"; then
       return
@@ -420,19 +418,6 @@ process_info = fn name ->
   end
 end
 
-summarize_index_queue = fn stats ->
-  shards = Map.get(stats, :shards, [])
-  pending_values = Enum.map(shards, &Map.get(&1, :pending, 0))
-  max_pending = if pending_values == [], do: 0, else: Enum.max(pending_values)
-
-  stats
-  |> Map.drop([:shards])
-  |> Map.put(:shardsWithPending, Enum.count(pending_values, &(&1 > 0)))
-  |> Map.put(:maxShardPending, max_pending)
-  |> Map.put(:shardPendingTotal, Enum.sum(pending_values))
-end
-
-index_queue = SesameDvr.Retention.IndexMutationQueue.stats(5_000)
 actual_index_state = SesameDvr.Storage.ActualIndexState.stats()
 
 payload = %{
@@ -443,11 +428,9 @@ payload = %{
   deleteQueue: SesameDvr.Retention.DeleteQueue.stats(5_000),
   cameraIndex: SesameDvr.Retention.Diagnostics.camera_index_totals(),
   actualIndexState: actual_index_state,
-  indexMutationQueue: summarize_index_queue.(index_queue),
   processes: %{
     scheduler: process_info.(SesameDvr.Retention.Scheduler),
-    deleteQueue: process_info.(SesameDvr.Retention.DeleteQueue),
-    indexMutationQueue: process_info.(SesameDvr.Retention.IndexMutationQueue)
+    deleteQueue: process_info.(SesameDvr.Retention.DeleteQueue)
   }
 }
 
@@ -789,34 +772,6 @@ jq -n \
       retentionDeleteStatsErrorCount: (
         [($retention[0].samples // [])[]? | select(.deleteQueue.error? != null)] | length
       ),
-      retentionDeleteMissingDirIndexEnqueuesDelta: (
-        [($retention[0].samples // [])[]? | .deleteQueue.missingDirIndexEnqueues? // empty] as $values |
-        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
-      ),
-      retentionDeleteMissingDirIndexErrorsDelta: (
-        [($retention[0].samples // [])[]? | .deleteQueue.missingDirIndexErrors? // empty] as $values |
-        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
-      ),
-      retentionDeleteMissingDirIndexSkippedDelta: (
-        [($retention[0].samples // [])[]? | .deleteQueue.missingDirIndexSkipped? // empty] as $values |
-        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
-      ),
-      retentionIndexAddedHoursDelta: (
-        [($retention[0].samples // [])[]? | .indexMutationQueue.addedHours? // empty] as $values |
-        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
-      ),
-      retentionIndexUpdatedHoursDelta: (
-        [($retention[0].samples // [])[]? | .indexMutationQueue.updatedHours? // empty] as $values |
-        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
-      ),
-      retentionIndexDeletedHoursDelta: (
-        [($retention[0].samples // [])[]? | .indexMutationQueue.deletedHours? // empty] as $values |
-        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
-      ),
-      retentionIndexNetHoursDelta: (
-        [($retention[0].samples // [])[]? | .indexMutationQueue.netHoursDelta? // empty] as $values |
-        if ($values | length) > 1 then ($values[-1] - $values[0]) else null end
-      ),
       retentionCameraIndexTotalHoursFinal: (
         [($retention[0].samples // [])[]? | .cameraIndex.totalHours? // empty] as $values |
         if ($values | length) > 0 then $values[-1] else null end
@@ -847,7 +802,7 @@ jq -r '
     "streams=\($s.finalStreams.archiveWriting)/\($s.finalStreams.total) writing",
     "memPct=\($s.finalMemory.memUsedPct | tostring)",
     "nativeRSSGB=\($s.finalMemory.ingestNativeRssGB | tostring)",
-    "retention=\($s.finalRetention.status) deleteFailures=\($s.finalRetention.deleteFailures) indexFailures=\($s.finalRetention.indexFailures)",
+    "retention=\($s.finalRetention.status) deleteFailures=\($s.finalRetention.deleteFailures)",
     "retentionRpcPendingMax=\($s.retentionDeletePendingMax)",
     "retentionRpcPlannerTotalMsMax=\($s.retentionPlannerTotalMsMax)",
     "retentionRpcDeleteBytesDelta=\($s.retentionDeleteBytesDelta)",
@@ -859,13 +814,6 @@ jq -r '
     "retentionRpcCompletedCacheSizeMax=\($s.retentionDeleteCompletedCacheSizeMax)",
     "retentionRpcDeleteStatsStaleCount=\($s.retentionDeleteStatsStaleCount)",
     "retentionRpcDeleteStatsErrorCount=\($s.retentionDeleteStatsErrorCount)",
-    "retentionRpcMissingDirIndexEnqueuesDelta=\($s.retentionDeleteMissingDirIndexEnqueuesDelta)",
-    "retentionRpcMissingDirIndexErrorsDelta=\($s.retentionDeleteMissingDirIndexErrorsDelta)",
-    "retentionRpcMissingDirIndexSkippedDelta=\($s.retentionDeleteMissingDirIndexSkippedDelta)",
-    "retentionIndexAddedHoursDelta=\($s.retentionIndexAddedHoursDelta)",
-    "retentionIndexUpdatedHoursDelta=\($s.retentionIndexUpdatedHoursDelta)",
-    "retentionIndexDeletedHoursDelta=\($s.retentionIndexDeletedHoursDelta)",
-    "retentionIndexNetHoursDelta=\($s.retentionIndexNetHoursDelta)",
     "archiveCatalogAddedHoursDelta=\($s.archiveCatalogAddedHoursDelta)",
     "archiveCatalogUpdatedHoursDelta=\($s.archiveCatalogUpdatedHoursDelta)",
     "archiveCatalogUpsertedHoursDelta=\($s.archiveCatalogUpsertedHoursDelta)",

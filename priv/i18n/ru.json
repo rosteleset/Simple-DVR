@@ -1102,7 +1102,6 @@
     "licenseDisabled": "disabled by license",
     "licenseFeatureDisabled": "Функция отключена лицензией: {feature}",
     "limitedByIndexMaterializers": "после planner ждёт materializers: camera {camera}, volume {volume}",
-    "limitedByIndexMutationQueue": "после planner ждёт index queue: {pending}",
     "limitedByPhysicalDelete": "сейчас ограничивает physical delete: pending {pending}, active {active}",
     "limitedByPlannerBudget": "planner упёрся в budget: {count}",
     "limitedByPlannerCursor": "planner ещё обходит камеры: {cursor}",

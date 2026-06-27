@@ -1101,7 +1101,6 @@
     "licenseDisabled": "ライセンスにより無効になっています",
     "licenseFeatureDisabled": "ライセンスにより無効になっている機能: {feature}",
     "limitedByIndexMaterializers": "プランナーの後のマテリアライザーを待機しています: カメラ {camera}、ボリューム {volume}",
-    "limitedByIndexMutationQueue": "プランナーの後にインデックス キューを待機中: {pending}",
     "limitedByPhysicalDelete": "現在、物理削除によって制限されています: 保留中の {pending}、アクティブな {active}",
     "limitedByPlannerBudget": "プランナーのヒット予算: {count}",
     "limitedByPlannerCursor": "プランナーはまだカメラをスキャン中です: {cursor}",

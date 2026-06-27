@@ -1101,7 +1101,6 @@
     "licenseDisabled": "durch Lizenz deaktiviert",
     "licenseFeatureDisabled": "Funktion durch Lizenz deaktiviert: {feature}",
     "limitedByIndexMaterializers": "Warten auf Materialisierer nach dem Planer: Kamera {camera}, Volumen {volume}",
-    "limitedByIndexMutationQueue": "wartet auf Indexwarteschlange nach Planer: {pending}",
     "limitedByPhysicalDelete": "derzeit durch physische Löschung eingeschränkt: ausstehend {pending}, aktiv {active}",
     "limitedByPlannerBudget": "Planer hat Budget erreicht: {count}",
     "limitedByPlannerCursor": "Planer scannt immer noch Kameras: {cursor}",

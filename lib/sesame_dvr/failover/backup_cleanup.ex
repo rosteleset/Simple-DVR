@@ -8,14 +8,10 @@ defmodule SesameDvr.Failover.BackupCleanup do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Store
   alias SesameDvr.DVR.SegmentIndex
-  alias SesameDvr.DVR.StorageLayout
-  alias SesameDvr.EventLogStore
   alias SesameDvr.Failover.EventStore
   alias SesameDvr.Failover.Log
-  alias SesameDvr.Retention.IndexMutationQueue
   alias SesameDvr.Storage.ArchiveStorage
-  alias SesameDvr.Storage.HourIndex
-  alias SesameDvr.Storage.RawFileIO
+  alias SesameDvr.Storage.ActualIndexState
 
   @day_seconds 86_400
   @default_delete_grace_sec 3_600
@@ -45,93 +41,81 @@ defmodule SesameDvr.Failover.BackupCleanup do
   def run_once(_camera, _opts), do: {:error, :invalid_camera}
 
   defp candidate_entries(%Config{} = config, %Camera{} = camera, now_unix) do
-    entries =
-      camera.name
-      |> SegmentIndex.entries_in_range(0, max(now_unix + @day_seconds, @day_seconds))
-      |> Enum.flat_map(&normalize_entry(config, camera, &1))
-
-    entries =
-      if entries == [] do
-        filesystem_entries(config, camera)
-      else
-        entries
-      end
-
-    Enum.sort_by(entries, & &1.unix_ms)
-  rescue
-    _error -> filesystem_entries(config, camera)
-  catch
-    :exit, _reason -> filesystem_entries(config, camera)
-  end
-
-  defp normalize_entry(%Config{} = config, %Camera{} = camera, entry) when is_map(entry) do
-    relative = Map.get(entry, :relative)
-
-    with true <- is_binary(relative) and relative != "",
-         {:ok, layout_entry} <- StorageLayout.segment_entry_from_relative(relative),
-         %Volume{} = volume <- entry_volume(config, entry),
-         full_path when is_binary(full_path) <-
-           entry_full_path(volume, camera.name, entry, relative),
-         {:ok, stat} <- RawFileIO.stat_optional(full_path) do
-      unix_ms = entry_unix_ms(entry, layout_entry.unix_ms)
-
-      [
-        %{
-          relative: relative,
-          filename: Path.basename(relative),
-          hour_key: layout_entry.hour_key,
-          unix: div(unix_ms, 1_000),
-          unix_ms: unix_ms,
-          duration: entry_duration(entry),
-          volume: volume,
-          full_path: full_path,
-          size_bytes: max(stat.size || 0, 0)
-        }
-      ]
-    else
-      _other -> []
-    end
-  end
-
-  defp normalize_entry(_config, _camera, _entry), do: []
-
-  defp filesystem_entries(%Config{} = config, %Camera{} = camera) do
     config
     |> ArchiveStorage.volumes()
-    |> Enum.flat_map(&filesystem_volume_entries(&1, camera.name))
+    |> Enum.flat_map(&actual_volume_entries(&1, camera.name, now_unix))
     |> Enum.sort_by(& &1.unix_ms)
+  rescue
+    _error -> []
+  catch
+    :exit, _reason -> []
   end
 
-  defp filesystem_volume_entries(%Volume{} = volume, camera_name) do
-    root = ArchiveStorage.camera_path(volume, camera_name)
+  defp actual_volume_entries(%Volume{} = volume, camera_name, now_unix)
+       when is_binary(camera_name) do
+    max_ms = max(now_unix + @day_seconds, @day_seconds) * 1_000
 
-    root
-    |> StorageLayout.list_hour_dirs()
-    |> Enum.flat_map(fn %{path: hour_path} ->
-      hour_path
-      |> safe_ls()
-      |> Enum.map(&Path.join(hour_path, &1))
-    end)
-    |> Enum.flat_map(&filesystem_file_entry(volume, camera_name, root, &1))
+    with {:ok, %{status: :present, hours: hours}} <-
+           ActualIndexState.cidx_camera_snapshot(volume, camera_name, actual_index_read_opts()) do
+      hours
+      |> Enum.sort_by(fn {hour_key, _hour} -> hour_key end)
+      |> Enum.flat_map(fn {hour_key, hour} ->
+        actual_hour_entries(volume, camera_name, hour_key, hour, max_ms)
+      end)
+    else
+      _other -> []
+    end
   end
 
-  defp filesystem_file_entry(%Volume{} = volume, camera_name, root, path) do
-    relative = Path.relative_to(path, root)
+  defp actual_volume_entries(_volume, _camera_name, _now_unix), do: []
 
-    with true <- StorageLayout.segment_file?(relative),
-         {:ok, layout_entry} <- StorageLayout.segment_entry_from_relative(relative),
-         {:ok, stat} <- RawFileIO.stat_optional(path) do
+  defp actual_hour_entries(
+         %Volume{} = volume,
+         camera_name,
+         hour_key,
+         %{hour_path: hour_path},
+         max_ms
+       )
+       when is_binary(camera_name) and is_binary(hour_key) and is_binary(hour_path) do
+    case ActualIndexState.hidx_hour_snapshot(
+           volume,
+           camera_name,
+           hour_key,
+           hour_path,
+           actual_index_read_opts()
+         ) do
+      {:ok, %{hour_index: %{segments: segments}}} when is_list(segments) ->
+        segments
+        |> Enum.flat_map(&actual_segment_entry(volume, camera_name, hour_key, hour_path, &1))
+        |> Enum.filter(&(&1.unix_ms <= max_ms))
+
+      _other ->
+        []
+    end
+  end
+
+  defp actual_hour_entries(_volume, _camera_name, _hour_key, _hour, _max_ms), do: []
+
+  defp actual_segment_entry(%Volume{} = volume, camera_name, hour_key, hour_path, segment)
+       when is_map(segment) do
+    filename = Map.get(segment, :filename)
+
+    with true <- is_binary(filename) and filename != "",
+         path = Path.join(hour_path, filename),
+         true <- safe_under_root?(path, ArchiveStorage.camera_path(volume, camera_name)) do
+      unix_ms = segment_unix_ms(segment)
+
       [
         %{
-          relative: relative,
-          filename: Path.basename(relative),
-          hour_key: layout_entry.hour_key,
-          unix: div(layout_entry.unix_ms, 1_000),
-          unix_ms: layout_entry.unix_ms,
-          duration: 1,
+          relative: Path.join(hour_key, filename),
+          filename: filename,
+          hour_key: hour_key,
+          unix: div(unix_ms, 1_000),
+          unix_ms: unix_ms,
+          duration: segment_duration(segment),
           volume: volume,
-          full_path: ArchiveStorage.segment_path(volume, camera_name, relative) || path,
-          size_bytes: max(stat.size || 0, 0)
+          full_path: path,
+          size_bytes: segment_size_bytes(segment)
         }
       ]
     else
@@ -139,33 +123,31 @@ defmodule SesameDvr.Failover.BackupCleanup do
     end
   end
 
-  defp entry_volume(%Config{} = config, %{volume_id: volume_id}) when is_binary(volume_id) do
-    ArchiveStorage.volume(config, volume_id) || ArchiveStorage.default_write_volume(config)
-  end
+  defp actual_segment_entry(_volume, _camera_name, _hour_key, _hour_path, _segment), do: []
 
-  defp entry_volume(%Config{} = config, _entry), do: ArchiveStorage.default_write_volume(config)
+  defp segment_unix_ms(%{unix_ms: unix_ms}) when is_integer(unix_ms), do: unix_ms
+  defp segment_unix_ms(%{unix: unix}) when is_integer(unix), do: unix * 1_000
+  defp segment_unix_ms(_segment), do: 0
 
-  defp entry_full_path(%Volume{} = volume, camera_name, %{full_path: full_path}, relative)
-       when is_binary(full_path) do
-    if safe_under_root?(full_path, ArchiveStorage.camera_path(volume, camera_name)) do
-      full_path
-    else
-      ArchiveStorage.segment_path(volume, camera_name, relative)
-    end
-  end
-
-  defp entry_full_path(%Volume{} = volume, camera_name, _entry, relative) do
-    ArchiveStorage.segment_path(volume, camera_name, relative)
-  end
-
-  defp entry_unix_ms(%{unix_ms: unix_ms}, _fallback) when is_integer(unix_ms), do: unix_ms
-  defp entry_unix_ms(%{unix: unix}, _fallback) when is_integer(unix), do: unix * 1_000
-  defp entry_unix_ms(_entry, fallback), do: fallback
-
-  defp entry_duration(%{duration: duration}) when is_number(duration) and duration > 0,
+  defp segment_duration(%{duration: duration}) when is_number(duration) and duration > 0,
     do: duration
 
-  defp entry_duration(_entry), do: 1
+  defp segment_duration(%{duration_ms: duration_ms})
+       when is_integer(duration_ms) and duration_ms > 0,
+       do: duration_ms / 1_000
+
+  defp segment_duration(_segment), do: 1
+
+  defp segment_size_bytes(%{size: size}) when is_integer(size) and size >= 0, do: size
+  defp segment_size_bytes(%{bytes: bytes}) when is_integer(bytes) and bytes >= 0, do: bytes
+  defp segment_size_bytes(_segment), do: 0
+
+  defp actual_index_read_opts do
+    [
+      hidx_actual_ttl_ms: :infinity,
+      cidx_actual_ttl_ms: :infinity
+    ]
+  end
 
   defp cleanup_entries(entries, %Config{} = config, %Camera{} = camera, event_state, now_unix) do
     acked_candidates = acked_delete_candidates(entries, event_state, now_unix, camera.failover)
@@ -468,7 +450,6 @@ defmodule SesameDvr.Failover.BackupCleanup do
         delete_entry(camera.name, entry, result)
       end)
 
-    apply_index_changes(camera.name, result)
     notify_deleted(camera.name, result)
 
     %{
@@ -484,89 +465,57 @@ defmodule SesameDvr.Failover.BackupCleanup do
       deleted_segment_paths: MapSet.new(),
       deleted_hour_keys: MapSet.new(),
       deleted_bytes: 0,
-      hour_updates: [],
       errors: []
     }
   end
 
   defp delete_entry(camera_name, entry, result) do
+    delete_task_id = actual_delete_task_id(entry)
+    mark_actual_delete_queued(camera_name, entry, delete_task_id)
+    _active = ActualIndexState.mark_delete_active(delete_task_id)
+
     case File.rm(entry.full_path) do
       :ok ->
         delete_adjacent_previews(entry.full_path)
+        _done = ActualIndexState.mark_delete_done(delete_task_id)
 
         result
         |> Map.update!(:deleted_segment_paths, &MapSet.put(&1, entry.full_path))
         |> Map.update!(:deleted_bytes, &(&1 + entry.size_bytes))
-        |> update_hour_index(camera_name, entry)
 
       {:error, :enoent} ->
+        _done = ActualIndexState.mark_delete_done(delete_task_id)
+
         result
         |> Map.update!(:deleted_segment_paths, &MapSet.put(&1, entry.full_path))
-        |> update_hour_index(camera_name, entry)
 
       {:error, reason} ->
+        _failed = ActualIndexState.mark_delete_failed(delete_task_id)
         Map.update!(result, :errors, &[{entry.relative, reason} | &1])
     end
   end
 
-  defp update_hour_index(result, camera_name, entry) do
-    hour_path = ArchiveStorage.hour_path(entry.volume, camera_name, entry.hour_key)
-    hour_index_writer_id = HourIndex.writer_id_for_volume(entry.volume)
+  defp mark_actual_delete_queued(camera_name, %{volume: %Volume{id: volume_id}} = entry, task_id)
+       when is_binary(camera_name) and is_binary(volume_id) and is_binary(task_id) do
+    _marked =
+      ActualIndexState.mark_delete_queued(
+        volume_id,
+        camera_name,
+        entry.hour_key,
+        [entry.filename],
+        task_id
+      )
 
-    case HourIndex.delete_segments(camera_name, entry.hour_key, hour_path, [entry.filename],
-           compression_level: 0,
-           hour_index_writer_id: hour_index_writer_id
-         ) do
-      {:ok, index} ->
-        update = %{
-          camera: camera_name,
-          hour_key: entry.hour_key,
-          hour_path: hour_path,
-          hour_index: Map.take(index, [:generation, :folder_fingerprint, :summary])
-        }
-
-        result
-        |> Map.update!(:hour_updates, &[{entry.volume, update} | &1])
-
-      {:error, reason} ->
-        Map.update!(result, :errors, &[{entry.relative, {:index_update_failed, reason}} | &1])
-    end
+    :ok
   end
 
-  defp apply_index_changes(camera_name, result) do
-    result.hour_updates
-    |> Enum.group_by(fn {volume, _update} -> volume.id end, fn {volume, update} ->
-      {volume, update}
-    end)
-    |> Enum.each(fn {_volume_id, updates_with_volume} ->
-      [{volume, _update} | _rest] = updates_with_volume
-      updates = Enum.map(updates_with_volume, fn {_volume, update} -> update end)
+  defp mark_actual_delete_queued(_camera_name, _entry, _task_id), do: :ok
 
-      case IndexMutationQueue.enqueue([
-             %{
-               volume: volume,
-               deletes_by_camera: %{},
-               upserts: updates
-             }
-           ]) do
-        :ok ->
-          :ok
+  defp actual_delete_task_id(%{full_path: path}) when is_binary(path),
+    do: "failover-backup-cleanup:" <> path
 
-        {:error, reason} ->
-          EventLogStore.append(
-            :warning,
-            "Failover backup cleanup index update failed: #{camera_name}",
-            %{
-              source: "failover",
-              event: "backup_cleanup_index_update_failed",
-              camera: camera_name,
-              volumeId: volume.id,
-              reason: inspect(reason)
-            }
-          )
-      end
-    end)
-  end
+  defp actual_delete_task_id(_entry),
+    do: "failover-backup-cleanup:" <> Integer.to_string(System.unique_integer([:positive]))
 
   defp notify_deleted(camera_name, result) do
     deleted_segment_paths =
@@ -832,12 +781,5 @@ defmodule SesameDvr.Failover.BackupCleanup do
     path = Path.expand(path)
     root = Path.expand(root)
     path == root or String.starts_with?(path, root <> "/")
-  end
-
-  defp safe_ls(path) do
-    case RawFileIO.ls_optional(path) do
-      {:ok, entries} -> entries
-      {:error, _reason} -> []
-    end
   end
 end

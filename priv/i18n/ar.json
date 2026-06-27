@@ -1101,7 +1101,6 @@
     "licenseDisabled": "معطل بموجب الترخيص",
     "licenseFeatureDisabled": "الميزة معطلة بموجب الترخيص: {feature}",
     "limitedByIndexMaterializers": "في انتظار المواد المادية بعد المخطط: الكاميرا {camera}، المجلد {volume}",
-    "limitedByIndexMutationQueue": "انتظار قائمة انتظار الفهرس بعد المخطط: {pending}",
     "limitedByPhysicalDelete": "مقيد حاليًا بالحذف الفعلي: معلق {pending}، نشط {active}",
     "limitedByPlannerBudget": "ميزانية ضرب المخطط: {count}",
     "limitedByPlannerCursor": "لا يزال المخطط يقوم بمسح الكاميرات: {cursor}",

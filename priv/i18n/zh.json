@@ -1101,7 +1101,6 @@
     "licenseDisabled": "已被许可证禁用",
     "licenseFeatureDisabled": "许可证禁用的功能：{feature}",
     "limitedByIndexMaterializers": "在规划器之后等待物化器：相机 {camera}，体积 {volume}",
-    "limitedByIndexMutationQueue": "在规划器之后等待索引队列：{pending}",
     "limitedByPhysicalDelete": "目前受物理删除限制：待定 {pending}，活动 {active}",
     "limitedByPlannerBudget": "规划器达到预算：{count}",
     "limitedByPlannerCursor": "策划者仍在扫描摄像机：{cursor}",

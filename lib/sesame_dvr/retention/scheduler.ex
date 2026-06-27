@@ -1260,8 +1260,7 @@ defmodule SesameDvr.Retention.Scheduler do
     [
       camera_cursor: cursor,
       max_cameras: max_cameras_for_cursor(cursor, max_cameras, state),
-      retention_delete_mode: :async,
-      retention_index_flush_mode: :async
+      retention_delete_mode: :async
     ]
     |> then(&{&1, state})
   end

@@ -1102,7 +1102,6 @@
     "licenseDisabled": "disabled by license",
     "licenseFeatureDisabled": "Feature disabled by license: {feature}",
     "limitedByIndexMaterializers": "waiting for materializers after planner: camera {camera}, volume {volume}",
-    "limitedByIndexMutationQueue": "waiting for index queue after planner: {pending}",
     "limitedByPhysicalDelete": "currently limited by physical delete: pending {pending}, active {active}",
     "limitedByPlannerBudget": "planner hit budget: {count}",
     "limitedByPlannerCursor": "planner is still scanning cameras: {cursor}",
