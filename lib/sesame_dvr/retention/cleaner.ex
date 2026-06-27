@@ -1995,8 +1995,8 @@ defmodule SesameDvr.Retention.Cleaner do
       result.expired_dirs_left <= 0 ->
         result
 
-      actual_delete_blocked?(task) ->
-        increment_result(result, :actual_delete_skips, 1)
+      path_delete_blocked?(task) ->
+        increment_result(result, :path_delete_block_skips, 1)
 
       take_retention_directory_delete_queue_budget(result) == :exhausted ->
         increment_result(result, :directory_enqueue_limited, 1)
@@ -2026,8 +2026,8 @@ defmodule SesameDvr.Retention.Cleaner do
       result.expired_files_left <= 0 ->
         result
 
-      actual_delete_blocked?(task) ->
-        increment_result(result, :actual_delete_skips, 1)
+      path_delete_blocked?(task) ->
+        increment_result(result, :path_delete_block_skips, 1)
 
       true ->
         bytes = delete_queue_task_bytes(task)
@@ -7236,7 +7236,7 @@ defmodule SesameDvr.Retention.Cleaner do
       deleted_file_count: 0,
       deleted_bytes: 0,
       deleted_bytes_unknown_dirs: 0,
-      actual_delete_skips: 0,
+      path_delete_block_skips: 0,
       index_write_errors: 0,
       edquot_errors: 0,
       expired_dirs_left:
@@ -7321,7 +7321,7 @@ defmodule SesameDvr.Retention.Cleaner do
       onvif_motion_range_enqueue_errors: 0,
       budget_exhausted: 0,
       deleted_bytes_unknown_dirs: 0,
-      actual_delete_skips: 0,
+      path_delete_block_skips: 0,
       index_write_errors: 0,
       catalog_write_errors: 0,
       edquot_errors: 0,
@@ -7674,7 +7674,7 @@ defmodule SesameDvr.Retention.Cleaner do
       :deleted_bytes_unknown_dirs,
       Map.get(result, :deleted_bytes_unknown_dirs, 0)
     )
-    |> increment_report(:actual_delete_skips, Map.get(result, :actual_delete_skips, 0))
+    |> increment_report(:path_delete_block_skips, Map.get(result, :path_delete_block_skips, 0))
     |> increment_report(:index_write_errors, Map.get(result, :index_write_errors, 0))
     |> increment_report(:edquot_errors, Map.get(result, :edquot_errors, 0))
     |> increment_report(:deleted_hours, MapSet.size(result.deleted_hour_keys))
@@ -7815,8 +7815,8 @@ defmodule SesameDvr.Retention.Cleaner do
     task = %{type: :dir, path: path, metric: metric}
 
     cond do
-      result.delete_mode == :async and actual_delete_blocked?(task, meta) ->
-        increment_result(result, :actual_delete_skips, 1)
+      result.delete_mode == :async and path_delete_blocked?(task, meta) ->
+        increment_result(result, :path_delete_block_skips, 1)
 
       result.delete_mode == :async ->
         case take_retention_directory_delete_queue_budget(result) do
@@ -8153,8 +8153,8 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp enqueue_delete_file(path, result, bytes_estimate, opts) do
-    if actual_delete_blocked?(%{type: :file, path: path}, opts) do
-      increment_result(result, :actual_delete_skips, 1)
+    if path_delete_blocked?(%{type: :file, path: path}, opts) do
+      increment_result(result, :path_delete_block_skips, 1)
     else
       do_enqueue_delete_file(path, result, bytes_estimate, opts)
     end
@@ -8198,8 +8198,8 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp enqueue_adjacent_delete_file(path, result) do
-    if actual_delete_blocked?(%{type: :file, path: path}) do
-      increment_result(result, :actual_delete_skips, 1)
+    if path_delete_blocked?(%{type: :file, path: path}) do
+      increment_result(result, :path_delete_block_skips, 1)
     else
       do_enqueue_adjacent_delete_file(path, result)
     end
@@ -8288,7 +8288,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp undo_rejected_delete_queue_task(result, _task), do: result
 
-  defp actual_delete_blocked?(task, opts \\ []) do
+  defp path_delete_blocked?(task, opts \\ []) do
     actual_task =
       task
       |> put_delete_queue_task_actual_metadata(opts)

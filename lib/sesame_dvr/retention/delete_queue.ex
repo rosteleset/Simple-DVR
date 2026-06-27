@@ -336,7 +336,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
         rejected_dirs: 0,
         skipped_completed: 0,
         skipped_covered_files: 0,
-        actual_delete_skips: 0,
+        path_delete_block_skips: 0,
         delete_pending_journal_replay: empty_delete_pending_journal_replay(),
         missing_dir_index_enqueues: 0,
         missing_dir_index_errors: 0,
@@ -808,7 +808,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
       missingDirIndexSkipped: state.missing_dir_index_skipped,
       skippedCompleted: state.skipped_completed,
       skippedCoveredFiles: state.skipped_covered_files,
-      pathDeleteBlockSkips: state.actual_delete_skips,
+      pathDeleteBlockSkips: state.path_delete_block_skips,
       pathDeleteBlockState: PathDeleteBlockState.stats(),
       deletePendingJournal:
         Map.drop(state.delete_pending_journal_replay, [:tasks, :completedTasks]),
@@ -1292,7 +1292,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
       not actual_index_task? and
         not bypass_path_delete_block_state?(opts) and
           PathDeleteBlockState.delete_blocked?(task) ->
-        {Map.update!(state, :actual_delete_skips, &(&1 + 1)), :accepted}
+        {Map.update!(state, :path_delete_block_skips, &(&1 + 1)), :accepted}
 
       true ->
         {tasks, metrics_delta} =

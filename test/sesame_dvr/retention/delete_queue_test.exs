@@ -345,7 +345,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              DiskFlowMetrics.counters()
   end
 
-  test "actual delete state suppresses stale file work after physical delete" do
+  test "path delete block state suppresses stale file work after physical delete" do
     path = Path.join(System.tmp_dir!(), "delete-queue-actual-state.fmp4")
 
     pid =
@@ -696,7 +696,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
                    1_000
   end
 
-  test "suppresses repeated completed file tasks through actual delete state" do
+  test "suppresses repeated completed file tasks through path delete block state" do
     parent = self()
     path = Path.join(System.tmp_dir!(), "delete-queue-completed-cache.fmp4")
 
@@ -738,12 +738,12 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
                skippedCompleted: skipped_completed,
                enqueuedFiles: enqueued,
                completedCacheSize: completed_cache_size,
-               pathDeleteBlockSkips: actual_delete_skips,
+               pathDeleteBlockSkips: path_delete_block_skips,
                pathDeleteBlockState: %{deleted: deleted}
              } = GenServer.call(pid, :stats, 5_000)
 
              pending == 0 and missing_files == 1 and skipped_completed == 0 and enqueued == 1 and
-               completed_cache_size == 0 and actual_delete_skips == 1 and deleted == 1
+               completed_cache_size == 0 and path_delete_block_skips == 1 and deleted == 1
            end)
   end
 
