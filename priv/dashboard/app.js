@@ -165,6 +165,7 @@
     historyStreamConfigOnCurrent: document.getElementById("history-stream-config-on-current"),
     historyStreamRuntimeOnCurrent: document.getElementById("history-stream-runtime-on-current"),
     historyStreamArchiveWritingCurrent: document.getElementById("history-stream-archive-writing-current"),
+    historyStreamLiveBufferCurrent: document.getElementById("history-stream-live-buffer-current"),
     historyCpuMeter: document.getElementById("history-cpu-meter"),
     historyBeamBreakdownNote: document.getElementById("history-beam-breakdown-note"),
     historyBeamBreakdownRefresh: document.getElementById("history-beam-breakdown-refresh"),
@@ -2236,6 +2237,7 @@
     setText(els.historyStreamConfigOnCurrent, formatCount(latest.streamConfigOn));
     setText(els.historyStreamRuntimeOnCurrent, formatCount(latest.streamRuntimeOn));
     setText(els.historyStreamArchiveWritingCurrent, formatCount(latest.streamArchiveWriting));
+    setText(els.historyStreamLiveBufferCurrent, formatCount(latest.streamLiveBufferActive));
     setMeter(els.historyCpuMeter, cpuView.total);
     setMeter(els.historyMemoryMeter, latest.memoryPercent);
     setMeter(els.historyDiskMeter, maxDiskPercent);
@@ -2397,6 +2399,7 @@
         { key: "streamRuntimeOff", label: "Runtime off", color: "#7c5cff", format: formatCount },
         { key: "streamRuntimeStopping", label: "Runtime stopping", color: "#d98a2b", format: formatCount },
         { key: "streamArchiveWriting", label: tr("writingArchive", "Пишут архив"), color: "#b96500", format: formatCount },
+        { key: "streamLiveBufferActive", label: "Live buffer", color: "#0097a7", format: formatCount },
         { key: "streamArchiveNotWriting", label: tr("notWritingArchive", "Не пишут архив"), color: "#d6534a", format: formatCount }
       ]
     });
@@ -7294,6 +7297,7 @@
       `Config on/off ${formatCount(row.streamConfigOn)} / ${formatCount(row.streamConfigOff)}`,
       `Runtime on/off ${formatCount(row.streamRuntimeOn)} / ${formatCount(row.streamRuntimeOff)}`,
       `Stopping ${formatCount(row.streamRuntimeStopping)}`,
+      `Live buffer ${formatCount(row.streamLiveBufferActive)}`,
       `${tr("archive", "Архив")} ${formatCount(row.streamArchiveWriting)} / ${formatCount(row.streamArchiveNotWriting)}`
     ].join(" · ");
   }

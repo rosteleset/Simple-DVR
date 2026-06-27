@@ -361,6 +361,7 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "streamArchiveWriting",
                  "streamConfigOff",
                  "streamConfigOn",
+                 "streamLiveBufferActive",
                  "streamRuntimeOff",
                  "streamRuntimeOn",
                  "streamRuntimeStopping",
@@ -1980,7 +1981,8 @@ defmodule SesameDvr.SystemMetricsHistory do
       streamRuntimeOff: integer_value(map_value(streams, :runtimeOff)),
       streamRuntimeStopping: integer_value(map_value(streams, :runtimeStopping)),
       streamArchiveWriting: integer_value(map_value(streams, :archiveWriting)),
-      streamArchiveNotWriting: integer_value(map_value(streams, :archiveNotWriting))
+      streamArchiveNotWriting: integer_value(map_value(streams, :archiveNotWriting)),
+      streamLiveBufferActive: integer_value(map_value(streams, :liveBufferActive))
     }
   end
 
@@ -3278,7 +3280,8 @@ defmodule SesameDvr.SystemMetricsHistory do
         streamRuntimeOff: nil,
         streamRuntimeStopping: nil,
         streamArchiveWriting: nil,
-        streamArchiveNotWriting: nil
+        streamArchiveNotWriting: nil,
+        streamLiveBufferActive: nil
       },
       sample
     )

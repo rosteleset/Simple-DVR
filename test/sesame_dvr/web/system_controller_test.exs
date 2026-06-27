@@ -1724,6 +1724,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert snapshot.streams.runtimeOn == 2
     assert snapshot.streams.archiveWriting == 1
     assert snapshot.streams.archiveNotWriting == 0
+    assert snapshot.streams.liveBufferActive == 1
   end
 
   test "serves cached ingest CPU profile for dashboard polling" do

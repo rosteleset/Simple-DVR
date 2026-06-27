@@ -62,6 +62,7 @@ defmodule SesameDvr.SystemMetrics do
   @retention_queue_snapshot_timeout_ms 500
   @disk_io_scheduler_snapshot_timeout_ms 500
   @timelapse_snapshot_timeout_ms 75
+  @live_ingest_activity_window_ms 30_000
   @softirq_names [
     :hi,
     :timer,
@@ -2348,6 +2349,7 @@ defmodule SesameDvr.SystemMetrics do
     config = Store.get()
     statuses = RuntimeState.runtime_statuses(config.cameras)
     stale_ms = archive_writing_stale_ms(config)
+    now_ms = System.system_time(:millisecond)
 
     counts =
       Enum.reduce(config.cameras, empty_stream_counts(), fn %Config.Camera{name: name} = camera,
@@ -2362,6 +2364,9 @@ defmodule SesameDvr.SystemMetrics do
         archive_writing? =
           archive_enabled? and running? and DiskFlowMetrics.archive_writing?(name, stale_ms)
 
+        live_buffer_active? =
+          not archive_enabled? and running? and recent_live_ingest_activity?(status, now_ms)
+
         acc
         |> Map.update!(:total, &(&1 + 1))
         |> increment_bool(:configOn, config_enabled?)
@@ -2374,6 +2379,7 @@ defmodule SesameDvr.SystemMetrics do
           :archiveNotWriting,
           runtime_desired? and archive_enabled? and not archive_writing?
         )
+        |> increment_bool(:liveBufferActive, runtime_desired? and live_buffer_active?)
       end)
 
     Map.put(counts, :asyncStopper, AsyncStopper.stats())
@@ -2392,7 +2398,8 @@ defmodule SesameDvr.SystemMetrics do
       runtimeOff: 0,
       runtimeStopping: 0,
       archiveWriting: 0,
-      archiveNotWriting: 0
+      archiveNotWriting: 0,
+      liveBufferActive: 0
     }
   end
 
@@ -2414,6 +2421,31 @@ defmodule SesameDvr.SystemMetrics do
 
     max(configured_ms, segment_ms * 3)
   end
+
+  defp recent_live_ingest_activity?(runtime, now_ms) when is_map(runtime) do
+    stats = Map.get(runtime, :ingest_stats) || Map.get(runtime, "ingest_stats") || %{}
+    last_packet_unix_ms = stat_int(stats, :lastPacketUnixMs)
+
+    is_integer(last_packet_unix_ms) and last_packet_unix_ms > 0 and
+      now_ms - last_packet_unix_ms <= @live_ingest_activity_window_ms and
+      ingest_processed_packets?(stats)
+  end
+
+  defp recent_live_ingest_activity?(_runtime, _now_ms), do: false
+
+  defp ingest_processed_packets?(stats) do
+    Enum.any?([:packetsTotal, :bytesIn, :writePacketNs], &(stat_int(stats, &1) > 0))
+  end
+
+  defp stat_int(stats, key) when is_map(stats) and is_atom(key) do
+    case Map.get(stats, key) || Map.get(stats, Atom.to_string(key)) do
+      value when is_integer(value) -> value
+      value when is_float(value) -> trunc(value)
+      _other -> 0
+    end
+  end
+
+  defp stat_int(_stats, _key), do: 0
 
   defp erlang_memory_snapshot do
     :erlang.memory()

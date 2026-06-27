@@ -481,7 +481,8 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
         runtimeOn: 7,
         runtimeOff: 3,
         archiveWriting: 6,
-        archiveNotWriting: 1
+        archiveNotWriting: 1,
+        liveBufferActive: 4
       }
     }
 
@@ -819,6 +820,7 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.streamRuntimeOff == 3
     assert sample.streamArchiveWriting == 6
     assert sample.streamArchiveNotWriting == 1
+    assert sample.streamLiveBufferActive == 4
     assert sample.processCount == 12
     assert sample.threadCount == 34
 
