@@ -224,6 +224,25 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert is_map(body["retention"])
   end
 
+  test "debug diagnostics cached request returns pending response during first build" do
+    enable_debug_diagnostics()
+    clear_system_metrics_cache()
+
+    conn =
+      conn(:get, "/api/system/status?debugDiagnostics=true&cache_ttl_ms=5000")
+      |> Router.call([])
+
+    assert conn.status == 200
+
+    body = Jason.decode!(conn.resp_body)
+    features = body["ui"]["features"]
+
+    assert body["status"] == "debug_snapshot_building"
+    assert features["debugDiagnostics"] == true
+    assert features["debugDiagnosticsIncluded"] == false
+    assert features["debugDiagnosticsBuilding"] == true
+  end
+
   test "debug trace controls remain reachable when debug diagnostics are disabled" do
     TraceRegistry.clear()
 
@@ -1864,6 +1883,13 @@ defmodule SesameDvr.Web.SystemControllerTest do
 
   defp enable_debug_diagnostics do
     Application.put_env(:sesame_dvr, :debug_enabled, true)
+  end
+
+  defp clear_system_metrics_cache do
+    case :ets.whereis(SesameDvr.SystemMetrics.Cache) do
+      :undefined -> :ok
+      table -> :ets.delete_all_objects(table)
+    end
   end
 
   defp write_file(parts, content) when is_list(parts) do

@@ -181,6 +181,7 @@ defmodule SesameDvr.SystemMetrics do
       debug_diagnostics: debug_diagnostics?,
       include_kernel_io: kernel_io?,
       include_timing: Keyword.get(opts, :include_timing, false),
+      async_initial_debug_snapshot: Keyword.get(opts, :async_initial_debug_snapshot, false),
       include_retention_wal_debug: retention_wal_debug?,
       include_retention_details:
         retention_wal_debug? and Keyword.get(opts, :include_retention_details, false),
@@ -250,7 +251,20 @@ defmodule SesameDvr.SystemMetrics do
           previous_entry
           |> snapshot_json_cache_response(:stale_refresh, System.monotonic_time(:millisecond))
         else
-          run_snapshot_json_build(cache_key, opts, build_ref, previous_entry)
+          if async_initial_snapshot_json?(opts) do
+            _ =
+              Task.start(fn ->
+                run_snapshot_json_build(cache_key, opts, build_ref, previous_entry)
+              end)
+
+            snapshot_json_pending_response(
+              opts,
+              :initial_build,
+              System.monotonic_time(:millisecond)
+            )
+          else
+            run_snapshot_json_build(cache_key, opts, build_ref, previous_entry)
+          end
         end
     end
   end
@@ -377,7 +391,7 @@ defmodule SesameDvr.SystemMetrics do
         snapshot_json_cache_response(entry, :stale_wait_timeout, now_ms)
 
       %{building: true, build_ref: ^build_ref} when now_ms >= deadline_ms ->
-        wait_for_snapshot_json_build(cache_key, build_ref, opts)
+        snapshot_json_pending_response(opts, :wait_timeout, now_ms)
 
       %{building: true, build_ref: ^build_ref} ->
         Process.sleep(@snapshot_json_build_wait_poll_ms)
@@ -407,11 +421,38 @@ defmodule SesameDvr.SystemMetrics do
     {json, metadata}
   end
 
+  defp snapshot_json_pending_response(opts, cache_status, _now_ms) do
+    snapshot = %{
+      collectedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
+      status: "debug_snapshot_building",
+      ui: %{
+        features: %{
+          debugDiagnostics: opts.debug_diagnostics_available,
+          debugDiagnosticsIncluded: false,
+          debugDiagnosticsBuilding: opts.debug_diagnostics,
+          retentionWalDebug: false
+        }
+      }
+    }
+
+    {Jason.encode!(snapshot), %{cache: cache_status}}
+  end
+
   defp normalize_snapshot_json_metadata(%{} = metadata), do: metadata
   defp normalize_snapshot_json_metadata(_metadata), do: %{}
 
   defp snapshot_json_cache_has_json?(%{json: json}) when is_binary(json), do: true
   defp snapshot_json_cache_has_json?(_entry), do: false
+
+  defp async_initial_snapshot_json?(%{
+         async_initial_debug_snapshot: true,
+         debug_diagnostics: true,
+         cache_ttl_ms: cache_ttl_ms
+       })
+       when is_integer(cache_ttl_ms) and cache_ttl_ms > 0,
+       do: true
+
+  defp async_initial_snapshot_json?(_opts), do: false
 
   defp cache_age_ms(%{cached_at_ms: cached_at_ms}, now_ms) when is_integer(cached_at_ms),
     do: max(now_ms - cached_at_ms, 0)

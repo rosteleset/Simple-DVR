@@ -1027,9 +1027,13 @@ defmodule SesameDvr.Web.SystemController do
         truthy?(params["includeRetentionWalDebug"]) or
         truthy?(params["include_retention_wal_debug"])
 
+    force_fresh_debug? =
+      debug? or truthy?(params["forceFreshDebug"]) or truthy?(params["force_fresh_debug"])
+
     [
       cache_ttl_ms: parse_int(params["cache_ttl_ms"]) || parse_int(params["cacheTtlMs"]) || 5_000,
       include_debug_diagnostics: include_debug_diagnostics?,
+      async_initial_debug_snapshot: include_debug_diagnostics? and not force_fresh_debug?,
       include_process_samples:
         debug? or truthy?(params["samples"]) or truthy?(params["includeSamples"]),
       include_os_processes: include_os_processes?(params, debug?),

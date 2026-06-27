@@ -5,7 +5,7 @@
   const STATUS_SNAPSHOT_URL =
     "/api/system/status?noOsProcesses=true&cacheTtlMs=10000&writeQueueDetails=false&networkTuning=false";
   const DEBUG_STATUS_SNAPSHOT_URL =
-    "/api/system/status?noOsProcesses=true&cacheTtlMs=0&writeQueueDetails=false&networkTuning=false&debugDiagnostics=true&retentionWalDebug=true&retentionDetails=true";
+    "/api/system/status?noOsProcesses=true&cacheTtlMs=5000&writeQueueDetails=false&networkTuning=false&debugDiagnostics=true&retentionWalDebug=true&retentionDetails=true";
   const NATIVE_IO_PHASE_CAPTURE_URL =
     "/api/system/native-io-gateway/phase-capture?noOsProcesses=true&cacheTtlMs=0&writeQueueDetails=false&networkTuning=false&debugDiagnostics=true";
   const RETENTION_DEBUG_STATUS_SNAPSHOT_URL =
@@ -48,6 +48,8 @@
     debugSnapshot: null,
     previousDebugSnapshot: null,
     debugSnapshotLoading: false,
+    debugSnapshotPending: false,
+    debugSnapshotRetryTimer: null,
     debugSnapshotError: null,
     debugSnapshotLoadedAt: 0,
     nativeIoPhaseCaptureLoading: false,
@@ -398,6 +400,14 @@
       const snapshot = await api(DEBUG_STATUS_SNAPSHOT_URL, options);
       if (options.signal && options.signal.aborted) return;
 
+      if (debugDiagnosticsSnapshotBuilding(snapshot)) {
+        state.debugSnapshotPending = true;
+        state.debugSnapshotError = null;
+        scheduleDebugSnapshotRetry();
+        return;
+      }
+
+      state.debugSnapshotPending = false;
       state.previousDebugSnapshot = state.debugSnapshot;
       state.debugSnapshot = debugDiagnosticsSnapshotIncluded(snapshot) ? snapshot : null;
       state.debugSnapshotLoadedAt = state.debugSnapshot ? Date.now() : 0;
@@ -418,12 +428,21 @@
       }
     } catch (error) {
       if (error && error.name === "AbortError") return;
+      state.debugSnapshotPending = false;
       state.debugSnapshotError = error.message || String(error);
       applyUiFeatures(baseSnapshot);
     } finally {
       state.debugSnapshotLoading = false;
       renderDebugSnapshotPanel(baseSnapshot || state.latestStatus || state.debugSnapshot);
     }
+  }
+
+  function scheduleDebugSnapshotRetry() {
+    if (state.debugSnapshotRetryTimer) return;
+    state.debugSnapshotRetryTimer = window.setTimeout(() => {
+      state.debugSnapshotRetryTimer = null;
+      void loadDebugSnapshot();
+    }, 1500);
   }
 
   async function captureNativeIoGatewayPhaseWindow(options = {}) {
@@ -448,6 +467,7 @@
       const second = capture && capture.second;
       if (!debugDiagnosticsSnapshotIncluded(second)) throw new Error("phase_capture_missing_snapshot");
 
+      state.debugSnapshotPending = false;
       state.previousDebugSnapshot = debugDiagnosticsSnapshotIncluded(first) ? first : null;
       state.debugSnapshot = second;
       state.debugSnapshotLoadedAt = Date.now();
@@ -465,6 +485,7 @@
       }
     } catch (error) {
       if (error && error.name === "AbortError") return;
+      state.debugSnapshotPending = false;
       state.debugSnapshotError = error.message || String(error);
       applyUiFeatures(baseSnapshot);
     } finally {
@@ -1018,6 +1039,14 @@
     return features.debugDiagnosticsIncluded === true || features.retentionWalDebug === true;
   }
 
+  function debugDiagnosticsSnapshotBuilding(snapshot) {
+    const features = systemFeatures(snapshot);
+    return (
+      features.debugDiagnosticsBuilding === true ||
+      (snapshot && snapshot.status === "debug_snapshot_building")
+    );
+  }
+
   function debugDiagnosticsAvailable(snapshot = state.latestStatus) {
     const features = systemFeatures(snapshot);
     return (
@@ -1053,6 +1082,11 @@
 
     state.debugSnapshot = null;
     state.previousDebugSnapshot = null;
+    state.debugSnapshotPending = false;
+    if (state.debugSnapshotRetryTimer) {
+      window.clearTimeout(state.debugSnapshotRetryTimer);
+      state.debugSnapshotRetryTimer = null;
+    }
     state.debugSnapshotError = null;
     state.debugSnapshotLoadedAt = 0;
     state.retentionDiagnosticsAutoRefresh.keys.clear();
@@ -1095,7 +1129,7 @@
       return;
     }
 
-    if (state.debugSnapshotLoading) {
+    if (state.debugSnapshotLoading || state.debugSnapshotPending) {
       setText(
         els.debugSnapshotStatus,
         tr("debugSnapshotLoading", "Debug diagnostics включён · debug snapshot загружается...")
