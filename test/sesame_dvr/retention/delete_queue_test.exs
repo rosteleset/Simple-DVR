@@ -2534,7 +2534,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     :ok = GenServer.stop(pid)
   end
 
-  test "restores completed hour directory index tombstone from journal after restart" do
+  test "does not restore completed hour directory index tombstone from journal after restart" do
     parent = self()
     root = Path.join(System.tmp_dir!(), "sesame_delete_queue_journal_done_dir_#{unique_id()}")
     on_exit(fn -> File.rm_rf(root) end)
@@ -2570,25 +2570,16 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
         index_feedback_flush_fun: fn -> :ok end
       )
 
-    assert_receive {:index_feedback,
-                    [
-                      %{
-                        volume: %{id: "volume-a", root: ^volume_root},
-                        deletes_by_camera: %{"cam-a" => ["2026/06/08/04"]},
-                        upserts: %{}
-                      }
-                    ]},
-                   1_000
+    refute_receive {:index_feedback, _changes}, 100
 
     assert %{
              pending: 0,
-             missingDirIndexEnqueues: 1,
+             missingDirIndexEnqueues: 0,
              missingDirIndexErrors: 0,
              pathDeleteBlockState: %{entries: 0, deleted: 0},
              deletePendingJournal: %{
                recoveredCompletedTasks: 1,
-               restoredCompletedTasks: 1,
-               restoredCompletedIndexTombstones: 1
+               restoredCompletedTasks: 1
              }
            } = GenServer.call(pid, :stats, 5_000)
 

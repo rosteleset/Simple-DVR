@@ -449,8 +449,7 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           },
           deletePendingJournal: %{
             recoveredTasks: 14,
-            recoveredCompletedTasks: 15,
-            restoredCompletedIndexTombstones: 16
+            recoveredCompletedTasks: 15
           }
         },
         cameraIndexMaterializer: %{
@@ -624,7 +623,6 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.deleteQueuePathBlockDeleteSkips == 5
     assert sample.deleteQueueCrashRecoveredPendingDeletes == 14
     assert sample.deleteQueueCrashRecoveredCompletedDeletes == 15
-    assert sample.deleteQueueCrashRestoredCompletedIndexTombstones == 16
     assert sample.deleteQueuePendingTasks == 30
     assert sample.deleteQueueQueuedTasks == 20
     assert sample.deleteQueueActiveWorkers == 2

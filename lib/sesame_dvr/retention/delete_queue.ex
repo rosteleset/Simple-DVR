@@ -688,14 +688,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
     :ok = mark_path_delete_block_state_done(completed_tasks)
     :ok = restore_completed_actual_index_feedback(completed_tasks, opts)
 
-    {state, restored_completed_index_tombstones} =
-      restore_completed_index_feedback(state, completed_tasks)
-
     replay =
       replay
       |> Map.put(:restoredQueueTasks, restored)
       |> Map.put(:restoredCompletedTasks, length(completed_tasks))
-      |> Map.put(:restoredCompletedIndexTombstones, restored_completed_index_tombstones)
 
     state = if restored > 0, do: schedule_drain(state), else: state
 
@@ -726,7 +722,6 @@ defmodule SesameDvr.Retention.DeleteQueue do
       recoveredCompletedTasks: 0,
       restoredQueueTasks: 0,
       restoredCompletedTasks: 0,
-      restoredCompletedIndexTombstones: 0,
       compacted: 0,
       errors: 0,
       tasks: [],
@@ -2310,12 +2305,24 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp apply_batch_worker_results(state, results, opts) do
+    actual_committed? = Keyword.get(opts, :actual_committed?, false)
+
     {state, failed_count, index_changes, skipped_index_changes, done_tasks} =
       Enum.reduce(results, {state, 0, [], 0, []}, fn
         {task, {:ok, counters}},
         {state, failed_count, index_changes, skipped_index_changes, done_tasks} ->
           {index_changes, skipped_index_changes} =
-            collect_dir_index_change(task, counters, state, index_changes, skipped_index_changes)
+            if actual_committed? do
+              {index_changes, skipped_index_changes}
+            else
+              collect_dir_index_change(
+                task,
+                counters,
+                state,
+                index_changes,
+                skipped_index_changes
+              )
+            end
 
           {
             apply_successful_delete(state, task, counters, index_feedback?: false),
@@ -2345,14 +2352,18 @@ defmodule SesameDvr.Retention.DeleteQueue do
           }
       end)
 
-    unless Keyword.get(opts, :actual_committed?, false) do
+    unless actual_committed? do
       :ok = mark_delete_done(Enum.reverse(done_tasks), state)
     end
 
     state =
-      state
-      |> enqueue_dir_index_tombstones(index_changes)
-      |> Map.update!(:missing_dir_index_skipped, &(&1 + skipped_index_changes))
+      if actual_committed? do
+        state
+      else
+        state
+        |> enqueue_dir_index_tombstones(index_changes)
+        |> Map.update!(:missing_dir_index_skipped, &(&1 + skipped_index_changes))
+      end
 
     action = worker_batch_action(state, failed_count)
 
@@ -3904,71 +3915,6 @@ defmodule SesameDvr.Retention.DeleteQueue do
         Map.update!(state, :missing_dir_index_errors, &(&1 + hour_count))
     end
   end
-
-  defp restore_completed_index_feedback(state, completed_tasks) when is_list(completed_tasks) do
-    {changes, skipped} =
-      Enum.reduce(completed_tasks, {[], 0}, fn task, {changes, skipped} ->
-        case completed_delete_index_change(task, state) do
-          {:ok, change} -> {[change | changes], skipped}
-          :skip -> {changes, skipped + 1}
-          :ignore -> {changes, skipped}
-        end
-      end)
-
-    changes = merge_dir_index_changes(changes)
-    restored_tombstones = dir_index_change_hour_count(changes)
-
-    state =
-      state
-      |> enqueue_dir_index_tombstones(changes)
-      |> Map.update!(:missing_dir_index_skipped, &(&1 + skipped))
-
-    {state, restored_tombstones}
-  end
-
-  defp restore_completed_index_feedback(state, _completed_tasks), do: {state, 0}
-
-  defp completed_delete_index_change(%{type: type} = task, state)
-       when type in [:dir, :indexed_dir] do
-    case completed_delete_index_change_from_metadata(task, state) do
-      {:ok, _change} = ok ->
-        ok
-
-      :ignore ->
-        case missing_hour_dir_index_change(task, state) do
-          {:ok, _change} = ok -> ok
-          :ignore -> :skip
-        end
-    end
-  end
-
-  defp completed_delete_index_change(_task, _state), do: :ignore
-
-  defp completed_delete_index_change_from_metadata(task, state) do
-    with volume_id when is_binary(volume_id) <- task_volume_id(task),
-         root when is_binary(root) <- volume_root_for_id(state, volume_id),
-         camera when is_binary(camera) <- task_camera_name(task),
-         hour_key when is_binary(hour_key) <- task_hour_key(task),
-         true <- valid_hour_key_parts?(String.split(hour_key, "/", trim: true)) do
-      {:ok,
-       %{
-         volume: %Config.Storage.Volume{id: volume_id, root: root},
-         deletes_by_camera: %{camera => [hour_key]},
-         upserts: %{}
-       }}
-    else
-      _other -> :ignore
-    end
-  end
-
-  defp volume_root_for_id(%{volume_roots: volume_roots}, volume_id) do
-    Enum.find_value(volume_roots, fn
-      {^volume_id, root} -> root
-      _other -> nil
-    end)
-  end
-
-  defp volume_root_for_id(_state, _volume_id), do: nil
 
   defp merge_dir_index_changes(changes) do
     changes

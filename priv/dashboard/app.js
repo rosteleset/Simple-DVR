@@ -5166,9 +5166,6 @@
         : null,
       journal.restoredQueueTasks != null ? `${formatCount(journal.restoredQueueTasks)} restored queued` : null,
       journal.restoredCompletedTasks != null ? `${formatCount(journal.restoredCompletedTasks)} restored deleted` : null,
-      journal.restoredCompletedIndexTombstones != null
-        ? `${formatCount(journal.restoredCompletedIndexTombstones)} restored index tombstones`
-        : null,
       journal.compacted != null ? `${formatCount(journal.compacted)} compacted` : null,
       journal.errors != null ? `${formatCount(journal.errors)} errors` : null
     ].filter(Boolean).join(" · ") || "-";

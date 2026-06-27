@@ -1383,8 +1383,6 @@ defmodule SesameDvr.SystemMetricsHistory do
         integer_value(map_value(delete_pending_journal, :recoveredCompletedTasks)),
       deleteQueueCrashRecoveredPendingDeletes:
         integer_value(map_value(delete_pending_journal, :recoveredTasks)),
-      deleteQueueCrashRestoredCompletedIndexTombstones:
-        integer_value(map_value(delete_pending_journal, :restoredCompletedIndexTombstones)),
       deleteQueuePendingTasks: integer_value(map_value(delete_queue, :pending)),
       deleteQueueQueuedTasks: integer_value(map_value(delete_queue, :queuedDeletes)),
       deleteQueueActiveWorkers: integer_value(map_value(delete_queue, :activeDeletes)),
