@@ -1007,9 +1007,12 @@ defmodule SesameDvr.Retention.Cleaner do
         opts
       )
 
-    opts = Keyword.put(opts, :retention_actual_tasks_by_volume, actual_tasks_by_volume)
+    opts =
+      opts
+      |> Keyword.put(:retention_actual_tasks_by_volume, actual_tasks_by_volume)
+      |> Keyword.put(:defer_delete_queue_flush?, true)
 
-    results =
+    placement_results =
       if concurrency <= 1 do
         Enum.map(storage_volumes, fn volume ->
           cleanup_storage_volume_placement(
@@ -1047,10 +1050,18 @@ defmodule SesameDvr.Retention.Cleaner do
           ordered: false
         )
         |> Enum.map(fn
-          {:ok, result} -> result
-          {:exit, _reason} -> {new_retention_report(:storage), new_retention_catalog_changes()}
+          {:ok, result} ->
+            result
+
+          {:exit, _reason} ->
+            {:report, new_retention_report(:storage), new_retention_catalog_changes()}
         end)
       end
+
+    results =
+      placement_results
+      |> flush_storage_volume_placement_delete_queue_tasks()
+      |> Enum.map(&finalize_storage_volume_placement_result/1)
 
     attach_retention_actual_plan_report(results, actual_plan_report)
   end
@@ -1265,18 +1276,137 @@ defmodule SesameDvr.Retention.Cleaner do
             opts
           )
 
-        {
-          report
-          |> increment_report(:online_placements, 1)
-          |> merge_cleanup_result(result),
-          new_retention_catalog_changes()
-        }
+        {:cleanup_result, volume, camera.name, increment_report(report, :online_placements, 1),
+         result}
 
       _status ->
         mark_retention_pending(volume, camera.name, now_ms, retention_ms, opts)
-        {increment_report(report, :pending_placements, 1), new_retention_catalog_changes()}
+
+        {:report, increment_report(report, :pending_placements, 1),
+         new_retention_catalog_changes()}
     end
   end
+
+  defp finalize_storage_volume_placement_result({:report, report, changes}) do
+    {report, changes}
+  end
+
+  defp finalize_storage_volume_placement_result(
+         {:cleanup_result, volume, camera_name, report, result}
+       ) do
+    result = finalize_storage_volume_cleanup_result(volume, camera_name, result)
+
+    {
+      merge_cleanup_result(report, result),
+      new_retention_catalog_changes()
+    }
+  end
+
+  defp flush_storage_volume_placement_delete_queue_tasks(placement_results) do
+    tasks = placement_results_delete_queue_tasks(placement_results)
+
+    if tasks == [] do
+      placement_results
+    else
+      apply_storage_volume_delete_queue_reply(placement_results, DeleteQueue.enqueue_many(tasks))
+    end
+  end
+
+  defp placement_results_delete_queue_tasks(placement_results) do
+    Enum.flat_map(placement_results, fn
+      {:cleanup_result, _volume, _camera_name, _report, %{delete_queue_tasks: tasks}}
+      when is_list(tasks) ->
+        Enum.reverse(tasks)
+
+      _other ->
+        []
+    end)
+  end
+
+  defp apply_storage_volume_delete_queue_reply(placement_results, :ok) do
+    Enum.map(placement_results, &mark_storage_volume_delete_queue_flushed/1)
+  end
+
+  defp apply_storage_volume_delete_queue_reply(placement_results, {:limited, report}) do
+    rejected_by_key =
+      report
+      |> Map.get(:rejected, [])
+      |> Enum.group_by(&delete_queue_task_reject_key/1)
+
+    {placement_results, _remaining_rejected_by_key} =
+      Enum.map_reduce(placement_results, rejected_by_key, fn
+        {:cleanup_result, volume, camera_name, report, result} ->
+          {result, rejected_by_key} =
+            result
+            |> result_delete_queue_tasks()
+            |> Enum.reduce(
+              {%{result | delete_queue_tasks: [], delete_queue_flushed?: true}, rejected_by_key},
+              fn task, {result, rejected_by_key} ->
+                key = delete_queue_task_reject_key(task)
+
+                case Map.get(rejected_by_key, key, []) do
+                  [rejected | rest] ->
+                    rejected_by_key =
+                      if rest == [],
+                        do: Map.delete(rejected_by_key, key),
+                        else: Map.put(rejected_by_key, key, rest)
+
+                    {undo_rejected_delete_queue_task(result, rejected), rejected_by_key}
+
+                  [] ->
+                    {result, rejected_by_key}
+                end
+              end
+            )
+
+          {{:cleanup_result, volume, camera_name, report, result}, rejected_by_key}
+
+        other ->
+          {other, rejected_by_key}
+      end)
+
+    placement_results
+  end
+
+  defp apply_storage_volume_delete_queue_reply(placement_results, {:error, _reason}) do
+    Enum.map(placement_results, fn
+      {:cleanup_result, volume, camera_name, report, result} ->
+        result =
+          result
+          |> result_delete_queue_tasks()
+          |> Enum.reduce(%{result | delete_queue_tasks: []}, fn task, result ->
+            mark_delete_queue_enqueue_error(result, task)
+          end)
+
+        {:cleanup_result, volume, camera_name, report, result}
+
+      other ->
+        other
+    end)
+  end
+
+  defp apply_storage_volume_delete_queue_reply(placement_results, _reply), do: placement_results
+
+  defp mark_storage_volume_delete_queue_flushed(
+         {:cleanup_result, volume, camera_name, report, result}
+       ) do
+    {:cleanup_result, volume, camera_name, report,
+     %{result | delete_queue_tasks: [], delete_queue_flushed?: true}}
+  end
+
+  defp mark_storage_volume_delete_queue_flushed(other), do: other
+
+  defp result_delete_queue_tasks(%{delete_queue_tasks: tasks}) when is_list(tasks) do
+    Enum.reverse(tasks)
+  end
+
+  defp result_delete_queue_tasks(_result), do: []
+
+  defp delete_queue_task_reject_key(%{type: type, path: path}) when is_binary(path) do
+    {type, path}
+  end
+
+  defp delete_queue_task_reject_key(task), do: task
 
   def cleanup_previews(previews_root, cameras) do
     cleanup_previews(previews_root, cameras, System.system_time(:millisecond))
@@ -1498,6 +1628,14 @@ defmodule SesameDvr.Retention.Cleaner do
           )
       end
 
+    if Keyword.get(opts, :defer_delete_queue_flush?, false) do
+      result
+    else
+      finalize_storage_volume_cleanup_result(volume, camera_name, result)
+    end
+  end
+
+  defp finalize_storage_volume_cleanup_result(volume, camera_name, result) do
     result = refresh_storage_preview_indexes(volume, camera_name, result)
     result = flush_delete_queue_tasks(result)
 
