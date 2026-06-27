@@ -7519,6 +7519,27 @@ fn nif_actual_index_cidx_ensure_loaded(
     )
 }
 
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_actual_index_cidx_ensure_disk_baseline(
+    volume_id: String,
+    camera: String,
+    volume_root: String,
+    camera_path: String,
+    cidx_path: String,
+    cidx_actual_ttl_ms: i64,
+    cidx_disk_mirror_ttl_ms: i64,
+) -> bool {
+    actual_index_state::cidx_ensure_disk_baseline(
+        volume_id,
+        camera,
+        volume_root,
+        camera_path,
+        cidx_path,
+        cidx_actual_ttl_ms,
+        cidx_disk_mirror_ttl_ms,
+    )
+}
+
 #[rustler::nif]
 fn nif_actual_index_cidx_ack_delta(
     volume_id: String,

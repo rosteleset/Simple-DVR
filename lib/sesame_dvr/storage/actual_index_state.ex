@@ -655,8 +655,6 @@ defmodule SesameDvr.Storage.ActualIndexState do
   def segment_committed(volume, camera, hour_key, hour_path, segment_path, metadata, opts)
       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) and
              is_binary(segment_path) do
-    ensure_cidx_actual_loaded(volume, camera, opts)
-
     result =
       FFmpegIngest.actual_index_segment_committed(
         volume_id(volume),
@@ -697,8 +695,10 @@ defmodule SesameDvr.Storage.ActualIndexState do
       ),
       do: :ok
 
-  defp ensure_cidx_actual_loaded(volume, camera, opts) when is_binary(camera) do
-    FFmpegIngest.actual_index_cidx_ensure_loaded(
+  defp ensure_cidx_disk_baseline(volume, camera, opts)
+
+  defp ensure_cidx_disk_baseline(volume, camera, opts) when is_binary(camera) do
+    FFmpegIngest.actual_index_cidx_ensure_disk_baseline(
       volume_id(volume),
       camera,
       volume_root(volume, opts),
@@ -707,11 +707,9 @@ defmodule SesameDvr.Storage.ActualIndexState do
       Keyword.get(opts, :cidx_actual_ttl_ms, cidx_actual_ttl_ms()),
       Keyword.get(opts, :cidx_disk_mirror_ttl_ms, cidx_disk_mirror_ttl_ms())
     )
-
-    :ok
   end
 
-  defp ensure_cidx_actual_loaded(_volume, _camera, _opts), do: :ok
+  defp ensure_cidx_disk_baseline(_volume, _camera, _opts), do: false
 
   def hidx_hour_snapshot(volume, camera, hour_key, hour_path, opts \\ [])
 
@@ -864,6 +862,22 @@ defmodule SesameDvr.Storage.ActualIndexState do
     |> Enum.map(&normalize_cidx_delta/1)
     |> Enum.reject(&(&1.entries == []))
   end
+
+  def cidx_materializable_snapshots(requests, opts \\ [])
+
+  def cidx_materializable_snapshots(requests, opts) when is_list(requests) do
+    with :ok <- ensure_cidx_materialization_baselines(requests, opts) do
+      keys = Enum.map(requests, &cidx_materialization_key/1)
+      deltas = cidx_deltas(keys, opts)
+
+      case Enum.find(deltas, &(Map.get(&1, :disk_state) == "missing_mirror")) do
+        nil -> {:ok, Enum.map(deltas, &hide_cidx_materialization_internals/1)}
+        delta -> {:error, {:cidx_materialization_not_ready, {delta.volume_id, delta.camera}}}
+      end
+    end
+  end
+
+  def cidx_materializable_snapshots(_requests, _opts), do: {:ok, []}
 
   def cidx_camera_snapshot(volume, camera, opts \\ [])
 
@@ -1345,6 +1359,72 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   defp normalize_cidx_delta(_delta),
     do: %{volume_id: nil, camera: nil, generation: 0, applied_generation: 0, entries: []}
+
+  defp ensure_cidx_materialization_baselines(requests, opts) do
+    requests
+    |> Enum.reduce_while(:ok, fn request, :ok ->
+      case ensure_cidx_materialization_baseline(request, opts) do
+        :ok -> {:cont, :ok}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+  end
+
+  defp ensure_cidx_materialization_baseline(request, opts) do
+    with %{volume: %Volume{} = volume, camera: camera} <-
+           normalize_cidx_materialization_request(request),
+         true <- ensure_cidx_disk_baseline(volume, camera, opts) do
+      :ok
+    else
+      %{volume: _volume, camera: _camera} ->
+        :ok
+
+      false ->
+        {:error, {:cidx_disk_baseline_unavailable, cidx_materialization_key(request)}}
+
+      _invalid ->
+        :ok
+    end
+  end
+
+  defp normalize_cidx_materialization_request({%Volume{} = volume, camera})
+       when is_binary(camera),
+       do: %{volume: volume, camera: camera}
+
+  defp normalize_cidx_materialization_request(%{volume: %Volume{} = volume, camera: camera})
+       when is_binary(camera),
+       do: %{volume: volume, camera: camera}
+
+  defp normalize_cidx_materialization_request(%{volume_id: volume_id, camera: camera})
+       when is_binary(volume_id) and is_binary(camera),
+       do: %{volume: volume_id, camera: camera}
+
+  defp normalize_cidx_materialization_request({volume_id, camera})
+       when is_binary(volume_id) and is_binary(camera),
+       do: %{volume: volume_id, camera: camera}
+
+  defp normalize_cidx_materialization_request(_request), do: nil
+
+  defp cidx_materialization_key(request) do
+    case normalize_cidx_materialization_request(request) do
+      %{volume: %Volume{} = volume, camera: camera} -> {volume.id, camera}
+      %{volume: volume_id, camera: camera} when is_binary(volume_id) -> {volume_id, camera}
+      _invalid -> {"", ""}
+    end
+  end
+
+  defp hide_cidx_materialization_internals(delta) when is_map(delta) do
+    delta
+    |> Map.drop([:applied_generation, :disk_state, :disk_header])
+    |> Map.update(:entries, [], fn entries ->
+      Enum.map(
+        entries,
+        &Map.drop(&1, [:hidx_generation, :hidx_materialized_generation, :hidx_status])
+      )
+    end)
+  end
+
+  defp hide_cidx_materialization_internals(delta), do: delta
 
   defp normalize_cidx_snapshot(%{} = snapshot) do
     case string_value(snapshot, "status") do

@@ -436,6 +436,30 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> false
   end
 
+  def actual_index_cidx_ensure_disk_baseline(
+        volume_id,
+        camera,
+        volume_root,
+        camera_path,
+        cidx_path,
+        cidx_actual_ttl_ms \\ 0,
+        cidx_disk_mirror_ttl_ms \\ 0
+      ) do
+    nif_actual_index_cidx_ensure_disk_baseline(
+      to_string(volume_id || ""),
+      to_string(camera || ""),
+      to_string(volume_root || ""),
+      to_string(camera_path || ""),
+      to_string(cidx_path || ""),
+      normalize_int(cidx_actual_ttl_ms, 0),
+      normalize_int(cidx_disk_mirror_ttl_ms, 0)
+    )
+  rescue
+    _error -> false
+  catch
+    :exit, _reason -> false
+  end
+
   def actual_index_cidx_ack_delta(volume_id, camera, generation, cidx_disk_mirror_ttl_ms \\ 0) do
     nif_actual_index_cidx_ack_delta(
       to_string(volume_id || ""),
@@ -2309,6 +2333,17 @@ defmodule SesameDvr.Native.FFmpegIngest do
        do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_actual_index_cidx_ensure_loaded(
+         _volume_id,
+         _camera,
+         _volume_root,
+         _camera_path,
+         _cidx_path,
+         _cidx_actual_ttl_ms,
+         _cidx_disk_mirror_ttl_ms
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_cidx_ensure_disk_baseline(
          _volume_id,
          _camera,
          _volume_root,

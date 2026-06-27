@@ -10,6 +10,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Debug.TraceRegistry
   alias SesameDvr.RuntimeEnv
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexActualStateCache
   alias SesameDvr.Storage.CameraIndexCidx
@@ -793,21 +794,28 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp apply_delta_key_chunk(%Config{} = config, keys) when is_list(keys) do
-    keys
-    |> CameraIndexActualStateCache.deltas(materializable_only?: true)
-    |> Enum.group_by(&Map.get(&1, :volume_id))
-    |> Enum.reduce({nil, empty_apply_stats()}, fn {_volume_id, deltas}, {error, acc} ->
-      case apply_delta_batch(config, deltas) do
-        {:ok, stats} ->
-          {error, merge_apply_stats(acc, stats)}
+    with {:ok, deltas} <-
+           keys
+           |> cidx_materialization_requests(config)
+           |> ActualIndexState.cidx_materializable_snapshots() do
+      deltas
+      |> Enum.group_by(&Map.get(&1, :volume_id))
+      |> Enum.reduce({nil, empty_apply_stats()}, fn {_volume_id, deltas}, {error, acc} ->
+        case apply_delta_batch(config, deltas) do
+          {:ok, stats} ->
+            {error, merge_apply_stats(acc, stats)}
 
-        {:error, reason, stats} ->
-          {error || {:error, reason}, merge_apply_stats(acc, stats)}
+          {:error, reason, stats} ->
+            {error || {:error, reason}, merge_apply_stats(acc, stats)}
+        end
+      end)
+      |> case do
+        {nil, stats} -> {:ok, stats}
+        {error, stats} -> {error, stats}
       end
-    end)
-    |> case do
-      {nil, stats} -> {:ok, stats}
-      {error, stats} -> {error, stats}
+    else
+      {:error, reason} ->
+        {{:error, reason}, empty_apply_stats()}
     end
   end
 
@@ -875,14 +883,10 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
           CameraIndexActualStateCache.ack_delta(
             volume_id,
             camera,
-            delta.generation,
-            disk_header: Map.get(delta, :disk_header)
+            delta.generation
           )
 
         {:ok, empty_apply_stats()}
-
-      Map.get(delta, :disk_state) == "missing_mirror" ->
-        {:error, {:cidx_disk_mirror_missing, volume_id, camera}}
 
       true ->
         started_ms = monotonic_ms()
@@ -905,8 +909,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
               CameraIndexActualStateCache.ack_delta(
                 volume_id,
                 camera,
-                delta.generation,
-                disk_header: Map.get(delta, :disk_header)
+                delta.generation
               )
 
             trace_camera_delta(delta, :camera_materializer_applied, %{
@@ -939,8 +942,6 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
                  writer_id: HourIndex.writer_id_for_volume(volume),
                  deleted_hour_keys: delete_hours,
                  updates: upserts,
-                 disk_state: Map.get(delta, :disk_state),
-                 disk_header: Map.get(delta, :disk_header),
                  opts: camera_index_opts(volume),
                  trusted_updates?: true
                }
@@ -1059,6 +1060,25 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       camera_index_rename_last_ms: 0,
       camera_index_cache_last_ms: 0
     }
+  end
+
+  defp cidx_materialization_requests(keys, %Config{} = config) when is_list(keys) do
+    Enum.map(keys, fn
+      {volume_id, camera} when is_binary(volume_id) and is_binary(camera) ->
+        case Config.storage_volume(config, volume_id) do
+          %Volume{} = volume -> %{volume: volume, camera: camera}
+          _missing -> %{volume_id: volume_id, camera: camera}
+        end
+
+      %{volume_id: volume_id, camera: camera} when is_binary(volume_id) and is_binary(camera) ->
+        case Config.storage_volume(config, volume_id) do
+          %Volume{} = volume -> %{volume: volume, camera: camera}
+          _missing -> %{volume_id: volume_id, camera: camera}
+        end
+
+      request ->
+        request
+    end)
   end
 
   defp delta_volume(%{volume_id: volume_id, entries: entries}) when is_binary(volume_id) do
