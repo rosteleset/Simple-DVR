@@ -92,7 +92,8 @@ defmodule SesameDvr.Web.StreamController do
 
   def bulk(conn) do
     with {:ok, body, conn} <- read_json_object(conn),
-         {:ok, job} <- Streams.bulk(body, base_url: base_url(conn)) do
+         {:ok, job} <-
+           Streams.bulk(body, base_url: base_url(conn), request_source: bulk_request_source(conn)) do
       ControllerHelpers.send_json(conn, 202, job)
     else
       {:error, reason, conn} -> send_error(conn, reason)
@@ -352,6 +353,36 @@ defmodule SesameDvr.Web.StreamController do
     scheme <> "://" <> host
   end
 
+  defp bulk_request_source(conn) do
+    %{
+      remoteIp: remote_ip_string(conn.remote_ip),
+      forwardedFor: forwarded_header(conn, "x-forwarded-for"),
+      forwardedHost: forwarded_header(conn, "x-forwarded-host"),
+      userAgent: request_header(conn, "user-agent"),
+      origin: request_header(conn, "origin"),
+      referer: request_header(conn, "referer")
+    }
+    |> Enum.reject(fn {_key, value} -> is_nil(value) or value == "" end)
+    |> Map.new()
+  end
+
+  defp remote_ip_string(ip) when is_tuple(ip) do
+    ip
+    |> :inet.ntoa()
+    |> to_string()
+  rescue
+    _error -> nil
+  end
+
+  defp remote_ip_string(_ip), do: nil
+
+  defp request_header(conn, name) do
+    conn
+    |> Plug.Conn.get_req_header(name)
+    |> List.first()
+    |> normalize_header_value()
+  end
+
   defp host_with_port(conn) do
     default_port? =
       (conn.scheme == :http and conn.port == 80) or (conn.scheme == :https and conn.port == 443)
@@ -378,6 +409,17 @@ defmodule SesameDvr.Web.StreamController do
         nil
     end
   end
+
+  defp normalize_header_value(value) when is_binary(value) do
+    value
+    |> String.trim()
+    |> case do
+      "" -> nil
+      header -> String.slice(header, 0, 256)
+    end
+  end
+
+  defp normalize_header_value(_value), do: nil
 
   defp send_error(conn, :not_found) do
     ControllerHelpers.send_json(conn, 404, %{error: "stream_not_found"})

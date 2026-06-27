@@ -1,6 +1,8 @@
 defmodule SesameDvr.Streams do
   @moduledoc false
 
+  require Logger
+
   alias SesameDvr.Camera.Manager
   alias SesameDvr.Camera.FFmpegLogStore
   alias SesameDvr.Camera.FFprobe
@@ -451,6 +453,8 @@ defmodule SesameDvr.Streams do
          {:ok, normalized_names} <- normalize_bulk_names(names),
          {:ok, job} <- BulkJobStore.create(normalized_action, normalized_names) do
       run_action = bulk_run_action(normalized_action, payload)
+      count = length(normalized_names)
+      request_source = Keyword.get(opts, :request_source, %{})
 
       EventLogStore.append(:info, "Bulk stream action queued: #{normalized_action}", %{
         source: "streams",
@@ -458,8 +462,12 @@ defmodule SesameDvr.Streams do
         job: job.id,
         action: normalized_action,
         runAction: run_action,
-        count: length(normalized_names)
+        count: count
       })
+
+      Logger.info(fn ->
+        "bulk stream action queued job=#{job.id} action=#{normalized_action} run_action=#{run_action} count=#{count} source=#{bulk_request_source_log(request_source)}"
+      end)
 
       case Task.Supervisor.start_child(SesameDvr.BulkTaskSupervisor, fn ->
              run_bulk_job(job.id, run_action, normalized_names, opts)
@@ -477,6 +485,15 @@ defmodule SesameDvr.Streams do
   def bulk(_payload, _opts), do: {:error, :invalid_bulk_payload}
 
   def bulk_job(id) when is_binary(id), do: BulkJobStore.get(id)
+
+  defp bulk_request_source_log(source) when is_map(source) do
+    source
+    |> Enum.reject(fn {_key, value} -> is_nil(value) or value == "" end)
+    |> Map.new()
+    |> inspect(limit: :infinity, printable_limit: 512)
+  end
+
+  defp bulk_request_source_log(_source), do: "%{}"
 
   def add(raw_camera, opts \\ []) when is_map(raw_camera) and is_list(opts) do
     with {:ok, camera} <- build_camera(raw_camera),
