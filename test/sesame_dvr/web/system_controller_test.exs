@@ -1,6 +1,7 @@
 defmodule SesameDvr.Web.SystemControllerTest do
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
   import Plug.Conn
   import Plug.Test
 
@@ -49,6 +50,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
     old_rollback_state_path = Application.get_env(:sesame_dvr, :rollback_state_path)
     old_rollback_unit = Application.get_env(:sesame_dvr, :rollback_unit)
     old_debug_enabled = Application.get_env(:sesame_dvr, :debug_enabled)
+    old_web_slow_request_log_ms = Application.get_env(:sesame_dvr, :web_slow_request_log_ms)
     old_artifact_index_url_env = System.get_env("SESAME_DVR_ARTIFACT_INDEX_URL")
     old_rollback_state_path_env = System.get_env("SESAME_DVR_ROLLBACK_STATE_PATH")
     old_rollback_unit_env = System.get_env("SESAME_DVR_ROLLBACK_UNIT")
@@ -78,6 +80,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
     Application.delete_env(:sesame_dvr, :rollback_state_path)
     Application.delete_env(:sesame_dvr, :rollback_unit)
     Application.delete_env(:sesame_dvr, :debug_enabled)
+    Application.delete_env(:sesame_dvr, :web_slow_request_log_ms)
 
     on_exit(fn ->
       restore_env("SESAME_DVR_MANAGEMENT_TOKEN", old_management_token_env)
@@ -103,6 +106,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
       restore_app_env(:rollback_state_path, old_rollback_state_path)
       restore_app_env(:rollback_unit, old_rollback_unit)
       restore_app_env(:debug_enabled, old_debug_enabled)
+      restore_app_env(:web_slow_request_log_ms, old_web_slow_request_log_ms)
     end)
   end
 
@@ -165,6 +169,22 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert is_map(body["edgeAgents"]["pushSessions"])
     assert is_map(body["archiveOrphans"])
     assert body["archiveOrphans"]["status"] in ["pending", "ready", "unavailable"]
+  end
+
+  test "slow system status log includes snapshot cache and phase timings" do
+    Application.put_env(:sesame_dvr, :web_slow_request_log_ms, 0)
+
+    log =
+      capture_log(fn ->
+        conn = conn(:get, "/api/system/status?cache_ttl_ms=0") |> Router.call([])
+        assert conn.status == 200
+      end)
+
+    assert log =~ "slow web request method=GET path=/api/system/status"
+    assert log =~ "system_status_cache=built"
+    assert log =~ "build_duration_ms="
+    assert log =~ "metric_total_ms="
+    assert log =~ "top_phases="
   end
 
   test "system status exposes debug UI feature and gates retention WAL snapshots" do

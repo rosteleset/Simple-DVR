@@ -34,10 +34,12 @@ defmodule SesameDvr.Web.SystemController do
 
   def show(conn) do
     conn = fetch_query_params(conn)
+    {json, metrics} = SystemMetrics.snapshot_json_with_metadata(snapshot_opts(conn.query_params))
 
     conn
+    |> put_private(:sesame_dvr_system_status_metrics, metrics)
     |> put_resp_content_type("application/json")
-    |> send_resp(200, SystemMetrics.snapshot_json(snapshot_opts(conn.query_params)))
+    |> send_resp(200, json)
   end
 
   def native_io_gateway_phase_capture(conn) do

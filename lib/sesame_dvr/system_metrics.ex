@@ -54,6 +54,8 @@ defmodule SesameDvr.SystemMetrics do
   @usage_cache_key {__MODULE__, :usage_cache}
   @cache_table __MODULE__.Cache
   @snapshot_cache_ttl_ms 5_000
+  @snapshot_json_build_wait_ms 2_000
+  @snapshot_json_build_wait_poll_ms 50
   @process_samples_cache_ttl_ms 5_000
   @disk_snapshot_cache_ttl_ms 10_000
   @diskstat_sector_bytes 512
@@ -130,14 +132,18 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   def snapshot_json(opts \\ []) do
+    {json, _metadata} = snapshot_json_with_metadata(opts)
+
+    json
+  end
+
+  def snapshot_json_with_metadata(opts \\ []) do
     opts = snapshot_opts(opts)
 
     if opts.cache_ttl_ms > 0 do
       cached_snapshot_json(opts)
     else
-      opts
-      |> build_snapshot()
-      |> Jason.encode!()
+      build_snapshot_json(opts)
     end
   end
 
@@ -207,21 +213,252 @@ defmodule SesameDvr.SystemMetrics do
     cache_key = {@snapshot_json_cache_key, snapshot_cache_key(opts)}
 
     case cache_get(cache_key) do
-      %{cached_at_ms: cached_at_ms, json: json}
+      %{cached_at_ms: cached_at_ms, json: _json} = entry
       when now_ms - cached_at_ms <= opts.cache_ttl_ms ->
-        json
+        snapshot_json_cache_response(entry, :hit, now_ms)
+
+      %{building: true, json: _json} = entry ->
+        snapshot_json_cache_response(entry, :stale, now_ms)
+
+      %{building: true, build_ref: build_ref} ->
+        wait_for_snapshot_json_build(cache_key, build_ref, opts)
+
+      %{json: _json} = entry ->
+        refresh_snapshot_json_cache(cache_key, opts, entry)
 
       _other ->
-        json =
-          opts
-          |> snapshot_from_opts()
-          |> Jason.encode!()
-
-        cache_put(cache_key, %{cached_at_ms: now_ms, json: json})
-
-        json
+        refresh_snapshot_json_cache(cache_key, opts, nil)
     end
   end
+
+  defp refresh_snapshot_json_cache(cache_key, opts, _stale_entry) do
+    case start_snapshot_json_build(cache_key, opts) do
+      {:fresh, entry} ->
+        snapshot_json_cache_response(entry, :hit, System.monotonic_time(:millisecond))
+
+      {:stale, entry} ->
+        snapshot_json_cache_response(entry, :stale, System.monotonic_time(:millisecond))
+
+      {:wait, build_ref} ->
+        wait_for_snapshot_json_build(cache_key, build_ref, opts)
+
+      {:build, build_ref, previous_entry} ->
+        if snapshot_json_cache_has_json?(previous_entry) do
+          _ =
+            Task.start(fn ->
+              run_snapshot_json_build(cache_key, opts, build_ref, previous_entry)
+            end)
+
+          previous_entry
+          |> snapshot_json_cache_response(:stale_refresh, System.monotonic_time(:millisecond))
+        else
+          run_snapshot_json_build(cache_key, opts, build_ref, previous_entry)
+        end
+    end
+  end
+
+  defp start_snapshot_json_build(cache_key, opts) do
+    build_ref = make_ref()
+    now_ms = System.monotonic_time(:millisecond)
+
+    with_snapshot_json_cache_lock(cache_key, fn ->
+      case cache_get(cache_key) do
+        %{cached_at_ms: cached_at_ms, json: _json} = entry
+        when now_ms - cached_at_ms <= opts.cache_ttl_ms ->
+          {:fresh, entry}
+
+        %{building: true, json: _json} = entry ->
+          {:stale, entry}
+
+        %{building: true, build_ref: running_ref} ->
+          {:wait, running_ref}
+
+        previous_entry ->
+          cache_put(cache_key, snapshot_json_building_entry(previous_entry, build_ref, now_ms))
+          {:build, build_ref, previous_entry}
+      end
+    end)
+  end
+
+  defp run_snapshot_json_build(cache_key, opts, build_ref, previous_entry) do
+    {json, metadata} = build_snapshot_json(opts)
+    now_ms = System.monotonic_time(:millisecond)
+    entry = %{cached_at_ms: now_ms, json: json, metadata: metadata}
+
+    finish_snapshot_json_build(cache_key, build_ref, entry)
+
+    {json, Map.put(metadata, :cache, :built)}
+  rescue
+    error ->
+      fail_snapshot_json_build(cache_key, build_ref, previous_entry)
+      reraise(error, __STACKTRACE__)
+  catch
+    kind, reason ->
+      fail_snapshot_json_build(cache_key, build_ref, previous_entry)
+      :erlang.raise(kind, reason, __STACKTRACE__)
+  end
+
+  defp build_snapshot_json(opts) do
+    started_ms = System.monotonic_time(:millisecond)
+    timed_opts = %{opts | include_timing: true}
+    snapshot = build_snapshot(timed_opts)
+    finished_ms = System.monotonic_time(:millisecond)
+    metric_timings = Map.get(snapshot, :metricTimings)
+
+    response_snapshot =
+      if opts.include_timing do
+        snapshot
+      else
+        Map.delete(snapshot, :metricTimings)
+      end
+
+    metadata = %{
+      cache: :built,
+      builtAtMs: finished_ms,
+      buildDurationMs: max(finished_ms - started_ms, 0),
+      metricTimings: metric_timings
+    }
+
+    {Jason.encode!(response_snapshot), metadata}
+  end
+
+  defp snapshot_json_building_entry(%{json: json} = entry, build_ref, started_at_ms) do
+    %{
+      building: true,
+      build_ref: build_ref,
+      buildStartedAtMs: started_at_ms,
+      cached_at_ms: Map.get(entry, :cached_at_ms),
+      json: json,
+      metadata: Map.get(entry, :metadata)
+    }
+  end
+
+  defp snapshot_json_building_entry(_entry, build_ref, started_at_ms) do
+    %{building: true, build_ref: build_ref, buildStartedAtMs: started_at_ms}
+  end
+
+  defp finish_snapshot_json_build(cache_key, build_ref, entry) do
+    with_snapshot_json_cache_lock(cache_key, fn ->
+      case cache_get(cache_key) do
+        %{building: true, build_ref: ^build_ref} ->
+          cache_put(cache_key, entry)
+
+        _other ->
+          :ok
+      end
+    end)
+  end
+
+  defp fail_snapshot_json_build(cache_key, build_ref, previous_entry) do
+    with_snapshot_json_cache_lock(cache_key, fn ->
+      case cache_get(cache_key) do
+        %{building: true, build_ref: ^build_ref} ->
+          if snapshot_json_cache_has_json?(previous_entry) do
+            cache_put(cache_key, previous_entry)
+          else
+            cache_delete(cache_key)
+          end
+
+        _other ->
+          :ok
+      end
+    end)
+  end
+
+  defp wait_for_snapshot_json_build(cache_key, build_ref, opts) do
+    deadline_ms = System.monotonic_time(:millisecond) + @snapshot_json_build_wait_ms
+
+    do_wait_for_snapshot_json_build(cache_key, build_ref, opts, deadline_ms)
+  end
+
+  defp do_wait_for_snapshot_json_build(cache_key, build_ref, opts, deadline_ms) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    case cache_get(cache_key) do
+      %{building: true, build_ref: ^build_ref, json: _json} = entry when now_ms >= deadline_ms ->
+        snapshot_json_cache_response(entry, :stale_wait_timeout, now_ms)
+
+      %{building: true, build_ref: ^build_ref} when now_ms >= deadline_ms ->
+        wait_for_snapshot_json_build(cache_key, build_ref, opts)
+
+      %{building: true, build_ref: ^build_ref} ->
+        Process.sleep(@snapshot_json_build_wait_poll_ms)
+        do_wait_for_snapshot_json_build(cache_key, build_ref, opts, deadline_ms)
+
+      %{cached_at_ms: cached_at_ms, json: _json} = entry
+      when now_ms - cached_at_ms <= opts.cache_ttl_ms ->
+        snapshot_json_cache_response(entry, :waited, now_ms)
+
+      %{json: _json} = entry ->
+        snapshot_json_cache_response(entry, :stale_waited, now_ms)
+
+      _other ->
+        refresh_snapshot_json_cache(cache_key, opts, nil)
+    end
+  end
+
+  defp snapshot_json_cache_response(%{json: json} = entry, cache_status, now_ms) do
+    metadata =
+      entry
+      |> Map.get(:metadata, %{})
+      |> normalize_snapshot_json_metadata()
+      |> Map.put(:cache, cache_status)
+      |> put_optional(:cacheAgeMs, cache_age_ms(entry, now_ms))
+      |> put_optional(:buildInProgressMs, build_in_progress_ms(entry, now_ms))
+
+    {json, metadata}
+  end
+
+  defp normalize_snapshot_json_metadata(%{} = metadata), do: metadata
+  defp normalize_snapshot_json_metadata(_metadata), do: %{}
+
+  defp snapshot_json_cache_has_json?(%{json: json}) when is_binary(json), do: true
+  defp snapshot_json_cache_has_json?(_entry), do: false
+
+  defp cache_age_ms(%{cached_at_ms: cached_at_ms}, now_ms) when is_integer(cached_at_ms),
+    do: max(now_ms - cached_at_ms, 0)
+
+  defp cache_age_ms(_entry, _now_ms), do: nil
+
+  defp build_in_progress_ms(%{buildStartedAtMs: started_at_ms}, now_ms)
+       when is_integer(started_at_ms),
+       do: max(now_ms - started_at_ms, 0)
+
+  defp build_in_progress_ms(_entry, _now_ms), do: nil
+
+  defp put_optional(map, _key, nil), do: map
+  defp put_optional(map, key, value), do: Map.put(map, key, value)
+
+  defp with_snapshot_json_cache_lock(cache_key, fun) when is_function(fun, 0) do
+    lock_key = {@snapshot_json_cache_key, :lock, cache_key}
+
+    if acquire_cache_lock(lock_key, 250) do
+      try do
+        fun.()
+      after
+        cache_delete(lock_key)
+      end
+    else
+      fun.()
+    end
+  end
+
+  defp acquire_cache_lock(lock_key, attempts_left) when attempts_left > 0 do
+    case ensure_cache_table() do
+      :undefined ->
+        false
+
+      table ->
+        if :ets.insert_new(table, {lock_key, self()}) do
+          true
+        else
+          Process.sleep(1)
+          acquire_cache_lock(lock_key, attempts_left - 1)
+        end
+    end
+  end
+
+  defp acquire_cache_lock(_lock_key, _attempts_left), do: false
 
   defp snapshot_cache_key(opts) do
     {opts.debug_diagnostics_available, opts.debug_diagnostics, opts.include_process_samples,
@@ -3550,6 +3787,13 @@ defmodule SesameDvr.SystemMetrics do
     end
 
     value
+  end
+
+  defp cache_delete(key) do
+    case cache_table() do
+      :undefined -> :ok
+      table -> :ets.delete(table, key)
+    end
   end
 
   defp cache_table do

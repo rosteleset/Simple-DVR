@@ -1306,14 +1306,101 @@ defmodule SesameDvr.Web.Router do
       elapsed_ms = System.monotonic_time(:millisecond) - started_ms
 
       if elapsed_ms >= slow_request_log_ms() do
-        Logger.warning(
-          "slow web request method=#{method} path=#{path} query_keys=#{Enum.join(query_keys, ",")} status=#{conn.status} duration_ms=#{elapsed_ms}"
-        )
+        Logger.warning(fn ->
+          [
+            "slow web request method=#{method} path=#{path} query_keys=#{Enum.join(query_keys, ",")} status=#{conn.status} duration_ms=#{elapsed_ms}",
+            slow_request_details(conn, path)
+          ]
+        end)
       end
 
       conn
     end)
   end
+
+  defp slow_request_details(conn, "/api/system/status") do
+    conn.private
+    |> Map.get(:sesame_dvr_system_status_metrics)
+    |> format_system_status_metrics()
+  end
+
+  defp slow_request_details(_conn, _path), do: ""
+
+  defp format_system_status_metrics(%{} = metrics) do
+    pairs =
+      [
+        metric_pair("system_status_cache", map_value(metrics, :cache)),
+        metric_pair("cache_age_ms", map_value(metrics, :cacheAgeMs)),
+        metric_pair("build_in_progress_ms", map_value(metrics, :buildInProgressMs)),
+        metric_pair("build_duration_ms", map_value(metrics, :buildDurationMs)),
+        metric_pair("metric_total_ms", metric_total_ms(metrics)),
+        metric_pair("top_phases", top_metric_phases(metrics))
+      ]
+      |> Enum.reject(&is_nil/1)
+
+    case pairs do
+      [] -> ""
+      _non_empty -> " " <> Enum.join(pairs, " ")
+    end
+  end
+
+  defp format_system_status_metrics(_metrics), do: ""
+
+  defp metric_pair(_key, nil), do: nil
+  defp metric_pair(key, value), do: key <> "=" <> to_string(value)
+
+  defp metric_total_ms(metrics) do
+    case map_value(map_value(metrics, :metricTimings), :totalMs) do
+      value when is_number(value) -> round(value)
+      _other -> nil
+    end
+  end
+
+  defp top_metric_phases(metrics) do
+    phases =
+      metrics
+      |> map_value(:metricTimings)
+      |> map_value(:phases)
+
+    if is_list(phases) do
+      phases
+      |> Enum.sort_by(fn phase -> metric_phase_duration_ms(phase) || 0 end, :desc)
+      |> Enum.take(6)
+      |> Enum.map(&format_metric_phase/1)
+      |> Enum.reject(&(&1 == ""))
+      |> case do
+        [] -> nil
+        values -> Enum.join(values, ",")
+      end
+    end
+  end
+
+  defp metric_phase_duration_ms(phase) do
+    case map_value(phase, :durationMs) do
+      value when is_number(value) -> value
+      _other -> nil
+    end
+  end
+
+  defp format_metric_phase(phase) do
+    name = map_value(phase, :phase)
+    duration_ms = metric_phase_duration_ms(phase)
+
+    if is_nil(name) or is_nil(duration_ms) do
+      ""
+    else
+      to_string(name) <> ":" <> Integer.to_string(round(duration_ms)) <> "ms"
+    end
+  end
+
+  defp map_value(%{} = map, key) when is_atom(key) do
+    case Map.fetch(map, key) do
+      {:ok, value} -> value
+      :error -> Map.get(map, Atom.to_string(key))
+    end
+  end
+
+  defp map_value(_map, _key), do: nil
 
   defp slow_request_log_ms do
     case Application.get_env(:sesame_dvr, :web_slow_request_log_ms, @slow_request_log_ms) do
