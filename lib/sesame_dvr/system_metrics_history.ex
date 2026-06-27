@@ -1395,7 +1395,8 @@ defmodule SesameDvr.SystemMetricsHistory do
         integer_value(map_value(delete_queue_path_block, :deleteQueuedFiles)),
       deleteQueuePathBlockActiveFiles:
         integer_value(map_value(delete_queue_path_block, :deleteActiveFiles)),
-      deleteQueuePathBlockDeleteSkips: integer_value(map_value(delete_queue, :pathDeleteBlockSkips)),
+      deleteQueuePathBlockDeleteSkips:
+        integer_value(map_value(delete_queue, :pathDeleteBlockSkips)),
       deleteQueueCrashRecoveredCompletedDeletes:
         integer_value(map_value(delete_pending_journal, :recoveredCompletedTasks)),
       deleteQueueCrashRecoveredPendingDeletes:

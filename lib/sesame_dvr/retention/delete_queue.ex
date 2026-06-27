@@ -1727,7 +1727,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp mark_path_delete_block_state(tasks, :delete_active),
     do: PathDeleteBlockState.mark_delete_active(tasks)
 
-  defp mark_path_delete_block_state(tasks, :deleted), do: PathDeleteBlockState.mark_delete_done(tasks)
+  defp mark_path_delete_block_state(tasks, :deleted),
+    do: PathDeleteBlockState.mark_delete_done(tasks)
 
   defp mark_path_delete_block_state(tasks, {:delete_failed, reason}),
     do: PathDeleteBlockState.mark_delete_failed(tasks, reason)
