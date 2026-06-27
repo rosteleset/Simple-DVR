@@ -1003,6 +1003,7 @@ defmodule SesameDvr.Retention.Cleaner do
         retention_ms,
         status_by_id,
         active_paths_by_volume_camera,
+        concurrency,
         opts
       )
 
@@ -1061,6 +1062,7 @@ defmodule SesameDvr.Retention.Cleaner do
          retention_ms,
          status_by_id,
          active_paths_by_volume_camera,
+         concurrency,
          opts
        ) do
     volumes =
@@ -1086,8 +1088,18 @@ defmodule SesameDvr.Retention.Cleaner do
 
       started_ms = System.monotonic_time(:millisecond)
 
-      plan = ActualIndexState.retention_plan(volumes, camera_name, cutoff_ms, limit, plan_opts)
+      plan =
+        retention_actual_plan(
+          volumes,
+          camera_name,
+          cutoff_ms,
+          limit,
+          plan_opts,
+          concurrency
+        )
+
       elapsed_ms = max(System.monotonic_time(:millisecond) - started_ms, 0)
+      lookup_concurrency = min(max(concurrency, 1), length(volumes))
 
       tasks_by_volume =
         plan
@@ -1097,6 +1109,7 @@ defmodule SesameDvr.Retention.Cleaner do
         new_retention_report(:storage)
         |> Map.put(:actual_candidate_lookup_ms, elapsed_ms)
         |> Map.put(:actual_candidate_lookup_count, length(volumes))
+        |> Map.put(:actual_candidate_lookup_concurrency, lookup_concurrency)
 
       {tasks_by_volume, report}
     end
@@ -1109,9 +1122,33 @@ defmodule SesameDvr.Retention.Cleaner do
          _retention_ms,
          _status_by_id,
          _active_paths_by_volume_camera,
+         _concurrency,
          _opts
        ),
        do: {%{}, new_retention_report(:storage)}
+
+  defp retention_actual_plan(volumes, camera_name, cutoff_ms, limit, plan_opts, concurrency)
+       when is_list(volumes) and is_binary(camera_name) do
+    concurrency = min(max(concurrency, 1), max(length(volumes), 1))
+
+    if concurrency <= 1 do
+      ActualIndexState.retention_plan(volumes, camera_name, cutoff_ms, limit, plan_opts)
+    else
+      volumes
+      |> Task.async_stream(
+        fn volume ->
+          ActualIndexState.retention_plan([volume], camera_name, cutoff_ms, limit, plan_opts)
+        end,
+        max_concurrency: concurrency,
+        timeout: :infinity,
+        ordered: false
+      )
+      |> Enum.flat_map(fn
+        {:ok, tasks} when is_list(tasks) -> tasks
+        {:exit, _reason} -> []
+      end)
+    end
+  end
 
   defp retention_actual_plan_opts(
          opts,
@@ -6811,6 +6848,7 @@ defmodule SesameDvr.Retention.Cleaner do
       dir_rm_count: 0,
       actual_candidate_lookup_ms: 0,
       actual_candidate_lookup_count: 0,
+      actual_candidate_lookup_concurrency: 0,
       catalog_summary_check_ms: 0,
       catalog_summary_check_count: 0,
       hour_dir_lookup_ms: 0,
@@ -6884,6 +6922,7 @@ defmodule SesameDvr.Retention.Cleaner do
       dir_rm_count: 0,
       actual_candidate_lookup_ms: 0,
       actual_candidate_lookup_count: 0,
+      actual_candidate_lookup_concurrency: 0,
       catalog_summary_check_ms: 0,
       catalog_summary_check_count: 0,
       hour_dir_lookup_ms: 0,
@@ -7162,6 +7201,11 @@ defmodule SesameDvr.Retention.Cleaner do
              :cursor_complete
            ] ->
         acc
+
+      {:actual_candidate_lookup_concurrency, value}, acc when is_integer(value) ->
+        if Map.has_key?(acc, :actual_candidate_lookup_concurrency),
+          do: Map.update!(acc, :actual_candidate_lookup_concurrency, &max(&1, value)),
+          else: acc
 
       {key, value}, acc when is_integer(value) ->
         if Map.has_key?(acc, key), do: Map.update!(acc, key, &(&1 + value)), else: acc
