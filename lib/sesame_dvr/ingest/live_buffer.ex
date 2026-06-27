@@ -7,6 +7,8 @@ defmodule SesameDvr.Ingest.LiveBuffer do
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.RawFileIO
 
+  require Logger
+
   @memory_volume_id "live-buffer-memory"
   @disk_volume_prefix "live-buffer-disk:"
   @disk_root_dir "live-buffer"
@@ -118,7 +120,38 @@ defmodule SesameDvr.Ingest.LiveBuffer do
 
   defp cleanup_disk_dir(%Volume{} = volume) do
     path = disk_root(volume)
-    RawFileIO.rm_rf(path, io_lane: :live_buffer_delete_dir, io_volume: volume)
+    started_ms = monotonic_ms()
+
+    Logger.info(
+      "live-buffer disk cleanup volume starting volume_id=#{log_value(volume.id)} path=#{path}"
+    )
+
+    result = RawFileIO.rm_rf(path, io_lane: :live_buffer_delete_dir, io_volume: volume)
+    elapsed_ms = elapsed_ms(started_ms)
+
+    case result do
+      :ok ->
+        Logger.info(
+          "live-buffer disk cleanup volume completed volume_id=#{log_value(volume.id)} path=#{path} result=deleted elapsed_ms=#{elapsed_ms}"
+        )
+
+      :missing ->
+        Logger.info(
+          "live-buffer disk cleanup volume completed volume_id=#{log_value(volume.id)} path=#{path} result=missing elapsed_ms=#{elapsed_ms}"
+        )
+
+      {:error, reason} ->
+        Logger.warning(
+          "live-buffer disk cleanup volume failed volume_id=#{log_value(volume.id)} path=#{path} elapsed_ms=#{elapsed_ms} reason=#{inspect(reason)}"
+        )
+
+      other ->
+        Logger.warning(
+          "live-buffer disk cleanup volume unexpected_result volume_id=#{log_value(volume.id)} path=#{path} elapsed_ms=#{elapsed_ms} result=#{inspect(other)}"
+        )
+    end
+
+    result
   end
 
   def segment_duration(%Config{} = config, %Camera{} = camera) do
@@ -171,6 +204,11 @@ defmodule SesameDvr.Ingest.LiveBuffer do
   end
 
   defp normalize_mode(_value), do: @default_mode
+
+  defp monotonic_ms, do: System.monotonic_time(:millisecond)
+  defp elapsed_ms(started_ms), do: max(monotonic_ms() - started_ms, 0)
+  defp log_value(value) when is_binary(value), do: value
+  defp log_value(value), do: inspect(value)
 
   defp normalize_path(value, default) when is_binary(value) do
     value
