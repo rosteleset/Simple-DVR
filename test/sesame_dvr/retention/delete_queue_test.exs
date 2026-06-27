@@ -8,6 +8,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
   alias SesameDvr.Retention.DeletePendingJournal
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.IndexMutationQueue
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeIndexMaterializer
@@ -806,6 +807,76 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
            end)
 
     refute_receive {:index_feedback, _changes}, 100
+  end
+
+  test "indexed file batch deletes physically and commits Actual state in native batch" do
+    unique = unique_id()
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_native_indexed_#{unique}")
+    on_exit(fn -> File.rm_rf(root) end)
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    volume = %Config.Storage.Volume{
+      id: "volume-a",
+      root: Path.join(root, "volume-a"),
+      enabled: true,
+      writable: true,
+      role: "primary"
+    }
+
+    camera = "cam-native-indexed-#{unique}"
+    hour_key = "2026/06/27/18"
+    hour_path = Path.join([volume.root, "segments", camera, "2026", "06", "27", "18"])
+    segment_path = Path.join(hour_path, "segment-#{unique}.fmp4")
+    File.mkdir_p!(hour_path)
+    File.write!(segment_path, "payload")
+
+    assert :ok =
+             ActualIndexState.segment_committed(
+               volume,
+               camera,
+               hour_key,
+               hour_path,
+               segment_path,
+               %{
+                 unix_ms: DateTime.to_unix(~U[2026-06-27 18:00:00Z], :millisecond),
+                 duration_ms: 1_000,
+                 bytes: 7
+               }
+             )
+
+    pid =
+      start_supervised!(
+        {DeleteQueue,
+         name: Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}"),
+         drain_interval_ms: 60_000,
+         max_workers: 1,
+         max_tasks_per_worker: 16}
+      )
+
+    task = %{
+      type: :file,
+      path: segment_path,
+      bytes: 7,
+      volume_id: volume.id,
+      camera_name: camera,
+      hour_key: hour_key,
+      segment_id: Path.basename(segment_path),
+      actual_index_delete_task_id: "native-indexed-delete-#{unique}",
+      source: :planner
+    }
+
+    :ok = GenServer.cast(pid, {:enqueue, task})
+    send(pid, :drain)
+
+    assert wait_until(fn ->
+             %{pending: pending, deletedFiles: deleted_files} = GenServer.call(pid, :stats, 5_000)
+             pending == 0 and deleted_files == 1 and not File.exists?(segment_path)
+           end)
+
+    assert {:ok, %{hour_index: %{summary: %{count: 0, bytes: 0}}}} =
+             ActualIndexState.hidx_hour_snapshot(volume, camera, hour_key, hour_path,
+               hidx_actual_ttl_ms: 60_000
+             )
   end
 
   test "coalesces batched hour directory index feedback by volume and camera" do
@@ -2405,6 +2476,55 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              %{pending: pending, deletedDirs: deleted_dirs} = GenServer.call(pid, :stats, 5_000)
              pending == 0 and deleted_dirs == 1
            end)
+
+    assert %{recoveredTasks: 0, recoveredCompletedTasks: 0} =
+             DeletePendingJournal.replay_volume_roots([{"volume-a", volume_root}],
+               compact?: false
+             )
+
+    :ok = GenServer.stop(pid)
+  end
+
+  test "live buffer deletes bypass PathDeleteBlockState overlay and pending journal" do
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_live_buffer_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    volume_root = Path.join(root, "volume-a")
+    file = Path.join(volume_root, "live-buffer/cam-a/segment.fmp4")
+    File.mkdir_p!(Path.dirname(file))
+    File.write!(file, "segment")
+
+    task = %{
+      type: :file,
+      path: file,
+      bytes: 7,
+      source: :live_buffer,
+      metric: :live_buffer
+    }
+
+    :ok = PathDeleteBlockState.mark_delete_queued(task)
+
+    name = Module.concat(DeleteQueue, "LiveBufferJournal#{unique_id()}")
+    {:ok, pid} = DeleteQueue.start_link(name: name, drain_interval_ms: 60_000)
+
+    assert :ok = GenServer.call(pid, {:enqueue_many, [task]}, 5_000)
+
+    assert %{pending: 1, pathDeleteBlockSkips: 0} = GenServer.call(pid, :stats, 5_000)
+
+    assert %{recoveredTasks: 0, recoveredCompletedTasks: 0} =
+             DeletePendingJournal.replay_volume_roots([{"volume-a", volume_root}],
+               compact?: false
+             )
+
+    send(pid, :drain)
+
+    assert wait_until(fn ->
+             %{pending: pending, deletedFiles: deleted_files} = GenServer.call(pid, :stats, 5_000)
+             pending == 0 and deleted_files == 1
+           end)
+
+    refute File.exists?(file)
 
     assert %{recoveredTasks: 0, recoveredCompletedTasks: 0} =
              DeletePendingJournal.replay_volume_roots([{"volume-a", volume_root}],

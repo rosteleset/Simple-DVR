@@ -7433,6 +7433,37 @@ fn nif_actual_index_mark_delete_done(delete_task_id: String) -> u64 {
     actual_index_state::mark_delete_done(delete_task_id)
 }
 
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_actual_index_retention_delete_batch<'a>(
+    env: Env<'a>,
+    tasks: Vec<actual_index_state::RetentionDeleteTaskTerm>,
+    hidx_actual_tail_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    let mut successful = Vec::new();
+    let mut failures: Vec<(String, Atom)> = Vec::new();
+
+    for task in tasks {
+        if raw_file_unsafe_path(&task.path) {
+            failures.push((task.path.clone(), atoms::unsafe_path()));
+            continue;
+        }
+
+        match raw_file_rm_path(&task.path, task.recursive) {
+            Ok(()) => successful.push(task),
+            Err(error) => failures.push((task.path.clone(), raw_file_error_atom(&error))),
+        }
+    }
+
+    let marked = actual_index_state::mark_retention_delete_done_batch(
+        successful,
+        hidx_actual_tail_ttl_ms,
+        cidx_actual_ttl_ms,
+    );
+
+    Ok((atoms::ok(), marked, failures).encode(env))
+}
+
 #[rustler::nif]
 fn nif_actual_index_mark_delete_failed(delete_task_id: String) -> u64 {
     actual_index_state::mark_delete_failed(delete_task_id)

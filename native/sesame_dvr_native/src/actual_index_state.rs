@@ -344,6 +344,18 @@ pub struct DeleteQueuedMarkTerm {
     delete_task_id: String,
 }
 
+#[derive(Clone, rustler::NifMap)]
+pub struct RetentionDeleteTaskTerm {
+    pub kind: String,
+    pub path: String,
+    pub recursive: bool,
+    pub volume_id: String,
+    pub camera: String,
+    pub hour_key: String,
+    pub segment_id: String,
+    pub delete_task_id: String,
+}
+
 #[derive(Default)]
 struct DeleteQueuedBatchHour {
     hour_delete_task_id: Option<String>,
@@ -2180,6 +2192,140 @@ pub fn mark_delete_active(delete_task_id: String) -> u64 {
 
 pub fn mark_delete_done(delete_task_id: String) -> u64 {
     mark_segments_by_task(delete_task_id, SegmentStatus::Deleted)
+}
+
+pub fn mark_retention_delete_done_batch(
+    entries: Vec<RetentionDeleteTaskTerm>,
+    hidx_actual_tail_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+) -> u64 {
+    let mut segment_entries: HashMap<HourKey, Vec<(String, String)>> = HashMap::new();
+    let mut hour_entries = Vec::new();
+
+    for entry in entries {
+        if entry.volume_id.is_empty()
+            || entry.camera.is_empty()
+            || entry.hour_key.is_empty()
+            || entry.delete_task_id.is_empty()
+        {
+            continue;
+        }
+
+        match entry.kind.as_str() {
+            "segment" if !entry.segment_id.is_empty() => {
+                let key = HourKey {
+                    volume_id: entry.volume_id,
+                    camera: entry.camera,
+                    hour_key: entry.hour_key,
+                };
+                segment_entries
+                    .entry(key)
+                    .or_default()
+                    .push((entry.segment_id, entry.delete_task_id));
+            }
+            "hour" => {
+                hour_entries.push((entry.volume_id, entry.camera, entry.hour_key));
+            }
+            _ => {}
+        }
+    }
+
+    let mut marked = 0_u64;
+    let now = now_ms();
+    let mut changed = Vec::new();
+
+    if !segment_entries.is_empty() {
+        let mut missing = 0_u64;
+        let mut duplicate = 0_u64;
+        let mut state = STATE.lock().unwrap();
+
+        for key in segment_entries.keys() {
+            ensure_hidx_disk_mirror_baseline(&mut state, key, now);
+        }
+
+        for (key, entries) in segment_entries {
+            let summary = if let Some(hour) = state.hours.get_mut(&key) {
+                let mut hour_marked = 0_u64;
+
+                for (segment_id, delete_task_id) in entries {
+                    match hour.segments.get_mut(&segment_id) {
+                        Some(segment)
+                            if segment.delete_task_id.as_deref()
+                                == Some(delete_task_id.as_str()) =>
+                        {
+                            if segment.status != SegmentStatus::Deleted {
+                                segment.status = SegmentStatus::Deleted;
+                                segment.updated_ms = now;
+                                hour_marked = hour_marked.saturating_add(1);
+                            } else {
+                                duplicate = duplicate.saturating_add(1);
+                            }
+                        }
+                        Some(_segment) => {
+                            duplicate = duplicate.saturating_add(1);
+                        }
+                        None => {
+                            missing = missing.saturating_add(1);
+                        }
+                    }
+                }
+
+                if hour_marked > 0 {
+                    hour.generation = next_generation();
+                    hour.disk_synced = false;
+                    hour.dirty_hidx = true;
+                    hour.updated_ms = now;
+                    marked = marked.saturating_add(hour_marked);
+
+                    Some((
+                        key.volume_id.clone(),
+                        key.camera.clone(),
+                        hour.volume_root.clone(),
+                        hour_summary(hour),
+                    ))
+                } else {
+                    None
+                }
+            } else {
+                missing = missing.saturating_add(entries.len() as u64);
+                None
+            };
+
+            if let Some(summary) = summary {
+                changed.push(summary);
+            }
+        }
+
+        for (volume_id, camera, volume_root, summary) in changed.drain(..) {
+            put_camera_summary(
+                &mut state,
+                volume_id,
+                camera,
+                volume_root,
+                summary,
+                now,
+                TTL_PRESERVE_MS,
+            );
+        }
+
+        state.delete_done_segments = state.delete_done_segments.saturating_add(marked);
+        state.duplicate_delete_skips = state.duplicate_delete_skips.saturating_add(duplicate);
+        state.missing_delete_marks = state.missing_delete_marks.saturating_add(missing);
+    }
+
+    for (volume_id, camera, hour_key) in hour_entries {
+        if mark_hour_deleted(
+            volume_id,
+            camera,
+            hour_key,
+            hidx_actual_tail_ttl_ms,
+            cidx_actual_ttl_ms,
+        ) {
+            marked = marked.saturating_add(1);
+        }
+    }
+
+    marked
 }
 
 pub fn mark_delete_failed(delete_task_id: String) -> u64 {

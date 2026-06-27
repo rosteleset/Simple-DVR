@@ -326,6 +326,41 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> 0
   end
 
+  def actual_index_retention_delete_batch(
+        entries,
+        hidx_actual_tail_ttl_ms \\ 0,
+        cidx_actual_ttl_ms \\ 0
+      )
+
+  def actual_index_retention_delete_batch(entries, hidx_actual_tail_ttl_ms, cidx_actual_ttl_ms)
+      when is_list(entries) do
+    case nif_actual_index_retention_delete_batch(
+           entries,
+           normalize_int(hidx_actual_tail_ttl_ms, 0),
+           normalize_int(cidx_actual_ttl_ms, 0)
+         ) do
+      {:ok, marked, failures} when is_integer(marked) and is_list(failures) ->
+        {:ok, %{marked: marked, failures: failures}}
+
+      {:error, reason} ->
+        {:error, reason}
+
+      other ->
+        {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def actual_index_retention_delete_batch(
+        _entries,
+        _hidx_actual_tail_ttl_ms,
+        _cidx_actual_ttl_ms
+      ),
+      do: :unavailable
+
   def actual_index_mark_delete_failed(delete_task_id) do
     nif_actual_index_mark_delete_failed(to_string(delete_task_id || ""))
   rescue
@@ -2311,6 +2346,13 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   defp nif_actual_index_mark_delete_done(_delete_task_id),
     do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_retention_delete_batch(
+         _entries,
+         _hidx_actual_tail_ttl_ms,
+         _cidx_actual_ttl_ms
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_actual_index_mark_delete_failed(_delete_task_id),
     do: :erlang.nif_error(:nif_not_loaded)

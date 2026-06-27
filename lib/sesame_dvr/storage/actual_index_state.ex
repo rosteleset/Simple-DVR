@@ -850,6 +850,20 @@ defmodule SesameDvr.Storage.ActualIndexState do
   def mark_delete_done(delete_task_id),
     do: FFmpegIngest.actual_index_mark_delete_done(delete_task_id)
 
+  def retention_delete_batch(entries) when is_list(entries) do
+    result =
+      FFmpegIngest.actual_index_retention_delete_batch(
+        entries,
+        hidx_actual_tail_ttl_ms(),
+        cidx_actual_ttl_ms()
+      )
+
+    persist_successful_hour_delete_journals(entries, result)
+    result
+  end
+
+  def retention_delete_batch(_entries), do: :unavailable
+
   def mark_delete_failed(delete_task_id),
     do: FFmpegIngest.actual_index_mark_delete_failed(delete_task_id)
 
@@ -878,6 +892,47 @@ defmodule SesameDvr.Storage.ActualIndexState do
        do: [{volume_id, camera}]
 
   defp mark_entry_camera_key(_entry), do: []
+
+  defp persist_successful_hour_delete_journals(entries, {:ok, %{failures: failures}})
+       when is_list(failures) do
+    failed_paths =
+      failures
+      |> Enum.flat_map(fn
+        {path, _reason} when is_binary(path) -> [path]
+        _other -> []
+      end)
+      |> MapSet.new()
+
+    # Directory deletes use mark_hour_deleted semantics internally, so keep
+    # the existing CIDX dirty-journal behavior for successful hour tombstones.
+    # File segment done transitions were not journaled on this wrapper before.
+    :ok = persist_successful_hour_delete_journals_for_entries(failed_paths, entries)
+  end
+
+  defp persist_successful_hour_delete_journals(_entries, _result), do: :ok
+
+  defp persist_successful_hour_delete_journals_for_entries(failed_paths, entries) do
+    entries
+    |> Enum.reject(fn entry -> MapSet.member?(failed_paths, Map.get(entry, :path)) end)
+    |> Enum.flat_map(fn
+      %{kind: "hour", volume_id: volume_id, camera: camera}
+      when is_binary(volume_id) and volume_id != "" and is_binary(camera) and camera != "" ->
+        [{volume_id, camera}]
+
+      %{"kind" => "hour", "volume_id" => volume_id, "camera" => camera}
+      when is_binary(volume_id) and volume_id != "" and is_binary(camera) and camera != "" ->
+        [{volume_id, camera}]
+
+      _entry ->
+        []
+    end)
+    |> Enum.uniq()
+    |> Enum.each(fn {volume_id, camera} ->
+      persist_cidx_actual_journal(volume_id, camera, [])
+    end)
+
+    :ok
+  end
 
   def cidx_pending_key_age_stats(keys, _opts \\ []) do
     keys

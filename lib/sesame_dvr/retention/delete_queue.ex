@@ -1290,6 +1290,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
         {state, :accepted}
 
       not actual_index_task? and
+        not ephemeral_delete_task?(task) and
         not bypass_path_delete_block_state?(opts) and
           PathDeleteBlockState.delete_blocked?(task) ->
         {Map.update!(state, :path_delete_block_skips, &(&1 + 1)), :accepted}
@@ -1625,7 +1626,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
           end
       end
 
-    if Keyword.get(opts, :journal?, true) and actual_index_mark == :ignore do
+    if Keyword.get(opts, :journal?, true) and journal_delete_task?(task) do
       DeletePendingJournal.put_pending(task, volume_key, state.volume_roots, opts)
     end
 
@@ -1754,7 +1755,22 @@ defmodule SesameDvr.Retention.DeleteQueue do
     |> Enum.filter(&journal_delete_task?/1)
   end
 
-  defp journal_delete_task?(task), do: actual_index_delete_task(task) == :ignore
+  defp journal_delete_task?(task),
+    do: actual_index_delete_task(task) == :ignore and not ephemeral_delete_task?(task)
+
+  defp ephemeral_delete_task?(%{source: source}) when source in [:live_buffer, "live_buffer"],
+    do: true
+
+  defp ephemeral_delete_task?(%{"source" => source}) when source in [:live_buffer, "live_buffer"],
+    do: true
+
+  defp ephemeral_delete_task?(%{metric: metric}) when metric in [:live_buffer, "live_buffer"],
+    do: true
+
+  defp ephemeral_delete_task?(%{"metric" => metric}) when metric in [:live_buffer, "live_buffer"],
+    do: true
+
+  defp ephemeral_delete_task?(_task), do: false
 
   defp bypass_path_delete_block_state?(opts) do
     Keyword.get(opts, :bypass_path_delete_block_state?, false)
@@ -2168,6 +2184,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp do_delete_file_tasks_batch(tasks) do
     case rm_files_without_listing(tasks) do
+      {:indexed_ok, counters, failed_results} ->
+        {:indexed_file_batch, counters, failed_results}
+
       {:ok, counters} ->
         {:file_batch, counters}
 
@@ -2203,6 +2222,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp do_delete_dir_tasks_batch(tasks) do
     case rm_dirs_without_listing(tasks) do
+      {:indexed_ok, results} ->
+        {:indexed_batch, results}
+
       {:ok, counters_by_path} ->
         {:batch, Enum.map(tasks, &{&1, {:ok, Map.fetch!(counters_by_path, &1.path)}})}
 
@@ -2255,7 +2277,39 @@ defmodule SesameDvr.Retention.DeleteQueue do
     {state, action}
   end
 
+  defp apply_worker_result(state, _tasks, {:indexed_file_batch, counters, failed_results})
+       when is_map(counters) and is_list(failed_results) do
+    state = apply_successful_file_batch_delete(state, counters)
+    {state, failed_count} = apply_failed_delete_results(state, failed_results)
+    action = worker_batch_action(state, failed_count)
+
+    {state, action}
+  end
+
+  defp apply_worker_result(state, _tasks, {:indexed_batch, results}) do
+    apply_batch_worker_results(state, results, actual_committed?: true)
+  end
+
   defp apply_worker_result(state, _tasks, {:batch, results}) do
+    apply_batch_worker_results(state, results, actual_committed?: false)
+  end
+
+  defp apply_worker_result(state, task, {:error, reason}) do
+    Logger.warning("retention delete queue failed path=#{task.path} reason=#{inspect(reason)}")
+
+    trace_delete_queue_failed(task, reason)
+    :ok = mark_delete_failed(task, reason, state)
+
+    state =
+      state
+      |> Map.update!(:failures, &(&1 + 1))
+      |> enqueue_failed_task(task)
+
+    action = if map_size(state.tasks) > 1, do: :dispatch, else: :retry_later
+    {state, action}
+  end
+
+  defp apply_batch_worker_results(state, results, opts) do
     {state, failed_count, index_changes, skipped_index_changes, done_tasks} =
       Enum.reduce(results, {state, 0, [], 0, []}, fn
         {task, {:ok, counters}},
@@ -2291,40 +2345,17 @@ defmodule SesameDvr.Retention.DeleteQueue do
           }
       end)
 
-    :ok = mark_delete_done(Enum.reverse(done_tasks), state)
+    unless Keyword.get(opts, :actual_committed?, false) do
+      :ok = mark_delete_done(Enum.reverse(done_tasks), state)
+    end
 
     state =
       state
       |> enqueue_dir_index_tombstones(index_changes)
       |> Map.update!(:missing_dir_index_skipped, &(&1 + skipped_index_changes))
 
-    action =
-      cond do
-        map_size(state.tasks) == 0 ->
-          :retry_later
+    action = worker_batch_action(state, failed_count)
 
-        failed_count > 0 and map_size(state.tasks) <= failed_count ->
-          :retry_later
-
-        true ->
-          :dispatch
-      end
-
-    {state, action}
-  end
-
-  defp apply_worker_result(state, task, {:error, reason}) do
-    Logger.warning("retention delete queue failed path=#{task.path} reason=#{inspect(reason)}")
-
-    trace_delete_queue_failed(task, reason)
-    :ok = mark_delete_failed(task, reason, state)
-
-    state =
-      state
-      |> Map.update!(:failures, &(&1 + 1))
-      |> enqueue_failed_task(task)
-
-    action = if map_size(state.tasks) > 1, do: :dispatch, else: :retry_later
     {state, action}
   end
 
@@ -2336,6 +2367,41 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp enqueue_failed_tasks(state, tasks) when is_list(tasks) do
     Enum.reduce(tasks, state, &enqueue_failed_task(&2, &1))
+  end
+
+  defp apply_failed_delete_results(state, results) when is_list(results) do
+    Enum.reduce(results, {state, 0}, fn
+      {task, {:error, reason}}, {state, failed_count} ->
+        Logger.warning(
+          "retention delete queue failed path=#{task.path} reason=#{inspect(reason)}"
+        )
+
+        trace_delete_queue_failed(task, reason)
+        :ok = mark_delete_failed(task, reason, state)
+
+        state =
+          state
+          |> Map.update!(:failures, &(&1 + 1))
+          |> enqueue_failed_task(task)
+
+        {state, failed_count + 1}
+
+      _result, acc ->
+        acc
+    end)
+  end
+
+  defp worker_batch_action(state, failed_count) do
+    cond do
+      map_size(state.tasks) == 0 ->
+        :retry_later
+
+      failed_count > 0 and map_size(state.tasks) <= failed_count ->
+        :retry_later
+
+      true ->
+        :dispatch
+    end
   end
 
   defp apply_runtime_enabled(%{enabled: false} = state) do
@@ -3054,20 +3120,18 @@ defmodule SesameDvr.Retention.DeleteQueue do
         {:error, :unsafe_path}
 
       true ->
-        paths = Enum.map(tasks, &expanded_path(&1.path))
+        case rm_indexed_tasks_without_listing(tasks, false) do
+          {:ok, successful_tasks, failed_results} ->
+            {:indexed_ok, delete_file_batch_counters(successful_tasks), failed_results}
 
-        case RawFileIO.rm_batch(paths, false, delete_io_opts(:delete_file, tasks)) do
-          :ok ->
-            {:ok, delete_file_batch_counters(tasks)}
+          :ignore ->
+            rm_files_without_listing_generic(tasks)
 
-          {:error, reason} when reason in [:disabled, :unavailable] ->
-            rm_files_system(paths, tasks)
+          :unavailable ->
+            rm_files_without_listing_generic(tasks)
 
-          {:error, {path, reason}} ->
-            {:error, {:rm_files_failed, path, reason}}
-
-          {:error, reason} ->
-            {:error, reason}
+          {:error, _reason} = error ->
+            error
         end
     end
   end
@@ -3078,22 +3142,167 @@ defmodule SesameDvr.Retention.DeleteQueue do
         {:error, :unsafe_path}
 
       true ->
-        paths = Enum.map(tasks, &expanded_path(&1.path))
+        case rm_indexed_tasks_without_listing(tasks, true) do
+          {:ok, successful_tasks, failed_results} ->
+            counters_by_path = delete_dir_batch_counters(successful_tasks)
 
-        case RawFileIO.rm_batch(paths, true, delete_io_opts(:delete_dir, tasks)) do
-          :ok ->
-            {:ok, delete_dir_batch_counters(tasks)}
+            results =
+              indexed_dir_batch_results(tasks, counters_by_path, failed_results)
 
-          {:error, reason} when reason in [:disabled, :unavailable] ->
-            rm_dirs_system(paths, tasks)
+            {:indexed_ok, results}
 
-          {:error, {path, reason}} ->
-            {:error, {:rm_dirs_failed, path, reason}}
+          :ignore ->
+            rm_dirs_without_listing_generic(tasks)
 
-          {:error, reason} ->
-            {:error, reason}
+          :unavailable ->
+            rm_dirs_without_listing_generic(tasks)
+
+          {:error, _reason} = error ->
+            error
         end
     end
+  end
+
+  defp rm_files_without_listing_generic(tasks) do
+    paths = Enum.map(tasks, &expanded_path(&1.path))
+
+    case RawFileIO.rm_batch(paths, false, delete_io_opts(:delete_file, tasks)) do
+      :ok ->
+        {:ok, delete_file_batch_counters(tasks)}
+
+      {:error, reason} when reason in [:disabled, :unavailable] ->
+        rm_files_system(paths, tasks)
+
+      {:error, {path, reason}} ->
+        {:error, {:rm_files_failed, path, reason}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp rm_dirs_without_listing_generic(tasks) do
+    paths = Enum.map(tasks, &expanded_path(&1.path))
+
+    case RawFileIO.rm_batch(paths, true, delete_io_opts(:delete_dir, tasks)) do
+      :ok ->
+        {:ok, delete_dir_batch_counters(tasks)}
+
+      {:error, reason} when reason in [:disabled, :unavailable] ->
+        rm_dirs_system(paths, tasks)
+
+      {:error, {path, reason}} ->
+        {:error, {:rm_dirs_failed, path, reason}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp rm_indexed_tasks_without_listing(tasks, recursive?) do
+    with {:ok, entries} <- indexed_retention_delete_entries(tasks, recursive?),
+         {:ok, %{failures: failures}} <- ActualIndexState.retention_delete_batch(entries) do
+      failed_by_path = failed_delete_results_by_path(failures)
+
+      successful_tasks =
+        Enum.reject(tasks, fn task ->
+          Map.has_key?(failed_by_path, expanded_path(task.path))
+        end)
+
+      failed_results =
+        tasks
+        |> Enum.flat_map(fn task ->
+          path = expanded_path(task.path)
+
+          case Map.fetch(failed_by_path, path) do
+            {:ok, reason} -> [{task, {:error, reason}}]
+            :error -> []
+          end
+        end)
+
+      {:ok, successful_tasks, failed_results}
+    else
+      :ignore -> :ignore
+      :unavailable -> :unavailable
+      {:error, _reason} = error -> error
+      _other -> :unavailable
+    end
+  end
+
+  defp indexed_retention_delete_entries(tasks, recursive?) do
+    tasks
+    |> Enum.reduce_while([], fn task, entries ->
+      path = expanded_path(task.path)
+
+      case actual_index_delete_task(task) do
+        {:ok, volume_id, camera, hour_key, segment_id, delete_task_id} ->
+          {:cont,
+           [
+             %{
+               kind: "segment",
+               path: path,
+               recursive: recursive?,
+               volume_id: volume_id,
+               camera: camera,
+               hour_key: hour_key,
+               segment_id: segment_id,
+               delete_task_id: delete_task_id
+             }
+             | entries
+           ]}
+
+        {:ok_hour, volume_id, camera, hour_key, delete_task_id} ->
+          {:cont,
+           [
+             %{
+               kind: "hour",
+               path: path,
+               recursive: recursive?,
+               volume_id: volume_id,
+               camera: camera,
+               hour_key: hour_key,
+               segment_id: "",
+               delete_task_id: delete_task_id
+             }
+             | entries
+           ]}
+
+        :ignore ->
+          {:halt, :ignore}
+      end
+    end)
+    |> case do
+      :ignore -> :ignore
+      [] -> :ignore
+      entries -> {:ok, Enum.reverse(entries)}
+    end
+  end
+
+  defp failed_delete_results_by_path(failures) when is_list(failures) do
+    failures
+    |> Enum.flat_map(fn
+      {path, reason} when is_binary(path) -> [{path, reason}]
+      _other -> []
+    end)
+    |> Map.new()
+  end
+
+  defp failed_delete_results_by_path(_failures), do: %{}
+
+  defp indexed_dir_batch_results(tasks, counters_by_path, failed_results) do
+    failed_by_path =
+      failed_results
+      |> Enum.map(fn {task, {:error, reason}} -> {expanded_path(task.path), reason} end)
+      |> Map.new()
+
+    Enum.map(tasks, fn task ->
+      path = expanded_path(task.path)
+
+      case Map.fetch(failed_by_path, path) do
+        {:ok, reason} -> {task, {:error, reason}}
+        :error -> {task, {:ok, Map.fetch!(counters_by_path, task.path)}}
+      end
+    end)
   end
 
   defp rm_files_system(paths, tasks) do
