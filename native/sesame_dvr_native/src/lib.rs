@@ -7148,7 +7148,7 @@ fn nif_actual_index_retention_hour_candidates<'a>(
     )
 }
 
-#[rustler::nif]
+#[rustler::nif(schedule = "DirtyCpu")]
 fn nif_actual_index_retention_plan<'a>(
     env: Env<'a>,
     requests: Vec<actual_index_state::RetentionPlanRequestTerm>,

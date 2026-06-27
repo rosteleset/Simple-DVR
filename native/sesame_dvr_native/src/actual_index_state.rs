@@ -1,6 +1,6 @@
 use once_cell::sync::Lazy;
 use rustler::{Encoder, Env, LocalPid, NifResult, Term};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
@@ -33,6 +33,7 @@ const HIDX_FLAG_HAS_DURATION: u32 = 0x02;
 const TTL_INFINITY_MS: i64 = 0;
 const TTL_PRESERVE_MS: i64 = -1;
 const TTL_INFINITY_STATS_MS: i64 = -1;
+const ACTUAL_INDEX_PRUNE_INTERVAL_MS: i64 = 30_000;
 
 mod atoms {
     rustler::atoms! {
@@ -149,6 +150,7 @@ struct ActualCameraState {
     camera: String,
     volume_root: String,
     hours: HashMap<String, HourSummary>,
+    retention_hour_keys: BTreeSet<String>,
     deleted_hours: HashSet<String>,
     generation: u64,
     dirty_cidx: bool,
@@ -241,11 +243,12 @@ impl ActualIndexTtlConfig {
 #[derive(Default)]
 struct ActualIndexState {
     hours: HashMap<HourKey, ActualHourState>,
-    hours_by_camera: HashMap<CameraKey, HashSet<String>>,
+    hours_by_camera: HashMap<CameraKey, BTreeSet<String>>,
     cameras: HashMap<CameraKey, ActualCameraState>,
     hidx_disk_mirror: HashMap<HourKey, HidxDiskMirrorState>,
     cidx_disk_mirror: HashMap<CameraKey, CidxDiskMirrorState>,
     deleted_hour_tombstones: HashMap<HourKey, i64>,
+    last_prune_ms: i64,
     committed_segments: u64,
     delete_queued_segments: u64,
     delete_active_segments: u64,
@@ -507,6 +510,40 @@ fn remove_hidx_actual_and_mirror(state: &mut ActualIndexState, key: &HourKey) {
     state.hours.remove(key);
     unindex_hour(state, key);
     state.hidx_disk_mirror.remove(key);
+}
+
+fn summary_retention_indexable(summary: &HourSummary) -> bool {
+    summary.count > 0
+}
+
+fn update_camera_retention_index(camera_state: &mut ActualCameraState, hour_key: &str) {
+    if camera_state.deleted_hours.contains(hour_key) {
+        camera_state.retention_hour_keys.remove(hour_key);
+        return;
+    }
+
+    if camera_state
+        .hours
+        .get(hour_key)
+        .is_some_and(summary_retention_indexable)
+    {
+        camera_state
+            .retention_hour_keys
+            .insert(hour_key.to_string());
+    } else {
+        camera_state.retention_hour_keys.remove(hour_key);
+    }
+}
+
+fn rebuild_camera_retention_index(camera_state: &mut ActualCameraState) {
+    camera_state.retention_hour_keys = camera_state
+        .hours
+        .iter()
+        .filter(|(hour_key, summary)| {
+            summary_retention_indexable(summary) && !camera_state.deleted_hours.contains(*hour_key)
+        })
+        .map(|(hour_key, _summary)| hour_key.clone())
+        .collect();
 }
 
 fn remove_cidx_actual_and_mirror(state: &mut ActualIndexState, key: &CameraKey) {
@@ -783,7 +820,7 @@ fn ensure_cidx_camera_loaded_for_plan(
 
     {
         let mut state = STATE.lock().unwrap();
-        prune_state(&mut state, now);
+        maybe_prune_state(&mut state, now);
         state.cidx_actual_reads = state.cidx_actual_reads.saturating_add(1);
         if state.cameras.contains_key(&key) {
             state.cidx_actual_hits = state.cidx_actual_hits.saturating_add(1);
@@ -838,6 +875,7 @@ fn install_cidx_snapshot(
             camera: camera.clone(),
             volume_root: volume_root.clone(),
             hours: HashMap::new(),
+            retention_hour_keys: BTreeSet::new(),
             deleted_hours: HashSet::new(),
             generation: snapshot.generation,
             dirty_cidx: false,
@@ -870,6 +908,7 @@ fn install_cidx_snapshot(
             .entry(entry.hour_key.clone())
             .or_insert(summary);
     }
+    rebuild_camera_retention_index(camera_state);
 
     let mirror_bytes = mirror_hours
         .values()
@@ -898,26 +937,41 @@ fn retention_plan_candidate_hours(
     };
     let mut by_hour = HashMap::<String, RetentionPlanCandidateHour>::new();
     let mut state = STATE.lock().unwrap();
-    prune_state(&mut state, now);
+    maybe_prune_state(&mut state, now);
     state.hidx_materializer_reads = state.hidx_materializer_reads.saturating_add(1);
 
     if let Some(camera_state) = state.cameras.get(&camera_key) {
-        for (hour_key, summary) in &camera_state.hours {
-            if camera_state.deleted_hours.contains(hour_key) {
-                continue;
+        for hour_key in &camera_state.retention_hour_keys {
+            if matches!(
+                hour_key_starts_before_cutoff(hour_key, request.cutoff_ms),
+                Some(false)
+            ) {
+                break;
             }
-            if summary_needs_retention(summary, request.cutoff_ms) {
-                let hour_path = retention_plan_hour_path(request, hour_key, &summary.hour_path);
-                by_hour.insert(
-                    hour_key.clone(),
-                    retention_plan_candidate_from_summary(summary, hour_path, request.cutoff_ms),
-                );
+            if let Some(summary) = camera_state.hours.get(hour_key) {
+                if summary_needs_retention(summary, request.cutoff_ms) {
+                    let hour_path = retention_plan_hour_path(request, hour_key, &summary.hour_path);
+                    by_hour.insert(
+                        hour_key.clone(),
+                        retention_plan_candidate_from_summary(
+                            summary,
+                            hour_path,
+                            request.cutoff_ms,
+                        ),
+                    );
+                }
             }
         }
     }
 
     if let Some(hour_keys) = state.hours_by_camera.get(&camera_key) {
         for hour_key in hour_keys {
+            if matches!(
+                hour_key_starts_before_cutoff(hour_key, request.cutoff_ms),
+                Some(false)
+            ) {
+                break;
+            }
             let key = HourKey {
                 volume_id: request.volume_id.clone(),
                 camera: request.camera.clone(),
@@ -1349,6 +1403,13 @@ fn hour_fully_before_cutoff(hour_key: &str, cutoff_ms: i64) -> bool {
         .is_some_and(|end_ms| end_ms < cutoff_ms)
 }
 
+fn hour_key_starts_before_cutoff(hour_key: &str, cutoff_ms: i64) -> Option<bool> {
+    hidx_hour_start_unix(hour_key)
+        .ok()
+        .and_then(|start_unix| start_unix.checked_mul(1_000))
+        .map(|start_ms| start_ms < cutoff_ms)
+}
+
 fn retention_plan_hour_path(
     request: &RetentionPlanRequestTerm,
     hour_key: &str,
@@ -1674,6 +1735,7 @@ pub fn cidx_restore_entries(entries: Vec<CidxRestoreEntryTerm>) -> u64 {
                     camera: entry.camera.clone(),
                     volume_root: entry.volume_root.clone(),
                     hours: HashMap::new(),
+                    retention_hour_keys: BTreeSet::new(),
                     deleted_hours: HashSet::new(),
                     generation: 0,
                     dirty_cidx: false,
@@ -1731,7 +1793,9 @@ pub fn cidx_restore_entries(entries: Vec<CidxRestoreEntryTerm>) -> u64 {
             camera_state.deleted_hours.remove(&summary.hour_key);
         }
 
-        camera_state.hours.insert(summary.hour_key.clone(), summary);
+        let summary_hour_key = summary.hour_key.clone();
+        camera_state.hours.insert(summary_hour_key.clone(), summary);
+        update_camera_retention_index(camera_state, &summary_hour_key);
         camera_state.dirty_cidx =
             camera_has_unapplied_cidx_changes_against_mirror(camera_state, mirror.as_ref());
         restored = restored.saturating_add(1);
@@ -1791,6 +1855,7 @@ pub fn cidx_camera_snapshot_term<'a>(
                         camera: camera.clone(),
                         volume_root: volume_root.clone(),
                         hours: HashMap::new(),
+                        retention_hour_keys: BTreeSet::new(),
                         deleted_hours: HashSet::new(),
                         generation: snapshot.generation,
                         dirty_cidx: false,
@@ -1823,6 +1888,7 @@ pub fn cidx_camera_snapshot_term<'a>(
                     .entry(entry.hour_key.clone())
                     .or_insert(summary);
             }
+            rebuild_camera_retention_index(camera_state);
 
             let mirror_bytes = mirror_hours
                 .values()
@@ -2582,6 +2648,7 @@ fn mark_hidx_deleted_hour_materialized_job(
             summary.updated_ms = now;
             camera_state.dirty_cidx = true;
             camera_state.updated_ms = now;
+            update_camera_retention_index(camera_state, &job.hour_key);
         }
     }
 
@@ -3864,6 +3931,7 @@ fn put_camera_summary(
             camera,
             volume_root: volume_root.clone(),
             hours: HashMap::new(),
+            retention_hour_keys: BTreeSet::new(),
             deleted_hours: HashSet::new(),
             generation: 0,
             dirty_cidx: false,
@@ -3887,13 +3955,15 @@ fn put_camera_summary(
         camera_state.expires_at_ms = expires_at(now_ms, cidx_actual_ttl_ms);
     }
 
+    let summary_hour_key = summary.hour_key.clone();
     if summary.count == 0 {
-        camera_state.deleted_hours.insert(summary.hour_key.clone());
+        camera_state.deleted_hours.insert(summary_hour_key.clone());
     } else {
-        camera_state.deleted_hours.remove(&summary.hour_key);
+        camera_state.deleted_hours.remove(&summary_hour_key);
     }
 
-    camera_state.hours.insert(summary.hour_key.clone(), summary);
+    camera_state.hours.insert(summary_hour_key.clone(), summary);
+    update_camera_retention_index(camera_state, &summary_hour_key);
 }
 
 fn hour_summary(hour: &ActualHourState) -> HourSummary {
@@ -5540,7 +5610,20 @@ fn hidx_actual_memory_bytes(state: &ActualIndexState) -> u64 {
             .deleted_hour_tombstones
             .keys()
             .fold(0_u64, |acc, key| acc + hour_key_heap_bytes(key));
-    hours.saturating_add(tombstones)
+    let hours_by_camera = hash_map_bytes(&state.hours_by_camera)
+        + state
+            .hours_by_camera
+            .iter()
+            .fold(0_u64, |acc, (camera_key, hour_keys)| {
+                acc + camera_key_heap_bytes(camera_key)
+                    + btree_set_bytes(hour_keys)
+                    + hour_keys
+                        .iter()
+                        .fold(0_u64, |acc, hour_key| acc + string_heap_bytes(hour_key))
+            });
+    hours
+        .saturating_add(tombstones)
+        .saturating_add(hours_by_camera)
 }
 
 fn hidx_disk_mirror_memory_bytes(state: &ActualIndexState) -> u64 {
@@ -5611,6 +5694,11 @@ fn camera_state_heap_bytes(camera: &ActualCameraState) -> u64 {
             .deleted_hours
             .iter()
             .fold(0_u64, |acc, hour_key| acc + string_heap_bytes(hour_key))
+        + btree_set_bytes(&camera.retention_hour_keys)
+        + camera
+            .retention_hour_keys
+            .iter()
+            .fold(0_u64, |acc, hour_key| acc + string_heap_bytes(hour_key))
         + scalar_bytes(&camera.expires_at_ms)
 }
 
@@ -5664,6 +5752,10 @@ fn hash_map_bytes<K, V>(map: &HashMap<K, V>) -> u64 {
 fn hash_set_bytes<T>(set: &HashSet<T>) -> u64 {
     (std::mem::size_of::<HashSet<T>>() + set.capacity().saturating_mul(std::mem::size_of::<T>()))
         as u64
+}
+
+fn btree_set_bytes<T>(set: &BTreeSet<T>) -> u64 {
+    (std::mem::size_of::<BTreeSet<T>>() + set.len().saturating_mul(std::mem::size_of::<T>())) as u64
 }
 
 fn vec_bytes<T>(value: &Vec<T>) -> u64 {
@@ -5857,6 +5949,7 @@ fn compact_camera_materialized_deleted_hours(camera: &mut ActualCameraState) -> 
 
     for hour_key in &removed {
         camera.hours.remove(hour_key);
+        camera.retention_hour_keys.remove(hour_key);
         camera.deleted_hours.remove(hour_key);
     }
     if !removed.is_empty() {
@@ -5959,6 +6052,15 @@ fn prune_state(state: &mut ActualIndexState, now: i64) {
     prune_hidx_actual_head(state, now);
     prune_hidx_disk_mirror(state, now);
     prune_cidx_disk_mirror(state, now);
+}
+
+fn maybe_prune_state(state: &mut ActualIndexState, now: i64) {
+    if state.last_prune_ms <= 0
+        || now.saturating_sub(state.last_prune_ms) >= ACTUAL_INDEX_PRUNE_INTERVAL_MS
+    {
+        prune_state(state, now);
+        state.last_prune_ms = now;
+    }
 }
 
 fn prune_tombstones(state: &mut ActualIndexState, now: i64) {
@@ -6118,7 +6220,7 @@ fn segment_status_str(status: SegmentStatus) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::{HashMap, HashSet};
+    use std::collections::{BTreeSet, HashMap, HashSet};
 
     #[test]
     fn hidx_file_loader_reads_native_writer_segment_payload_layout() {
@@ -6193,6 +6295,7 @@ mod tests {
             camera: key.camera.clone(),
             volume_root: "/tmp/test-volume".to_string(),
             hours: HashMap::from([(hour_key.clone(), partial_summary.clone())]),
+            retention_hour_keys: BTreeSet::new(),
             deleted_hours: HashSet::new(),
             generation: 42,
             dirty_cidx: true,
@@ -6239,6 +6342,62 @@ mod tests {
             &key,
             state.cameras.get(&key).unwrap()
         ));
+    }
+
+    #[test]
+    fn camera_retention_index_tracks_present_sorted_hours() {
+        let mut camera_state = ActualCameraState {
+            volume_id: "test-volume".to_string(),
+            camera: "test-camera".to_string(),
+            volume_root: "/tmp/test-volume".to_string(),
+            hours: HashMap::new(),
+            retention_hour_keys: BTreeSet::new(),
+            deleted_hours: HashSet::new(),
+            generation: 0,
+            dirty_cidx: false,
+            disk_generation: 0,
+            last_materialized_at_ms: 0,
+            updated_ms: 0,
+            expires_at_ms: TTL_INFINITY_MS,
+        };
+
+        camera_state.hours.insert(
+            "2026/06/26/03".to_string(),
+            test_cidx_summary("2026/06/26/03", 1, 2, 2_000),
+        );
+        camera_state.hours.insert(
+            "2026/06/26/01".to_string(),
+            test_cidx_summary("2026/06/26/01", 1, 2, 2_000),
+        );
+        camera_state.hours.insert(
+            "2026/06/26/02".to_string(),
+            test_cidx_summary("2026/06/26/02", 1, 0, 0),
+        );
+        camera_state
+            .deleted_hours
+            .insert("2026/06/26/03".to_string());
+
+        rebuild_camera_retention_index(&mut camera_state);
+        assert_eq!(
+            camera_state
+                .retention_hour_keys
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec!["2026/06/26/01".to_string()]
+        );
+
+        camera_state.deleted_hours.remove("2026/06/26/03");
+        update_camera_retention_index(&mut camera_state, "2026/06/26/03");
+
+        assert_eq!(
+            camera_state
+                .retention_hour_keys
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec!["2026/06/26/01".to_string(), "2026/06/26/03".to_string()]
+        );
     }
 
     #[test]
