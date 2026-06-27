@@ -14,7 +14,7 @@ defmodule SesameDvr.Storage.VolumeManager do
   alias SesameDvr.Storage.VolumeStatus
   alias SesameDvr.Storage.VolumeWriteState
 
-  @default_snapshot_ttl_ms 1_000
+  @default_snapshot_ttl_ms 20_000
   @default_cursor_persist_interval_ms 5_000
   # Archive target selection reads this snapshot for every segment without
   # touching mount/df/stat on the commit path. Refresh it in the background, but
@@ -290,6 +290,8 @@ defmodule SesameDvr.Storage.VolumeManager do
         target_snapshot: nil,
         target_snapshot_cached_at_ms: nil,
         target_snapshot_timer_ref: nil,
+        target_snapshot_refresh_task_ref: nil,
+        target_snapshot_refresh_task_pid: nil,
         cursors: %{},
         cursors_loaded?: false,
         cursors_dirty?: false,
@@ -375,7 +377,30 @@ defmodule SesameDvr.Storage.VolumeManager do
     state =
       state
       |> Map.put(:target_snapshot_timer_ref, nil)
-      |> refresh_target_snapshot()
+      |> start_target_snapshot_refresh()
+
+    {:noreply, state}
+  end
+
+  def handle_info({ref, result}, %{target_snapshot_refresh_task_ref: ref} = state) do
+    Process.demonitor(ref, [:flush])
+
+    state =
+      state
+      |> finish_target_snapshot_refresh_task()
+      |> apply_target_snapshot_refresh_result(result)
+      |> schedule_target_snapshot_refresh()
+
+    {:noreply, state}
+  end
+
+  def handle_info(
+        {:DOWN, ref, :process, _pid, _reason},
+        %{target_snapshot_refresh_task_ref: ref} = state
+      ) do
+    state =
+      state
+      |> finish_target_snapshot_refresh_task()
       |> schedule_target_snapshot_refresh()
 
     {:noreply, state}
@@ -514,11 +539,36 @@ defmodule SesameDvr.Storage.VolumeManager do
     end
   end
 
-  defp refresh_target_snapshot(state) do
-    config = Store.get()
-    snapshot = VolumeStatus.snapshot(config, @target_snapshot_opts)
-    now_ms = System.monotonic_time(:millisecond)
+  defp start_target_snapshot_refresh(state) do
+    if Map.get(state, :target_snapshot_refresh_task_ref) do
+      state
+    else
+      task =
+        Task.async(fn ->
+          try do
+            config = Store.get()
+            snapshot = VolumeStatus.snapshot(config, @target_snapshot_opts)
+            {:ok, config, snapshot, System.monotonic_time(:millisecond)}
+          rescue
+            error -> {:error, Exception.message(error)}
+          catch
+            kind, reason -> {:error, {kind, reason}}
+          end
+        end)
 
+      state
+      |> Map.put(:target_snapshot_refresh_task_ref, task.ref)
+      |> Map.put(:target_snapshot_refresh_task_pid, task.pid)
+    end
+  end
+
+  defp finish_target_snapshot_refresh_task(state) do
+    state
+    |> Map.put(:target_snapshot_refresh_task_ref, nil)
+    |> Map.put(:target_snapshot_refresh_task_pid, nil)
+  end
+
+  defp apply_target_snapshot_refresh_result(state, {:ok, %Config{} = config, snapshot, now_ms}) do
     log_volume_transitions(volume_transitions(Map.get(state, :target_snapshot), snapshot))
     put_cached_snapshot(snapshot_cache_key(config, @target_snapshot_opts), snapshot, now_ms)
 
@@ -526,11 +576,9 @@ defmodule SesameDvr.Storage.VolumeManager do
       target_snapshot: snapshot,
       target_snapshot_cached_at_ms: now_ms
     })
-  rescue
-    _error -> state
-  catch
-    :exit, _reason -> state
   end
+
+  defp apply_target_snapshot_refresh_result(state, _result), do: state
 
   defp target_snapshot_refresh_interval_ms do
     :sesame_dvr

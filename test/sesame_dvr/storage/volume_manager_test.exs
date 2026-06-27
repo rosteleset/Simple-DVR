@@ -268,6 +268,50 @@ defmodule SesameDvr.Storage.VolumeManagerTest do
     refute_receive :df_called, 20
   end
 
+  test "default snapshot ttl keeps status fresh long enough for polling UIs" do
+    root = tmp_dir()
+    volume = %Volume{id: "a", root: Path.join(root, "a")}
+    File.mkdir_p!(volume.root)
+
+    config = config([volume], %WritePolicy{type: "single", volume_id: "a"})
+
+    old_config = :sys.get_state(Store)
+    old_volume_manager = :sys.get_state(VolumeManager)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      :sys.replace_state(VolumeManager, fn _state -> old_volume_manager end)
+      File.rm_rf(root)
+    end)
+
+    :sys.replace_state(Store, fn _state -> config end)
+
+    parent = self()
+    volume_root = volume.root
+
+    opts = [
+      mountinfo: "",
+      df: fn ^volume_root ->
+        send(parent, :df_called)
+        {:ok, %{availableBytes: 800, usedBytes: 200, totalBytes: 1_000, usedPercent: 20}}
+      end
+    ]
+
+    assert {:ok, %Volume{id: "a"}, %{state: "writable"}} =
+             VolumeManager.select_volume("cam1", opts)
+
+    assert_receive :df_called
+
+    :sys.replace_state(VolumeManager, fn state ->
+      Map.put(state, :snapshot_cached_at_ms, System.monotonic_time(:millisecond) - 5_000)
+    end)
+
+    assert {:ok, %Volume{id: "a"}, %{state: "writable"}} =
+             VolumeManager.select_volume("cam1", opts)
+
+    refute_receive :df_called, 20
+  end
+
   test "cached_snapshot reads the shared snapshot cache without calling the manager" do
     root = tmp_dir()
     volume = %Volume{id: "a", root: Path.join(root, "a")}
