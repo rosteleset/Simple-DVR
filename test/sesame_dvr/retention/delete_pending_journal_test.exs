@@ -40,6 +40,22 @@ defmodule SesameDvr.Retention.DeletePendingJournalTest do
              DeletePendingJournal.replay_volume_roots(volume_roots)
   end
 
+  test "routes done records by transient io volume key without persisting it", %{
+    volume_roots: volume_roots
+  } do
+    path = "/outside-volume-root/cam-a/2026/06/08/01/segment.fmp4"
+    task = %{type: :file, path: path, bytes: 12, io_volume_key: {:volume, "volume-a"}}
+
+    assert :ok = DeletePendingJournal.put_done(task, volume_roots)
+
+    assert %{
+             recoveredCompletedTasks: 1,
+             completedTasks: [%{path: ^path} = completed]
+           } = DeletePendingJournal.replay_volume_roots(volume_roots)
+
+    refute Map.has_key?(completed, :io_volume_key)
+  end
+
   test "failed delete records do not replay retry-blocking pending work", %{
     root: root,
     volume_roots: volume_roots

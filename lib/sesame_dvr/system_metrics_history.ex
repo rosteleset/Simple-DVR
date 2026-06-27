@@ -492,32 +492,13 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   def history_json_result(range \\ @default_range, opts \\ []) do
-    snapshot =
-      case history_snapshot_result() do
-        {:ok, snapshot} ->
-          snapshot
-
-        {:stale, snapshot, reason} ->
-          mark_history_snapshot_stale(snapshot, reason)
-      end
-
-    {:ok, history_json_from_snapshot(snapshot, range, opts)}
+    {:ok, GenServer.call(__MODULE__, {:history_json, range, opts}, @snapshot_call_timeout_ms)}
   rescue
     error ->
-      {:ok,
-       history_json_from_snapshot(
-         mark_history_snapshot_stale(history_from_file_snapshot(), error),
-         range,
-         opts
-       )}
+      {:ok, history_json_from_snapshot(stale_history_snapshot(error), range, opts)}
   catch
     :exit, reason ->
-      {:ok,
-       history_json_from_snapshot(
-         mark_history_snapshot_stale(history_from_file_snapshot(), reason),
-         range,
-         opts
-       )}
+      {:ok, history_json_from_snapshot(stale_history_snapshot(reason), range, opts)}
   end
 
   def record_now do
@@ -2194,14 +2175,14 @@ defmodule SesameDvr.SystemMetricsHistory do
     ArgumentError -> :ok
   end
 
-  defp history_snapshot_result do
-    {:ok, GenServer.call(__MODULE__, :history_snapshot, @snapshot_call_timeout_ms)}
-  catch
-    :exit, reason ->
+  defp stale_history_snapshot(reason) do
+    snapshot =
       case published_history_snapshot() do
-        {:ok, snapshot} -> {:stale, snapshot, reason}
-        :error -> {:stale, history_from_file_snapshot(), reason}
+        {:ok, snapshot} -> snapshot
+        :error -> history_from_file_snapshot()
       end
+
+    mark_history_snapshot_stale(snapshot, reason)
   end
 
   defp history_response_snapshot(state) do

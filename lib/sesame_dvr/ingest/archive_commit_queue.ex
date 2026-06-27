@@ -17,7 +17,7 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
   @shard_count_env :archive_commit_queue_shards
   @heap_shrink_threshold_bytes 8 * 1024 * 1024
   @heap_shrink_interval_ms 60_000
-  @heap_shrink_check_interval 64
+  @heap_shrink_check_interval 512
 
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, __MODULE__)

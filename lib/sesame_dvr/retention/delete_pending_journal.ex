@@ -56,13 +56,15 @@ defmodule SesameDvr.Retention.DeletePendingJournal do
   defp record_for_task(state, task, volume_key, volume_roots, reason, opts) do
     with {:ok, task} <- normalize_task(task),
          {:ok, path} <- journal_path(task, volume_key, volume_roots) do
+      persisted_task = Map.delete(task, :io_volume_key)
+
       record = {
         :delete_pending,
         %{
           version: 1,
           state: state,
-          key: task_key(task),
-          task: task,
+          key: task_key(persisted_task),
+          task: persisted_task,
           reason: reason_text(reason),
           updated_unix_ms: Keyword.get_lazy(opts, :now_unix_ms, &now_unix_ms/0)
         }
@@ -382,29 +384,32 @@ defmodule SesameDvr.Retention.DeletePendingJournal do
   end
 
   defp volume_root(task, volume_key, volume_roots) do
-    roots = normalize_volume_roots(volume_roots)
+    volume_key = volume_key || Map.get(task, :io_volume_key)
 
     cond do
       match?({:volume, _id}, volume_key) ->
         {:volume, id} = volume_key
-        root_for_volume_id(roots, id)
+        root_for_volume_id(volume_roots, id)
 
       is_binary(Map.get(task, :volume_id)) ->
-        root_for_volume_id(roots, Map.get(task, :volume_id))
+        root_for_volume_id(volume_roots, Map.get(task, :volume_id))
 
       true ->
-        root_for_path(roots, task.path)
+        volume_roots
+        |> normalize_volume_roots()
+        |> root_for_path(task.path)
     end
   end
 
-  defp root_for_volume_id(roots, id) when is_binary(id) do
-    Enum.find_value(roots, fn
-      {^id, root} -> root
+  defp root_for_volume_id(volume_roots, id) when is_binary(id) and is_list(volume_roots) do
+    Enum.find_value(volume_roots, fn
+      {^id, root} when is_binary(root) -> expanded_path(root)
+      %{id: ^id, root: root} when is_binary(root) -> expanded_path(root)
       _other -> nil
     end)
   end
 
-  defp root_for_volume_id(_roots, _id), do: nil
+  defp root_for_volume_id(_volume_roots, _id), do: nil
 
   defp root_for_path(roots, path) when is_binary(path) do
     expanded = expanded_path(path)
@@ -453,7 +458,6 @@ defmodule SesameDvr.Retention.DeletePendingJournal do
        when type in @types and is_binary(path) do
     {:ok,
      task
-     |> Map.delete(:io_volume_key)
      |> Map.put(:path, expanded_path(path))
      |> Map.put_new(:bytes, :unknown)}
   end
@@ -461,7 +465,7 @@ defmodule SesameDvr.Retention.DeletePendingJournal do
   defp normalize_task(_task), do: :error
 
   defp task_key(%{type: type, path: path}) when type in @types and is_binary(path),
-    do: {type, expanded_path(path)}
+    do: {type, path}
 
   defp put_missing_volume_id(task, volume_id) when is_binary(volume_id),
     do: Map.put_new(task, :volume_id, volume_id)
