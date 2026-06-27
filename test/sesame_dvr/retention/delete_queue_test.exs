@@ -2365,7 +2365,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     :ok = GenServer.stop(pid)
   end
 
-  test "indexed enqueue_many bypasses PathDeleteBlockState overlay" do
+  test "indexed enqueue_many bypasses PathDeleteBlockState overlay and pending journal" do
     root = Path.join(System.tmp_dir!(), "sesame_delete_queue_indexed_actual_#{unique_id()}")
     on_exit(fn -> File.rm_rf(root) end)
     put_storage_volumes(root, [{"volume-a", true}])
@@ -2394,7 +2394,19 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
              pathDeleteBlockState: %{entries: 0, deleteQueued: 0}
            } = GenServer.call(pid, :stats, 5_000)
 
-    assert %{recoveredTasks: 1} =
+    assert %{recoveredTasks: 0, recoveredCompletedTasks: 0} =
+             DeletePendingJournal.replay_volume_roots([{"volume-a", volume_root}],
+               compact?: false
+             )
+
+    send(pid, :drain)
+
+    assert wait_until(fn ->
+             %{pending: pending, deletedDirs: deleted_dirs} = GenServer.call(pid, :stats, 5_000)
+             pending == 0 and deleted_dirs == 1
+           end)
+
+    assert %{recoveredTasks: 0, recoveredCompletedTasks: 0} =
              DeletePendingJournal.replay_volume_roots([{"volume-a", volume_root}],
                compact?: false
              )
