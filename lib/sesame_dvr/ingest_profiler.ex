@@ -86,6 +86,7 @@ defmodule SesameDvr.IngestProfiler do
 
     profile
     |> maybe_apply_aggregate_cpu_summary(aggregate_cpu_summary)
+    |> maybe_remember_idle_cpu_summary(now_ms)
     |> maybe_remember_cpu_summary(cpu_mode, now_ms)
     |> maybe_apply_cached_cpu_summary(cpu_mode)
   end
@@ -149,6 +150,24 @@ defmodule SesameDvr.IngestProfiler do
 
   defp maybe_remember_cpu_summary(profile, _include_cpu, _now_ms), do: profile
 
+  defp maybe_remember_idle_cpu_summary(
+         %{summary: %{runningStreams: 0}} = profile,
+         now_ms
+       ) do
+    :persistent_term.put(@usage_cpu_summary_cache_key, %{
+      collected_at_ms: now_ms,
+      summary: zero_cpu_summary()
+    })
+
+    profile
+  end
+
+  defp maybe_remember_idle_cpu_summary(profile, _now_ms), do: profile
+
+  defp maybe_apply_cached_cpu_summary(%{summary: %{runningStreams: 0}} = profile, :cached) do
+    profile
+  end
+
   defp maybe_apply_cached_cpu_summary(%{summary: summary} = profile, :cached)
        when is_map(summary) do
     case :persistent_term.get(@usage_cpu_summary_cache_key, nil) do
@@ -188,7 +207,7 @@ defmodule SesameDvr.IngestProfiler do
             logical_cores
           )
 
-        aggregate_cpu_summary_from_sample(sample, cpu_percent)
+        aggregate_cpu_summary_from_sample(sample, cpu_percent, samples)
       end
     end
   end
@@ -217,7 +236,8 @@ defmodule SesameDvr.IngestProfiler do
 
   defp native_thread_samples?(_samples), do: false
 
-  defp aggregate_cpu_summary_from_sample(sample, cpu_percent) when is_number(cpu_percent) do
+  defp aggregate_cpu_summary_from_sample(sample, cpu_percent, _samples)
+       when is_number(cpu_percent) do
     %{
       sampledCpuStreams: sample.thread_count,
       totalCpuPercent: cpu_percent,
@@ -226,7 +246,10 @@ defmodule SesameDvr.IngestProfiler do
     }
   end
 
-  defp aggregate_cpu_summary_from_sample(sample, _cpu_percent) do
+  defp aggregate_cpu_summary_from_sample(%{thread_count: 0}, _cpu_percent, []),
+    do: zero_cpu_summary()
+
+  defp aggregate_cpu_summary_from_sample(sample, _cpu_percent, _samples) do
     # Aggregate /proc CPU needs a valid previous total before it can produce a
     # meaningful delta. Reporting an invalid delta as zero makes Dashboard draw
     # false ingest drops and shifts the same CPU into BEAM-other. Reuse the last
@@ -239,6 +262,15 @@ defmodule SesameDvr.IngestProfiler do
         nativeThreadCpuPercent: nil,
         processCpuPercent: 0
       }
+  end
+
+  defp zero_cpu_summary do
+    %{
+      sampledCpuStreams: 0,
+      totalCpuPercent: 0,
+      nativeThreadCpuPercent: 0,
+      processCpuPercent: 0
+    }
   end
 
   defp native_thread_cpu_percent(

@@ -685,6 +685,89 @@ defmodule SesameDvr.DVR.SegmentIndexTest do
 
     GenServer.cast(pid, :runtime_stopped)
     assert_receive {FFmpegIngest, :live_buffer_payload_release, ^payload_ref}, 1_000
+    wait_for_state_total_count(pid, 0)
+
+    state_entries =
+      pid
+      |> :sys.get_state()
+      |> Map.fetch!(:entries_array)
+      |> :array.to_list()
+      |> Enum.reject(&is_nil/1)
+
+    assert state_entries == []
+
+    if Process.alive?(pid), do: GenServer.stop(pid)
+  end
+
+  test "runtime stop strips native payload refs from archived entries without dropping them", %{
+    dvr_root: dvr_root,
+    camera: camera
+  } do
+    root = Path.dirname(dvr_root)
+    volume = %Volume{id: "dvr-a", root: Path.join(root, "dvr-a")}
+    segment_unix = 1_778_342_400
+    {:ok, relative} = SesameDvr.DVR.StorageLayout.archive_fmp4_relative_for_unix(segment_unix)
+
+    config = %Config{
+      dvr_root: root,
+      segment_duration: 4,
+      live_window: 6,
+      cleanup_interval_minutes: 5,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    :sys.replace_state(Store, fn _old_state -> config end)
+
+    previous_probe = Application.get_env(:sesame_dvr, :live_buffer_payload_release_probe)
+
+    on_exit(fn ->
+      restore_app_env(:live_buffer_payload_release_probe, previous_probe)
+    end)
+
+    Application.put_env(:sesame_dvr, :live_buffer_payload_release_probe, self())
+
+    pid = start_supervised!({SegmentIndex, camera})
+    payload_ref = "native-runtime-stop-archive-ref"
+    payload_bytes = 34
+    segment_path = Path.join([volume.root, "segments", camera.name, relative])
+    File.mkdir_p!(Path.dirname(segment_path))
+    File.write!(segment_path, IO.iodata_to_binary(valid_fmp4()))
+
+    SegmentIndex.segment_created_pid(pid, segment_path, %{
+      relative: relative,
+      volume_id: volume.id,
+      layout: :archive_fmp4,
+      duration: 4,
+      duration_exact: true,
+      writer_committed: true,
+      payload_ref: payload_ref,
+      payload_bytes: payload_bytes,
+      init_byterange: %{offset: 0, length: 16},
+      segment_byterange: %{offset: 16, length: payload_bytes - 16}
+    })
+
+    wait_for_state_total_count(pid, 1)
+
+    GenServer.cast(pid, :runtime_stopped)
+    assert_receive {FFmpegIngest, :live_buffer_payload_release, ^payload_ref}, 1_000
+    wait_for_state_total_count(pid, 1)
+
+    state_entries =
+      pid
+      |> :sys.get_state()
+      |> Map.fetch!(:entries_array)
+      |> :array.to_list()
+      |> Enum.reject(&is_nil/1)
+
+    assert [%{volume_id: "dvr-a", relative: ^relative}] = state_entries
+    refute Map.has_key?(hd(state_entries), :payload_ref)
+    assert :sys.get_state(pid).ranges == [%{from: segment_unix, duration: 4}]
+    assert :error = SegmentIndex.hot_segment_payload(camera.name, volume.id, relative)
 
     if Process.alive?(pid), do: GenServer.stop(pid)
   end

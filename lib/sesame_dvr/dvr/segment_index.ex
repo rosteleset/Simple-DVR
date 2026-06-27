@@ -727,8 +727,13 @@ defmodule SesameDvr.DVR.SegmentIndex do
 
   @impl true
   def handle_cast(:runtime_stopped, state) do
-    release_live_buffer_payload_refs(entries_array_to_list(state.entries_array))
-    {:noreply, %{state | runtime_active: false}, :hibernate}
+    state =
+      state
+      |> release_runtime_live_buffer_payloads()
+      |> Map.put(:runtime_active, false)
+      |> maybe_schedule_heap_shrink()
+
+    {:noreply, state, :hibernate}
   end
 
   @impl true
@@ -4949,6 +4954,51 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp release_live_buffer_payload_refs(entries) when is_list(entries) do
     Enum.each(entries, &release_live_buffer_payload_ref/1)
   end
+
+  defp release_runtime_live_buffer_payloads(state) do
+    entries = entries_array_to_list(state.entries_array)
+    release_live_buffer_payload_refs(entries)
+
+    case prune_runtime_live_buffer_entries(entries) do
+      {:changed, pruned_entries} -> rebuild_from_entries(state, pruned_entries)
+      :unchanged -> state
+    end
+  end
+
+  defp prune_runtime_live_buffer_entries(entries) do
+    {pruned_entries, changed?} =
+      Enum.reduce(entries, {[], false}, fn entry, {acc, changed?} ->
+        cond do
+          live_buffer_memory_entry?(entry) ->
+            {acc, true}
+
+          live_buffer_payload_entry?(entry) ->
+            {[Map.drop(entry, [:payload, :payload_ref]) | acc], true}
+
+          true ->
+            {[entry | acc], changed?}
+        end
+      end)
+
+    if changed? do
+      {:changed, Enum.reverse(pruned_entries)}
+    else
+      :unchanged
+    end
+  end
+
+  defp live_buffer_memory_entry?(%{volume_id: volume_id}) when is_binary(volume_id) do
+    volume_id == LiveBuffer.memory_volume_id()
+  end
+
+  defp live_buffer_memory_entry?(_entry), do: false
+
+  defp live_buffer_payload_entry?(%{payload: payload}) when is_binary(payload), do: true
+
+  defp live_buffer_payload_entry?(%{payload_ref: payload_ref}) when is_binary(payload_ref),
+    do: true
+
+  defp live_buffer_payload_entry?(_entry), do: false
 
   defp release_live_buffer_payload_ref(%{payload_ref: payload_ref}) when is_binary(payload_ref) do
     FFmpegIngest.live_buffer_payload_release(payload_ref)

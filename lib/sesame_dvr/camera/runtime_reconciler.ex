@@ -63,6 +63,10 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
         :archive_stale_restart_cooldown,
         prune_restart_cooldowns(cycle.cooldowns, config)
       )
+      |> Map.put(
+        :runtime_stop_cleanups,
+        prune_runtime_stop_cleanups(cycle.runtime_stop_cleanups, config)
+      )
 
     noreply_after_reconcile(next_state)
   end
@@ -77,6 +81,8 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
     supervisor_running? = Manager.supervisor_running?(camera.name)
 
     with :ok <- maybe_ensure_index(camera, desired?) do
+      cycle = maybe_cleanup_stopped_runtime_hot_state(camera.name, supervisor_running?, cycle)
+
       cond do
         match?({:error, _reason}, license) and supervisor_running? ->
           {:error, reason} = license
@@ -136,6 +142,26 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
     else
       {:error, _reason} ->
         cycle
+    end
+  end
+
+  defp maybe_cleanup_stopped_runtime_hot_state(camera_name, true, cycle) do
+    Map.update!(cycle, :runtime_stop_cleanups, &Map.delete(&1, camera_name))
+  end
+
+  defp maybe_cleanup_stopped_runtime_hot_state(camera_name, false, cycle) do
+    cleanups = Map.get(cycle, :runtime_stop_cleanups, %{})
+
+    if Map.has_key?(cleanups, camera_name) do
+      cycle
+    else
+      SegmentIndex.runtime_stopped(camera_name)
+
+      Map.put(
+        cycle,
+        :runtime_stop_cleanups,
+        Map.put(cleanups, camera_name, System.monotonic_time(:millisecond))
+      )
     end
   end
 
@@ -371,7 +397,8 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
       stale_restarts: 0,
       max_stale_restarts: stale_restart_limit(state),
       jitter: Map.get(state, :archive_stale_restart_jitter, %{}),
-      cooldowns: Map.get(state, :archive_stale_restart_cooldown, %{})
+      cooldowns: Map.get(state, :archive_stale_restart_cooldown, %{}),
+      runtime_stop_cleanups: Map.get(state, :runtime_stop_cleanups, %{})
     }
   end
 
@@ -402,6 +429,13 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
     end)
     |> Map.new()
   end
+
+  defp prune_runtime_stop_cleanups(cleanups, config) when is_map(cleanups) do
+    active_names = config.cameras |> Enum.map(& &1.name) |> MapSet.new()
+    Map.take(cleanups, MapSet.to_list(active_names))
+  end
+
+  defp prune_runtime_stop_cleanups(_cleanups, _config), do: %{}
 
   defp archive_stale_restart_in_cooldown?(camera_name, cycle, now_ms) do
     case Map.get(cycle.cooldowns, camera_name) do

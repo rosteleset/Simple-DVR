@@ -1038,6 +1038,56 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.processCpuPercent == 42.0
   end
 
+  test "cached cpu mode does not keep stale ingest CPU when no streams are running" do
+    camera = %Camera{
+      name: "ingest_profile_idle_cached_cpu_cam_#{System.unique_integer([:positive])}",
+      source: "rtsp://example.invalid/profile-idle-cached-cpu"
+    }
+
+    old_config = Store.get()
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      RuntimeState.clear_status(camera.name)
+      :persistent_term.erase({IngestProfiler, :usage_cache})
+      :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
+      :persistent_term.erase({IngestProfiler, :usage_cpu_summary_cache})
+      :persistent_term.erase({IngestProfiler, :usage_aggregate_cpu_cache})
+    end)
+
+    :sys.replace_state(Store, fn _state -> %Config{cameras: [camera]} end)
+
+    :persistent_term.put({IngestProfiler, :usage_cpu_summary_cache}, %{
+      collected_at_ms: System.monotonic_time(:millisecond),
+      summary: %{
+        sampledCpuStreams: 1157,
+        totalCpuPercent: 635.12,
+        nativeThreadCpuPercent: 635.12,
+        processCpuPercent: 0
+      }
+    })
+
+    profile =
+      IngestProfiler.profile(
+        include_cpu: :cached,
+        include_streams: false,
+        cpu_sample_interval_ms: 60_000
+      )
+
+    assert profile.summary.runningStreams == 0
+    assert profile.summary.sampledCpuStreams == 0
+    assert profile.summary.totalCpuPercent == 0
+    assert profile.summary.nativeThreadCpuPercent == 0
+
+    assert %{
+             summary: %{
+               sampledCpuStreams: 0,
+               totalCpuPercent: 0,
+               nativeThreadCpuPercent: 0
+             }
+           } = :persistent_term.get({IngestProfiler, :usage_cpu_summary_cache})
+  end
+
   test "aggregate cpu mode keeps cached CPU summary when native task scan is transiently empty" do
     camera = %Camera{
       name: "ingest_profile_empty_native_scan_cam_#{System.unique_integer([:positive])}",
@@ -1094,6 +1144,51 @@ defmodule SesameDvr.IngestProfilerTest do
 
     assert :persistent_term.get({IngestProfiler, :usage_aggregate_cpu_cache}) ==
              previous_aggregate
+  end
+
+  test "aggregate cpu mode resets cached CPU summary when native tasks and streams are gone" do
+    camera = %Camera{
+      name: "ingest_profile_idle_aggregate_cpu_cam_#{System.unique_integer([:positive])}",
+      source: "rtsp://example.invalid/profile-idle-aggregate-cpu"
+    }
+
+    old_config = Store.get()
+
+    previous_aggregate = %{
+      thread_count: 10,
+      cpu_time_jiffies: 100_000,
+      collected_at_ms: System.monotonic_time(:millisecond) - 60_000,
+      aggregate_total: 1_000_000
+    }
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      RuntimeState.clear_status(camera.name)
+      :persistent_term.erase({IngestProfiler, :usage_cache})
+      :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
+      :persistent_term.erase({IngestProfiler, :usage_cpu_summary_cache})
+      :persistent_term.erase({IngestProfiler, :usage_aggregate_cpu_cache})
+    end)
+
+    :sys.replace_state(Store, fn _state -> %Config{cameras: [camera]} end)
+    :persistent_term.put({IngestProfiler, :usage_aggregate_cpu_cache}, previous_aggregate)
+
+    :persistent_term.put({IngestProfiler, :usage_cpu_summary_cache}, %{
+      collected_at_ms: System.monotonic_time(:millisecond) - 60_000,
+      summary: %{
+        sampledCpuStreams: 10,
+        totalCpuPercent: 12.34,
+        nativeThreadCpuPercent: 12.34,
+        processCpuPercent: 0
+      }
+    })
+
+    profile = IngestProfiler.profile(include_cpu: :aggregate, include_streams: false)
+
+    assert profile.summary.runningStreams == 0
+    assert profile.summary.sampledCpuStreams == 0
+    assert profile.summary.totalCpuPercent == 0
+    assert profile.summary.nativeThreadCpuPercent == 0
   end
 
   test "aggregate cpu mode does not report a false zero before a valid CPU delta" do

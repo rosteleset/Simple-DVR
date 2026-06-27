@@ -79,6 +79,8 @@ const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_MIN: usize = 4 * 1024;
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_MAX: usize = 8 * 1024 * 1024;
 const NATIVE_LIVE_BUFFER_MAX_BYTES_ENV: &str = "SESAME_DVR_NATIVE_LIVE_BUFFER_MAX_BYTES";
 const NATIVE_LIVE_BUFFER_MAX_ENTRIES_ENV: &str = "SESAME_DVR_NATIVE_LIVE_BUFFER_MAX_ENTRIES";
+const NATIVE_LIVE_BUFFER_MAX_BYTES_DEFAULT: usize = 2 * 1024 * 1024 * 1024;
+const NATIVE_LIVE_BUFFER_MAX_ENTRIES_DEFAULT: usize = 0;
 const DIRECT_ARCHIVE_MP4_METADATA_CAPTURE_MAX_BYTES: usize = 256 * 1024;
 const DIRECT_OUTPUT_WRITE_SLOW_CALL_NS: u64 = 10_000_000;
 const DIRECT_OUTPUT_WRITE_DURATION_BUCKET_LIMITS_NS: [u64; 12] = [
@@ -759,6 +761,8 @@ struct LiveBufferPayloadStats {
     misses: u64,
     releases: u64,
     evictions: u64,
+    rejected_puts: u64,
+    rejected_bytes: u64,
     max_bytes: usize,
     max_entries: usize,
 }
@@ -774,12 +778,27 @@ struct LiveBufferPayloadStore {
     misses: u64,
     releases: u64,
     evictions: u64,
+    rejected_puts: u64,
+    rejected_bytes: u64,
     max_bytes: usize,
     max_entries: usize,
 }
 
 impl LiveBufferPayloadStore {
     fn new() -> Self {
+        Self::with_limits(
+            env_usize(
+                NATIVE_LIVE_BUFFER_MAX_BYTES_ENV,
+                NATIVE_LIVE_BUFFER_MAX_BYTES_DEFAULT,
+            ),
+            env_usize(
+                NATIVE_LIVE_BUFFER_MAX_ENTRIES_ENV,
+                NATIVE_LIVE_BUFFER_MAX_ENTRIES_DEFAULT,
+            ),
+        )
+    }
+
+    fn with_limits(max_bytes: usize, max_entries: usize) -> Self {
         Self {
             next_id: 1,
             entries: HashMap::new(),
@@ -790,24 +809,38 @@ impl LiveBufferPayloadStore {
             misses: 0,
             releases: 0,
             evictions: 0,
-            max_bytes: env_usize(NATIVE_LIVE_BUFFER_MAX_BYTES_ENV, 0),
-            max_entries: env_usize(NATIVE_LIVE_BUFFER_MAX_ENTRIES_ENV, 0),
+            rejected_puts: 0,
+            rejected_bytes: 0,
+            max_bytes,
+            max_entries,
         }
     }
 
-    fn put(&mut self, data: Vec<u8>) -> LiveBufferPayloadHandle {
+    fn put(&mut self, data: Vec<u8>) -> Option<LiveBufferPayloadHandle> {
         let bytes = data.len();
+
+        if !self.payload_can_fit(bytes) {
+            self.reject_put(bytes);
+            return None;
+        }
+
+        self.prune_for_insert(bytes);
+
+        if !self.payload_insert_fits(bytes) {
+            self.reject_put(bytes);
+            return None;
+        }
+
         let id = format!("lbp:{}", self.next_id);
         self.next_id = self.next_id.saturating_add(1);
         self.puts = self.puts.saturating_add(1);
         self.bytes = self.bytes.saturating_add(bytes);
-        if self.max_bytes > 0 || self.max_entries > 0 {
+        if self.limits_enabled() {
             self.order.push_back(id.clone());
         }
         self.entries
             .insert(id.clone(), LiveBufferPayloadEntry { data, bytes });
-        self.prune_to_limits();
-        LiveBufferPayloadHandle { id, bytes }
+        Some(LiveBufferPayloadHandle { id, bytes })
     }
 
     fn get(&mut self, id: &str) -> Option<Vec<u8>> {
@@ -841,36 +874,72 @@ impl LiveBufferPayloadStore {
             misses: self.misses,
             releases: self.releases,
             evictions: self.evictions,
+            rejected_puts: self.rejected_puts,
+            rejected_bytes: self.rejected_bytes,
             max_bytes: self.max_bytes,
             max_entries: self.max_entries,
         }
     }
 
-    fn prune_to_limits(&mut self) {
+    fn limits_enabled(&self) -> bool {
+        self.max_bytes > 0 || self.max_entries > 0
+    }
+
+    fn payload_can_fit(&self, bytes: usize) -> bool {
+        self.max_bytes == 0 || bytes <= self.max_bytes
+    }
+
+    fn payload_insert_fits(&self, bytes: usize) -> bool {
+        let bytes_fit = self.max_bytes == 0 || self.bytes.saturating_add(bytes) <= self.max_bytes;
+        let entries_fit =
+            self.max_entries == 0 || self.entries.len().saturating_add(1) <= self.max_entries;
+
+        bytes_fit && entries_fit
+    }
+
+    fn reject_put(&mut self, bytes: usize) {
+        self.rejected_puts = self.rejected_puts.saturating_add(1);
+        self.rejected_bytes = self.rejected_bytes.saturating_add(bytes as u64);
+    }
+
+    fn prune_for_insert(&mut self, incoming_bytes: usize) {
+        if !self.limits_enabled() {
+            return;
+        }
+
         loop {
-            let over_bytes = self.max_bytes > 0 && self.bytes > self.max_bytes;
-            let over_entries = self.max_entries > 0 && self.entries.len() > self.max_entries;
+            let over_bytes =
+                self.max_bytes > 0 && self.bytes.saturating_add(incoming_bytes) > self.max_bytes;
+            let over_entries =
+                self.max_entries > 0 && self.entries.len().saturating_add(1) > self.max_entries;
 
             if !over_bytes && !over_entries {
                 break;
             }
 
-            let Some(id) = self.order.pop_front() else {
+            if !self.evict_oldest() {
                 break;
             };
+        }
+    }
 
+    fn evict_oldest(&mut self) -> bool {
+        while let Some(id) = self.order.pop_front() {
             if let Some(entry) = self.entries.remove(&id) {
                 self.evictions = self.evictions.saturating_add(1);
                 self.bytes = self.bytes.saturating_sub(entry.bytes);
+                return true;
             }
         }
+
+        false
     }
 }
 
 static LIVE_BUFFER_PAYLOAD_STORE: Lazy<Mutex<LiveBufferPayloadStore>> =
     Lazy::new(|| Mutex::new(LiveBufferPayloadStore::new()));
 
-fn live_buffer_payload_store_put(data: Vec<u8>) -> LiveBufferPayloadHandle {
+fn live_buffer_payload_store_put(data: Vec<u8>) -> Option<LiveBufferPayloadHandle> {
     match LIVE_BUFFER_PAYLOAD_STORE.lock() {
         Ok(mut store) => store.put(data),
         Err(poisoned) => poisoned.into_inner().put(data),
@@ -6980,6 +7049,8 @@ fn nif_live_buffer_payload_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         .map_put("misses", stats.misses)?
         .map_put("releases", stats.releases)?
         .map_put("evictions", stats.evictions)?
+        .map_put("rejectedPuts", stats.rejected_puts)?
+        .map_put("rejectedBytes", stats.rejected_bytes)?
         .map_put("maxBytes", stats.max_bytes as u64)?
         .map_put("maxEntries", stats.max_entries as u64)
 }
@@ -9908,7 +9979,7 @@ fn notify_archive_segment_committed(
     let native_hour_index = native_hour_index.cloned();
     let memory_payload_ref = memory_payload
         .filter(|payload| !payload.is_empty())
-        .map(live_buffer_payload_store_put);
+        .and_then(live_buffer_payload_store_put);
 
     let _ = env.send_and_clear(&pid, |env| {
         let metadata = direct_archive_metadata_term(
@@ -23507,6 +23578,40 @@ mod tests {
 
         native_io_gateway_store_config(native_io_gateway_env_config());
         NATIVE_IO_GATEWAY_CONFIG_CALLS.store(0, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn live_buffer_payload_store_prunes_before_insert() {
+        let mut store = LiveBufferPayloadStore::with_limits(10, 0);
+
+        let first = store.put(vec![1; 6]).expect("first payload");
+        let second = store.put(vec![2; 4]).expect("second payload");
+        let third = store.put(vec![3; 7]).expect("third payload");
+
+        assert!(store.get(&first.id).is_none());
+        assert!(store.get(&second.id).is_none());
+        assert_eq!(store.get(&third.id), Some(vec![3; 7]));
+
+        let stats = store.stats();
+        assert_eq!(stats.entries, 1);
+        assert_eq!(stats.bytes, 7);
+        assert_eq!(stats.puts, 3);
+        assert_eq!(stats.evictions, 2);
+        assert_eq!(stats.rejected_puts, 0);
+    }
+
+    #[test]
+    fn live_buffer_payload_store_rejects_payload_larger_than_hard_limit() {
+        let mut store = LiveBufferPayloadStore::with_limits(10, 0);
+
+        assert!(store.put(vec![1; 11]).is_none());
+
+        let stats = store.stats();
+        assert_eq!(stats.entries, 0);
+        assert_eq!(stats.bytes, 0);
+        assert_eq!(stats.puts, 0);
+        assert_eq!(stats.rejected_puts, 1);
+        assert_eq!(stats.rejected_bytes, 11);
     }
 
     #[test]
