@@ -2254,11 +2254,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp apply_worker_result(state, _tasks, {:batch, results}) do
-    {state, failed_count, index_changes, skipped_index_changes} =
-      Enum.reduce(results, {state, 0, [], 0}, fn
-        {task, {:ok, counters}}, {state, failed_count, index_changes, skipped_index_changes} ->
-          :ok = mark_delete_done(task, state)
-
+    {state, failed_count, index_changes, skipped_index_changes, done_tasks} =
+      Enum.reduce(results, {state, 0, [], 0, []}, fn
+        {task, {:ok, counters}},
+        {state, failed_count, index_changes, skipped_index_changes, done_tasks} ->
           {index_changes, skipped_index_changes} =
             collect_dir_index_change(task, counters, state, index_changes, skipped_index_changes)
 
@@ -2266,10 +2265,12 @@ defmodule SesameDvr.Retention.DeleteQueue do
             apply_successful_delete(state, task, counters, index_feedback?: false),
             failed_count,
             index_changes,
-            skipped_index_changes
+            skipped_index_changes,
+            [task | done_tasks]
           }
 
-        {task, {:error, reason}}, {state, failed_count, index_changes, skipped_index_changes} ->
+        {task, {:error, reason}},
+        {state, failed_count, index_changes, skipped_index_changes, done_tasks} ->
           Logger.warning(
             "retention delete queue failed path=#{task.path} reason=#{inspect(reason)}"
           )
@@ -2283,9 +2284,12 @@ defmodule SesameDvr.Retention.DeleteQueue do
             |> enqueue_failed_task(task),
             failed_count + 1,
             index_changes,
-            skipped_index_changes
+            skipped_index_changes,
+            done_tasks
           }
       end)
+
+    :ok = mark_delete_done(Enum.reverse(done_tasks), state)
 
     state =
       state

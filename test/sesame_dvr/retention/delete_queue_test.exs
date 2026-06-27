@@ -2318,6 +2318,53 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     :ok = GenServer.stop(pid)
   end
 
+  test "batched directory drain writes completed journal state once per volume" do
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_journal_done_batch_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    volume_root = Path.join(root, "volume-a")
+    pending_source = "delete_queue_done_batch_pending_#{unique_id()}"
+
+    tasks =
+      for hour <- ["04", "05", "06"] do
+        hour_dir = Path.join(volume_root, "segments/cam-a/2026/06/08/#{hour}")
+        File.mkdir_p!(hour_dir)
+        File.write!(Path.join(hour_dir, "#{hour}.fmp4"), "segment")
+
+        %{type: :dir, path: hour_dir, bytes: :unknown}
+      end
+
+    name = Module.concat(DeleteQueue, "JournalDoneBatch#{unique_id()}")
+
+    {:ok, pid} =
+      DeleteQueue.start_link(
+        name: name,
+        drain_interval_ms: 60_000,
+        max_workers: 1,
+        max_tasks_per_worker: 3,
+        max_dirs_per_worker: 3,
+        max_active_tasks: 3,
+        max_active_dirs: 3,
+        max_active_dirs_per_volume: 0
+      )
+
+    assert :ok = GenServer.call(pid, {:enqueue_many, tasks, [source: pending_source]}, 5_000)
+    RawFileIO.reset_stats()
+
+    send(pid, :drain)
+
+    assert wait_until(fn ->
+             %{pending: pending, deletedDirs: deleted_dirs} = GenServer.call(pid, :stats, 5_000)
+             pending == 0 and deleted_dirs == 3
+           end)
+
+    assert %{calls: 2} =
+             raw_file_io_source_row(:append, :other, :retention_delete_pending_journal)
+
+    :ok = GenServer.stop(pid)
+  end
+
   test "indexed enqueue_many bypasses PathDeleteBlockState overlay" do
     root = Path.join(System.tmp_dir!(), "sesame_delete_queue_indexed_actual_#{unique_id()}")
     on_exit(fn -> File.rm_rf(root) end)

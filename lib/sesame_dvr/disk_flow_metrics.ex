@@ -304,11 +304,11 @@ defmodule SesameDvr.DiskFlowMetrics do
 
   defp metadata_file_size(metadata) when is_map(metadata) do
     metadata
-    |> Map.take([:init_byterange, :segment_byterange, "init_byterange", "segment_byterange"])
-    |> Map.values()
-    |> Enum.map(&byterange_end/1)
-    |> Enum.filter(&is_integer/1)
-    |> Enum.max(fn -> nil end)
+    |> Map.get(:init_byterange)
+    |> byterange_end()
+    |> max_optional(byterange_end(Map.get(metadata, :segment_byterange)))
+    |> max_optional(byterange_end(Map.get(metadata, "init_byterange")))
+    |> max_optional(byterange_end(Map.get(metadata, "segment_byterange")))
   end
 
   defp metadata_file_size(_metadata), do: nil
@@ -324,6 +324,11 @@ defmodule SesameDvr.DiskFlowMetrics do
   end
 
   defp byterange_end(_byterange), do: nil
+
+  defp max_optional(left, right) when is_integer(left) and is_integer(right), do: max(left, right)
+  defp max_optional(left, _right) when is_integer(left), do: left
+  defp max_optional(_left, right) when is_integer(right), do: right
+  defp max_optional(_left, _right), do: nil
 
   defp ensure_table do
     case :ets.whereis(@table) do

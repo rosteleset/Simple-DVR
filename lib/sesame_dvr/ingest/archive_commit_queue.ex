@@ -17,6 +17,7 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
   @shard_count_env :archive_commit_queue_shards
   @heap_shrink_threshold_bytes 8 * 1024 * 1024
   @heap_shrink_interval_ms 60_000
+  @heap_shrink_check_interval 64
 
   def start_link(opts \\ []) do
     name = Keyword.get(opts, :name, __MODULE__)
@@ -174,20 +175,16 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
           hour_key, unix_ms, duration, metadata},
          state
        ) do
-    trace_object =
-      segment_trace_object(
-        camera_name,
-        volume_id,
-        segment_path,
-        relative,
-        hour_key,
-        unix_ms,
-        duration
-      )
-
-    TraceRegistry.capture_or_event(:segment, trace_object, :archive_commit_received, %{
-      shardIndex: state.shard_index
-    })
+    trace_archive_commit_received(
+      camera_name,
+      volume_id,
+      segment_path,
+      relative,
+      hour_key,
+      unix_ms,
+      duration,
+      state.shard_index
+    )
 
     {context, state} = config_context(state)
 
@@ -207,12 +204,7 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
         DiskFlowMetrics.record_archive_segment_metadata(camera_name, metadata, unix_ms)
         maybe_enqueue_cache_drop(segment_path, metadata)
 
-        TraceRegistry.event_for_path(segment_path, :archive_commit_registered, %{
-          camera: camera_name,
-          volumeId: volume_id,
-          hourKey: hour_key,
-          relative: relative
-        })
+        trace_archive_commit_registered(segment_path, camera_name, volume_id, hour_key, relative)
 
         state
         |> Map.put(:live_buffer_segments, live_buffer_segments)
@@ -223,12 +215,7 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
           "Archive commit queue failed to register committed segment camera=#{camera_name} path=#{segment_path} reason=#{inspect(reason)}"
         )
 
-        TraceRegistry.event_for_path(segment_path, :archive_commit_failed, %{
-          camera: camera_name,
-          volumeId: volume_id,
-          hourKey: hour_key,
-          reason: inspect(reason)
-        })
+        trace_archive_commit_failed(segment_path, camera_name, volume_id, hour_key, reason)
 
         Map.update!(state, :failures, &(&1 + 1))
     end
@@ -297,7 +284,8 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
       # do not scan segment directories on restart to rebuild live playlists.
       live_buffer_segments: %{},
       last_heap_shrink_ms: nil,
-      heap_shrink_timer_ref: nil
+      heap_shrink_timer_ref: nil,
+      heap_shrink_check_count: @heap_shrink_check_interval - 1
     }
   end
 
@@ -476,12 +464,24 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
   end
 
   defp noreply_after_commit(state) do
-    {state, shrink?} = maybe_shrink_heap(state)
+    {state, shrink?} = maybe_shrink_heap_after_commit(state)
 
     if shrink? do
       {:noreply, state, :hibernate}
     else
       {:noreply, state}
+    end
+  end
+
+  defp maybe_shrink_heap_after_commit(state) do
+    count = Map.get(state, :heap_shrink_check_count, 0) + 1
+
+    if count >= @heap_shrink_check_interval do
+      state
+      |> Map.put(:heap_shrink_check_count, 0)
+      |> maybe_shrink_heap()
+    else
+      {%{state | heap_shrink_check_count: count}, false}
     end
   end
 
@@ -538,7 +538,12 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
     case Process.info(self(), :memory) do
       {:memory, bytes} when is_integer(bytes) and bytes >= @heap_shrink_threshold_bytes ->
         :erlang.garbage_collect(self())
-        %{state | last_heap_shrink_ms: System.monotonic_time(:millisecond)}
+
+        %{
+          state
+          | last_heap_shrink_ms: System.monotonic_time(:millisecond),
+            heap_shrink_check_count: 0
+        }
 
       _other ->
         state
@@ -552,7 +557,11 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
       {:memory, bytes} when is_integer(bytes) and bytes >= @heap_shrink_threshold_bytes ->
         if heap_shrink_due?(state, now_ms) do
           :erlang.garbage_collect(self())
-          {state |> cancel_heap_shrink_timer() |> Map.put(:last_heap_shrink_ms, now_ms), true}
+
+          {state
+           |> cancel_heap_shrink_timer()
+           |> Map.put(:last_heap_shrink_ms, now_ms)
+           |> Map.put(:heap_shrink_check_count, 0), true}
         else
           {schedule_heap_shrink_timer(state, now_ms), false}
         end
@@ -601,6 +610,62 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
       @heap_shrink_interval_ms
     )
     |> normalize_int(@heap_shrink_interval_ms, 1)
+  end
+
+  defp trace_archive_commit_received(
+         camera_name,
+         volume_id,
+         segment_path,
+         relative,
+         hour_key,
+         unix_ms,
+         duration,
+         shard_index
+       ) do
+    if TraceRegistry.enabled?() do
+      TraceRegistry.capture_or_event(
+        :segment,
+        segment_trace_object(
+          camera_name,
+          volume_id,
+          segment_path,
+          relative,
+          hour_key,
+          unix_ms,
+          duration
+        ),
+        :archive_commit_received,
+        %{shardIndex: shard_index}
+      )
+    end
+
+    :ok
+  end
+
+  defp trace_archive_commit_registered(segment_path, camera_name, volume_id, hour_key, relative) do
+    if TraceRegistry.enabled?() do
+      TraceRegistry.event_for_path(segment_path, :archive_commit_registered, %{
+        camera: camera_name,
+        volumeId: volume_id,
+        hourKey: hour_key,
+        relative: relative
+      })
+    end
+
+    :ok
+  end
+
+  defp trace_archive_commit_failed(segment_path, camera_name, volume_id, hour_key, reason) do
+    if TraceRegistry.enabled?() do
+      TraceRegistry.event_for_path(segment_path, :archive_commit_failed, %{
+        camera: camera_name,
+        volumeId: volume_id,
+        hourKey: hour_key,
+        reason: inspect(reason)
+      })
+    end
+
+    :ok
   end
 
   defp normalize_int(value, _default, min) when is_integer(value), do: max(value, min)
