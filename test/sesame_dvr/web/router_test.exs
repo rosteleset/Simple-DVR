@@ -3,6 +3,7 @@ defmodule SesameDvr.Web.RouterTest do
 
   import Plug.Conn
   import Plug.Test
+  import ExUnit.CaptureLog
 
   alias SesameDvr.Camera.FFmpegLogStore
   alias SesameDvr.Camera.FFprobeStore
@@ -133,6 +134,19 @@ defmodule SesameDvr.Web.RouterTest do
      dvr_root: dvr_root,
      segments_root: segments_root,
      previews_root: previews_root}
+  end
+
+  test "request completion log includes the request path" do
+    log =
+      capture_log(fn ->
+        conn = conn(:get, "/api/system/version?token=secret-token") |> Router.call([])
+        assert conn.status == 200
+      end)
+
+    assert log =~ "GET /api/system/version?keys=token"
+    assert log =~ "Sent 200 in "
+    assert log =~ " for GET /api/system/version?keys=token"
+    refute log =~ "secret-token"
   end
 
   test "serves live playlist", %{camera_name: camera_name} do

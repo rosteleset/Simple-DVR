@@ -1263,9 +1263,37 @@ defmodule SesameDvr.Web.Router do
       conn
     else
       conn
+      |> put_request_logger()
       |> put_slow_request_logger()
-      |> Plug.Logger.call(Plug.Logger.init([]))
     end
+  end
+
+  defp put_request_logger(conn) do
+    started_at = System.monotonic_time()
+    request = request_log_label(conn)
+
+    Logger.info(fn -> request end)
+
+    register_before_send(conn, fn conn ->
+      elapsed_us =
+        System.monotonic_time()
+        |> Kernel.-(started_at)
+        |> System.convert_time_unit(:native, :microsecond)
+
+      Logger.info(fn ->
+        [
+          connection_type(conn),
+          ?\s,
+          (conn.status || 0) |> Integer.to_string(),
+          " in ",
+          formatted_request_duration(elapsed_us),
+          " for ",
+          request
+        ]
+      end)
+
+      conn
+    end)
   end
 
   defp put_slow_request_logger(conn) do
@@ -1306,6 +1334,27 @@ defmodule SesameDvr.Web.Router do
   end
 
   defp query_keys(_query_string), do: []
+
+  defp request_log_label(conn) do
+    conn.method <> " " <> conn.request_path <> request_query_keys_suffix(conn.query_string)
+  end
+
+  defp request_query_keys_suffix(query_string) do
+    case query_keys(query_string) do
+      [] -> ""
+      keys -> "?keys=" <> Enum.join(keys, ",")
+    end
+  end
+
+  defp connection_type(%{state: :set_chunked}), do: "Chunked"
+  defp connection_type(_conn), do: "Sent"
+
+  defp formatted_request_duration(elapsed_us) when elapsed_us > 1_000 do
+    [elapsed_us |> div(1_000) |> Integer.to_string(), "ms"]
+  end
+
+  defp formatted_request_duration(elapsed_us),
+    do: [Integer.to_string(elapsed_us), <<194, 181, ?s>>]
 
   defp put_playback_cors_headers(conn, _opts) do
     if playback_cors_request?(conn) do
