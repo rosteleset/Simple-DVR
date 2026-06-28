@@ -412,6 +412,13 @@ Disk index files остаются durable mirror/cache слоем. Они важ
 repair и дешевого cold read, но они не являются свежим источником решений для
 ingest, retention, playback/status и preview read path.
 
+При холодном старте отсутствие записи в `Actual` не означает отсутствие
+соответствующего индекса на диске. Это состояние `unknown`: Actual обязан
+проверить durable index file чтением с диска и только после этого хранить
+явный факт `present` / `absent` / `deleted` / `not_found`. Внешние модули не
+должны трактовать cold miss в Actual как окончательный факт отсутствия и не
+должны обходить Actual прямым чтением/сканом filesystem.
+
 В normal runtime path мы доверяем индексам и Actual state. Если нужной записи
 нет в Actual, Disk Mirror или соответствующем index file, обычный caller
 получает `not_found` / `deleted` / пустой результат. Он не начинает искать
