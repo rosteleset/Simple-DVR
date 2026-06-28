@@ -27,7 +27,6 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Retention.Scheduler, as: RetentionScheduler
   alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CameraIndexCidx
-  alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.HourIndexHidx
   alias SesameDvr.Storage.PreviewActualIndex
   alias SesameDvr.Storage.RawFileIO
@@ -844,7 +843,6 @@ defmodule SesameDvr.SystemMetrics do
 
   defp disk_io_native_gateway_lane_label("archive_index_hour"), do: "hour"
   defp disk_io_native_gateway_lane_label("catalog_camera_index"), do: "camera catalog"
-  defp disk_io_native_gateway_lane_label("camera_index_materializer"), do: "camera mat"
   defp disk_io_native_gateway_lane_label("catalog_volume_index"), do: "volume catalog"
   defp disk_io_native_gateway_lane_label("volume_index_materializer"), do: "volume mat"
   defp disk_io_native_gateway_lane_label("retention_index"), do: "retention"
@@ -1478,10 +1476,6 @@ defmodule SesameDvr.SystemMetrics do
     |> Map.put(:deleteQueue, RetentionDeleteQueue.stats(@retention_queue_snapshot_timeout_ms))
     |> Map.put(:catalogCache, RetentionCleaner.retention_catalog_cache_stats())
     |> Map.put(:catalogWarmup, RetentionCatalogWarmup.stats())
-    |> Map.put(
-      :cameraIndexMaterializer,
-      CameraIndexMaterializer.stats(@retention_queue_snapshot_timeout_ms)
-    )
     |> Map.put(
       :volumeIndexMaterializer,
       VolumeIndexMaterializer.stats(@retention_queue_snapshot_timeout_ms)

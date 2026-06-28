@@ -2,7 +2,6 @@ defmodule SesameDvr.HotPatch do
   @moduledoc false
 
   alias SesameDvr.Retention.Scheduler, as: RetentionScheduler
-  alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeIndexMaterializer
   alias SesameDvr.UpdateChecker
@@ -22,7 +21,6 @@ defmodule SesameDvr.HotPatch do
     SesameDvr.Retention.Scheduler,
     SesameDvr.Retention.Cleaner,
     SesameDvr.Failover.BackupCleanup,
-    SesameDvr.Storage.CameraIndexMaterializer,
     SesameDvr.Storage.VolumeIndexMaterializer,
     SesameDvr.Onvif.EventStore,
     SesameDvr.Onvif.MotionEventRangeStore,
@@ -64,11 +62,6 @@ defmodule SesameDvr.HotPatch do
 
   @required_exports %{
     SesameDvr.Retention.Scheduler => [{:metrics, 0}, {:metrics, 1}, {:update_runtime, 1}],
-    SesameDvr.Storage.CameraIndexMaterializer => [
-      {:stats, 0},
-      {:stats, 1},
-      {:update_runtime, 1}
-    ],
     SesameDvr.Storage.VolumeIndexMaterializer => [
       {:stats, 0},
       {:stats, 1},
@@ -1542,9 +1535,6 @@ defmodule SesameDvr.HotPatch do
   defp quiesce_for_module(SesameDvr.Retention.Scheduler), do: [:retention_scheduler]
   defp quiesce_for_module(SesameDvr.Retention.Cleaner), do: [:retention_scheduler]
 
-  defp quiesce_for_module(SesameDvr.Storage.CameraIndexMaterializer),
-    do: [:camera_index_materializer]
-
   defp quiesce_for_module(SesameDvr.Storage.VolumeIndexMaterializer),
     do: [:volume_index_materializer]
 
@@ -1558,9 +1548,6 @@ defmodule SesameDvr.HotPatch do
     case value |> String.trim() |> String.downcase() do
       value when value in ["retention", "retention_scheduler", "scheduler"] ->
         :retention_scheduler
-
-      value when value in ["camera", "camera_index", "camera_index_materializer"] ->
-        :camera_index_materializer
 
       value when value in ["volume", "volume_index", "volume_index_materializer"] ->
         :volume_index_materializer
@@ -1600,32 +1587,6 @@ defmodule SesameDvr.HotPatch do
     end
   end
 
-  defp quiesce_subsystem(:camera_index_materializer, timeout_ms) do
-    before = CameraIndexMaterializer.stats(500)
-    previous_enabled = Map.get(before, :enabled)
-
-    result =
-      if Map.get(before, :running) == false do
-        :ok
-      else
-        CameraIndexMaterializer.update_runtime(%{enabled: false}, timeout_ms)
-      end
-
-    with :ok <- normalize_update_result(result),
-         :ok <-
-           wait_until(timeout_ms, fn ->
-             stats = CameraIndexMaterializer.stats(500)
-             (Map.get(stats, :activeWorkers) || 0) == 0
-           end) do
-      {:ok,
-       %{
-         name: :camera_index_materializer,
-         previousEnabled: previous_enabled,
-         before: before
-       }}
-    end
-  end
-
   defp quiesce_subsystem(:volume_index_materializer, timeout_ms) do
     before = VolumeIndexMaterializer.stats(500)
     previous_enabled = Map.get(before, :enabled)
@@ -1653,12 +1614,6 @@ defmodule SesameDvr.HotPatch do
   defp resume_subsystem(%{name: :retention_scheduler, previousEnabled: enabled})
        when is_boolean(enabled) do
     _ = RetentionScheduler.update_runtime(%{enabled: enabled}, 5_000)
-    :ok
-  end
-
-  defp resume_subsystem(%{name: :camera_index_materializer, previousEnabled: enabled})
-       when is_boolean(enabled) do
-    _ = CameraIndexMaterializer.update_runtime(%{enabled: enabled}, 5_000)
     :ok
   end
 
@@ -1761,10 +1716,6 @@ defmodule SesameDvr.HotPatch do
 
       module == RetentionScheduler ->
         _ = RetentionScheduler.metrics(500)
-        :ok
-
-      module == CameraIndexMaterializer ->
-        _ = CameraIndexMaterializer.stats(500)
         :ok
 
       module == VolumeIndexMaterializer ->

@@ -127,7 +127,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
         materialized_summary_ranges \\ [],
         durable_indexed \\ true,
         payload_ref \\ "",
-        payload_bytes \\ 0
+        payload_bytes \\ 0,
+        writer_id \\ "",
+        cidx_path \\ ""
       ) do
     case nif_actual_index_segment_committed(
            to_string(volume_id || ""),
@@ -163,8 +165,98 @@ defmodule SesameDvr.Native.FFmpegIngest do
            %{
              durable_indexed: durable_indexed == true,
              payload_ref: to_string(payload_ref || ""),
-             payload_bytes: normalize_int(payload_bytes, 0)
+             payload_bytes: normalize_int(payload_bytes, 0),
+             writer_id: to_string(writer_id || ""),
+             cidx_path: to_string(cidx_path || "")
            }
+         ) do
+      :ok -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def segment_commit(
+        volume_id,
+        camera,
+        hour_key,
+        volume_root,
+        writer_id,
+        cidx_path,
+        hour_path,
+        hidx_path,
+        segment_id,
+        path,
+        unix_ms,
+        duration_ms,
+        bytes,
+        duration_exact \\ true,
+        layout \\ "archive_fmp4",
+        init_byterange_offset \\ -1,
+        init_byterange_length \\ -1,
+        segment_byterange_offset \\ -1,
+        segment_byterange_length \\ -1,
+        base_decode_time \\ -1,
+        fragment_count \\ 0,
+        init_signature \\ "",
+        loaded_from \\ "ingest",
+        materialized_hidx_generation \\ 0,
+        materialized_hidx_header \\ nil,
+        hidx_actual_ttl_ms \\ 0,
+        cidx_actual_ttl_ms \\ 0,
+        materialized_summary_count \\ 0,
+        materialized_summary_from_unix_ms \\ 0,
+        materialized_summary_to_unix_ms \\ 0,
+        materialized_summary_bytes \\ 0,
+        materialized_summary_ranges \\ [],
+        durable_indexed \\ true,
+        payload_ref \\ "",
+        payload_bytes \\ 0,
+        payload \\ ""
+      ) do
+    payload = if is_binary(payload), do: payload, else: ""
+
+    case nif_segment_commit(
+           to_string(volume_id || ""),
+           to_string(camera || ""),
+           to_string(hour_key || ""),
+           to_string(volume_root || ""),
+           to_string(writer_id || ""),
+           to_string(cidx_path || ""),
+           to_string(hour_path || ""),
+           to_string(hidx_path || ""),
+           to_string(segment_id || ""),
+           to_string(path || ""),
+           normalize_int(unix_ms, 0),
+           normalize_int(duration_ms, 0),
+           normalize_int(bytes, 0),
+           duration_exact == true,
+           to_string(layout || "archive_fmp4"),
+           normalize_int(init_byterange_offset, -1),
+           normalize_int(init_byterange_length, -1),
+           normalize_int(segment_byterange_offset, -1),
+           normalize_int(segment_byterange_length, -1),
+           normalize_int(base_decode_time, -1),
+           normalize_int(fragment_count, 0),
+           to_string(init_signature || ""),
+           to_string(loaded_from || "ingest"),
+           normalize_int(materialized_hidx_generation, 0),
+           normalize_hidx_header_context(materialized_hidx_header),
+           normalize_int(hidx_actual_ttl_ms, 0),
+           normalize_int(cidx_actual_ttl_ms, 0),
+           normalize_int(materialized_summary_count, 0),
+           normalize_int(materialized_summary_from_unix_ms, 0),
+           normalize_int(materialized_summary_to_unix_ms, 0),
+           normalize_int(materialized_summary_bytes, 0),
+           normalize_ranges(materialized_summary_ranges),
+           durable_indexed == true,
+           to_string(payload_ref || ""),
+           normalize_int(payload_bytes, 0),
+           payload
          ) do
       :ok -> :ok
       {:error, reason} -> {:error, reason}
@@ -183,6 +275,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
         volume_root,
         hour_path,
         hidx_path,
+        writer_id \\ "",
+        cidx_path \\ "",
         hidx_actual_ttl_ms \\ 0,
         hidx_disk_mirror_ttl_ms \\ 0,
         cidx_actual_ttl_ms \\ 0,
@@ -195,6 +289,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
            to_string(volume_root || ""),
            to_string(hour_path || ""),
            to_string(hidx_path || ""),
+           to_string(writer_id || ""),
+           to_string(cidx_path || ""),
            normalize_int(hidx_actual_ttl_ms, 0),
            normalize_int(hidx_disk_mirror_ttl_ms, 0),
            normalize_int(cidx_actual_ttl_ms, 0),
@@ -417,40 +513,6 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> false
   end
 
-  def actual_index_cidx_pending_keys do
-    case nif_actual_index_cidx_pending_keys() do
-      keys when is_list(keys) -> keys
-      _other -> []
-    end
-  rescue
-    _error -> []
-  catch
-    :exit, _reason -> []
-  end
-
-  def actual_index_cidx_pending_key_age_stats(keys) do
-    case nif_actual_index_cidx_pending_key_age_stats(normalize_cidx_keys(keys)) do
-      %{} = stats -> stats
-      _other -> %{count: 0, oldest_age_ms: 0, newest_age_ms: 0, age_ms_total: 0, avg_age_ms: 0}
-    end
-  rescue
-    _error -> %{count: 0, oldest_age_ms: 0, newest_age_ms: 0, age_ms_total: 0, avg_age_ms: 0}
-  catch
-    :exit, _reason ->
-      %{count: 0, oldest_age_ms: 0, newest_age_ms: 0, age_ms_total: 0, avg_age_ms: 0}
-  end
-
-  def actual_index_cidx_deltas(keys) do
-    case nif_actual_index_cidx_deltas(normalize_cidx_keys(keys)) do
-      deltas when is_list(deltas) -> deltas
-      _other -> []
-    end
-  rescue
-    _error -> []
-  catch
-    :exit, _reason -> []
-  end
-
   def actual_index_cidx_restore_entries(entries) when is_list(entries) do
     nif_actual_index_cidx_restore_entries(entries)
   rescue
@@ -548,39 +610,6 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> false
   end
 
-  def actual_index_cidx_ack_delta(volume_id, camera, generation, cidx_disk_mirror_ttl_ms \\ 0) do
-    nif_actual_index_cidx_ack_delta(
-      to_string(volume_id || ""),
-      to_string(camera || ""),
-      normalize_int(generation, 0),
-      normalize_int(cidx_disk_mirror_ttl_ms, 0)
-    )
-  rescue
-    _error -> false
-  catch
-    :exit, _reason -> false
-  end
-
-  def actual_index_cidx_ack_delta_with_header(
-        volume_id,
-        camera,
-        generation,
-        disk_header,
-        cidx_disk_mirror_ttl_ms \\ 0
-      ) do
-    nif_actual_index_cidx_ack_delta_with_header(
-      to_string(volume_id || ""),
-      to_string(camera || ""),
-      normalize_int(generation, 0),
-      disk_header,
-      normalize_int(cidx_disk_mirror_ttl_ms, 0)
-    )
-  rescue
-    _error -> false
-  catch
-    :exit, _reason -> false
-  end
-
   def actual_index_cidx_recovery_hint_rotate(volume_root) do
     case nif_actual_index_cidx_recovery_hint_rotate(to_string(volume_root || "")) do
       files when is_list(files) -> Enum.filter(files, &is_binary/1)
@@ -614,63 +643,6 @@ defmodule SesameDvr.Native.FFmpegIngest do
     _error -> false
   catch
     :exit, _reason -> false
-  end
-
-  def actual_index_hidx_materialize_pending(
-        limit \\ 128,
-        hidx_actual_tail_ttl_ms \\ 0,
-        hidx_disk_mirror_ttl_ms \\ 0,
-        cidx_actual_ttl_ms \\ 0
-      ) do
-    case nif_actual_index_hidx_materialize_pending(
-           normalize_int(limit, 128),
-           normalize_int(hidx_actual_tail_ttl_ms, 0),
-           normalize_int(hidx_disk_mirror_ttl_ms, 0),
-           normalize_int(cidx_actual_ttl_ms, 0)
-         ) do
-      %{} = result -> result
-      _other -> %{attempted: 0, written: 0, skipped: 0, failed: 0, errors: []}
-    end
-  rescue
-    _error -> %{attempted: 0, written: 0, skipped: 0, failed: 0, errors: []}
-  catch
-    :exit, _reason -> %{attempted: 0, written: 0, skipped: 0, failed: 0, errors: []}
-  end
-
-  def actual_index_hidx_materializer_configure(
-        enabled,
-        interval_ms,
-        limit,
-        hidx_actual_tail_ttl_ms \\ 0,
-        hidx_disk_mirror_ttl_ms \\ 0,
-        cidx_actual_ttl_ms \\ 0
-      ) do
-    case nif_actual_index_hidx_materializer_configure(
-           enabled == true,
-           normalize_int(interval_ms, 2_000),
-           normalize_int(limit, 256),
-           normalize_int(hidx_actual_tail_ttl_ms, 0),
-           normalize_int(hidx_disk_mirror_ttl_ms, 0),
-           normalize_int(cidx_actual_ttl_ms, 0)
-         ) do
-      %{} = stats -> stats
-      other -> %{status: "unavailable", reason: inspect(other)}
-    end
-  rescue
-    _error -> %{status: "unavailable"}
-  catch
-    :exit, _reason -> %{status: "unavailable"}
-  end
-
-  def actual_index_hidx_materializer_stats do
-    case nif_actual_index_hidx_materializer_stats() do
-      %{} = stats -> stats
-      other -> %{status: "unavailable", reason: inspect(other)}
-    end
-  rescue
-    _error -> %{status: "unavailable"}
-  catch
-    :exit, _reason -> %{status: "unavailable"}
   end
 
   def actual_index_pidx_upsert_preview(
@@ -2466,27 +2438,6 @@ defmodule SesameDvr.Native.FFmpegIngest do
     Map.get(config, key, Map.get(config, to_string(key), default))
   end
 
-  defp normalize_cidx_keys(keys) when is_list(keys) do
-    keys
-    |> Enum.flat_map(fn
-      {volume_id, camera} when is_binary(volume_id) and is_binary(camera) ->
-        [{volume_id, camera}]
-
-      [volume_id, camera] when is_binary(volume_id) and is_binary(camera) ->
-        [{volume_id, camera}]
-
-      %{} = key ->
-        volume_id = Map.get(key, :volume_id) || Map.get(key, "volume_id")
-        camera = Map.get(key, :camera) || Map.get(key, "camera")
-        if is_binary(volume_id) and is_binary(camera), do: [{volume_id, camera}], else: []
-
-      _other ->
-        []
-    end)
-  end
-
-  defp normalize_cidx_keys(_keys), do: []
-
   defp normalize_string_list(values) when is_list(values) do
     values
     |> Enum.filter(&is_binary/1)
@@ -2673,6 +2624,46 @@ defmodule SesameDvr.Native.FFmpegIngest do
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 
+  defp nif_segment_commit(
+         _volume_id,
+         _camera,
+         _hour_key,
+         _volume_root,
+         _writer_id,
+         _cidx_path,
+         _hour_path,
+         _hidx_path,
+         _segment_id,
+         _path,
+         _unix_ms,
+         _duration_ms,
+         _bytes,
+         _duration_exact,
+         _layout,
+         _init_byterange_offset,
+         _init_byterange_length,
+         _segment_byterange_offset,
+         _segment_byterange_length,
+         _base_decode_time,
+         _fragment_count,
+         _init_signature,
+         _loaded_from,
+         _materialized_hidx_generation,
+         _materialized_hidx_header,
+         _hidx_actual_ttl_ms,
+         _cidx_actual_ttl_ms,
+         _materialized_summary_count,
+         _materialized_summary_from_unix_ms,
+         _materialized_summary_to_unix_ms,
+         _materialized_summary_bytes,
+         _materialized_summary_ranges,
+         _durable_indexed,
+         _payload_ref,
+         _payload_bytes,
+         _payload
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
   defp nif_actual_index_hidx_hour_snapshot(
          _volume_id,
          _camera,
@@ -2680,6 +2671,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _volume_root,
          _hour_path,
          _hidx_path,
+         _writer_id,
+         _cidx_path,
          _hidx_actual_ttl_ms,
          _hidx_disk_mirror_ttl_ms,
          _cidx_actual_ttl_ms,
@@ -2766,15 +2759,6 @@ defmodule SesameDvr.Native.FFmpegIngest do
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 
-  defp nif_actual_index_cidx_pending_keys,
-    do: :erlang.nif_error(:nif_not_loaded)
-
-  defp nif_actual_index_cidx_pending_key_age_stats(_keys),
-    do: :erlang.nif_error(:nif_not_loaded)
-
-  defp nif_actual_index_cidx_deltas(_keys),
-    do: :erlang.nif_error(:nif_not_loaded)
-
   defp nif_actual_index_cidx_restore_entries(_entries),
     do: :erlang.nif_error(:nif_not_loaded)
 
@@ -2814,23 +2798,6 @@ defmodule SesameDvr.Native.FFmpegIngest do
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 
-  defp nif_actual_index_cidx_ack_delta(
-         _volume_id,
-         _camera,
-         _generation,
-         _cidx_disk_mirror_ttl_ms
-       ),
-       do: :erlang.nif_error(:nif_not_loaded)
-
-  defp nif_actual_index_cidx_ack_delta_with_header(
-         _volume_id,
-         _camera,
-         _generation,
-         _disk_header,
-         _cidx_disk_mirror_ttl_ms
-       ),
-       do: :erlang.nif_error(:nif_not_loaded)
-
   defp nif_actual_index_cidx_recovery_hint_rotate(_volume_root),
     do: :erlang.nif_error(:nif_not_loaded)
 
@@ -2844,27 +2811,6 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _cidx_actual_ttl_ms
        ),
        do: :erlang.nif_error(:nif_not_loaded)
-
-  defp nif_actual_index_hidx_materialize_pending(
-         _limit,
-         _hidx_actual_tail_ttl_ms,
-         _hidx_disk_mirror_ttl_ms,
-         _cidx_actual_ttl_ms
-       ),
-       do: :erlang.nif_error(:nif_not_loaded)
-
-  defp nif_actual_index_hidx_materializer_configure(
-         _enabled,
-         _interval_ms,
-         _limit,
-         _hidx_actual_tail_ttl_ms,
-         _hidx_disk_mirror_ttl_ms,
-         _cidx_actual_ttl_ms
-       ),
-       do: :erlang.nif_error(:nif_not_loaded)
-
-  defp nif_actual_index_hidx_materializer_stats,
-    do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_actual_index_pidx_upsert_preview(
          _volume_id,

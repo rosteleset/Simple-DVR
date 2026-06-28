@@ -6,7 +6,6 @@ defmodule SesameDvr.SystemMetricsHistory do
   require Logger
 
   alias SesameDvr.IngestProfiler
-  alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeIndexMaterializer
   alias SesameDvr.SystemMetrics
@@ -103,11 +102,6 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "diskIoArchivePressureVolumes",
                  "diskIoArchiveWriteBytesPerSecond",
                  "diskIoArchiveWriteFilesPerSecond",
-                 "diskIoCameraIndexMaterializerAvgRunMs",
-                 "diskIoCameraIndexMaterializerCompleted",
-                 "diskIoCameraIndexMaterializerOpsPerSecond",
-                 "diskIoCameraIndexMaterializerRunMsPerSecond",
-                 "diskIoCameraIndexMaterializerRunMsTotal",
                  "diskIoCatalogCameraAvgRunMs",
                  "diskIoCatalogCameraCompleted",
                  "diskIoCatalogCameraOpsPerSecond",
@@ -545,7 +539,6 @@ defmodule SesameDvr.SystemMetricsHistory do
     delete_queue = map_value(retention, :deleteQueue)
     delete_queue_path_block = map_value(delete_queue, :pathDeleteBlockState)
     delete_pending_journal = map_value(delete_queue, :deletePendingJournal)
-    camera_index_materializer = map_value(retention, :cameraIndexMaterializer)
     volume_index_materializer = map_value(retention, :volumeIndexMaterializer)
     streams = map_value(snapshot, :streams)
     network_totals = network_totals(network)
@@ -1495,29 +1488,6 @@ defmodule SesameDvr.SystemMetricsHistory do
           :diskIoRetentionRunMsTotal,
           :diskIoRetentionCompleted
         ),
-      diskIoCameraIndexMaterializerOpsPerSecond:
-        disk_io_lane_number(disk_io, "camera_index_materializer", :opsPerSecond),
-      diskIoCameraIndexMaterializerRunMsTotal:
-        disk_io_lane_integer(disk_io, "camera_index_materializer", :runMsTotal),
-      diskIoCameraIndexMaterializerCompleted:
-        disk_io_lane_integer(disk_io, "camera_index_materializer", :completed),
-      diskIoCameraIndexMaterializerRunMsPerSecond:
-        disk_io_lane_counter_rate(
-          disk_io,
-          "camera_index_materializer",
-          :runMsTotal,
-          previous_sample,
-          :diskIoCameraIndexMaterializerRunMsTotal,
-          unix_ms
-        ),
-      diskIoCameraIndexMaterializerAvgRunMs:
-        disk_io_lane_avg_run_ms(
-          disk_io,
-          "camera_index_materializer",
-          previous_sample,
-          :diskIoCameraIndexMaterializerRunMsTotal,
-          :diskIoCameraIndexMaterializerCompleted
-        ),
       diskIoVolumeIndexMaterializerOpsPerSecond:
         disk_io_lane_number(disk_io, "volume_index_materializer", :opsPerSecond),
       diskIoVolumeIndexMaterializerRunMsTotal:
@@ -1922,18 +1892,13 @@ defmodule SesameDvr.SystemMetricsHistory do
       writeQueueCommitProcessed: integer_value(map_value(write_commit_queue, :processed)),
       writeQueueCommitFailures: integer_value(map_value(write_commit_queue, :failures)),
       indexMaterializationLagHourMs: integer_value(map_value(actual_hidx_materializer, :lagMs)),
-      indexMaterializationLagCameraMs:
-        integer_value(
-          map_value(actual_cidx_materializer, :lagMs) ||
-            map_value(camera_index_materializer, :oldestPendingAgeMs)
-        ),
+      indexMaterializationLagCameraMs: integer_value(map_value(actual_cidx_materializer, :lagMs)),
       indexMaterializationLagVolumeMs:
         integer_value(map_value(volume_index_materializer, :oldestPendingAgeMs)),
       indexMaterializationLagTotalMs:
         sum_numbers([
           map_value(actual_hidx_materializer, :lagMs),
-          map_value(actual_cidx_materializer, :lagMs) ||
-            map_value(camera_index_materializer, :oldestPendingAgeMs),
+          map_value(actual_cidx_materializer, :lagMs),
           map_value(volume_index_materializer, :oldestPendingAgeMs)
         ]),
       storageTotalAvailableBytes: storage_pressure.total_available_bytes,
@@ -2321,8 +2286,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   defp maybe_put_materialization_lag_stats(snapshot) do
     retention = map_value(snapshot, :retention)
 
-    if map_value(retention, :cameraIndexMaterializer) &&
-         map_value(retention, :volumeIndexMaterializer) do
+    if map_value(retention, :volumeIndexMaterializer) do
       snapshot
     else
       # Regular history sampling intentionally keeps the full Retention/WAL
@@ -2333,10 +2297,6 @@ defmodule SesameDvr.SystemMetricsHistory do
       retention =
         retention
         |> ensure_map()
-        |> put_if_missing(
-          :cameraIndexMaterializer,
-          safe_materializer_stats(CameraIndexMaterializer)
-        )
         |> put_if_missing(
           :volumeIndexMaterializer,
           safe_materializer_stats(VolumeIndexMaterializer)

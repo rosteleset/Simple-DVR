@@ -933,6 +933,14 @@ impl LiveBufferPayloadStore {
 static LIVE_BUFFER_PAYLOAD_STORE: Lazy<Mutex<LiveBufferPayloadStore>> =
     Lazy::new(|| Mutex::new(LiveBufferPayloadStore::new()));
 
+const LIVE_BUFFER_MEMORY_VOLUME_ID: &str = "live-buffer-memory";
+const LIVE_BUFFER_DISK_VOLUME_PREFIX: &str = "live-buffer-disk:";
+
+fn live_buffer_volume_id(volume_id: &str) -> bool {
+    volume_id == LIVE_BUFFER_MEMORY_VOLUME_ID
+        || volume_id.starts_with(LIVE_BUFFER_DISK_VOLUME_PREFIX)
+}
+
 fn live_buffer_payload_store_put(data: Vec<u8>) -> Option<LiveBufferPayloadHandle> {
     match LIVE_BUFFER_PAYLOAD_STORE.lock() {
         Ok(mut store) => store.put(data),
@@ -1682,9 +1690,10 @@ const CIDX_HEADER_PREFIX_BYTES: usize =
 const CIDX_BLOCK_BODY_BYTES: usize =
     16 + 2 + 1 + 1 + 8 + 8 + 8 + 8 + 8 + 4 + 8 + 1 + 4 + CIDX_COVERAGE_BITMAP_BYTES;
 
-type CidxNativeRange = (f64, f64);
-type CidxNativeUpdatePayload = (u64, i64, i64, i64, u32, u64, bool, Vec<CidxNativeRange>);
-type CidxNativeUpdate = (String, CidxNativeUpdatePayload);
+pub(crate) type CidxNativeRange = (f64, f64);
+pub(crate) type CidxNativeUpdatePayload =
+    (u64, i64, i64, i64, u32, u64, bool, Vec<CidxNativeRange>);
+pub(crate) type CidxNativeUpdate = (String, CidxNativeUpdatePayload);
 type CidxNativeTableEntryTerm = ((u8, u32, i64, u64), (u32, i64, i64, i64), (u32, bool, u64));
 type CidxNativeHeaderTerm = (
     (u16, u64, u32, u32),
@@ -1693,14 +1702,14 @@ type CidxNativeHeaderTerm = (
 );
 
 #[derive(Clone)]
-struct CidxNativeRequest {
-    path: String,
-    _volume_id: String,
-    _camera: String,
-    _writer_id: String,
-    deleted_hour_keys: Vec<String>,
-    updates: Vec<CidxNativeUpdate>,
-    disk_header: Option<CidxHeader>,
+pub(crate) struct CidxNativeRequest {
+    pub(crate) path: String,
+    pub(crate) _volume_id: String,
+    pub(crate) _camera: String,
+    pub(crate) _writer_id: String,
+    pub(crate) deleted_hour_keys: Vec<String>,
+    pub(crate) updates: Vec<CidxNativeUpdate>,
+    pub(crate) disk_header: Option<CidxHeader>,
 }
 
 type CidxNativeIntent = (
@@ -3070,7 +3079,7 @@ fn metadata_modified_unix_seconds(metadata: &fs::Metadata) -> i64 {
         .unwrap_or_else(unix_now_seconds)
 }
 
-struct CidxPatchResult {
+pub(crate) struct CidxPatchResult {
     generation: u64,
     hour_count: u32,
     segment_count: u64,
@@ -3085,11 +3094,11 @@ struct CidxPatchResult {
     deleted_hours: u32,
     upserted_hours: u32,
     patched_blocks: u32,
-    written_bytes: u64,
-    disk_header: CidxHeader,
+    pub(crate) written_bytes: u64,
+    pub(crate) disk_header: CidxHeader,
 }
 
-fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPatchResult, Atom> {
+pub(crate) fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPatchResult, Atom> {
     let mut header = match request.disk_header {
         Some(header) => header,
         None => cidx_read_header_or_create(&request.path).map_err(|error| {
@@ -4164,6 +4173,8 @@ struct ActualSegmentCommitContextTerm {
     durable_indexed: bool,
     payload_ref: String,
     payload_bytes: u64,
+    writer_id: String,
+    cidx_path: String,
 }
 
 #[derive(Clone)]
@@ -7069,6 +7080,8 @@ fn nif_actual_index_segment_committed(
             durable_indexed: true,
             payload_ref: String::new(),
             payload_bytes: 0,
+            writer_id: String::new(),
+            cidx_path: String::new(),
         },
     );
 
@@ -7077,6 +7090,8 @@ fn nif_actual_index_segment_committed(
         camera,
         hour_key,
         volume_root,
+        commit_context.writer_id,
+        commit_context.cidx_path,
         hour_path,
         hidx_path,
         segment_id,
@@ -7110,6 +7125,96 @@ fn nif_actual_index_segment_committed(
     atoms::ok()
 }
 
+#[rustler::nif]
+#[allow(clippy::too_many_arguments)]
+fn nif_segment_commit<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    volume_root: String,
+    writer_id: String,
+    cidx_path: String,
+    _hour_path: String,
+    hidx_path: String,
+    _segment_id: String,
+    path: String,
+    unix_ms: i64,
+    duration_ms: i64,
+    bytes: u64,
+    duration_exact: bool,
+    layout: String,
+    init_byterange_offset: i64,
+    init_byterange_length: i64,
+    segment_byterange_offset: i64,
+    segment_byterange_length: i64,
+    base_decode_time: i64,
+    fragment_count: u64,
+    init_signature: String,
+    loaded_from: String,
+    materialized_hidx_generation: u64,
+    materialized_hidx_header: Term,
+    hidx_actual_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+    materialized_summary_count: u64,
+    materialized_summary_from_unix_ms: i64,
+    materialized_summary_to_unix_ms: i64,
+    materialized_summary_bytes: u64,
+    materialized_summary_ranges: Vec<(i64, i64)>,
+    durable_indexed: bool,
+    payload_ref: String,
+    payload_bytes: u64,
+    payload: Binary<'a>,
+) -> NifResult<Term<'a>> {
+    let memory_payload = if payload.as_slice().is_empty() {
+        None
+    } else {
+        Some(payload.as_slice().to_vec())
+    };
+
+    let commit_result = segment_commit_to_actual(
+        volume_id,
+        camera,
+        hour_key,
+        volume_root,
+        writer_id,
+        cidx_path,
+        hidx_path,
+        path,
+        unix_ms,
+        duration_ms,
+        bytes,
+        duration_exact,
+        layout,
+        init_byterange_offset,
+        init_byterange_length,
+        segment_byterange_offset,
+        segment_byterange_length,
+        base_decode_time,
+        fragment_count,
+        init_signature,
+        loaded_from,
+        materialized_hidx_generation,
+        actual_index_state::hidx_header_from_term(materialized_hidx_header),
+        hidx_actual_ttl_ms,
+        cidx_actual_ttl_ms,
+        materialized_summary_count,
+        materialized_summary_from_unix_ms,
+        materialized_summary_to_unix_ms,
+        materialized_summary_bytes,
+        materialized_summary_ranges,
+        durable_indexed,
+        payload_ref,
+        payload_bytes,
+        memory_payload,
+    );
+
+    match commit_result {
+        Ok(()) => Ok(atoms::ok().encode(env)),
+        Err(reason) => Ok((atoms::error(), reason).encode(env)),
+    }
+}
+
 fn actual_segment_commit_context_from_term(
     term: Term,
 ) -> Result<ActualSegmentCommitContextTerm, rustler::Error> {
@@ -7125,6 +7230,8 @@ fn nif_actual_index_hidx_hour_snapshot<'a>(
     volume_root: String,
     hour_path: String,
     hidx_path: String,
+    writer_id: String,
+    cidx_path: String,
     hidx_actual_ttl_ms: i64,
     hidx_disk_mirror_ttl_ms: i64,
     cidx_actual_ttl_ms: i64,
@@ -7138,6 +7245,8 @@ fn nif_actual_index_hidx_hour_snapshot<'a>(
         volume_root,
         hour_path,
         hidx_path,
+        writer_id,
+        cidx_path,
         hidx_actual_ttl_ms,
         hidx_disk_mirror_ttl_ms,
         cidx_actual_ttl_ms,
@@ -7377,27 +7486,6 @@ fn nif_actual_index_mark_hour_deleted(
 }
 
 #[rustler::nif]
-fn nif_actual_index_cidx_pending_keys<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
-    actual_index_state::cidx_pending_keys_term(env)
-}
-
-#[rustler::nif]
-fn nif_actual_index_cidx_pending_key_age_stats<'a>(
-    env: Env<'a>,
-    keys: Vec<(String, String)>,
-) -> NifResult<Term<'a>> {
-    actual_index_state::cidx_pending_key_age_stats_term(env, keys)
-}
-
-#[rustler::nif]
-fn nif_actual_index_cidx_deltas<'a>(
-    env: Env<'a>,
-    keys: Vec<(String, String)>,
-) -> NifResult<Term<'a>> {
-    actual_index_state::cidx_deltas_term(env, keys)
-}
-
-#[rustler::nif]
 fn nif_actual_index_cidx_restore_entries(
     entries: Vec<actual_index_state::CidxRestoreEntryTerm>,
 ) -> u64 {
@@ -7477,34 +7565,6 @@ fn nif_actual_index_cidx_ensure_disk_baseline(
     )
 }
 
-#[rustler::nif]
-fn nif_actual_index_cidx_ack_delta(
-    volume_id: String,
-    camera: String,
-    generation: u64,
-    cidx_disk_mirror_ttl_ms: i64,
-) -> bool {
-    actual_index_state::cidx_ack_delta(volume_id, camera, generation, cidx_disk_mirror_ttl_ms)
-}
-
-#[rustler::nif]
-fn nif_actual_index_cidx_ack_delta_with_header(
-    volume_id: String,
-    camera: String,
-    generation: u64,
-    disk_header: Term,
-    cidx_disk_mirror_ttl_ms: i64,
-) -> bool {
-    let disk_header = cidx_decode_header_term(disk_header).ok();
-    actual_index_state::cidx_ack_delta_with_header(
-        volume_id,
-        camera,
-        generation,
-        disk_header,
-        cidx_disk_mirror_ttl_ms,
-    )
-}
-
 #[rustler::nif(schedule = "DirtyIo")]
 fn nif_actual_index_cidx_recovery_hint_rotate(volume_root: String) -> NifResult<Vec<String>> {
     actual_index_state::rotate_cidx_recovery_hint(&volume_root)
@@ -7530,49 +7590,6 @@ fn nif_actual_index_hidx_ack_materialized(
         hidx_disk_mirror_ttl_ms,
         cidx_actual_ttl_ms,
     )
-}
-
-#[rustler::nif(schedule = "DirtyIo")]
-fn nif_actual_index_hidx_materialize_pending<'a>(
-    env: Env<'a>,
-    limit: u64,
-    hidx_actual_tail_ttl_ms: i64,
-    hidx_disk_mirror_ttl_ms: i64,
-    cidx_actual_ttl_ms: i64,
-) -> NifResult<Term<'a>> {
-    actual_index_state::hidx_materialize_pending_term(
-        env,
-        limit,
-        hidx_actual_tail_ttl_ms,
-        hidx_disk_mirror_ttl_ms,
-        cidx_actual_ttl_ms,
-    )
-}
-
-#[rustler::nif]
-fn nif_actual_index_hidx_materializer_configure<'a>(
-    env: Env<'a>,
-    enabled: bool,
-    interval_ms: u64,
-    limit: u64,
-    hidx_actual_tail_ttl_ms: i64,
-    hidx_disk_mirror_ttl_ms: i64,
-    cidx_actual_ttl_ms: i64,
-) -> NifResult<Term<'a>> {
-    actual_index_state::hidx_materializer_configure_term(
-        env,
-        enabled,
-        interval_ms,
-        limit,
-        hidx_actual_tail_ttl_ms,
-        hidx_disk_mirror_ttl_ms,
-        cidx_actual_ttl_ms,
-    )
-}
-
-#[rustler::nif]
-fn nif_actual_index_hidx_materializer_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
-    actual_index_state::hidx_materializer_runtime_term(env)
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
@@ -10150,7 +10167,7 @@ fn archive_target_from_plan(
         None
     };
     let native_cidx_materializer = false;
-    let cidx_path = if native_cidx_materializer {
+    let cidx_path = if config.output_mode.writes_native_hidx() {
         Some(archive_target_cidx_path(
             &volume.root,
             &config.camera_name,
@@ -10698,7 +10715,7 @@ fn notify_archive_segment_committed(
     });
 }
 
-fn commit_archive_segment_to_native_actual(
+fn segment_commit_archive_target(
     config: &IngestConfig,
     target: &ArchiveTarget,
     unix_ms: u64,
@@ -10706,28 +10723,11 @@ fn commit_archive_segment_to_native_actual(
     mp4_info: Option<&DirectArchiveMp4Info>,
     native_hour_index: Option<&HidxSummaryIndex>,
     preview_generated: Option<&ArchivePreviewGenerated>,
+    memory_payload: Option<Vec<u8>>,
 ) -> bool {
-    if !native_direct_actual_commit_supported(config, target) {
+    if !native_segment_commit_supported(config, target) {
         return false;
     }
-
-    let Some(segment_id) = Path::new(&target.segment_path)
-        .file_name()
-        .and_then(|filename| filename.to_str())
-        .map(str::to_string)
-    else {
-        return false;
-    };
-    let Some(hour_path) = Path::new(&target.segment_path)
-        .parent()
-        .and_then(|path| path.to_str())
-        .map(str::to_string)
-    else {
-        return false;
-    };
-    let Some(hidx_path) = target.hidx_path.as_ref().cloned() else {
-        return false;
-    };
 
     let duration_ms = if duration.is_finite() && duration > 0.0 {
         (duration * 1000.0).round().max(0.0) as i64
@@ -10745,14 +10745,14 @@ fn commit_archive_segment_to_native_actual(
     let (init_offset, init_length, segment_offset, segment_length) =
         actual_segment_byteranges(mp4_info);
 
-    actual_index_state::segment_committed(
+    if segment_commit_to_actual(
         target.volume_id.clone(),
         config.camera_name.clone(),
         target.hour_key.clone(),
         target.volume_root.clone(),
-        hour_path,
-        hidx_path,
-        segment_id,
+        target.writer_id.clone(),
+        target.cidx_path.clone().unwrap_or_default(),
+        target.hidx_path.as_ref().cloned().unwrap_or_default(),
         target.segment_path.clone(),
         unix_ms as i64,
         duration_ms,
@@ -10771,7 +10771,11 @@ fn commit_archive_segment_to_native_actual(
         mp4_info
             .and_then(|info| info.init_signature.clone())
             .unwrap_or_default(),
-        "ingest".to_string(),
+        if live_buffer_volume_id(&target.volume_id) {
+            "live_buffer".to_string()
+        } else {
+            "ingest".to_string()
+        },
         native_hour_index.map(|index| index.generation).unwrap_or(0),
         native_hour_index.and_then(|index| actual_index_header_from_native(&index.header)),
         NATIVE_ACTUAL_HEAD_TTL_MS,
@@ -10795,23 +10799,149 @@ fn commit_archive_segment_to_native_actual(
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default(),
-        true,
+        !live_buffer_volume_id(&target.volume_id),
         String::new(),
         0,
-    );
+        memory_payload,
+    )
+    .is_err()
+    {
+        return false;
+    }
 
     commit_archive_preview_to_pidx(preview_generated);
     enqueue_archive_jpeg_preview_intent(config, target, unix_ms, &target.segment_path);
     true
 }
 
-fn native_direct_actual_commit_supported(config: &IngestConfig, target: &ArchiveTarget) -> bool {
-    matches!(config.output_mode, IngestOutputMode::ArchiveFmp4Direct)
-        && config.archive_target_plan.is_some()
-        && !target.memory_avio
+fn native_segment_commit_supported(config: &IngestConfig, target: &ArchiveTarget) -> bool {
+    matches!(
+        config.output_mode,
+        IngestOutputMode::ArchiveFmp4Direct | IngestOutputMode::ArchiveFmp4LiveBuffer
+    ) && config.archive_target_plan.is_some()
         && !target.volume_id.is_empty()
         && !target.volume_root.is_empty()
         && !target.segment_path.is_empty()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn segment_commit_to_actual(
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    volume_root: String,
+    writer_id: String,
+    cidx_path: String,
+    hidx_path: String,
+    path: String,
+    unix_ms: i64,
+    duration_ms: i64,
+    bytes: u64,
+    duration_exact: bool,
+    layout: String,
+    init_byterange_offset: i64,
+    init_byterange_length: i64,
+    segment_byterange_offset: i64,
+    segment_byterange_length: i64,
+    base_decode_time: i64,
+    fragment_count: u64,
+    init_signature: String,
+    loaded_from: String,
+    materialized_hidx_generation: u64,
+    materialized_hidx_header: Option<actual_index_state::HidxHeader>,
+    hidx_actual_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+    materialized_summary_count: u64,
+    materialized_summary_from_unix_ms: i64,
+    materialized_summary_to_unix_ms: i64,
+    materialized_summary_bytes: u64,
+    materialized_summary_ranges: Vec<(i64, i64)>,
+    durable_indexed: bool,
+    payload_ref: String,
+    payload_bytes: u64,
+    memory_payload: Option<Vec<u8>>,
+) -> Result<(), String> {
+    if volume_id.is_empty() || camera.is_empty() || hour_key.is_empty() || path.is_empty() {
+        return Err("segment_commit_missing_required_field".to_string());
+    }
+
+    let segment_id = Path::new(&path)
+        .file_name()
+        .and_then(|filename| filename.to_str())
+        .map(str::to_string)
+        .ok_or_else(|| "segment_commit_missing_segment_id".to_string())?;
+    let hour_path = Path::new(&path)
+        .parent()
+        .and_then(|path| path.to_str())
+        .map(str::to_string)
+        .ok_or_else(|| "segment_commit_missing_hour_path".to_string())?;
+
+    let mut final_payload_ref = payload_ref;
+    let mut final_payload_bytes = payload_bytes;
+    let mut final_bytes = bytes;
+
+    if final_payload_ref.is_empty() {
+        if let Some(payload) = memory_payload.filter(|payload| !payload.is_empty()) {
+            final_bytes = final_bytes.max(payload.len() as u64);
+            if live_buffer_volume_id(&volume_id) {
+                let handle = live_buffer_payload_store_put(payload)
+                    .ok_or_else(|| "segment_commit_payload_rejected".to_string())?;
+                final_payload_ref = handle.id;
+                final_payload_bytes = handle.bytes as u64;
+            }
+        }
+    }
+
+    if volume_id == LIVE_BUFFER_MEMORY_VOLUME_ID && final_payload_ref.is_empty() {
+        return Err("segment_commit_memory_payload_missing".to_string());
+    }
+
+    if final_bytes == 0 {
+        final_bytes = fs::metadata(&path)
+            .ok()
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+    }
+
+    actual_index_state::segment_committed(
+        volume_id.clone(),
+        camera,
+        hour_key,
+        volume_root,
+        writer_id,
+        cidx_path,
+        hour_path,
+        hidx_path,
+        segment_id,
+        path,
+        unix_ms,
+        duration_ms,
+        final_bytes,
+        duration_exact,
+        layout,
+        init_byterange_offset,
+        init_byterange_length,
+        segment_byterange_offset,
+        segment_byterange_length,
+        base_decode_time,
+        fragment_count,
+        init_signature,
+        loaded_from,
+        materialized_hidx_generation,
+        materialized_hidx_header,
+        hidx_actual_ttl_ms,
+        cidx_actual_ttl_ms,
+        materialized_summary_count,
+        materialized_summary_from_unix_ms,
+        materialized_summary_to_unix_ms,
+        materialized_summary_bytes,
+        materialized_summary_ranges,
+        durable_indexed && !live_buffer_volume_id(&volume_id),
+        final_payload_ref,
+        final_payload_bytes,
+    );
+
+    Ok(())
 }
 
 fn actual_segment_byteranges(mp4_info: Option<&DirectArchiveMp4Info>) -> (i64, i64, i64, i64) {
@@ -14698,7 +14828,7 @@ fn write_static_image_segment(
         .stats
         .archive_commit_events
         .fetch_add(1, Ordering::Relaxed);
-    notify_archive_segment_committed(
+    let native_actual_committed = segment_commit_archive_target(
         config,
         &target,
         started_unix_ms,
@@ -14708,6 +14838,18 @@ fn write_static_image_segment(
         preview_generated.as_ref(),
         None,
     );
+    if !native_actual_committed {
+        notify_archive_segment_committed(
+            config,
+            &target,
+            started_unix_ms,
+            segment_duration.as_secs_f64().max(0.001),
+            None,
+            None,
+            preview_generated.as_ref(),
+            None,
+        );
+    }
     add_elapsed_ns(&shared.stats.archive_commit_notify_ns, commit_start);
 
     Ok(fragment_count)
@@ -17774,15 +17916,20 @@ fn close_direct_archive_segment(
         .stats
         .archive_commit_events
         .fetch_add(1, Ordering::Relaxed);
-    let native_actual_committed = commit_archive_segment_to_native_actual(
-        config,
-        &segment.target,
-        segment.started_unix_ms,
-        duration,
-        Some(&mp4_info),
-        native_hour_index.as_ref(),
-        preview_generated.as_ref(),
-    );
+    let native_actual_committed = if native_segment_commit_supported(config, &segment.target) {
+        segment_commit_archive_target(
+            config,
+            &segment.target,
+            segment.started_unix_ms,
+            duration,
+            Some(&mp4_info),
+            native_hour_index.as_ref(),
+            preview_generated.as_ref(),
+            memory_payload.take(),
+        )
+    } else {
+        false
+    };
 
     if !native_actual_committed {
         notify_archive_segment_committed(

@@ -7,7 +7,7 @@ defmodule SesameDvr.Ingest.UdpMulticastPassthroughProducer do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
-  alias SesameDvr.Ingest.ArchiveSegmentCommit
+  alias SesameDvr.Ingest.SegmentCommit
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.LogRedactor
@@ -126,7 +126,7 @@ defmodule SesameDvr.Ingest.UdpMulticastPassthroughProducer do
         config: config,
         camera: camera,
         source: source,
-        segment_commit: ArchiveSegmentCommit.new(config),
+        segment_commit: SegmentCommit.new(config),
         started_at_unix: start_unix,
         segment_duration: duration,
         tmp_dir: tmp_dir,
@@ -336,7 +336,7 @@ defmodule SesameDvr.Ingest.UdpMulticastPassthroughProducer do
          metadata <- hls_segment_metadata(target, body, duration, path),
          :ok <- maybe_write_hls_segment(target, body),
          {:ok, segment_commit} <-
-           ArchiveSegmentCommit.register(
+           SegmentCommit.register(
              state.segment_commit,
              state.camera,
              target,

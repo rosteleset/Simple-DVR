@@ -682,7 +682,9 @@ defmodule SesameDvr.Storage.ActualIndexState do
         native_hidx_summary_ranges(metadata),
         durable_indexed?(opts),
         payload_ref(metadata),
-        payload_bytes(metadata)
+        payload_bytes(metadata),
+        writer_id(volume, opts),
+        cidx_path(volume, camera, opts)
       )
 
     result
@@ -717,22 +719,6 @@ defmodule SesameDvr.Storage.ActualIndexState do
     segment_committed(volume, camera, hour_key, hour_path, segment_path, metadata, opts)
   end
 
-  defp ensure_cidx_disk_baseline(volume, camera, opts)
-
-  defp ensure_cidx_disk_baseline(volume, camera, opts) when is_binary(camera) do
-    FFmpegIngest.actual_index_cidx_ensure_disk_baseline(
-      volume_id(volume),
-      camera,
-      volume_root(volume, opts),
-      camera_path(volume, camera, opts),
-      cidx_path(volume, camera, opts),
-      Keyword.get(opts, :cidx_actual_ttl_ms, cidx_actual_ttl_ms()),
-      Keyword.get(opts, :cidx_disk_mirror_ttl_ms, cidx_disk_mirror_ttl_ms())
-    )
-  end
-
-  defp ensure_cidx_disk_baseline(_volume, _camera, _opts), do: false
-
   def hidx_hour_snapshot(volume, camera, hour_key, hour_path, opts \\ [])
 
   def hidx_hour_snapshot(volume, camera, hour_key, hour_path, opts)
@@ -747,6 +733,8 @@ defmodule SesameDvr.Storage.ActualIndexState do
         volume_root(volume, opts),
         hour_path,
         hidx_path(volume, hour_path, opts),
+        writer_id(volume, opts),
+        cidx_path(volume, camera, opts),
         hidx_actual_ttl_ms(opts),
         Keyword.get(opts, :hidx_disk_mirror_ttl_ms, hidx_disk_mirror_ttl_ms()),
         Keyword.get(opts, :cidx_actual_ttl_ms, cidx_actual_ttl_ms()),
@@ -923,37 +911,6 @@ defmodule SesameDvr.Storage.ActualIndexState do
     result
   end
 
-  def cidx_pending_keys(_opts \\ []), do: FFmpegIngest.actual_index_cidx_pending_keys()
-
-  def cidx_pending_key_age_stats(keys, _opts \\ []) do
-    keys
-    |> FFmpegIngest.actual_index_cidx_pending_key_age_stats()
-    |> normalize_age_stats()
-  end
-
-  def cidx_deltas(keys, _opts \\ []) do
-    keys
-    |> FFmpegIngest.actual_index_cidx_deltas()
-    |> Enum.map(&normalize_cidx_delta/1)
-    |> Enum.reject(&(&1.entries == []))
-  end
-
-  def cidx_materializable_snapshots(requests, opts \\ [])
-
-  def cidx_materializable_snapshots(requests, opts) when is_list(requests) do
-    with :ok <- ensure_cidx_materialization_baselines(requests, opts) do
-      keys = Enum.map(requests, &cidx_materialization_key/1)
-      deltas = cidx_deltas(keys, opts)
-
-      case Enum.find(deltas, &(Map.get(&1, :disk_state) == "missing_mirror")) do
-        nil -> {:ok, Enum.map(deltas, &hide_cidx_materialization_internals/1)}
-        delta -> {:error, {:cidx_materialization_not_ready, {delta.volume_id, delta.camera}}}
-      end
-    end
-  end
-
-  def cidx_materializable_snapshots(_requests, _opts), do: {:ok, []}
-
   def cidx_camera_snapshot(volume, camera, opts \\ [])
 
   def cidx_camera_snapshot(%Volume{} = volume, camera, opts) when is_binary(camera) do
@@ -995,35 +952,6 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   def latest_archive_entry(_volumes, _camera, _opts), do: nil
 
-  def cidx_ack_delta(volume_id, camera, generation, opts \\ []) do
-    disk_header = Keyword.get(opts, :disk_header)
-
-    result =
-      if is_nil(disk_header) do
-        FFmpegIngest.actual_index_cidx_ack_delta(
-          volume_id,
-          camera,
-          generation,
-          cidx_disk_mirror_ttl_ms()
-        )
-      else
-        FFmpegIngest.actual_index_cidx_ack_delta_with_header(
-          volume_id,
-          camera,
-          generation,
-          disk_header,
-          cidx_disk_mirror_ttl_ms()
-        )
-      end
-
-    case result do
-      true -> :ok
-      false -> {:error, :not_found}
-      {:error, _reason} = error -> error
-      other -> {:error, {:unexpected_result, other}}
-    end
-  end
-
   def hidx_ack_materialized(volume_id, camera, hour_key, generation, disk_header \\ nil) do
     result =
       FFmpegIngest.actual_index_hidx_ack_materialized(
@@ -1057,30 +985,6 @@ defmodule SesameDvr.Storage.ActualIndexState do
   end
 
   def restore_cidx_actual_entries(_entries, _opts), do: {:ok, 0}
-
-  def hidx_materialize_pending(limit \\ 128) do
-    FFmpegIngest.actual_index_hidx_materialize_pending(
-      limit,
-      hidx_actual_tail_ttl_ms(),
-      hidx_disk_mirror_ttl_ms(),
-      cidx_actual_ttl_ms()
-    )
-  end
-
-  def configure_hidx_materializer(enabled, interval_ms, limit) do
-    FFmpegIngest.actual_index_hidx_materializer_configure(
-      enabled,
-      interval_ms,
-      limit,
-      hidx_actual_tail_ttl_ms(),
-      hidx_disk_mirror_ttl_ms(),
-      cidx_actual_ttl_ms()
-    )
-  end
-
-  def hidx_materializer_stats do
-    FFmpegIngest.actual_index_hidx_materializer_stats()
-  end
 
   def note_legacy_direct_read, do: FFmpegIngest.actual_index_note_legacy_direct_usage(:read)
   def note_legacy_direct_write, do: FFmpegIngest.actual_index_note_legacy_direct_usage(:write)
@@ -1438,92 +1342,6 @@ defmodule SesameDvr.Storage.ActualIndexState do
   defp retention_plan_task_bytes(value) when is_binary(value), do: int_value(value, 0)
   defp retention_plan_task_bytes(_value), do: :unknown
 
-  defp normalize_cidx_delta(%{} = delta) do
-    %{
-      volume_id: string_value(delta, "volume_id"),
-      volume_root: string_value(delta, "volume_root"),
-      camera: string_value(delta, "camera"),
-      generation: int_value(delta, "generation"),
-      applied_generation: int_value(delta, "applied_generation"),
-      disk_state: string_value(delta, "disk_state"),
-      disk_header: map_get(delta, "disk_header"),
-      entries:
-        delta
-        |> list_value("entries")
-        |> Enum.map(&normalize_cidx_entry/1)
-        |> Enum.reject(&is_nil/1)
-    }
-  end
-
-  defp normalize_cidx_delta(_delta),
-    do: %{volume_id: nil, camera: nil, generation: 0, applied_generation: 0, entries: []}
-
-  defp ensure_cidx_materialization_baselines(requests, opts) do
-    requests
-    |> Enum.reduce_while(:ok, fn request, :ok ->
-      case ensure_cidx_materialization_baseline(request, opts) do
-        :ok -> {:cont, :ok}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
-  end
-
-  defp ensure_cidx_materialization_baseline(request, opts) do
-    with %{volume: %Volume{} = volume, camera: camera} <-
-           normalize_cidx_materialization_request(request),
-         true <- ensure_cidx_disk_baseline(volume, camera, opts) do
-      :ok
-    else
-      %{volume: _volume, camera: _camera} ->
-        :ok
-
-      false ->
-        {:error, {:cidx_disk_baseline_unavailable, cidx_materialization_key(request)}}
-
-      _invalid ->
-        :ok
-    end
-  end
-
-  defp normalize_cidx_materialization_request({%Volume{} = volume, camera})
-       when is_binary(camera),
-       do: %{volume: volume, camera: camera}
-
-  defp normalize_cidx_materialization_request(%{volume: %Volume{} = volume, camera: camera})
-       when is_binary(camera),
-       do: %{volume: volume, camera: camera}
-
-  defp normalize_cidx_materialization_request(%{volume_id: volume_id, camera: camera})
-       when is_binary(volume_id) and is_binary(camera),
-       do: %{volume: volume_id, camera: camera}
-
-  defp normalize_cidx_materialization_request({volume_id, camera})
-       when is_binary(volume_id) and is_binary(camera),
-       do: %{volume: volume_id, camera: camera}
-
-  defp normalize_cidx_materialization_request(_request), do: nil
-
-  defp cidx_materialization_key(request) do
-    case normalize_cidx_materialization_request(request) do
-      %{volume: %Volume{} = volume, camera: camera} -> {volume.id, camera}
-      %{volume: volume_id, camera: camera} when is_binary(volume_id) -> {volume_id, camera}
-      _invalid -> {"", ""}
-    end
-  end
-
-  defp hide_cidx_materialization_internals(delta) when is_map(delta) do
-    delta
-    |> Map.drop([:applied_generation, :disk_state, :disk_header])
-    |> Map.update(:entries, [], fn entries ->
-      Enum.map(
-        entries,
-        &Map.drop(&1, [:hidx_generation, :hidx_materialized_generation, :hidx_status])
-      )
-    end)
-  end
-
-  defp hide_cidx_materialization_internals(delta), do: delta
-
   defp normalize_cidx_snapshot(%{} = snapshot) do
     case string_value(snapshot, "status") do
       "present" ->
@@ -1701,37 +1519,6 @@ defmodule SesameDvr.Storage.ActualIndexState do
   end
 
   defp normalize_cidx_snapshot_hour(_hour), do: nil
-
-  defp normalize_cidx_entry(%{} = entry) do
-    state =
-      case string_value(entry, "state") do
-        "present" -> :present
-        "deleted" -> :deleted
-        _other -> nil
-      end
-
-    if is_nil(state) do
-      nil
-    else
-      %{
-        state: state,
-        volume_id: string_value(entry, "volume_id"),
-        volume_root: string_value(entry, "volume_root"),
-        skip_volume_index?: bool_value(entry, "skip_volume_index?"),
-        camera: string_value(entry, "camera"),
-        hour_key: string_value(entry, "hour_key"),
-        hour_path: string_value(entry, "hour_path"),
-        generation: int_value(entry, "generation"),
-        hidx_generation: int_value(entry, "hidx_generation"),
-        hidx_materialized_generation: int_value(entry, "hidx_materialized_generation"),
-        hidx_status: string_value(entry, "hidx_status"),
-        queued_ms: int_value(entry, "queued_ms")
-      }
-      |> maybe_put_hour_index(normalize_hour_index(map_value(entry, "hour_index")))
-    end
-  end
-
-  defp normalize_cidx_entry(_entry), do: nil
 
   defp restore_cidx_actual_entry(%{} = entry) do
     with state when state in [:present, :deleted] <- Map.get(entry, :state),
@@ -1951,9 +1738,6 @@ defmodule SesameDvr.Storage.ActualIndexState do
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
-  defp maybe_put_hour_index(entry, nil), do: entry
-  defp maybe_put_hour_index(entry, hour_index), do: Map.put(entry, :hour_index, hour_index)
-
   defp maybe_put_segments(index, []), do: index
 
   defp maybe_put_segments(index, segments) when is_list(segments) do
@@ -1964,19 +1748,6 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
     if segments == [], do: index, else: Map.put(index, :segments, segments)
   end
-
-  defp normalize_age_stats(%{} = stats) do
-    %{
-      count: int_value(stats, "count"),
-      oldest_age_ms: int_value(stats, "oldest_age_ms"),
-      newest_age_ms: int_value(stats, "newest_age_ms"),
-      age_ms_total: int_value(stats, "age_ms_total"),
-      avg_age_ms: int_value(stats, "avg_age_ms")
-    }
-  end
-
-  defp normalize_age_stats(_stats),
-    do: %{count: 0, oldest_age_ms: 0, newest_age_ms: 0, age_ms_total: 0, avg_age_ms: 0}
 
   defp volume_id(%{id: id}) when is_binary(id), do: id
   defp volume_id(volume_id) when is_binary(volume_id), do: volume_id
@@ -2028,6 +1799,15 @@ defmodule SesameDvr.Storage.ActualIndexState do
   end
 
   defp cidx_path(_volume, _camera, opts), do: to_string(Keyword.get(opts, :cidx_path, ""))
+
+  defp writer_id(%Volume{} = volume, opts) do
+    case Keyword.get(opts, :writer_id) do
+      writer_id when is_binary(writer_id) -> writer_id
+      _missing -> HourIndex.writer_id_for_volume(volume)
+    end
+  end
+
+  defp writer_id(_volume, opts), do: to_string(Keyword.get(opts, :writer_id, ""))
 
   defp retention_plan_request(%Volume{} = volume, camera, cutoff_ms, limit, opts) do
     volume_id = volume_id(volume)

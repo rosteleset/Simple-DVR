@@ -9,9 +9,9 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
   alias SesameDvr.Debug.TraceRegistry
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.FallbackJournal
-  alias SesameDvr.Ingest.ArchiveCacheDropQueue
-  alias SesameDvr.Ingest.ArchiveSegmentCommit
   alias SesameDvr.Ingest.ArchiveTargetBroker
+  alias SesameDvr.Ingest.LiveBuffer
+  alias SesameDvr.Ingest.SegmentCommit
 
   @default_config_cache_ttl_ms 1_000
   @default_shard_count 16
@@ -191,8 +191,9 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
 
     DiskFlowMetrics.record_archive_segment_commit(camera_name, segment_path, metadata, unix_ms)
 
-    case ArchiveTargetBroker.register_committed_segment(
+    case segment_commit_from_event(
            context,
+           state.live_buffer_segments,
            camera_name,
            volume_id,
            segment_path,
@@ -200,12 +201,9 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
            hour_key,
            unix_ms,
            duration,
-           metadata,
-           state.live_buffer_segments
+           metadata
          ) do
-      {:ok, live_buffer_segments} ->
-        maybe_enqueue_cache_drop(segment_path, metadata)
-
+      {:ok, %SegmentCommit{live_buffer_segments: live_buffer_segments}} ->
         trace_archive_commit_registered(segment_path, camera_name, volume_id, hour_key, relative)
 
         state
@@ -245,15 +243,65 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
   end
 
   @doc false
-  def cache_drop_required?(metadata), do: ArchiveSegmentCommit.cache_drop_required?(metadata)
+  def cache_drop_required?(metadata), do: SegmentCommit.cache_drop_required?(metadata)
 
-  defp maybe_enqueue_cache_drop(segment_path, metadata) do
-    if cache_drop_required?(metadata) do
-      ArchiveCacheDropQueue.enqueue(segment_path)
-    else
-      :ok
+  defp segment_commit_from_event(
+         context,
+         live_buffer_segments,
+         camera_name,
+         volume_id,
+         segment_path,
+         relative,
+         hour_key,
+         unix_ms,
+         duration,
+         metadata
+       ) do
+    with {:ok, camera} <- fetch_camera(context, camera_name),
+         {:ok, volume} <- fetch_volume(context, volume_id) do
+      target = %{
+        layout: segment_layout(metadata),
+        volume_id: volume_id,
+        volume: volume,
+        camera: camera_name,
+        unix_ms: unix_ms,
+        relative: relative,
+        hour_key: hour_key,
+        hour_path: Path.dirname(segment_path),
+        segment_path: segment_path
+      }
+
+      context
+      |> SegmentCommit.from_context(live_buffer_segments)
+      |> SegmentCommit.register(camera, target, metadata, unix_ms, duration)
     end
   end
+
+  defp fetch_camera(%{cameras_by_name: cameras_by_name}, camera_name) do
+    case Map.fetch(cameras_by_name, camera_name) do
+      {:ok, camera} -> {:ok, camera}
+      :error -> {:error, :camera_not_found}
+    end
+  end
+
+  defp fetch_volume(%{volumes_by_id: volumes_by_id, config: config}, volume_id) do
+    case Map.get(volumes_by_id, volume_id) || LiveBuffer.volume(config, volume_id) do
+      nil -> {:error, :volume_not_found}
+      volume -> {:ok, volume}
+    end
+  end
+
+  defp segment_layout(%{} = metadata) do
+    case Map.get(metadata, :layout, Map.get(metadata, "layout", :archive_fmp4)) do
+      :hls_passthrough -> :hls_passthrough
+      "hls_passthrough" -> :hls_passthrough
+      :mixed -> :mixed
+      "mixed" -> :mixed
+      _other -> :archive_fmp4
+    end
+  end
+
+  defp segment_layout(_metadata), do: :archive_fmp4
 
   defp initial_state(opts) do
     shard_index = option_int(opts, :shard_index, 0, 0)

@@ -1031,7 +1031,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
             }
           else
             # Delta generation must grow only when the materializable hour state
-            # changes; otherwise CameraIndexMaterializer burns a .cidx patch for
+            # changes; otherwise CIDX materialization burns a .cidx patch for
             # the same HourIndex generation or the same already-pending delete.
             case pending_entry_skip_reason(existing, hour_key, entry) do
               nil ->
