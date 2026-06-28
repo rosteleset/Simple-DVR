@@ -13,6 +13,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   alias SesameDvr.Retention.PathDeleteBlockState
   alias SesameDvr.Retention.DeletePendingJournal
   alias SesameDvr.Storage.ActualIndexState
+  alias SesameDvr.Storage.PreviewActualIndex
   alias SesameDvr.Storage.RawFileIO
 
   # Retention first removes entries from indexes, then this queue removes the
@@ -1612,6 +1613,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp mark_delete_done(task_or_tasks, state) do
     :ok = mark_path_delete_block_state_done(task_or_tasks)
     :ok = mark_actual_index_delete_done(task_or_tasks)
+    :ok = mark_preview_actual_delete_done(task_or_tasks, state)
     DeletePendingJournal.put_done(journal_delete_tasks(task_or_tasks), state.volume_roots)
   end
 
@@ -1751,6 +1753,64 @@ defmodule SesameDvr.Retention.DeleteQueue do
       maybe_mark_actual_index_hour_deleted(task)
     end)
   end
+
+  defp mark_preview_actual_delete_done(task_or_tasks, state) do
+    Enum.each(List.wrap(task_or_tasks), &maybe_mark_preview_actual_delete_done(&1, state))
+    :ok
+  end
+
+  defp maybe_mark_preview_actual_delete_done(%{pidx_actual: true, path: path} = task, state)
+       when is_binary(path) do
+    with volume_id when is_binary(volume_id) <- task_volume_id(task),
+         volume_root when is_binary(volume_root) <- task_volume_root(task, state),
+         writer_id when is_binary(writer_id) <- task_writer_id(task),
+         camera when is_binary(camera) <- task_camera_name(task),
+         hour_key when is_binary(hour_key) <- task_hour_key(task) do
+      _ =
+        PreviewActualIndex.preview_delete_done(
+          volume_id,
+          volume_root,
+          writer_id,
+          camera,
+          hour_key,
+          path,
+          []
+        )
+
+      :ok
+    else
+      _missing -> :ok
+    end
+  end
+
+  defp maybe_mark_preview_actual_delete_done(
+         %{"pidx_actual" => true, "path" => path} = task,
+         state
+       )
+       when is_binary(path) do
+    with volume_id when is_binary(volume_id) <- task_volume_id(task),
+         volume_root when is_binary(volume_root) <- task_volume_root(task, state),
+         writer_id when is_binary(writer_id) <- task_writer_id(task),
+         camera when is_binary(camera) <- task_camera_name(task),
+         hour_key when is_binary(hour_key) <- task_hour_key(task) do
+      _ =
+        PreviewActualIndex.preview_delete_done(
+          volume_id,
+          volume_root,
+          writer_id,
+          camera,
+          hour_key,
+          path,
+          []
+        )
+
+      :ok
+    else
+      _missing -> :ok
+    end
+  end
+
+  defp maybe_mark_preview_actual_delete_done(_task, _state), do: :ok
 
   defp mark_actual_index_delete_failed(task_or_tasks) do
     Enum.each(List.wrap(task_or_tasks), fn task ->
@@ -3799,6 +3859,35 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp task_hour_key(%{"hour_key" => hour_key}) when is_binary(hour_key), do: hour_key
   defp task_hour_key(%{"hourKey" => hour_key}) when is_binary(hour_key), do: hour_key
   defp task_hour_key(_task), do: nil
+
+  defp task_writer_id(%{writer_id: writer_id}) when is_binary(writer_id), do: writer_id
+  defp task_writer_id(%{writerId: writer_id}) when is_binary(writer_id), do: writer_id
+  defp task_writer_id(%{"writer_id" => writer_id}) when is_binary(writer_id), do: writer_id
+  defp task_writer_id(%{"writerId" => writer_id}) when is_binary(writer_id), do: writer_id
+  defp task_writer_id(_task), do: ""
+
+  defp task_volume_root(%{volume_root: volume_root}, _state) when is_binary(volume_root),
+    do: volume_root
+
+  defp task_volume_root(%{volumeRoot: volume_root}, _state) when is_binary(volume_root),
+    do: volume_root
+
+  defp task_volume_root(%{"volume_root" => volume_root}, _state) when is_binary(volume_root),
+    do: volume_root
+
+  defp task_volume_root(%{"volumeRoot" => volume_root}, _state) when is_binary(volume_root),
+    do: volume_root
+
+  defp task_volume_root(task, %{volume_roots: volume_roots}) do
+    volume_id = task_volume_id(task)
+
+    Enum.find_value(volume_roots, fn
+      {^volume_id, root} when is_binary(root) -> root
+      _other -> nil
+    end)
+  end
+
+  defp task_volume_root(_task, _state), do: nil
 
   defp apply_delete_counters(state, task, counters) do
     files = Map.get(counters, :files, 0)

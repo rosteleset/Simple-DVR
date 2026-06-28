@@ -18,6 +18,7 @@ defmodule SesameDvr.Previews.Generator do
   alias SesameDvr.Profiling
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.PreviewActualIndex
   alias SesameDvr.Storage.PreviewCameraIndex
   alias SesameDvr.Storage.PreviewHourIndex
   alias SesameDvr.Storage.RawFileIO
@@ -460,9 +461,8 @@ defmodule SesameDvr.Previews.Generator do
   defp maybe_index_preview(config, camera_name, entry, format, preview_path, :ok)
        when is_binary(preview_path) and format in [:mp4, :jpg] do
     if RawFileIO.regular?(preview_path, source: :preview_generator_index_regular_check) do
-      PreviewCameraIndex.upsert_preview(config, camera_name, entry, format, preview_path,
+      PreviewActualIndex.upsert_preview(config, camera_name, entry, format, preview_path,
         assume_index_dir_exists: true,
-        compression_level: 0,
         settings_hash: preview_settings_hash(config, format)
       )
     end

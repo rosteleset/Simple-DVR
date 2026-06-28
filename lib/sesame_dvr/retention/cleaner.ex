@@ -21,8 +21,7 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CatalogRepairQueue
   alias SesameDvr.Storage.HourIndex
-  alias SesameDvr.Storage.PreviewCameraIndex
-  alias SesameDvr.Storage.PreviewHourIndex
+  alias SesameDvr.Storage.PreviewActualIndex
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Storage.VolumeStatus
@@ -1913,9 +1912,9 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp finalize_storage_volume_cleanup_result(volume, camera_name, result) do
-    result = refresh_storage_preview_indexes(volume, camera_name, result)
+    result = flush_delete_queue_tasks(result)
 
-    flush_delete_queue_tasks(result)
+    refresh_storage_preview_indexes(volume, camera_name, result)
   end
 
   defp cleanup_storage_hour_dirs(
@@ -2043,7 +2042,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
         result =
           if is_binary(hour_path) do
-            result = ensure_native_preview_delete_context(result, volume, hour_path)
+            result = ensure_native_preview_delete_context(result, volume, task)
             delete_adjacent_previews(hour_path, segment_id, result)
           else
             result
@@ -2087,12 +2086,25 @@ defmodule SesameDvr.Retention.Cleaner do
   defp ensure_native_preview_delete_context(
          %{preview_delete_context: %{hour_path: hour_path}} = result,
          _volume,
-         hour_path
+         %{hour_path: hour_path}
        ) do
     result
   end
 
-  defp ensure_native_preview_delete_context(result, volume, hour_path) do
+  defp ensure_native_preview_delete_context(result, volume, %{hour_path: hour_path} = task)
+       when is_binary(hour_path) do
+    result
+    |> clear_preview_delete_context()
+    |> put_preview_delete_context(
+      volume,
+      Map.get(task, :camera),
+      Map.get(task, :hour_key),
+      hour_path
+    )
+  end
+
+  defp ensure_native_preview_delete_context(result, volume, hour_path)
+       when is_binary(hour_path) do
     result
     |> clear_preview_delete_context()
     |> put_preview_delete_context(volume, hour_path)
@@ -2114,27 +2126,26 @@ defmodule SesameDvr.Retention.Cleaner do
       |> MapSet.to_list()
       |> Enum.sort()
 
-    result =
-      Enum.reduce(changed_hour_keys, result, fn hour_key, result ->
-        volume
-        |> PreviewCameraIndex.refresh_hour(camera_name, hour_key, compression_level: 0)
-        |> put_preview_index_update_result(result)
-      end)
+    case PreviewActualIndex.enqueue_retention_cleanup(
+           volume,
+           camera_name,
+           changed_hour_keys,
+           deleted_hour_keys,
+           compression_level: 0
+         ) do
+      :ok ->
+        result
 
-    volume
-    |> PreviewCameraIndex.delete_hours(camera_name, deleted_hour_keys, compression_level: 0)
-    |> put_preview_index_update_result(result)
+      {:error, reason} ->
+        put_preview_index_error_result(reason, result)
+    end
   end
 
-  defp put_preview_index_update_result(:ok, result), do: result
-
-  defp put_preview_index_update_result({:error, reason}, result) do
+  defp put_preview_index_error_result(reason, result) do
     result
     |> increment_result(:index_write_errors, 1)
     |> increment_result(:edquot_errors, if(edquot_reason?(reason), do: 1, else: 0))
   end
-
-  defp put_preview_index_update_result(_other, result), do: result
 
   defp event_archive_retention_policy(
          %Camera{event_archive_retention_enabled: true} = camera,
@@ -6315,7 +6326,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
     result =
       result
-      |> put_preview_delete_context(volume, hour_path)
+      |> put_preview_delete_context(volume, camera_name, hour_key, hour_path)
       |> then(fn result ->
         Enum.reduce_while(candidates, result, fn candidate, result ->
           case cleanup_storage_actual_index_segment(
@@ -6616,9 +6627,17 @@ defmodule SesameDvr.Retention.Cleaner do
   defp retention_configured_segment_duration_ms(_duration), do: 1
 
   defp put_preview_delete_context(result, %Volume{} = volume, hour_path) do
+    put_preview_delete_context(result, volume, nil, nil, hour_path)
+  end
+
+  defp put_preview_delete_context(result, %Volume{} = volume, camera_name, hour_key, hour_path) do
     Map.put(result, :preview_delete_context, %{
       volume: volume,
+      volume_id: volume.id,
+      volume_root: volume.root,
       writer_id: HourIndex.writer_id_for_volume(volume),
+      camera: camera_name,
+      hour_key: hour_key,
       hour_path: hour_path,
       preview_dir: Path.join(hour_path, ".previews"),
       status: :not_loaded,
@@ -6658,11 +6677,22 @@ defmodule SesameDvr.Retention.Cleaner do
          %{preview_delete_context: %{status: :not_loaded} = context} = result
        ) do
     context =
-      case PreviewHourIndex.load(context.preview_dir, writer_id: context.writer_id) do
-        {:ok, index} ->
-          %{context | status: :loaded, previews: Map.get(index, :previews, [])}
+      with camera when is_binary(camera) <- context.camera,
+           hour_key when is_binary(hour_key) <- context.hour_key,
+           {:ok, previews} <-
+             PreviewActualIndex.hour_previews(
+               context.volume,
+               camera,
+               hour_key,
+               context.preview_dir,
+               writer_id: context.writer_id
+             ) do
+        %{context | status: :loaded, previews: previews}
+      else
+        {:error, reason} ->
+          %{context | status: {:error, reason}, previews: []}
 
-        :error ->
+        _missing_context ->
           %{context | status: :missing, previews: []}
       end
 
@@ -8115,7 +8145,11 @@ defmodule SesameDvr.Retention.Cleaner do
   defp do_enqueue_adjacent_delete_file(path, result) do
     {enqueue_result, result} =
       timed_cleanup_result(result, :adjacent_preview_rm_ms, :adjacent_preview_rm_count, fn ->
-        {:queue, %{type: :file, path: path, bytes: :unknown, metric: :adjacent_preview}}
+        task =
+          %{type: :file, path: path, bytes: :unknown, metric: :adjacent_preview}
+          |> put_adjacent_preview_pidx_metadata(Map.get(result, :preview_delete_context))
+
+        {:queue, task}
       end)
 
     case enqueue_result do
@@ -8123,6 +8157,26 @@ defmodule SesameDvr.Retention.Cleaner do
       {:error, _reason} -> increment_result(result, :adjacent_preview_rm_errors, 1)
     end
   end
+
+  defp put_adjacent_preview_pidx_metadata(task, %{
+         volume_id: volume_id,
+         volume_root: volume_root,
+         writer_id: writer_id,
+         camera: camera,
+         hour_key: hour_key
+       })
+       when is_binary(volume_id) and is_binary(volume_root) and is_binary(writer_id) and
+              is_binary(camera) and is_binary(hour_key) do
+    task
+    |> Map.put(:pidx_actual, true)
+    |> Map.put(:volume_id, volume_id)
+    |> Map.put(:volume_root, volume_root)
+    |> Map.put(:writer_id, writer_id)
+    |> Map.put(:camera, camera)
+    |> Map.put(:hour_key, hour_key)
+  end
+
+  defp put_adjacent_preview_pidx_metadata(task, _context), do: task
 
   defp buffer_delete_queue_task(result, task) when is_map(task) do
     Map.update!(result, :delete_queue_tasks, &[task | &1])

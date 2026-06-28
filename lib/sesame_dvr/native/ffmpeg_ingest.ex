@@ -660,6 +660,162 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> %{status: "unavailable"}
   end
 
+  def actual_index_pidx_upsert_preview(
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+        hour_key,
+        preview_path,
+        unix_ms,
+        format,
+        source_segment_unix_ms \\ -1,
+        source_segment_path \\ "",
+        settings_hash \\ "",
+        pidx_actual_ttl_ms \\ 0,
+        pidx_disk_mirror_ttl_ms \\ 0
+      ) do
+    case nif_actual_index_pidx_upsert_preview(
+           to_string(volume_id || ""),
+           to_string(volume_root || ""),
+           to_string(writer_id || ""),
+           to_string(camera || ""),
+           to_string(hour_key || ""),
+           to_string(preview_path || ""),
+           normalize_int(unix_ms, 0),
+           to_string(format || "jpg"),
+           normalize_int(source_segment_unix_ms, -1),
+           to_string(source_segment_path || ""),
+           to_string(settings_hash || ""),
+           normalize_int(pidx_actual_ttl_ms, 0),
+           normalize_int(pidx_disk_mirror_ttl_ms, 0)
+         ) do
+      %{} = result -> result
+      other -> %{status: "unavailable", reason: inspect(other)}
+    end
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
+  def actual_index_pidx_retention_cleanup(
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+        changed_hour_keys,
+        deleted_hour_keys,
+        pidx_actual_ttl_ms \\ 0,
+        pidx_disk_mirror_ttl_ms \\ 0
+      ) do
+    case nif_actual_index_pidx_retention_cleanup(
+           to_string(volume_id || ""),
+           to_string(volume_root || ""),
+           to_string(writer_id || ""),
+           to_string(camera || ""),
+           normalize_string_list(changed_hour_keys),
+           normalize_string_list(deleted_hour_keys),
+           normalize_int(pidx_actual_ttl_ms, 0),
+           normalize_int(pidx_disk_mirror_ttl_ms, 0)
+         ) do
+      %{} = result -> result
+      other -> %{status: "unavailable", reason: inspect(other)}
+    end
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
+  def actual_index_pidx_hour_snapshot(
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+        hour_key,
+        preview_dir_abs,
+        pidx_actual_ttl_ms \\ 0,
+        pidx_disk_mirror_ttl_ms \\ 0
+      ) do
+    case nif_actual_index_pidx_hour_snapshot(
+           to_string(volume_id || ""),
+           to_string(volume_root || ""),
+           to_string(writer_id || ""),
+           to_string(camera || ""),
+           to_string(hour_key || ""),
+           to_string(preview_dir_abs || ""),
+           normalize_int(pidx_actual_ttl_ms, 0),
+           normalize_int(pidx_disk_mirror_ttl_ms, 0)
+         ) do
+      %{} = result -> result
+      other -> %{status: "unavailable", reason: inspect(other)}
+    end
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
+  def actual_index_pidx_preview_delete_done(
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+        hour_key,
+        preview_path,
+        pidx_actual_ttl_ms \\ 0,
+        pidx_disk_mirror_ttl_ms \\ 0
+      ) do
+    case nif_actual_index_pidx_preview_delete_done(
+           to_string(volume_id || ""),
+           to_string(volume_root || ""),
+           to_string(writer_id || ""),
+           to_string(camera || ""),
+           to_string(hour_key || ""),
+           to_string(preview_path || ""),
+           normalize_int(pidx_actual_ttl_ms, 0),
+           normalize_int(pidx_disk_mirror_ttl_ms, 0)
+         ) do
+      %{} = result -> result
+      other -> %{status: "unavailable", reason: inspect(other)}
+    end
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
+  def actual_index_pidx_materialize_pending(
+        limit \\ 128,
+        pidx_actual_ttl_ms \\ 0,
+        pidx_disk_mirror_ttl_ms \\ 0
+      ) do
+    case nif_actual_index_pidx_materialize_pending(
+           normalize_int(limit, 128),
+           normalize_int(pidx_actual_ttl_ms, 0),
+           normalize_int(pidx_disk_mirror_ttl_ms, 0)
+         ) do
+      %{} = result -> result
+      other -> %{attempted: 0, written: 0, failed: 0, errors: [inspect(other)]}
+    end
+  rescue
+    _error -> %{attempted: 0, written: 0, failed: 0, errors: ["unavailable"]}
+  catch
+    :exit, _reason -> %{attempted: 0, written: 0, failed: 0, errors: ["unavailable"]}
+  end
+
+  def actual_index_pidx_stats do
+    case nif_actual_index_pidx_stats() do
+      %{} = stats -> stats
+      other -> %{status: "unavailable", reason: inspect(other)}
+    end
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
   def actual_index_note_legacy_direct_usage(kind) do
     nif_actual_index_note_legacy_direct_usage(to_string(kind || "read"))
   rescue
@@ -2189,6 +2345,14 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   defp normalize_cidx_keys(_keys), do: []
 
+  defp normalize_string_list(values) when is_list(values) do
+    values
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
+  end
+
+  defp normalize_string_list(_values), do: []
+
   defp normalize_int(value, _default) when is_integer(value), do: value
 
   defp normalize_int(value, default) when is_float(value) do
@@ -2527,6 +2691,69 @@ defmodule SesameDvr.Native.FFmpegIngest do
        do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_actual_index_hidx_materializer_stats,
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_pidx_upsert_preview(
+         _volume_id,
+         _volume_root,
+         _writer_id,
+         _camera,
+         _hour_key,
+         _preview_path,
+         _unix_ms,
+         _format,
+         _source_segment_unix_ms,
+         _source_segment_path,
+         _settings_hash,
+         _pidx_actual_ttl_ms,
+         _pidx_disk_mirror_ttl_ms
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_pidx_retention_cleanup(
+         _volume_id,
+         _volume_root,
+         _writer_id,
+         _camera,
+         _changed_hour_keys,
+         _deleted_hour_keys,
+         _pidx_actual_ttl_ms,
+         _pidx_disk_mirror_ttl_ms
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_pidx_hour_snapshot(
+         _volume_id,
+         _volume_root,
+         _writer_id,
+         _camera,
+         _hour_key,
+         _preview_dir_abs,
+         _pidx_actual_ttl_ms,
+         _pidx_disk_mirror_ttl_ms
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_pidx_preview_delete_done(
+         _volume_id,
+         _volume_root,
+         _writer_id,
+         _camera,
+         _hour_key,
+         _preview_path,
+         _pidx_actual_ttl_ms,
+         _pidx_disk_mirror_ttl_ms
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_pidx_materialize_pending(
+         _limit,
+         _pidx_actual_ttl_ms,
+         _pidx_disk_mirror_ttl_ms
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_pidx_stats,
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_actual_index_note_legacy_direct_usage(_kind),

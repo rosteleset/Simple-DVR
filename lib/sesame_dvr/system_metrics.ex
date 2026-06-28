@@ -29,6 +29,7 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Storage.CameraIndexCidx
   alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.HourIndexHidx
+  alias SesameDvr.Storage.PreviewActualIndex
   alias SesameDvr.Storage.PreviewIndexCache
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.RecordingStatusCache
@@ -1069,6 +1070,7 @@ defmodule SesameDvr.SystemMetrics do
   defp preview_scheduler_snapshot do
     PreviewScheduler.stats()
     |> Map.put(:nativeQueue, PreviewNativeQueue.stats())
+    |> Map.put(:pidxActual, PreviewActualIndex.stats())
     |> json_safe()
   rescue
     _error -> %{status: "unavailable"}

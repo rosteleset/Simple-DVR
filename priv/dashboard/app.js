@@ -2510,7 +2510,8 @@
         ["Last scan", previewSchedulerLastScanText(previewScheduler.lastScan || {})],
         ["State", previewSchedulerStateText(previewScheduler)],
         ["Totals", previewSchedulerTotalsText(previewScheduler.totals || {})],
-        ["Native queue", previewNativeQueueText(previewScheduler.nativeQueue || {})]
+        ["Native queue", previewNativeQueueText(previewScheduler.nativeQueue || {})],
+        ["PIDX actual", previewPidxActualText(previewScheduler.pidxActual || {})]
       ],
       cardOptions
     );
@@ -4361,6 +4362,34 @@
       `flushes ${formatCount(flusher.flushes)}`,
       `last ${formatMs(flusher.lastFlushMs)}`,
       `max ${formatMs(flusher.maxFlushMs)}`
+    ].filter(Boolean).join(" · ");
+  }
+
+  function previewPidxActualText(actual) {
+    if (!actual || actual.status === "unavailable") return "unavailable";
+    if (actual.status && actual.status !== "ok") return String(actual.status);
+    const native = actual.native || {};
+    const nativeActual = native.actual || {};
+    const nativeMirror = native.diskMirror || {};
+    const nativeMaterializer = native.materializer || {};
+    return [
+      `pending ${formatCount(actual.pendingJobs)} jobs`,
+      `${formatCount(actual.pendingChangedHours)} changed h`,
+      `${formatCount(actual.pendingDeletedHours)} deleted h`,
+      actual.running ? "running" : "idle",
+      nativeActual.running ? `actual ${formatBytes(nativeActual.memoryBytes)} · ${formatCount(nativeActual.previews)} previews · ${formatCount(nativeActual.hours)} hours · ${formatCount(nativeActual.cameras)} cameras` : null,
+      nativeMirror.running ? `mirror ${formatBytes(nativeMirror.memoryBytes)} · ${formatCount(nativeMirror.hours)} h · ${formatCount(nativeMirror.cameras)} c` : null,
+      nativeMaterializer.running ? `native writes ${formatCount(nativeMaterializer.writes)} · lag ${formatMs(nativeMaterializer.lagMs)}` : null,
+      `enqueued ${formatCount(actual.enqueuedJobs)}`,
+      `coalesced ${formatCount(actual.coalescedJobs)}`,
+      `materialized ${formatCount(actual.materializedJobs)}`,
+      `changed ${formatCount(actual.changedHours)}`,
+      `deleted ${formatCount(actual.deletedHours)}`,
+      `failures ${formatCount(actual.failures)}`,
+      `last ${formatMs(actual.lastBatchMs)}`,
+      `max ${formatMs(actual.maxBatchMs)}`,
+      actual.flushWaiters ? `flush waiters ${formatCount(actual.flushWaiters)}` : null,
+      actual.lastError ? `last error ${actual.lastError}` : null
     ].filter(Boolean).join(" · ");
   }
 

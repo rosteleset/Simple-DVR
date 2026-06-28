@@ -46,10 +46,12 @@ actual state и disk mirror state. Практически это четыре fi
 | --- | --- | --- |
 | `hidx` | native `HIDX actual cache` | native `HIDX disk mirror cache` |
 | `cidx` | native `CIDX actual cache` | native `CIDX disk mirror cache` |
+| `pidx` | `PIDX actual cache` | `PIDX disk mirror cache` |
 
-`HIDX actual cache` и `CIDX actual cache` должны быть native-сервисами. BEAM
-модули могут иметь только тонкие wrappers/compatibility API, но не должны
-дублировать actual state в своих ETS/process caches.
+`HIDX actual cache`, `CIDX actual cache` и целевой `PIDX actual cache` должны
+быть native-сервисами. BEAM модули могут иметь только тонкие
+wrappers/compatibility API, но не должны дублировать actual state в своих
+ETS/process caches.
 
 ### 1. Actual state
 
@@ -204,6 +206,51 @@ paths отражали свежую картину без ожидания `.hid
 получил статус `hidx_materialized` от HIDX materializer. Это защищает от
 расхождения, где `.cidx` уже указывает на изменение, которого еще нет в
 `.hidx`.
+
+## ActualPreviewState / PIDX Actual
+
+Ключи:
+
+- camera-level: `{volume_id, camera_name}`;
+- hour-level: `{volume_id, camera_name, hour_key}`.
+
+`PIDX actual cache` должен быть единой точкой работы с preview индексами, так же
+как HIDX/CIDX actual являются единой точкой для archive indices.
+
+Содержимое:
+
+- актуальные preview placements по camera/hour;
+- per-preview status (`present`, `delete_queued`, `delete_active`, `deleted`,
+  `delete_failed`);
+- dirty hour keys и dirty camera keys;
+- `generation`;
+- `disk_generation`;
+- `dirty_pidx?`;
+- `last_materialized_at_ms`;
+- full disk baseline или `synced` marker для `.pidx`, чтобы отсутствие
+  `PIDX disk mirror` означало только "disk copy совпадает с actual".
+
+Внешние модули не должны знать о `.pidx`, `PIDX disk mirror`, generation diff или
+layout details. Разрешенный внешний API:
+
+- `preview_generated(...)`;
+- `preview_delete_queued(...)`;
+- `preview_delete_done(...)`;
+- `preview_hour_deleted(...)`;
+- `pidx_snapshot(...)` / lookup nearest preview;
+- diagnostics/status.
+
+Retention planner не должен делать synchronous
+`PreviewCameraIndex.refresh_hour`, `PreviewHourIndex.rebuild/save` или прямую
+запись `.pidx` в archive cleanup phase. Planner может только сообщить PIDX
+Actual факты: какие preview/hour keys изменились или удалены. PIDX Actual
+коалесцирует изменения, читает/пишет `.pidx` только внутри своего materializer-а
+и не блокирует поиск/постановку archive delete work.
+
+Playback, preview controllers, timeline/status consumers должны читать preview
+наличие через PIDX Actual. Legacy `PreviewCameraIndex` / `PreviewHourIndex`
+остаются временным internal compatibility layer для PIDX materializer/repair, но
+не должны быть public read/write path после завершения миграции.
 
 ## Целевой flow записи головы
 
@@ -561,6 +608,18 @@ fallback. Repair - отдельный явный режим. Глобальны�
   services.
 - Для watched cameras можно кешировать merged ranges, но dirty должен быть
   точечным или TTL-only, без вечной пересборки неиспользуемых камер.
+
+### Phase 7.5. Preview PIDX Actual
+
+- Ввести PIDX Actual как owner preview placement state.
+- Retention planner переводится с sync `.pidx` refresh на enqueue facts в PIDX
+  Actual/materializer.
+- PIDX materializer коалесцирует changed/deleted hours и только он читает/пишет
+  `.pidx`.
+- Preview playback/read API переводятся с прямых `PreviewCameraIndex` /
+  `PreviewHourIndex` lookups на PIDX snapshot/nearest lookup.
+- После canary удалить legacy preview-root cleanup/statistics из diagnostics,
+  оставив только PIDX Actual/materializer stats.
 
 ### Phase 8. Удалить старые кэши и fallback-и
 

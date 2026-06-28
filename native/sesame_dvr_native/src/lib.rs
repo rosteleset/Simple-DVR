@@ -34,6 +34,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 mod actual_index_state;
 mod hls_playlist;
 mod license_guard;
+mod pidx_actual;
 mod segment_index;
 mod srt_router;
 mod webrtc_live;
@@ -7737,6 +7738,131 @@ fn nif_actual_index_hidx_materializer_configure<'a>(
 #[rustler::nif]
 fn nif_actual_index_hidx_materializer_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
     actual_index_state::hidx_materializer_runtime_term(env)
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_actual_index_pidx_upsert_preview<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    volume_root: String,
+    writer_id: String,
+    camera: String,
+    hour_key: String,
+    preview_path: String,
+    unix_ms: i64,
+    format: String,
+    source_segment_unix_ms: i64,
+    source_segment_path: String,
+    settings_hash: String,
+    pidx_actual_ttl_ms: i64,
+    pidx_disk_mirror_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    pidx_actual::upsert_preview(
+        env,
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+        hour_key,
+        preview_path,
+        unix_ms,
+        format,
+        source_segment_unix_ms,
+        source_segment_path,
+        settings_hash,
+        pidx_actual_ttl_ms,
+        pidx_disk_mirror_ttl_ms,
+    )
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_actual_index_pidx_retention_cleanup<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    volume_root: String,
+    writer_id: String,
+    camera: String,
+    changed_hour_keys: Vec<String>,
+    deleted_hour_keys: Vec<String>,
+    pidx_actual_ttl_ms: i64,
+    pidx_disk_mirror_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    pidx_actual::retention_cleanup(
+        env,
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+        changed_hour_keys,
+        deleted_hour_keys,
+        pidx_actual_ttl_ms,
+        pidx_disk_mirror_ttl_ms,
+    )
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_actual_index_pidx_hour_snapshot<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    volume_root: String,
+    writer_id: String,
+    camera: String,
+    hour_key: String,
+    preview_dir_abs: String,
+    pidx_actual_ttl_ms: i64,
+    pidx_disk_mirror_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    pidx_actual::hour_snapshot(
+        env,
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+        hour_key,
+        preview_dir_abs,
+        pidx_actual_ttl_ms,
+        pidx_disk_mirror_ttl_ms,
+    )
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_actual_index_pidx_preview_delete_done<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    volume_root: String,
+    writer_id: String,
+    camera: String,
+    hour_key: String,
+    preview_path: String,
+    pidx_actual_ttl_ms: i64,
+    pidx_disk_mirror_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    pidx_actual::preview_delete_done(
+        env,
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+        hour_key,
+        preview_path,
+        pidx_actual_ttl_ms,
+        pidx_disk_mirror_ttl_ms,
+    )
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_actual_index_pidx_materialize_pending<'a>(
+    env: Env<'a>,
+    limit: u64,
+    pidx_actual_ttl_ms: i64,
+    pidx_disk_mirror_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    pidx_actual::materialize_pending_term(env, limit, pidx_actual_ttl_ms, pidx_disk_mirror_ttl_ms)
+}
+
+#[rustler::nif]
+fn nif_actual_index_pidx_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    pidx_actual::stats_term(env)
 }
 
 #[rustler::nif]

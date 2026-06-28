@@ -26,6 +26,7 @@ defmodule SesameDvr.Retention.CleanerTest do
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.PreviewCameraIndex
+  alias SesameDvr.Storage.PreviewActualIndex
   alias SesameDvr.Storage.PreviewIndexCache
   alias SesameDvr.Storage.PreviewHourIndex
   alias SesameDvr.Storage.VolumeIndex
@@ -2776,7 +2777,9 @@ defmodule SesameDvr.Retention.CleanerTest do
   defp restore_persistent_term(key, value), do: :persistent_term.put(key, value)
 
   defp cleanup_with_report(%Config{} = config, now_ms, opts \\ []) do
-    Cleaner.cleanup_with_report(config, now_ms, deterministic_volume_status_opts(opts))
+    report = Cleaner.cleanup_with_report(config, now_ms, deterministic_volume_status_opts(opts))
+    _ = PreviewActualIndex.flush()
+    report
   end
 
   defp cleanup(%Config{} = config, now_ms, opts \\ []) do
