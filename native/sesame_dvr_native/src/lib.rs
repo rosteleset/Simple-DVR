@@ -933,12 +933,140 @@ impl LiveBufferPayloadStore {
 static LIVE_BUFFER_PAYLOAD_STORE: Lazy<Mutex<LiveBufferPayloadStore>> =
     Lazy::new(|| Mutex::new(LiveBufferPayloadStore::new()));
 
+#[derive(Default)]
+struct NativeDiskFlowCounters {
+    written_bytes_total: AtomicU64,
+    archive_written_bytes_total: AtomicU64,
+    archive_segments_total: AtomicU64,
+    preview_written_bytes_total: AtomicU64,
+    preview_files_total: AtomicU64,
+}
+
+#[derive(Clone)]
+struct NativeArchiveStreamCounter {
+    bytes: u64,
+    segments: u64,
+    last_segment_unix_ms: i64,
+    archive_commit_unix_ms: i64,
+}
+
+impl Default for NativeArchiveStreamCounter {
+    fn default() -> Self {
+        Self {
+            bytes: 0,
+            segments: 0,
+            last_segment_unix_ms: -1,
+            archive_commit_unix_ms: -1,
+        }
+    }
+}
+
+static NATIVE_DISK_FLOW_COUNTERS: Lazy<NativeDiskFlowCounters> =
+    Lazy::new(NativeDiskFlowCounters::default);
+static NATIVE_ARCHIVE_STREAM_COUNTERS: Lazy<Mutex<HashMap<String, NativeArchiveStreamCounter>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
 const LIVE_BUFFER_MEMORY_VOLUME_ID: &str = "live-buffer-memory";
 const LIVE_BUFFER_DISK_VOLUME_PREFIX: &str = "live-buffer-disk:";
 
 fn live_buffer_volume_id(volume_id: &str) -> bool {
     volume_id == LIVE_BUFFER_MEMORY_VOLUME_ID
         || volume_id.starts_with(LIVE_BUFFER_DISK_VOLUME_PREFIX)
+}
+
+fn native_disk_flow_record_archive_segment(camera: &str, bytes: u64, segment_unix_ms: i64) {
+    let now_ms = unix_epoch_ms() as i64;
+
+    {
+        let mut counters = match NATIVE_ARCHIVE_STREAM_COUNTERS.lock() {
+            Ok(counters) => counters,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let counter = counters.entry(camera.to_string()).or_default();
+        counter.archive_commit_unix_ms = counter.archive_commit_unix_ms.max(now_ms);
+
+        if bytes > 0 {
+            counter.bytes = counter.bytes.saturating_add(bytes);
+            counter.segments = counter.segments.saturating_add(1);
+            if segment_unix_ms >= 0 {
+                counter.last_segment_unix_ms = counter.last_segment_unix_ms.max(segment_unix_ms);
+            }
+        }
+    }
+
+    if bytes == 0 {
+        return;
+    }
+
+    NATIVE_DISK_FLOW_COUNTERS
+        .written_bytes_total
+        .fetch_add(bytes, Ordering::Relaxed);
+    NATIVE_DISK_FLOW_COUNTERS
+        .archive_written_bytes_total
+        .fetch_add(bytes, Ordering::Relaxed);
+    NATIVE_DISK_FLOW_COUNTERS
+        .archive_segments_total
+        .fetch_add(1, Ordering::Relaxed);
+}
+
+fn native_disk_flow_record_preview_file(bytes: u64) {
+    if bytes == 0 {
+        return;
+    }
+
+    NATIVE_DISK_FLOW_COUNTERS
+        .written_bytes_total
+        .fetch_add(bytes, Ordering::Relaxed);
+    NATIVE_DISK_FLOW_COUNTERS
+        .preview_written_bytes_total
+        .fetch_add(bytes, Ordering::Relaxed);
+    NATIVE_DISK_FLOW_COUNTERS
+        .preview_files_total
+        .fetch_add(1, Ordering::Relaxed);
+}
+
+fn native_disk_flow_archive_stream_counter(camera: &str) -> Option<NativeArchiveStreamCounter> {
+    let counters = match NATIVE_ARCHIVE_STREAM_COUNTERS.lock() {
+        Ok(counters) => counters,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+
+    counters.get(camera).cloned()
+}
+
+fn native_disk_flow_archive_stream_counters() -> Vec<(String, NativeArchiveStreamCounter)> {
+    let counters = match NATIVE_ARCHIVE_STREAM_COUNTERS.lock() {
+        Ok(counters) => counters,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+
+    counters
+        .iter()
+        .map(|(name, counter)| (name.clone(), counter.clone()))
+        .collect()
+}
+
+fn native_disk_flow_reset() {
+    NATIVE_DISK_FLOW_COUNTERS
+        .written_bytes_total
+        .store(0, Ordering::Relaxed);
+    NATIVE_DISK_FLOW_COUNTERS
+        .archive_written_bytes_total
+        .store(0, Ordering::Relaxed);
+    NATIVE_DISK_FLOW_COUNTERS
+        .archive_segments_total
+        .store(0, Ordering::Relaxed);
+    NATIVE_DISK_FLOW_COUNTERS
+        .preview_written_bytes_total
+        .store(0, Ordering::Relaxed);
+    NATIVE_DISK_FLOW_COUNTERS
+        .preview_files_total
+        .store(0, Ordering::Relaxed);
+
+    match NATIVE_ARCHIVE_STREAM_COUNTERS.lock() {
+        Ok(mut counters) => counters.clear(),
+        Err(poisoned) => poisoned.into_inner().clear(),
+    }
 }
 
 fn live_buffer_payload_store_put(data: Vec<u8>) -> Option<LiveBufferPayloadHandle> {
@@ -3033,18 +3161,23 @@ fn preview_generate_file(
         raw_file_rename_noreplace(&tmp_path, path)
     };
 
-    match rename_result {
-        Ok(()) => {}
+    let wrote_file = match rename_result {
+        Ok(()) => true,
         Err(error) if !intent.overwrite && error.kind() == std::io::ErrorKind::AlreadyExists => {
             let _ = fs::remove_file(&tmp_path);
+            false
         }
         Err(error) => {
             let _ = fs::remove_file(&tmp_path);
             return Err(format!("preview_rename_failed:{format}:{error}"));
         }
-    }
+    };
 
     let metadata = fs::metadata(path).map_err(|e| format!("preview_stat_failed:{format}:{e}"))?;
+    if wrote_file {
+        native_disk_flow_record_preview_file(metadata.len());
+    }
+
     Ok(PreviewGeneratedFile {
         format,
         path: path.to_string(),
@@ -6864,6 +6997,81 @@ fn nif_live_buffer_payload_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
 }
 
 #[rustler::nif]
+fn nif_native_disk_flow_counters<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    Term::map_new(env)
+        .map_put(
+            "writtenBytes",
+            NATIVE_DISK_FLOW_COUNTERS
+                .written_bytes_total
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "archiveWrittenBytes",
+            NATIVE_DISK_FLOW_COUNTERS
+                .archive_written_bytes_total
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "archiveSegments",
+            NATIVE_DISK_FLOW_COUNTERS
+                .archive_segments_total
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "previewWrittenBytes",
+            NATIVE_DISK_FLOW_COUNTERS
+                .preview_written_bytes_total
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "previewFiles",
+            NATIVE_DISK_FLOW_COUNTERS
+                .preview_files_total
+                .load(Ordering::Relaxed),
+        )
+}
+
+#[rustler::nif]
+fn nif_native_archive_stream_counters<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
+    let mut counters = native_disk_flow_archive_stream_counters();
+    counters.sort_by(|left, right| left.0.cmp(&right.0));
+
+    let terms = counters
+        .iter()
+        .map(|(name, counter)| archive_stream_counter_term(env, name, counter))
+        .collect::<NifResult<Vec<_>>>()?;
+
+    Ok(terms.encode(env))
+}
+
+#[rustler::nif]
+fn nif_native_archive_stream_counter<'a>(env: Env<'a>, camera: String) -> NifResult<Term<'a>> {
+    match native_disk_flow_archive_stream_counter(&camera) {
+        Some(counter) => archive_stream_counter_term(env, &camera, &counter),
+        None => Ok(Option::<u8>::None.encode(env)),
+    }
+}
+
+#[rustler::nif]
+fn nif_native_disk_flow_reset() -> Atom {
+    native_disk_flow_reset();
+    atoms::ok()
+}
+
+fn archive_stream_counter_term<'a>(
+    env: Env<'a>,
+    name: &str,
+    counter: &NativeArchiveStreamCounter,
+) -> NifResult<Term<'a>> {
+    Term::map_new(env)
+        .map_put("name", name)?
+        .map_put("bytes", counter.bytes)?
+        .map_put("segments", counter.segments)?
+        .map_put("lastSegmentUnixMs", counter.last_segment_unix_ms)?
+        .map_put("archiveCommitUnixMs", counter.archive_commit_unix_ms)
+}
+
+#[rustler::nif]
 fn nif_native_io_gateway_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
     let config = native_io_gateway_config();
     let state = match NATIVE_IO_GATEWAY.state.lock() {
@@ -10392,6 +10600,7 @@ fn generate_archive_file_preview(
 
     let metadata =
         fs::metadata(&preview.path).map_err(|e| format!("preview_stat_failed:mp4:{e}"))?;
+    native_disk_flow_record_preview_file(metadata.len());
 
     Ok(Some(ArchivePreviewGenerated {
         target: preview.clone(),
@@ -10807,6 +11016,10 @@ fn segment_commit_archive_target(
     .is_err()
     {
         return false;
+    }
+
+    if !live_buffer_volume_id(&target.volume_id) {
+        native_disk_flow_record_archive_segment(&config.camera_name, bytes, unix_ms as i64);
     }
 
     commit_archive_preview_to_pidx(preview_generated);

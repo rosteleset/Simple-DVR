@@ -1,6 +1,8 @@
 defmodule SesameDvr.DiskFlowMetrics do
   @moduledoc false
 
+  alias SesameDvr.Native.FFmpegIngest
+
   @table __MODULE__
   @written_key :written_bytes_total
   @deleted_key :deleted_bytes_total
@@ -156,20 +158,26 @@ defmodule SesameDvr.DiskFlowMetrics do
       retentionLogicalDeletedBytes: lookup_counter(table, @retention_logical_deleted_key),
       retentionLogicalDeleteTasks: lookup_counter(table, @retention_logical_delete_tasks_key)
     }
+    |> merge_native_counters(FFmpegIngest.native_disk_flow_counters())
   end
 
   def archive_stream_counters do
     table = ensure_table()
 
-    table
-    |> :ets.tab2list()
-    |> Enum.reduce(%{}, &archive_stream_counter_entry/2)
+    beam_counters =
+      table
+      |> :ets.tab2list()
+      |> Enum.reduce(%{}, &archive_stream_counter_entry/2)
+
+    FFmpegIngest.native_archive_stream_counters()
+    |> Enum.reduce(beam_counters, &native_archive_stream_counter_entry/2)
     |> Enum.map(fn {name, stats} ->
       %{
         name: name,
         bytes: Map.get(stats, :bytes, 0),
         segments: Map.get(stats, :segments, 0),
-        lastSegmentUnixMs: Map.get(stats, :lastSegmentUnixMs)
+        lastSegmentUnixMs: Map.get(stats, :lastSegmentUnixMs),
+        archiveCommitUnixMs: Map.get(stats, :archiveCommitUnixMs)
       }
     end)
     |> Enum.sort_by(& &1.name)
@@ -189,17 +197,33 @@ defmodule SesameDvr.DiskFlowMetrics do
   end
 
   def archive_commit_unix_ms(camera_name) when is_binary(camera_name) do
-    case :ets.lookup(ensure_table(), archive_commit_key(camera_name)) do
-      [{_key, unix_ms}] when is_integer(unix_ms) -> unix_ms
-      _other -> nil
-    end
+    beam_unix_ms =
+      case :ets.lookup(ensure_table(), archive_commit_key(camera_name)) do
+        [{_key, unix_ms}] when is_integer(unix_ms) -> unix_ms
+        _other -> nil
+      end
+
+    native_unix_ms =
+      camera_name
+      |> FFmpegIngest.native_archive_stream_counter()
+      |> native_counter_value(:archiveCommitUnixMs)
+
+    newer_unix_ms(beam_unix_ms, native_unix_ms)
   end
 
   def archive_stream_last_segment_unix_ms(camera_name) when is_binary(camera_name) do
-    case :ets.lookup(ensure_table(), archive_stream_last_segment_key(camera_name)) do
-      [{_key, unix_ms}] when is_integer(unix_ms) -> unix_ms
-      _other -> nil
-    end
+    beam_unix_ms =
+      case :ets.lookup(ensure_table(), archive_stream_last_segment_key(camera_name)) do
+        [{_key, unix_ms}] when is_integer(unix_ms) -> unix_ms
+        _other -> nil
+      end
+
+    native_unix_ms =
+      camera_name
+      |> FFmpegIngest.native_archive_stream_counter()
+      |> native_counter_value(:lastSegmentUnixMs)
+
+    newer_unix_ms(beam_unix_ms, native_unix_ms)
   end
 
   def archive_writing?(camera_name, stale_ms)
@@ -221,7 +245,29 @@ defmodule SesameDvr.DiskFlowMetrics do
       table -> :ets.delete_all_objects(table)
     end
 
+    FFmpegIngest.native_disk_flow_reset!()
     :ok
+  end
+
+  defp merge_native_counters(counters, native) when is_map(native) do
+    counters
+    |> add_native_counter(native, :writtenBytes)
+    |> add_native_counter(native, :archiveWrittenBytes)
+    |> add_native_counter(native, :archiveSegments)
+    |> add_native_counter(native, :previewWrittenBytes)
+    |> add_native_counter(native, :previewFiles)
+  end
+
+  defp merge_native_counters(counters, _native), do: counters
+
+  defp add_native_counter(counters, native, key) do
+    case native_counter_value(native, key) do
+      value when is_integer(value) and value > 0 ->
+        Map.update(counters, key, value, &(&1 + value))
+
+      _other ->
+        counters
+    end
   end
 
   defp record_archive_stream_bytes(camera_name, bytes, segment_unix_ms) do
@@ -293,6 +339,30 @@ defmodule SesameDvr.DiskFlowMetrics do
   defp archive_stream_last_segment_key(camera_name),
     do: {:archive_stream_last_segment_unix_ms, camera_name}
 
+  defp native_archive_stream_counter_entry(%{} = counter, acc) do
+    name = native_counter_value(counter, :name)
+
+    if is_binary(name) and name != "" do
+      acc
+      |> add_archive_stream_counter(name, :bytes, native_counter_value(counter, :bytes))
+      |> add_archive_stream_counter(name, :segments, native_counter_value(counter, :segments))
+      |> add_archive_stream_counter(
+        name,
+        :lastSegmentUnixMs,
+        native_counter_value(counter, :lastSegmentUnixMs)
+      )
+      |> add_archive_stream_counter(
+        name,
+        :archiveCommitUnixMs,
+        native_counter_value(counter, :archiveCommitUnixMs)
+      )
+    else
+      acc
+    end
+  end
+
+  defp native_archive_stream_counter_entry(_counter, acc), do: acc
+
   defp archive_stream_counter_entry({{:archive_stream_bytes, name}, value}, acc)
        when is_binary(name) and is_integer(value) do
     put_archive_stream_counter(acc, name, :bytes, value)
@@ -310,8 +380,45 @@ defmodule SesameDvr.DiskFlowMetrics do
 
   defp archive_stream_counter_entry(_entry, acc), do: acc
 
+  defp add_archive_stream_counter(acc, _name, _key, value)
+       when not is_integer(value) or value <= 0,
+       do: acc
+
+  defp add_archive_stream_counter(acc, name, key, value)
+       when key in [:lastSegmentUnixMs, :archiveCommitUnixMs] do
+    Map.update(acc, name, %{key => value}, fn stats ->
+      Map.update(stats, key, value, &max(&1 || 0, value))
+    end)
+  end
+
+  defp add_archive_stream_counter(acc, name, key, value) do
+    Map.update(acc, name, %{key => value}, fn stats ->
+      Map.update(stats, key, value, &(&1 + value))
+    end)
+  end
+
   defp put_archive_stream_counter(acc, name, key, value) do
     Map.update(acc, name, %{key => value}, &Map.put(&1, key, value))
+  end
+
+  defp native_counter_value(nil, _key), do: nil
+
+  defp native_counter_value(map, key) when is_map(map) and is_atom(key) do
+    string_key = Atom.to_string(key)
+
+    cond do
+      Map.has_key?(map, key) -> Map.get(map, key)
+      Map.has_key?(map, string_key) -> Map.get(map, string_key)
+      true -> nil
+    end
+  end
+
+  defp native_counter_value(_map, _key), do: nil
+
+  defp newer_unix_ms(left, right) do
+    [left, right]
+    |> Enum.filter(&(is_integer(&1) and &1 >= 0))
+    |> Enum.max(fn -> nil end)
   end
 
   defp file_size(path) do

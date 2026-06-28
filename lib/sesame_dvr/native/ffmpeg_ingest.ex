@@ -58,6 +58,50 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> %{status: "unavailable"}
   end
 
+  def native_disk_flow_counters do
+    case nif_native_disk_flow_counters() do
+      %{} = counters -> counters
+      _other -> %{}
+    end
+  rescue
+    _error -> %{}
+  catch
+    :exit, _reason -> %{}
+  end
+
+  def native_archive_stream_counters do
+    case nif_native_archive_stream_counters() do
+      counters when is_list(counters) -> counters
+      _other -> []
+    end
+  rescue
+    _error -> []
+  catch
+    :exit, _reason -> []
+  end
+
+  def native_archive_stream_counter(camera_name) when is_binary(camera_name) do
+    case nif_native_archive_stream_counter(camera_name) do
+      %{} = counter -> counter
+      _other -> nil
+    end
+  rescue
+    _error -> nil
+  catch
+    :exit, _reason -> nil
+  end
+
+  def native_archive_stream_counter(_camera_name), do: nil
+
+  def native_disk_flow_reset! do
+    nif_native_disk_flow_reset()
+    :ok
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
   def native_hour_index_stats do
     case nif_native_hour_index_stats() do
       %{} = stats -> stats
@@ -2986,6 +3030,18 @@ defmodule SesameDvr.Native.FFmpegIngest do
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_live_buffer_payload_stats,
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_native_disk_flow_counters,
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_native_archive_stream_counters,
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_native_archive_stream_counter(_camera_name),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_native_disk_flow_reset,
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_raw_file_pwrite_async(_path, _writes),
