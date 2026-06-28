@@ -2400,7 +2400,7 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
   test "indexed enqueue_many reports fast actual batch mark without journal work" do
     root = Path.join(System.tmp_dir!(), "sesame_delete_queue_indexed_report_#{unique_id()}")
     on_exit(fn -> File.rm_rf(root) end)
-    put_storage_volumes(root, [{"volume-a", true}])
+    put_storage_volumes(root, [{"other-volume", true}])
 
     volume_root = Path.join(root, "volume-a")
 
@@ -2433,7 +2433,8 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
 
     assert %{
              pending: 2,
-             pathDeleteBlockState: %{entries: 0, deleteQueued: 0}
+             pathDeleteBlockState: %{entries: 0, deleteQueued: 0},
+             volumeQueues: [%{volumeKey: "volume:volume-a", queuedFiles: 2}]
            } = GenServer.call(pid, :stats, 5_000)
 
     assert %{recoveredTasks: 0, recoveredCompletedTasks: 0} =

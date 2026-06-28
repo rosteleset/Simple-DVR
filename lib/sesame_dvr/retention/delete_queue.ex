@@ -2041,10 +2041,28 @@ defmodule SesameDvr.Retention.DeleteQueue do
     |> Enum.filter(&journal_delete_task?/1)
   end
 
-  defp journal_delete_task?(task),
-    do:
-      actual_index_delete_task(task) == :ignore and not pidx_actual_delete_task?(task) and
-        not ephemeral_delete_task?(task)
+  defp journal_delete_task?(%{source: source})
+       when source in [
+              :actual_retention_plan,
+              "actual_retention_plan",
+              :pidx_actual_retention_plan,
+              "pidx_actual_retention_plan"
+            ],
+       do: false
+
+  defp journal_delete_task?(%{"source" => source})
+       when source in [
+              :actual_retention_plan,
+              "actual_retention_plan",
+              :pidx_actual_retention_plan,
+              "pidx_actual_retention_plan"
+            ],
+       do: false
+
+  defp journal_delete_task?(task) do
+    actual_index_delete_task(task) == :ignore and not pidx_actual_delete_task?(task) and
+      not ephemeral_delete_task?(task)
+  end
 
   defp ephemeral_delete_task?(%{source: source}) when source in [:live_buffer, "live_buffer"],
     do: true
@@ -3435,6 +3453,20 @@ defmodule SesameDvr.Retention.DeleteQueue do
     |> MapSet.size()
   end
 
+  defp volume_key(%{volume_id: volume_id}, _state) when is_binary(volume_id) and volume_id != "",
+    do: {:volume, volume_id}
+
+  defp volume_key(%{volumeId: volume_id}, _state) when is_binary(volume_id) and volume_id != "",
+    do: {:volume, volume_id}
+
+  defp volume_key(%{"volume_id" => volume_id}, _state)
+       when is_binary(volume_id) and volume_id != "",
+       do: {:volume, volume_id}
+
+  defp volume_key(%{"volumeId" => volume_id}, _state)
+       when is_binary(volume_id) and volume_id != "",
+       do: {:volume, volume_id}
+
   defp volume_key(%{path: path}, %{volume_roots: volume_roots}) do
     expanded_path = expanded_path(path)
 
@@ -4469,36 +4501,42 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp valid_task?(_task), do: false
 
   defp trace_delete_queue_enqueued(type, task, key) do
-    TraceRegistry.capture_or_event(
-      delete_trace_kind(type),
-      delete_trace_object(task),
-      :delete_queue_enqueued,
-      %{
-        taskType: type,
-        key: inspect(key),
-        metric: Map.get(task, :metric),
-        bytes: Map.get(task, :bytes),
-        hourKey: Map.get(task, :hour_key),
-        source: Map.get(task, :source)
-      }
-    )
+    if TraceRegistry.enabled?() do
+      TraceRegistry.capture_or_event(
+        delete_trace_kind(type),
+        delete_trace_object(task),
+        :delete_queue_enqueued,
+        %{
+          taskType: type,
+          key: inspect(key),
+          metric: Map.get(task, :metric),
+          bytes: Map.get(task, :bytes),
+          hourKey: Map.get(task, :hour_key),
+          source: Map.get(task, :source)
+        }
+      )
+    end
   end
 
   defp trace_delete_queue_deleted(task, counters) do
-    TraceRegistry.event_for_path(Map.get(task, :path), :delete_queue_deleted, %{
-      taskType: Map.get(task, :type),
-      metric: Map.get(task, :metric),
-      bytes: Map.get(task, :bytes),
-      counters: counters
-    })
+    if TraceRegistry.enabled?() do
+      TraceRegistry.event_for_path(Map.get(task, :path), :delete_queue_deleted, %{
+        taskType: Map.get(task, :type),
+        metric: Map.get(task, :metric),
+        bytes: Map.get(task, :bytes),
+        counters: counters
+      })
+    end
   end
 
   defp trace_delete_queue_failed(task, reason) do
-    TraceRegistry.event_for_path(Map.get(task, :path), :delete_queue_failed, %{
-      taskType: Map.get(task, :type),
-      metric: Map.get(task, :metric),
-      reason: inspect(reason)
-    })
+    if TraceRegistry.enabled?() do
+      TraceRegistry.event_for_path(Map.get(task, :path), :delete_queue_failed, %{
+        taskType: Map.get(task, :type),
+        metric: Map.get(task, :metric),
+        reason: inspect(reason)
+      })
+    end
   end
 
   defp delete_trace_kind(:file), do: :delete_file
