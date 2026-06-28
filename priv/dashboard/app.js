@@ -2484,12 +2484,11 @@
     );
     const plannerTimingSection = diagnosticsSection(
       "planner_timing",
-      tr("retentionPlannerTiming", "Planner timing"),
+      tr("segmentPlannerTiming", "Segment planner"),
       [
         [tr("status", "Статус"), retentionStatusText(retention)],
         [tr("lastCycle", "Последний цикл"), retentionCycleTimingText(retention)],
         [tr("plannerParts", "Фазы"), retentionPhaseTimingText(retention)],
-        ["Preview planner", previewPlannerSummaryText(previewScheduler)],
         [tr("cadence", "Период"), retentionCadenceText(retention)],
         [tr("cameraSlice", "Slice камер"), retentionCameraSliceText(retention.archive || {})],
         [tr("plannerWork", "Работа"), retentionWorkText(retention.archive || {})],
@@ -4288,20 +4287,6 @@
       scheduler.enabled === false ? "disabled" : "enabled",
       scheduler.running ? `running ${formatMs(scheduler.runningMs)}` : "idle",
       scheduler.skippedTicks ? `skipped ${formatCount(scheduler.skippedTicks)}` : null
-    ].filter(Boolean).join(" · ");
-  }
-
-  function previewPlannerSummaryText(scheduler) {
-    if (!scheduler || scheduler.status === "unavailable") return "unavailable";
-    const lastScan = scheduler.lastScan || {};
-    const nativeQueue = scheduler.nativeQueue || {};
-    return [
-      previewSchedulerStatusText(scheduler),
-      lastScan.durationMs != null ? `last ${formatMs(lastScan.durationMs)}` : null,
-      lastScan.candidates != null ? `${formatCount(lastScan.candidates)} candidates` : null,
-      lastScan.generated != null ? `${formatCount(lastScan.generated)} generated` : null,
-      `cursor ${formatCount(scheduler.cameraCursor)}`,
-      nativeQueue.pending != null ? `native pending ${formatCount(nativeQueue.pending)}` : null
     ].filter(Boolean).join(" · ");
   }
 
