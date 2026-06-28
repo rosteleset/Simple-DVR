@@ -124,7 +124,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     refute Map.has_key?(latest, missing_camera)
   end
 
-  test "native hidx dirty journal deleted record replays into actual cidx" do
+  test "native hidx dirty journal deleted record recovers from absent HIDX, not journal delta" do
     root = tmp_dir()
     on_exit(fn -> File.rm_rf(root) end)
 
@@ -134,12 +134,12 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     hour_key = "2026/06/26/15"
     hour_path = Path.join([root, "segments", camera | String.split(hour_key, "/")])
     hidx_path = Path.join(hour_path, ".hour_index.test.hidx")
-    generation = 42
+    journal_generation = 9_000_000_000
 
     write_native_hidx_dirty_record!(
       root,
       :deleted,
-      generation,
+      journal_generation,
       volume.id,
       camera,
       hour_key,
@@ -157,17 +157,23 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
              %{
                volume_id: volume_id,
                camera: ^camera,
-               generation: ^generation,
+               generation: actual_generation,
                entries: [entry]
              }
            ] = ActualIndexState.cidx_deltas([{volume.id, camera}])
 
     assert volume_id == volume.id
+    assert is_integer(actual_generation)
+    refute actual_generation == journal_generation
     assert entry.state == :deleted
     assert entry.hour_key == hour_key
     assert entry.hour_path == hour_path
-    assert entry.generation == generation
+    assert entry.generation == actual_generation
     assert entry.hidx_status == "hidx_materialized"
+
+    refute File.exists?(
+             Path.join([root, ".sesame-dvr", "camera-index-dirty", "native-hidx-test.log"])
+           )
   end
 
   test "materializer writes full actual cidx summary without hidx fallback read" do

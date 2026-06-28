@@ -185,7 +185,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
         hidx_path,
         hidx_actual_ttl_ms \\ 0,
         hidx_disk_mirror_ttl_ms \\ 0,
-        cidx_actual_ttl_ms \\ 0
+        cidx_actual_ttl_ms \\ 0,
+        hidx_absent_as_deleted? \\ false
       ) do
     case nif_actual_index_hidx_hour_snapshot(
            to_string(volume_id || ""),
@@ -196,7 +197,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
            to_string(hidx_path || ""),
            normalize_int(hidx_actual_ttl_ms, 0),
            normalize_int(hidx_disk_mirror_ttl_ms, 0),
-           normalize_int(cidx_actual_ttl_ms, 0)
+           normalize_int(cidx_actual_ttl_ms, 0),
+           hidx_absent_as_deleted? == true
          ) do
       %{} = snapshot -> snapshot
       {:error, reason} -> {:error, reason}
@@ -2569,7 +2571,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _hidx_path,
          _hidx_actual_ttl_ms,
          _hidx_disk_mirror_ttl_ms,
-         _cidx_actual_ttl_ms
+         _cidx_actual_ttl_ms,
+         _hidx_absent_as_deleted?
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 

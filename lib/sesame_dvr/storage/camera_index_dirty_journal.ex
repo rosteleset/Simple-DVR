@@ -453,10 +453,16 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
   end
 
   defp replay_volume_direct(%Volume{} = volume, opts) do
-    volume
-    |> journal_records(opts)
-    |> reduce_records()
-    |> restore_pending_entries(volume, opts)
+    files = cycle_files_for_volume(volume, opts)
+    pending = files |> records_from_files(opts) |> reduce_records()
+    expected_pending_hours = pending_hour_count(pending)
+    stats = restore_pending_entries(pending, volume, opts)
+
+    if stats.pendingHours >= expected_pending_hours do
+      finish_cycle_direct(files, opts)
+    end
+
+    stats
   end
 
   defp flush_and_close_roots(roots, state, opts) when is_list(roots) do
@@ -544,13 +550,8 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
     end
   end
 
-  defp journal_records(%Volume{root: root} = volume, opts) when is_binary(root) do
-    volume
-    |> cycle_files_for_volume(opts)
-    |> Enum.flat_map(&read_records(&1, opts))
-  end
-
-  defp journal_records(_volume, _opts), do: []
+  defp records_from_files(files, opts) when is_list(files),
+    do: Enum.flat_map(files, &read_records(&1, opts))
 
   defp cycle_files_for_volume(%Volume{root: root}, _opts) when is_binary(root) do
     root
@@ -815,7 +816,22 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
     |> Enum.sort()
   end
 
+  defp pending_hour_count(pending) when is_map(pending) do
+    Enum.reduce(pending, 0, fn
+      {_key, %{entries: entries}}, acc when is_map(entries) -> acc + map_size(entries)
+      _other, acc -> acc
+    end)
+  end
+
   defp restore_pending_entries(pending, %Volume{} = volume, opts) when is_map(pending) do
+    if native_cidx_materializer_enabled?(opts) do
+      restore_hidx_pointers(pending, volume, opts)
+    else
+      restore_legacy_pending_entries(pending, volume, opts)
+    end
+  end
+
+  defp restore_legacy_pending_entries(pending, %Volume{} = volume, opts) when is_map(pending) do
     Enum.reduce(pending, replay_empty_stats(), fn
       {{volume_id, camera}, %{entries: entries}}, stats ->
         restored_entries =
@@ -834,6 +850,29 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
             | pendingCameras: stats.pendingCameras + 1,
               pendingHours: stats.pendingHours + length(restored_entries)
           }
+        end
+
+      _other, stats ->
+        stats
+    end)
+  end
+
+  defp restore_hidx_pointers(pending, %Volume{} = volume, opts) when is_map(pending) do
+    Enum.reduce(pending, replay_empty_stats(), fn
+      {{_volume_id, _camera}, %{entries: entries}}, stats ->
+        restored =
+          entries
+          |> Map.values()
+          |> Enum.count(&restore_hidx_pointer(&1, volume, opts))
+
+        if restored > 0 do
+          %{
+            stats
+            | pendingCameras: stats.pendingCameras + 1,
+              pendingHours: stats.pendingHours + restored
+          }
+        else
+          stats
         end
 
       _other, stats ->
@@ -882,6 +921,27 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
   end
 
   defp restore_entry(_entry, _volume, _opts), do: []
+
+  defp restore_hidx_pointer(
+         %{camera: camera, hour_key: hour_key, hour_path: hour_path} = entry,
+         %Volume{} = volume,
+         opts
+       )
+       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) do
+    snapshot_opts =
+      opts
+      |> Keyword.put(:persist_cidx_journal?, false)
+      |> Keyword.put(:hidx_absent_as_deleted?, true)
+      |> Keyword.put_new(:hidx_path, Map.get(entry, :hidx_path, ""))
+
+    case ActualIndexState.hidx_hour_snapshot(volume, camera, hour_key, hour_path, snapshot_opts) do
+      {:ok, %{hour_index: %{} = _hour_index}} -> true
+      {:deleted, _deleted} -> true
+      _not_found_or_error -> false
+    end
+  end
+
+  defp restore_hidx_pointer(_entry, _volume, _opts), do: false
 
   defp put_restore_writer_id(entry, %Volume{} = volume) when is_map(entry) do
     Map.put_new(entry, :writer_id, HourIndex.writer_id_for_volume(volume))

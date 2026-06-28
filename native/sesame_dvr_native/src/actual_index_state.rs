@@ -1262,6 +1262,7 @@ pub fn hidx_hour_snapshot_term<'a>(
     hidx_actual_ttl_ms: i64,
     hidx_disk_mirror_ttl_ms: i64,
     cidx_actual_ttl_ms: i64,
+    hidx_absent_as_deleted: bool,
 ) -> NifResult<Term<'a>> {
     let snapshot = hidx_hour_snapshot(
         volume_id,
@@ -1273,6 +1274,7 @@ pub fn hidx_hour_snapshot_term<'a>(
         hidx_actual_ttl_ms,
         hidx_disk_mirror_ttl_ms,
         cidx_actual_ttl_ms,
+        hidx_absent_as_deleted,
     );
     snapshot_term(env, snapshot)
 }
@@ -5019,6 +5021,7 @@ fn hidx_hour_snapshot(
     hidx_actual_ttl_ms: i64,
     hidx_disk_mirror_ttl_ms: i64,
     cidx_actual_ttl_ms: i64,
+    hidx_absent_as_deleted: bool,
 ) -> Snapshot {
     let key = HourKey {
         volume_id: volume_id.clone(),
@@ -5099,12 +5102,50 @@ fn hidx_hour_snapshot(
                 now,
                 "hidx_file_not_found",
             );
+            if hidx_absent_as_deleted {
+                let generation = state
+                    .hours
+                    .get(&HourKey {
+                        volume_id: volume_id.clone(),
+                        camera: camera.clone(),
+                        hour_key: hour_key.clone(),
+                    })
+                    .map(|hour| hour.generation)
+                    .unwrap_or_else(next_generation);
+                let summary = deleted_hour_summary(
+                    hour_key.clone(),
+                    hour_path.clone(),
+                    generation,
+                    generation,
+                    true,
+                    now,
+                    hidx_actual_ttl_ms,
+                );
+                put_camera_summary(
+                    &mut state,
+                    volume_id.clone(),
+                    camera.clone(),
+                    volume_root.clone(),
+                    summary,
+                    now,
+                    cidx_actual_ttl_ms,
+                );
+            }
             state.hidx_not_found = state.hidx_not_found.saturating_add(1);
-            Snapshot::NotFound {
-                volume_id,
-                camera,
-                hour_key,
-                source: "hidx_file_not_found".to_string(),
+            if hidx_absent_as_deleted {
+                Snapshot::Deleted {
+                    volume_id,
+                    camera,
+                    hour_key,
+                    source: "hidx_file_not_found".to_string(),
+                }
+            } else {
+                Snapshot::NotFound {
+                    volume_id,
+                    camera,
+                    hour_key,
+                    source: "hidx_file_not_found".to_string(),
+                }
             }
         }
         Err(reason) => {

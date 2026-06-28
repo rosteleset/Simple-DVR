@@ -749,7 +749,8 @@ defmodule SesameDvr.Storage.ActualIndexState do
         hidx_path(volume, hour_path, opts),
         hidx_actual_ttl_ms(opts),
         Keyword.get(opts, :hidx_disk_mirror_ttl_ms, hidx_disk_mirror_ttl_ms()),
-        Keyword.get(opts, :cidx_actual_ttl_ms, cidx_actual_ttl_ms())
+        Keyword.get(opts, :cidx_actual_ttl_ms, cidx_actual_ttl_ms()),
+        Keyword.get(opts, :hidx_absent_as_deleted?, false)
       )
       |> normalize_hidx_snapshot()
 

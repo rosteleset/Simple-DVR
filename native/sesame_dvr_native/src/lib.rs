@@ -7007,6 +7007,7 @@ fn nif_actual_index_hidx_hour_snapshot<'a>(
     hidx_actual_ttl_ms: i64,
     hidx_disk_mirror_ttl_ms: i64,
     cidx_actual_ttl_ms: i64,
+    hidx_absent_as_deleted: bool,
 ) -> NifResult<Term<'a>> {
     actual_index_state::hidx_hour_snapshot_term(
         env,
@@ -7019,6 +7020,7 @@ fn nif_actual_index_hidx_hour_snapshot<'a>(
         hidx_actual_ttl_ms,
         hidx_disk_mirror_ttl_ms,
         cidx_actual_ttl_ms,
+        hidx_absent_as_deleted,
     )
 }
 
