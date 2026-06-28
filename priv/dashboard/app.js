@@ -2489,6 +2489,7 @@
         [tr("status", "Статус"), retentionStatusText(retention)],
         [tr("lastCycle", "Последний цикл"), retentionCycleTimingText(retention)],
         [tr("plannerParts", "Фазы"), retentionPhaseTimingText(retention)],
+        ["Preview planner", previewPlannerSummaryText(previewScheduler)],
         [tr("cadence", "Период"), retentionCadenceText(retention)],
         [tr("cameraSlice", "Slice камер"), retentionCameraSliceText(retention.archive || {})],
         [tr("plannerWork", "Работа"), retentionWorkText(retention.archive || {})],
@@ -2502,13 +2503,14 @@
     );
     const previewSchedulerSection = diagnosticsSection(
       "preview_scheduler",
-      "Preview scheduler",
+      "Preview planner",
       [
         ["Status", previewSchedulerStatusText(previewScheduler)],
         ["Config", previewSchedulerConfigText(previewScheduler.config || {})],
         ["Last scan", previewSchedulerLastScanText(previewScheduler.lastScan || {})],
         ["State", previewSchedulerStateText(previewScheduler)],
-        ["Totals", previewSchedulerTotalsText(previewScheduler.totals || {})]
+        ["Totals", previewSchedulerTotalsText(previewScheduler.totals || {})],
+        ["Native queue", previewNativeQueueText(previewScheduler.nativeQueue || {})]
       ],
       cardOptions
     );
@@ -4195,7 +4197,6 @@
     return [
       `config ${formatMs(retention.configMs)}`,
       `archive ${formatMs(retention.archiveMs)}`,
-      `previews ${formatMs(retention.previewsMs)}`,
       `timelapse ${formatMs(retention.timelapseMs)}`
     ].join(" · ");
   }
@@ -4289,6 +4290,20 @@
     ].filter(Boolean).join(" · ");
   }
 
+  function previewPlannerSummaryText(scheduler) {
+    if (!scheduler || scheduler.status === "unavailable") return "unavailable";
+    const lastScan = scheduler.lastScan || {};
+    const nativeQueue = scheduler.nativeQueue || {};
+    return [
+      previewSchedulerStatusText(scheduler),
+      lastScan.durationMs != null ? `last ${formatMs(lastScan.durationMs)}` : null,
+      lastScan.candidates != null ? `${formatCount(lastScan.candidates)} candidates` : null,
+      lastScan.generated != null ? `${formatCount(lastScan.generated)} generated` : null,
+      `cursor ${formatCount(scheduler.cameraCursor)}`,
+      nativeQueue.pending != null ? `native pending ${formatCount(nativeQueue.pending)}` : null
+    ].filter(Boolean).join(" · ");
+  }
+
   function previewSchedulerConfigText(config) {
     return [
       `interval ${formatMs(config.checkIntervalMs)}`,
@@ -4326,6 +4341,26 @@
       `${formatCount(totals.generated)} generated`,
       totals.failures ? `${formatCount(totals.failures)} failures` : null,
       totals.timeouts ? `${formatCount(totals.timeouts)} timeouts` : null
+    ].filter(Boolean).join(" · ");
+  }
+
+  function previewNativeQueueText(queue) {
+    if (!queue || queue.status === "unavailable") return "unavailable";
+    if (queue.status === "error") return `error ${queue.reason || ""}`.trim();
+    const flusher = queue.flusher || {};
+    return [
+      `pending ${formatCount(queue.pending)}`,
+      queue.oldestQueuedMs ? `oldest ${formatMs(queue.oldestQueuedMs)}` : null,
+      `enqueued ${formatCount(queue.enqueuedJobs)}`,
+      `coalesced ${formatCount(queue.coalescedJobs)}`,
+      `flushed ${formatCount(queue.flushedJobs)}`,
+      `jpg ${formatCount(queue.generatedJpg)}`,
+      `mp4 ${formatCount(queue.generatedMp4)}`,
+      `indexed ${formatCount(queue.indexedHour)}h/${formatCount(queue.indexedCamera)}c`,
+      `failures ${formatCount(queue.failedJobs)}`,
+      `flushes ${formatCount(flusher.flushes)}`,
+      `last ${formatMs(flusher.lastFlushMs)}`,
+      `max ${formatMs(flusher.maxFlushMs)}`
     ].filter(Boolean).join(" · ");
   }
 
