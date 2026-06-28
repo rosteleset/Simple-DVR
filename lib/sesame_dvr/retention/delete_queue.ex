@@ -493,16 +493,17 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp enqueue_many_indexed_retention_tasks(state, tasks, enqueue_opts, server_started_us) do
     reduce_started_us = monotonic_us()
 
-    {state, report, actual_index_mark_entries} =
+    {state, report, actual_index_mark_entries, preview_actual_pending_entries} =
       state
       |> prune_completed_cache()
       |> then(fn state ->
-        Enum.reduce(tasks, {state, empty_enqueue_report(), []}, fn task,
-                                                                   {state, report,
-                                                                    actual_index_mark_entries} ->
+        Enum.reduce(tasks, {state, empty_enqueue_report(), [], []}, fn task,
+                                                                       {state, report,
+                                                                        actual_index_mark_entries,
+                                                                        preview_actual_pending_entries} ->
           task = normalize_task(task)
 
-          {state, result, actual_index_mark_entry} =
+          {state, result, actual_index_mark_entry, preview_actual_pending_entry} =
             enqueue_indexed_retention_task_result(state, task, enqueue_opts)
 
           {
@@ -511,6 +512,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
             collect_actual_index_mark_entry(
               {:accepted, %{actual_index_mark: actual_index_mark_entry}},
               actual_index_mark_entries
+            ),
+            collect_preview_actual_pending_entry(
+              preview_actual_pending_entry,
+              preview_actual_pending_entries
             )
           }
         end)
@@ -523,13 +528,23 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
     :ok = actual_index_mark_result
 
+    {preview_actual_pending_result, preview_actual_pending_us} =
+      timed_us(fn ->
+        flush_preview_actual_pending_entries(preview_actual_pending_entries, state)
+      end)
+
+    :ok = preview_actual_pending_result
+
     report =
       report
       |> Map.update!(:enqueueTaskReduceUs, &(&1 + reduce_us))
-      |> Map.update!(:actualMarkDeleteQueuedUs, &(&1 + actual_index_mark_us))
+      |> Map.update!(
+        :actualMarkDeleteQueuedUs,
+        &(&1 + actual_index_mark_us + preview_actual_pending_us)
+      )
       |> Map.update!(
         :actualMarkDeleteQueuedCount,
-        &(&1 + length(actual_index_mark_entries))
+        &(&1 + length(actual_index_mark_entries) + length(preview_actual_pending_entries))
       )
       |> Map.put(:enqueueServerUs, elapsed_us(server_started_us))
       |> finalize_enqueue_report_timings()
@@ -562,8 +577,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp indexed_retention_delete_task?(%{type: type, path: path} = task)
        when type in [:file, :dir, :indexed_dir] and is_binary(path) do
-    not pidx_actual_delete_task?(task) and not ephemeral_delete_task?(task) and
-      actual_index_delete_task(task) != :ignore
+    not ephemeral_delete_task?(task) and
+      ((pidx_actual_delete_task?(task) and not is_nil(pidx_actual_delete_task_entry(task, false))) or
+         actual_index_delete_task(task) != :ignore)
   end
 
   defp indexed_retention_delete_task?(_task), do: false
@@ -577,7 +593,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
     cond do
       completed_key?(state, key) ->
-        {Map.update!(state, :skipped_completed, &(&1 + 1)), :accepted, nil}
+        {Map.update!(state, :skipped_completed, &(&1 + 1)), :accepted, nil, nil}
 
       Map.has_key?(state.tasks, key) ->
         existing = Map.fetch!(state.tasks, key)
@@ -593,10 +609,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
           end
 
         trace_delete_queue_enqueued(type, task, key)
-        {state, :accepted, nil}
+        {state, :accepted, nil, nil}
 
       enforce_queue_limits?(opts) and queued_type_limit_exhausted?(state, type) ->
-        {increment_rejected_task(state, type), :rejected, nil}
+        {increment_rejected_task(state, type), :rejected, nil, nil}
 
       true ->
         state =
@@ -629,7 +645,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
           end
 
         trace_delete_queue_enqueued(type, task, key)
-        {state, :accepted, actual_index_mark_entry}
+        {state, :accepted, actual_index_mark_entry, preview_actual_pending_entry(task)}
     end
   end
 
@@ -658,12 +674,25 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp collect_actual_index_mark_entry(_result, actual_index_mark_entries),
     do: actual_index_mark_entries
 
+  defp collect_preview_actual_pending_entry(%{} = task, entries), do: [task | entries]
+  defp collect_preview_actual_pending_entry(_task, entries), do: entries
+
   defp flush_actual_index_mark_entries([]), do: :ok
 
   defp flush_actual_index_mark_entries(actual_index_mark_entries) do
     actual_index_mark_entries
     |> Enum.reverse()
     |> ActualIndexState.mark_delete_queued_batch()
+
+    :ok
+  end
+
+  defp flush_preview_actual_pending_entries([], _state), do: :ok
+
+  defp flush_preview_actual_pending_entries(entries, state) do
+    entries
+    |> Enum.reverse()
+    |> mark_preview_actual_delete_pending(state)
 
     :ok
   end
@@ -1731,14 +1760,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
       DeletePendingJournal.put_pending(task, volume_key, state.volume_roots, opts)
     end
 
-    :ok = mark_preview_actual_delete_queued(task, state)
+    :ok = mark_preview_actual_delete_pending(task, state)
 
     {:ok, deferred_actual_index_mark}
   end
 
   defp mark_delete_active(task_or_tasks, volume_key, state) do
     :ok = mark_path_delete_block_state_active(task_or_tasks)
-    :ok = mark_preview_actual_delete_active(task_or_tasks, state)
 
     DeletePendingJournal.put_active(
       journal_delete_tasks(task_or_tasks),
@@ -1757,7 +1785,6 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp mark_delete_failed(task_or_tasks, reason, state) do
     :ok = mark_path_delete_block_state_failed(task_or_tasks, reason)
     :ok = mark_actual_index_delete_failed(task_or_tasks)
-    :ok = mark_preview_actual_delete_failed(task_or_tasks, state)
 
     DeletePendingJournal.put_failed(
       journal_delete_tasks(task_or_tasks),
@@ -1862,7 +1889,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp journal_delete_task?(task),
-    do: actual_index_delete_task(task) == :ignore and not ephemeral_delete_task?(task)
+    do:
+      actual_index_delete_task(task) == :ignore and not pidx_actual_delete_task?(task) and
+        not ephemeral_delete_task?(task)
 
   defp ephemeral_delete_task?(%{source: source}) when source in [:live_buffer, "live_buffer"],
     do: true
@@ -1884,11 +1913,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp mark_actual_index_delete_done(task_or_tasks) do
     Enum.each(List.wrap(task_or_tasks), fn task ->
-      task
-      |> actual_index_delete_task_id()
-      |> maybe_mark_actual_index_delete_done()
+      unless pidx_actual_delete_task?(task) do
+        task
+        |> actual_index_delete_task_id()
+        |> maybe_mark_actual_index_delete_done()
 
-      maybe_mark_actual_index_hour_deleted(task)
+        maybe_mark_actual_index_hour_deleted(task)
+      end
     end)
   end
 
@@ -1897,18 +1928,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
     :ok
   end
 
-  defp mark_preview_actual_delete_queued(task_or_tasks, state) do
-    Enum.each(List.wrap(task_or_tasks), &maybe_mark_preview_actual_status(&1, state, :queued))
-    :ok
-  end
-
-  defp mark_preview_actual_delete_active(task_or_tasks, state) do
-    Enum.each(List.wrap(task_or_tasks), &maybe_mark_preview_actual_status(&1, state, :active))
-    :ok
-  end
-
-  defp mark_preview_actual_delete_failed(task_or_tasks, state) do
-    Enum.each(List.wrap(task_or_tasks), &maybe_mark_preview_actual_status(&1, state, :failed))
+  defp mark_preview_actual_delete_pending(task_or_tasks, state) do
+    Enum.each(List.wrap(task_or_tasks), &maybe_mark_preview_actual_status(&1, state, :pending))
     :ok
   end
 
@@ -1938,7 +1959,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp mark_preview_actual_status(
-         :queued,
+         :pending,
          volume_id,
          volume_root,
          writer_id,
@@ -1946,47 +1967,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
          hour_key,
          path
        ) do
-    PreviewActualIndex.preview_delete_queued(
-      volume_id,
-      volume_root,
-      writer_id,
-      camera,
-      hour_key,
-      path,
-      []
-    )
-  end
-
-  defp mark_preview_actual_status(
-         :active,
-         volume_id,
-         volume_root,
-         writer_id,
-         camera,
-         hour_key,
-         path
-       ) do
-    PreviewActualIndex.preview_delete_active(
-      volume_id,
-      volume_root,
-      writer_id,
-      camera,
-      hour_key,
-      path,
-      []
-    )
-  end
-
-  defp mark_preview_actual_status(
-         :failed,
-         volume_id,
-         volume_root,
-         writer_id,
-         camera,
-         hour_key,
-         path
-       ) do
-    PreviewActualIndex.preview_delete_failed(
+    PreviewActualIndex.preview_delete_pending(
       volume_id,
       volume_root,
       writer_id,
@@ -2019,9 +2000,11 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp mark_actual_index_delete_failed(task_or_tasks) do
     Enum.each(List.wrap(task_or_tasks), fn task ->
-      task
-      |> actual_index_delete_task_id()
-      |> maybe_mark_actual_index_delete_failed()
+      unless pidx_actual_delete_task?(task) do
+        task
+        |> actual_index_delete_task_id()
+        |> maybe_mark_actual_index_delete_failed()
+      end
     end)
   end
 
@@ -2054,7 +2037,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp maybe_mark_actual_index_hour_deleted(_task), do: :ok
 
   defp actual_index_delete_task(%{type: :file, path: path} = task) when is_binary(path) do
-    with volume_id when is_binary(volume_id) <- task_volume_id(task),
+    with false <- pidx_actual_delete_task?(task),
+         volume_id when is_binary(volume_id) <- task_volume_id(task),
          camera when is_binary(camera) <- task_camera_name(task),
          hour_key when is_binary(hour_key) <- task_hour_key(task),
          segment_id when is_binary(segment_id) <- actual_index_segment_id(task),
@@ -2078,6 +2062,40 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp actual_index_delete_task(_task), do: :ignore
+
+  defp pidx_actual_delete_task_entry(%{type: :file, path: path} = task, recursive?)
+       when is_binary(path) do
+    with true <- pidx_actual_delete_task?(task),
+         volume_id when is_binary(volume_id) <- task_volume_id(task),
+         volume_root when is_binary(volume_root) <- task_volume_root(task, %{}),
+         writer_id when is_binary(writer_id) <- task_writer_id(task),
+         camera when is_binary(camera) <- task_camera_name(task),
+         hour_key when is_binary(hour_key) <- task_hour_key(task) do
+      %{
+        kind: "preview",
+        path: expanded_path(path),
+        recursive: recursive?,
+        volume_id: volume_id,
+        volume_root: volume_root,
+        writer_id: writer_id,
+        camera: camera,
+        hour_key: hour_key,
+        segment_id: "",
+        delete_task_id: pidx_actual_delete_task_id(task, path),
+        preview_format: task_preview_format(task)
+      }
+    else
+      _missing -> nil
+    end
+  end
+
+  defp pidx_actual_delete_task_entry(_task, _recursive?), do: nil
+
+  defp preview_actual_pending_entry(%{} = task) do
+    if pidx_actual_delete_task?(task), do: task, else: nil
+  end
+
+  defp preview_actual_pending_entry(_task), do: nil
 
   defp actual_index_segment_id(%{segment_id: segment_id})
        when is_binary(segment_id) and segment_id != "",
@@ -3437,7 +3455,10 @@ defmodule SesameDvr.Retention.DeleteQueue do
     |> Enum.reduce_while([], fn task, entries ->
       path = expanded_path(task.path)
 
-      case actual_index_delete_task(task) do
+      case pidx_actual_delete_task_entry(task, recursive?) || actual_index_delete_task(task) do
+        %{kind: "preview"} = entry ->
+          {:cont, [entry | entries]}
+
         {:ok, volume_id, camera, hour_key, segment_id, delete_task_id} ->
           {:cont,
            [
@@ -3446,10 +3467,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
                path: path,
                recursive: recursive?,
                volume_id: volume_id,
+               volume_root: task_volume_root(task, %{}) || "",
+               writer_id: task_writer_id(task),
                camera: camera,
                hour_key: hour_key,
                segment_id: segment_id,
-               delete_task_id: delete_task_id
+               delete_task_id: delete_task_id,
+               preview_format: ""
              }
              | entries
            ]}
@@ -3462,10 +3486,13 @@ defmodule SesameDvr.Retention.DeleteQueue do
                path: path,
                recursive: recursive?,
                volume_id: volume_id,
+               volume_root: task_volume_root(task, %{}) || "",
+               writer_id: task_writer_id(task),
                camera: camera,
                hour_key: hour_key,
                segment_id: "",
-               delete_task_id: delete_task_id
+               delete_task_id: delete_task_id,
+               preview_format: ""
              }
              | entries
            ]}
@@ -4070,8 +4097,37 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp task_path(_task), do: nil
 
   defp pidx_actual_delete_task?(%{pidx_actual: true}), do: true
+  defp pidx_actual_delete_task?(%{pidxActual: true}), do: true
+  defp pidx_actual_delete_task?(%{source: :pidx_actual_retention_plan}), do: true
+  defp pidx_actual_delete_task?(%{source: "pidx_actual_retention_plan"}), do: true
   defp pidx_actual_delete_task?(%{"pidx_actual" => true}), do: true
+  defp pidx_actual_delete_task?(%{"pidxActual" => true}), do: true
+  defp pidx_actual_delete_task?(%{"source" => "pidx_actual_retention_plan"}), do: true
   defp pidx_actual_delete_task?(_task), do: false
+
+  defp pidx_actual_delete_task_id(%{pidx_delete_task_id: id}, _path)
+       when is_binary(id) and id != "",
+       do: id
+
+  defp pidx_actual_delete_task_id(%{pidxDeleteTaskId: id}, _path)
+       when is_binary(id) and id != "",
+       do: id
+
+  defp pidx_actual_delete_task_id(%{"pidx_delete_task_id" => id}, _path)
+       when is_binary(id) and id != "",
+       do: id
+
+  defp pidx_actual_delete_task_id(%{"pidxDeleteTaskId" => id}, _path)
+       when is_binary(id) and id != "",
+       do: id
+
+  defp pidx_actual_delete_task_id(_task, path), do: path
+
+  defp task_preview_format(%{preview_format: format}) when is_binary(format), do: format
+  defp task_preview_format(%{previewFormat: format}) when is_binary(format), do: format
+  defp task_preview_format(%{"preview_format" => format}) when is_binary(format), do: format
+  defp task_preview_format(%{"previewFormat" => format}) when is_binary(format), do: format
+  defp task_preview_format(_task), do: ""
 
   defp task_writer_id(%{writer_id: writer_id}) when is_binary(writer_id), do: writer_id
   defp task_writer_id(%{writerId: writer_id}) when is_binary(writer_id), do: writer_id

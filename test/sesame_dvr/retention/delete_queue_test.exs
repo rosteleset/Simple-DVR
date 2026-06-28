@@ -8,6 +8,8 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
   alias SesameDvr.Retention.DeletePendingJournal
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.ActualIndexState
+  alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.PreviewActualIndex
   alias SesameDvr.Storage.RawFileIO
 
   setup do
@@ -2411,6 +2413,83 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     assert %{recoveredTasks: 0, recoveredCompletedTasks: 0} =
              DeletePendingJournal.replay_volume_roots([{"volume-a", volume_root}],
                compact?: false
+             )
+
+    :ok = GenServer.stop(pid)
+  end
+
+  test "PIDX preview enqueue_many marks delete pending without path block or journal" do
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_pidx_actual_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    volume = %Config.Storage.Volume{id: "volume-a", root: Path.join(root, "volume-a")}
+    camera = "cam-pidx-preview"
+    hour_key = "2026/06/08/04"
+    unix_ms = 1_781_063_100_000
+    preview_dir = Path.join([volume.root, "segments", camera | String.split(hour_key, "/")])
+    preview_dir = Path.join(preview_dir, ".previews")
+    preview_path = Path.join(preview_dir, "#{unix_ms}_preview.jpg")
+
+    File.mkdir_p!(preview_dir)
+    File.write!(preview_path, "preview")
+
+    assert :ok =
+             PreviewActualIndex.preview_generated(
+               volume.id,
+               volume.root,
+               HourIndex.writer_id_for_volume(volume),
+               camera,
+               hour_key,
+               preview_path,
+               unix_ms,
+               :jpg,
+               "",
+               ""
+             )
+
+    assert [task] = PreviewActualIndex.retention_plan(volume, camera, unix_ms + 1, 10)
+
+    name = Module.concat(DeleteQueue, "PidxActual#{unique_id()}")
+    {:ok, pid} = DeleteQueue.start_link(name: name, drain_interval_ms: 60_000)
+
+    assert {:ok,
+            %{
+              accepted: 1,
+              acceptedFiles: 1,
+              actualMarkDeleteQueuedCount: 1,
+              pendingJournalFlushCount: 0
+            }} = GenServer.call(pid, {:enqueue_many, [task], [report?: true]}, 5_000)
+
+    assert [] = PreviewActualIndex.retention_plan(volume, camera, unix_ms + 1, 10)
+
+    assert %{
+             pending: 1,
+             queuedFileDeletes: 1,
+             pathDeleteBlockState: %{entries: 0, deleteQueued: 0}
+           } = GenServer.call(pid, :stats, 5_000)
+
+    assert %{recoveredTasks: 0, recoveredCompletedTasks: 0} =
+             DeletePendingJournal.replay_volume_roots([{"volume-a", volume.root}],
+               compact?: false
+             )
+
+    send(pid, :drain)
+
+    assert wait_until(fn ->
+             %{pending: pending, deletedFiles: deleted_files} = GenServer.call(pid, :stats, 5_000)
+             pending == 0 and deleted_files == 1
+           end)
+
+    refute File.exists?(preview_path)
+
+    assert {:ok, []} =
+             PreviewActualIndex.hour_previews(
+               volume,
+               camera,
+               hour_key,
+               preview_dir,
+               writer_id: HourIndex.writer_id_for_volume(volume)
              )
 
     :ok = GenServer.stop(pid)

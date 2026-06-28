@@ -239,7 +239,7 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
       output_mode: output_mode,
       archive_target_plan_json: archive_target_plan_json,
       target_request_pid: archive_target_pid(output_mode, camera, archive_target_plan_json),
-      commit_event_pid: archive_commit_pid(output_mode, camera)
+      commit_event_pid: archive_commit_pid(output_mode, camera, archive_target_plan_json)
     }
   end
 
@@ -347,11 +347,15 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
     :exit, _reason -> ""
   end
 
-  defp archive_commit_pid(output_mode, %Camera{})
+  defp archive_commit_pid(output_mode, %Camera{}, _plan_json)
        when output_mode in [@archive_fmp4_discard_mode, @archive_fmp4_temp_only_mode],
        do: nil
 
-  defp archive_commit_pid(_output_mode, %Camera{} = camera),
+  defp archive_commit_pid(@archive_fmp4_direct_mode, %Camera{}, plan_json)
+       when is_binary(plan_json) and plan_json != "",
+       do: nil
+
+  defp archive_commit_pid(_output_mode, %Camera{} = camera, _plan_json),
     do: ArchiveCommitQueue.pid(camera.name)
 
   @doc false

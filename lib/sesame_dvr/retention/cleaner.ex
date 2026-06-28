@@ -1236,19 +1236,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp retention_actual_plan_request({camera_name, volume, cutoff_ms, limit, plan_opts}) do
     volume_id = volume_id(volume)
-
-    tasks =
-      try do
-        case ActualIndexState.retention_plan([volume], camera_name, cutoff_ms, limit, plan_opts) do
-          tasks when is_list(tasks) -> tasks
-          _other -> []
-        end
-      rescue
-        _error -> []
-      catch
-        :exit, _reason -> []
-        _kind, _reason -> []
-      end
+    tasks = retention_actual_plan_for_volume(volume, camera_name, cutoff_ms, limit, plan_opts)
 
     {camera_name, volume_id, tasks}
   end
@@ -1339,12 +1327,15 @@ defmodule SesameDvr.Retention.Cleaner do
     concurrency = min(max(concurrency, 1), max(length(volumes), 1))
 
     if concurrency <= 1 do
-      ActualIndexState.retention_plan(volumes, camera_name, cutoff_ms, limit, plan_opts)
+      Enum.flat_map(
+        volumes,
+        &retention_actual_plan_for_volume(&1, camera_name, cutoff_ms, limit, plan_opts)
+      )
     else
       volumes
       |> Task.async_stream(
         fn volume ->
-          ActualIndexState.retention_plan([volume], camera_name, cutoff_ms, limit, plan_opts)
+          retention_actual_plan_for_volume(volume, camera_name, cutoff_ms, limit, plan_opts)
         end,
         max_concurrency: concurrency,
         timeout: :infinity,
@@ -1356,6 +1347,48 @@ defmodule SesameDvr.Retention.Cleaner do
       end)
     end
   end
+
+  defp retention_actual_plan_for_volume(
+         %Volume{} = volume,
+         camera_name,
+         cutoff_ms,
+         limit,
+         plan_opts
+       )
+       when is_binary(camera_name) and is_integer(cutoff_ms) do
+    archive_tasks =
+      try do
+        case ActualIndexState.retention_plan([volume], camera_name, cutoff_ms, limit, plan_opts) do
+          tasks when is_list(tasks) -> tasks
+          _other -> []
+        end
+      rescue
+        _error -> []
+      catch
+        :exit, _reason -> []
+        _kind, _reason -> []
+      end
+
+    preview_tasks =
+      try do
+        case PreviewActualIndex.retention_plan(volume, camera_name, cutoff_ms, limit,
+               writer_id: HourIndex.writer_id_for_volume(volume)
+             ) do
+          tasks when is_list(tasks) -> tasks
+          _other -> []
+        end
+      rescue
+        _error -> []
+      catch
+        :exit, _reason -> []
+        _kind, _reason -> []
+      end
+
+    archive_tasks ++ preview_tasks
+  end
+
+  defp retention_actual_plan_for_volume(_volume, _camera_name, _cutoff_ms, _limit, _plan_opts),
+    do: []
 
   defp retention_actual_plan_opts(
          opts,
@@ -2188,18 +2221,15 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp cleanup_storage_native_retention_tasks(volume, _camera_name, tasks, result)
        when is_list(tasks) do
-    result =
-      Enum.reduce_while(tasks, result, fn task, result ->
-        result = enqueue_native_retention_task(volume, task, result)
+    Enum.reduce_while(tasks, result, fn task, result ->
+      result = enqueue_native_retention_task(volume, task, result)
 
-        if cleanup_budget_exhausted?(result) do
-          {:halt, result}
-        else
-          {:cont, result}
-        end
-      end)
-
-    clear_preview_delete_context(result)
+      if cleanup_budget_exhausted?(result) do
+        {:halt, result}
+      else
+        {:cont, result}
+      end
+    end)
   end
 
   defp enqueue_native_retention_task(volume, %{type: :dir} = task, result) do
@@ -2243,38 +2273,26 @@ defmodule SesameDvr.Retention.Cleaner do
 
       true ->
         bytes = delete_queue_task_bytes(task)
-        hour_key = Map.get(task, :hour_key)
-        hour_path = Map.get(task, :hour_path)
-        segment_id = Map.get(task, :segment_id) || Path.basename(path)
-
-        result =
-          result
-          |> maybe_count_native_known_file_bytes(bytes)
-          |> Map.put(:deleted?, true)
-          |> Map.update!(:expired_files_left, &(&1 - 1))
-          |> Map.update!(:deleted_file_count, &(&1 + 1))
-          |> Map.update!(:deleted_bytes, &(&1 + bytes))
-          |> Map.update!(:deleted_segment_paths, &MapSet.put(&1, path))
-          |> increment_result(:file_rm_count, 1)
-          |> maybe_mark_native_changed_hour(hour_key)
-          |> buffer_delete_queue_task(ensure_native_task_volume(task, volume))
-
-        result =
-          if is_binary(hour_path) do
-            result = ensure_native_preview_delete_context(result, volume, task)
-            delete_adjacent_previews(hour_path, segment_id, result)
-          else
-            result
-          end
 
         result
+        |> maybe_count_native_known_file_bytes(bytes)
+        |> Map.put(:deleted?, true)
+        |> Map.update!(:expired_files_left, &(&1 - 1))
+        |> Map.update!(:deleted_file_count, &(&1 + 1))
+        |> Map.update!(:deleted_bytes, &(&1 + bytes))
+        |> increment_result(:file_rm_count, 1)
+        |> maybe_mark_native_archive_file_task(task, path)
+        |> buffer_delete_queue_task(ensure_native_task_volume(task, volume))
     end
   end
 
   defp enqueue_native_retention_task(_volume, _task, result), do: result
 
   defp ensure_native_task_volume(task, %Volume{} = volume) do
-    Map.put_new(task, :volume_id, volume.id)
+    task
+    |> Map.put_new(:volume_id, volume.id)
+    |> Map.put_new(:volume_root, volume.root)
+    |> Map.put_new(:writer_id, HourIndex.writer_id_for_volume(volume))
   end
 
   defp maybe_increment_unknown_native_dir(result, %{bytes: :unknown}) do
@@ -2296,38 +2314,27 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp maybe_count_native_known_file_bytes(result, _bytes), do: result
 
+  defp maybe_mark_native_archive_file_task(result, task, path) do
+    if pidx_preview_delete_task?(task) do
+      result
+    else
+      result
+      |> Map.update!(:deleted_segment_paths, &MapSet.put(&1, path))
+      |> maybe_mark_native_changed_hour(Map.get(task, :hour_key))
+    end
+  end
+
   defp maybe_mark_native_changed_hour(result, hour_key) when is_binary(hour_key) do
     Map.update!(result, :changed_hour_keys, &MapSet.put(&1, hour_key))
   end
 
   defp maybe_mark_native_changed_hour(result, _hour_key), do: result
 
-  defp ensure_native_preview_delete_context(
-         %{preview_delete_context: %{hour_path: hour_path}} = result,
-         _volume,
-         %{hour_path: hour_path}
-       ) do
-    result
-  end
-
-  defp ensure_native_preview_delete_context(result, volume, %{hour_path: hour_path} = task)
-       when is_binary(hour_path) do
-    result
-    |> clear_preview_delete_context()
-    |> put_preview_delete_context(
-      volume,
-      Map.get(task, :camera),
-      Map.get(task, :hour_key),
-      hour_path
-    )
-  end
-
-  defp ensure_native_preview_delete_context(result, volume, hour_path)
-       when is_binary(hour_path) do
-    result
-    |> clear_preview_delete_context()
-    |> put_preview_delete_context(volume, hour_path)
-  end
+  defp pidx_preview_delete_task?(%{pidx_actual: true}), do: true
+  defp pidx_preview_delete_task?(%{pidxActual: true}), do: true
+  defp pidx_preview_delete_task?(%{source: :pidx_actual_retention_plan}), do: true
+  defp pidx_preview_delete_task?(%{source: "pidx_actual_retention_plan"}), do: true
+  defp pidx_preview_delete_task?(_task), do: false
 
   defp refresh_storage_preview_indexes(_volume, _camera_name, %{deleted?: false} = result) do
     result
@@ -6544,29 +6551,24 @@ defmodule SesameDvr.Retention.Cleaner do
     event_ranges = event_archive_ranges_for_hour(event_archive_policy, hour_path)
 
     result =
-      result
-      |> put_preview_delete_context(volume, camera_name, hour_key, hour_path)
-      |> then(fn result ->
-        Enum.reduce_while(candidates, result, fn candidate, result ->
-          case cleanup_storage_actual_index_segment(
-                 volume.id,
-                 camera_name,
-                 hour_key,
-                 hour_path,
-                 candidate,
-                 retention_ms,
-                 now_ms,
-                 result,
-                 active_paths,
-                 event_archive_policy,
-                 event_ranges
-               ) do
-            {:cont, result} -> {:cont, result}
-            {:halt, result} -> {:halt, result}
-          end
-        end)
+      Enum.reduce_while(candidates, result, fn candidate, result ->
+        case cleanup_storage_actual_index_segment(
+               volume.id,
+               camera_name,
+               hour_key,
+               hour_path,
+               candidate,
+               retention_ms,
+               now_ms,
+               result,
+               active_paths,
+               event_archive_policy,
+               event_ranges
+             ) do
+          {:cont, result} -> {:cont, result}
+          {:halt, result} -> {:halt, result}
+        end
       end)
-      |> clear_preview_delete_context()
 
     if MapSet.member?(result.changed_hour_keys, hour_key) and not before_hour_changed? do
       deleted_filenames =
@@ -6793,7 +6795,6 @@ defmodule SesameDvr.Retention.Cleaner do
                 segment_id: file_name
               )
 
-            result = delete_adjacent_previews(hour_path, file_name, result)
             maybe_mark_changed_hour(result, hour_key, deleted_count_before)
           end
 
@@ -6844,157 +6845,6 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp retention_configured_segment_duration_ms(_duration), do: 1
-
-  defp put_preview_delete_context(result, %Volume{} = volume, hour_path) do
-    put_preview_delete_context(result, volume, nil, nil, hour_path)
-  end
-
-  defp put_preview_delete_context(result, %Volume{} = volume, camera_name, hour_key, hour_path) do
-    Map.put(result, :preview_delete_context, %{
-      volume: volume,
-      volume_id: volume.id,
-      volume_root: volume.root,
-      writer_id: HourIndex.writer_id_for_volume(volume),
-      camera: camera_name,
-      hour_key: hour_key,
-      hour_path: hour_path,
-      preview_dir: Path.join(hour_path, ".previews"),
-      status: :not_loaded,
-      previews: []
-    })
-  end
-
-  defp clear_preview_delete_context(result), do: Map.delete(result, :preview_delete_context)
-
-  defp delete_adjacent_previews(hour_path, file_name, result) do
-    {preview_paths, result} = adjacent_preview_paths(hour_path, file_name, result)
-
-    Enum.reduce(preview_paths, result, fn preview_path, result ->
-      delete_file_for_disk_metrics(preview_path, result)
-    end)
-  end
-
-  defp adjacent_preview_paths(
-         hour_path,
-         file_name,
-         %{preview_delete_context: %{hour_path: hour_path}} = result
-       ) do
-    {context, result} = ensure_preview_delete_context_loaded(result)
-
-    paths =
-      context.previews
-      |> Enum.filter(&preview_matches_segment?(&1, file_name, context.volume))
-      |> Enum.flat_map(&absolute_preview_path(context.volume, &1))
-      |> Enum.uniq()
-
-    {paths, result}
-  end
-
-  defp adjacent_preview_paths(_hour_path, _file_name, result), do: {[], result}
-
-  defp ensure_preview_delete_context_loaded(
-         %{preview_delete_context: %{status: :not_loaded} = context} = result
-       ) do
-    context =
-      with camera when is_binary(camera) <- context.camera,
-           hour_key when is_binary(hour_key) <- context.hour_key,
-           {:ok, previews} <-
-             PreviewActualIndex.hour_previews(
-               context.volume,
-               camera,
-               hour_key,
-               context.preview_dir,
-               writer_id: context.writer_id
-             ) do
-        %{context | status: :loaded, previews: previews}
-      else
-        {:error, reason} ->
-          %{context | status: {:error, reason}, previews: []}
-
-        _missing_context ->
-          %{context | status: :missing, previews: []}
-      end
-
-    {context, Map.put(result, :preview_delete_context, context)}
-  end
-
-  defp ensure_preview_delete_context_loaded(%{preview_delete_context: context} = result) do
-    {context, result}
-  end
-
-  defp preview_matches_segment?(preview, file_name, %Volume{} = volume) when is_map(preview) do
-    segment_basename = Path.basename(file_name, Path.extname(file_name))
-    preview_path = Map.get(preview, :path) || Map.get(preview, "path")
-
-    source_segment_path = preview_source_segment_path(volume, preview)
-
-    source_segment_unix_ms =
-      Map.get(preview, :source_segment_unix_ms) || Map.get(preview, "source_segment_unix_ms")
-
-    preview_unix_ms = Map.get(preview, :unix_ms) || Map.get(preview, "unix_ms")
-    segment_unix_ms = preview_segment_unix_ms(file_name)
-
-    Path.basename(to_string(source_segment_path || "")) == file_name or
-      preview_source_unix_match?(source_segment_unix_ms, segment_unix_ms) or
-      preview_source_unix_match?(preview_unix_ms, segment_unix_ms) or
-      Path.basename(to_string(preview_path || "")) in [
-        "#{segment_basename}_preview.mp4",
-        "#{segment_basename}_preview.jpg"
-      ]
-  end
-
-  defp preview_matches_segment?(_preview, _file_name, _volume), do: false
-
-  defp preview_source_segment_path(%Volume{} = volume, preview) when is_map(preview) do
-    path = Map.get(preview, :source_segment_path) || Map.get(preview, "source_segment_path")
-
-    relative =
-      Map.get(preview, :source_segment_relative) ||
-        Map.get(preview, "source_segment_relative")
-
-    cond do
-      is_binary(path) and path != "" ->
-        volume_relative_or_absolute_path(volume, path)
-
-      is_binary(relative) and relative != "" ->
-        volume_relative_or_absolute_path(volume, relative)
-
-      true ->
-        nil
-    end
-  end
-
-  defp preview_source_segment_path(_volume, _preview), do: nil
-
-  defp volume_relative_or_absolute_path(%Volume{root: root}, path) when is_binary(path) do
-    if Path.type(path) == :absolute, do: path, else: Path.join(root, path)
-  end
-
-  defp preview_segment_unix_ms(file_name) do
-    file_name
-    |> Path.basename(Path.extname(file_name))
-    |> Integer.parse()
-    |> case do
-      {unix_ms, ""} -> unix_ms
-      _other -> nil
-    end
-  end
-
-  defp preview_source_unix_match?(left, right)
-       when is_integer(left) and is_integer(right) and left == right,
-       do: true
-
-  defp preview_source_unix_match?(_left, _right), do: false
-
-  defp absolute_preview_path(%Volume{} = volume, preview) when is_map(preview) do
-    case Map.get(preview, :path) || Map.get(preview, "path") do
-      path when is_binary(path) ->
-        [if(Path.type(path) == :absolute, do: path, else: Path.join(volume.root, path))]
-
-      _other ->
-        []
-    end
-  end
 
   defp maybe_mark_changed_hour(result, hour_key, deleted_count_before) do
     if MapSet.size(result.deleted_segment_paths) > deleted_count_before do
@@ -8143,38 +7993,6 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp delete_file_for_disk_metrics(path, result) do
-    if result.delete_mode == :async do
-      enqueue_adjacent_delete_file(path, result)
-    else
-      delete_file_for_disk_metrics_sync(path, result)
-    end
-  end
-
-  defp delete_file_for_disk_metrics_sync(path, result) do
-    {bytes, result} =
-      timed_cleanup_result(result, :adjacent_preview_stat_ms, :adjacent_preview_stat_count, fn ->
-        regular_file_bytes(path)
-      end)
-
-    {rm_result, result} =
-      timed_cleanup_result(result, :adjacent_preview_rm_ms, :adjacent_preview_rm_count, fn ->
-        RawFileIO.rm(path, cleanup_io_opts(:delete_file, path, result))
-      end)
-
-    case rm_result do
-      :ok ->
-        DiskFlowMetrics.record_deleted_bytes(bytes)
-        result
-
-      {:error, :enoent} ->
-        result
-
-      {:error, _reason} ->
-        increment_result(result, :adjacent_preview_rm_errors, 1)
-    end
-  end
-
   defp enqueue_delete_dir(path, result, bytes_estimate, metric, meta) do
     bytes = if is_integer(bytes_estimate) and bytes_estimate > 0, do: bytes_estimate, else: 0
 
@@ -8260,50 +8078,6 @@ defmodule SesameDvr.Retention.Cleaner do
         increment_result(result, :file_rm_errors, 1)
     end
   end
-
-  defp enqueue_adjacent_delete_file(path, result) do
-    if path_delete_blocked?(%{type: :file, path: path}) do
-      increment_result(result, :path_delete_block_skips, 1)
-    else
-      do_enqueue_adjacent_delete_file(path, result)
-    end
-  end
-
-  defp do_enqueue_adjacent_delete_file(path, result) do
-    {enqueue_result, result} =
-      timed_cleanup_result(result, :adjacent_preview_rm_ms, :adjacent_preview_rm_count, fn ->
-        task =
-          %{type: :file, path: path, bytes: :unknown, metric: :adjacent_preview}
-          |> put_adjacent_preview_pidx_metadata(Map.get(result, :preview_delete_context))
-
-        {:queue, task}
-      end)
-
-    case enqueue_result do
-      {:queue, task} -> buffer_delete_queue_task(result, task)
-      {:error, _reason} -> increment_result(result, :adjacent_preview_rm_errors, 1)
-    end
-  end
-
-  defp put_adjacent_preview_pidx_metadata(task, %{
-         volume_id: volume_id,
-         volume_root: volume_root,
-         writer_id: writer_id,
-         camera: camera,
-         hour_key: hour_key
-       })
-       when is_binary(volume_id) and is_binary(volume_root) and is_binary(writer_id) and
-              is_binary(camera) and is_binary(hour_key) do
-    task
-    |> Map.put(:pidx_actual, true)
-    |> Map.put(:volume_id, volume_id)
-    |> Map.put(:volume_root, volume_root)
-    |> Map.put(:writer_id, writer_id)
-    |> Map.put(:camera, camera)
-    |> Map.put(:hour_key, hour_key)
-  end
-
-  defp put_adjacent_preview_pidx_metadata(task, _context), do: task
 
   defp buffer_delete_queue_task(result, task) when is_map(task) do
     Map.update!(result, :delete_queue_tasks, &[task | &1])

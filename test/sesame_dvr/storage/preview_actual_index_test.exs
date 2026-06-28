@@ -110,7 +110,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
              {:ok, preview_path}
 
     assert :ok =
-             PreviewActualIndex.preview_delete_queued(
+             PreviewActualIndex.preview_delete_pending(
                volume.id,
                volume.root,
                HourIndex.writer_id_for_volume(volume),
@@ -137,6 +137,54 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
                hour_key,
                Path.dirname(preview_path)
              )
+  end
+
+  test "retention plan returns PIDX preview candidates and skips delete pending entries", %{
+    root: root
+  } do
+    volume = %Volume{id: "pidx-retention-plan", root: Path.join(root, "a")}
+    camera = "cam-retention-plan"
+    hour_key = "2026/05/09/12"
+    unix_ms = 1_778_342_440_000
+
+    preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
+    segment_path = write_segment(volume.root, camera, hour_key, unix_ms)
+    config = storage_config(volume)
+
+    entry = %{
+      volume_id: volume.id,
+      hour_key: hour_key,
+      unix_ms: unix_ms,
+      full_path: segment_path
+    }
+
+    assert :ok = PreviewActualIndex.upsert_preview(config, camera, entry, :jpg, preview_path)
+
+    assert [
+             %{
+               type: :file,
+               path: ^preview_path,
+               metric: :preview_file,
+               source: :pidx_actual_retention_plan,
+               pidx_actual: true,
+               volume_id: "pidx-retention-plan",
+               camera: ^camera,
+               hour_key: ^hour_key,
+               preview_format: "jpg"
+             }
+           ] = PreviewActualIndex.retention_plan(volume, camera, unix_ms + 1, 10)
+
+    assert :ok =
+             PreviewActualIndex.preview_delete_pending(
+               volume.id,
+               volume.root,
+               HourIndex.writer_id_for_volume(volume),
+               camera,
+               hour_key,
+               preview_path
+             )
+
+    assert [] = PreviewActualIndex.retention_plan(volume, camera, unix_ms + 1, 10)
   end
 
   defp storage_config(volume) do

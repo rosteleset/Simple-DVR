@@ -780,6 +780,36 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> %{status: "unavailable"}
   end
 
+  def actual_index_pidx_retention_plan(
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+        cutoff_ms,
+        limit,
+        pidx_actual_ttl_ms \\ 0,
+        pidx_disk_mirror_ttl_ms \\ 0
+      ) do
+    case nif_actual_index_pidx_retention_plan(
+           to_string(volume_id || ""),
+           to_string(volume_root || ""),
+           to_string(writer_id || ""),
+           to_string(camera || ""),
+           normalize_int(cutoff_ms, 0),
+           normalize_int(limit, 0),
+           normalize_int(pidx_actual_ttl_ms, 0),
+           normalize_int(pidx_disk_mirror_ttl_ms, 0)
+         ) do
+      tasks when is_list(tasks) -> tasks
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
   def actual_index_pidx_hour_snapshot(
         volume_id,
         volume_root,
@@ -1203,6 +1233,45 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   def cidx_intent_stats do
     case nif_cidx_intent_stats() do
+      {:ok, stats} -> {:ok, stats}
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def preview_intent_enqueue(intent) do
+    case nif_preview_intent_enqueue(intent) do
+      :ok -> :ok
+      {:ok, _result} -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def preview_intent_flush(max_jobs, max_workers \\ 1, max_workers_per_volume \\ 1)
+      when is_integer(max_jobs) and is_integer(max_workers) and
+             is_integer(max_workers_per_volume) do
+    case nif_preview_intent_flush(max_jobs, max(max_workers, 1), max(max_workers_per_volume, 1)) do
+      {:ok, results, stats} when is_list(results) -> {:ok, results, stats}
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
+  def preview_intent_stats do
+    case nif_preview_intent_stats() do
       {:ok, stats} -> {:ok, stats}
       {:error, reason} -> {:error, reason}
       other -> {:error, {:unexpected_result, other}}
@@ -2815,6 +2884,18 @@ defmodule SesameDvr.Native.FFmpegIngest do
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 
+  defp nif_actual_index_pidx_retention_plan(
+         _volume_id,
+         _volume_root,
+         _writer_id,
+         _camera,
+         _cutoff_ms,
+         _limit,
+         _pidx_actual_ttl_ms,
+         _pidx_disk_mirror_ttl_ms
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
   defp nif_actual_index_pidx_hour_snapshot(
          _volume_id,
          _volume_root,
@@ -2970,6 +3051,15 @@ defmodule SesameDvr.Native.FFmpegIngest do
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_cidx_intent_stats,
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_preview_intent_enqueue(_intent),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_preview_intent_flush(_max_jobs, _max_workers, _max_workers_per_volume),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_preview_intent_stats,
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_raw_file_pwrite(_path, _writes),

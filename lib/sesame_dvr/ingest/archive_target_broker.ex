@@ -779,7 +779,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   defp maybe_register_or_generate_preview(config, camera, entry, segment_metadata) do
     case maybe_register_native_generated_preview(config, camera, entry, segment_metadata) do
       :registered ->
-        maybe_enqueue_jpeg_preview(config, camera, entry)
+        :ok
 
       _other ->
         if native_preview_handled_by_ingest?(config, camera, segment_metadata) do
@@ -959,29 +959,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   end
 
   defp normalize_preview_format(_value), do: nil
-
-  defp maybe_enqueue_jpeg_preview(%Config{preview_enabled: false}, _camera, _entry), do: :ok
-
-  defp maybe_enqueue_jpeg_preview(
-         %Config{} = config,
-         %Camera{} = camera,
-         segment_index_metadata
-       ) do
-    PreviewGenerator.enqueue_jpeg_for_committed_segment(config, camera, segment_index_metadata)
-  catch
-    :exit, reason ->
-      Logger.debug("failed to enqueue jpeg preview for #{camera.name}: #{inspect(reason)}")
-      :ok
-
-    kind, reason ->
-      Logger.debug(
-        "failed to enqueue jpeg preview for #{camera.name}: #{inspect({kind, reason})}"
-      )
-
-      :ok
-  end
-
-  defp maybe_enqueue_jpeg_preview(_config, _camera, _entry), do: :ok
 
   defp maybe_generate_preview(%Camera{} = camera, segment_index_metadata) do
     PreviewGenerator.generate_for_committed_segment(camera.name, segment_index_metadata)

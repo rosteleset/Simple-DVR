@@ -382,10 +382,13 @@ pub struct RetentionDeleteTaskTerm {
     pub path: String,
     pub recursive: bool,
     pub volume_id: String,
+    pub volume_root: String,
+    pub writer_id: String,
     pub camera: String,
     pub hour_key: String,
     pub segment_id: String,
     pub delete_task_id: String,
+    pub preview_format: String,
 }
 
 #[derive(Default)]
@@ -445,6 +448,50 @@ pub(crate) struct HidxHeader {
     flags: u32,
     layout: u16,
     coverage_bitmap: [u8; HIDX_COVERAGE_BITMAP_BYTES],
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hidx_header_from_values(
+    slot: u16,
+    generation: u64,
+    committed_offset: u64,
+    record_count: u64,
+    live_count: u64,
+    deleted_through_seq: u64,
+    created_at_unix: i64,
+    updated_at_unix: i64,
+    from_unix_ms: Option<i64>,
+    to_unix_ms: Option<i64>,
+    latest_segment_unix_ms: Option<i64>,
+    bytes_total: u64,
+    flags: u32,
+    layout: u16,
+    coverage_bitmap: &[u8],
+) -> Option<HidxHeader> {
+    if slot > 1 || coverage_bitmap.len() != HIDX_COVERAGE_BITMAP_BYTES {
+        return None;
+    }
+
+    let mut coverage = [0_u8; HIDX_COVERAGE_BITMAP_BYTES];
+    coverage.copy_from_slice(coverage_bitmap);
+
+    Some(HidxHeader {
+        slot,
+        generation,
+        committed_offset,
+        record_count,
+        live_count,
+        deleted_through_seq,
+        created_at_unix,
+        updated_at_unix,
+        from_unix_ms,
+        to_unix_ms,
+        latest_segment_unix_ms,
+        bytes_total,
+        flags,
+        layout,
+        coverage_bitmap: coverage,
+    })
 }
 
 pub(crate) fn hidx_header_from_term(term: Term) -> Option<HidxHeader> {

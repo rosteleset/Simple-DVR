@@ -68,6 +68,12 @@ const DIRECT_ARCHIVE_MP4_KEYFRAME_MOVFLAGS: &str =
 const DIRECT_ARCHIVE_MP4_SEGMENT_MOVFLAGS: &str =
     "+frag_custom+empty_moov+default_base_moof+skip_trailer";
 const DIRECT_ARCHIVE_MP4_FRAGMENT_MODE_ENV: &str = "SESAME_DVR_DIRECT_ARCHIVE_FRAGMENT_MODE";
+const NATIVE_ACTUAL_HEAD_TTL_MS: i64 = 2 * 60 * 60 * 1000;
+const NATIVE_ACTUAL_CIDX_TTL_MS: i64 = 2 * 60 * 60 * 1000;
+const NATIVE_PIDX_ACTUAL_TTL_MS: i64 = 2 * 60 * 60 * 1000;
+const NATIVE_PIDX_DISK_MIRROR_TTL_MS: i64 = 2 * 60 * 60 * 1000;
+const NATIVE_PIDX_MATERIALIZER_TRIGGER_MIN_INTERVAL_MS: i64 = 5_000;
+const NATIVE_PIDX_MATERIALIZER_LIMIT: u64 = 128;
 const DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE_ENV: &str =
     "SESAME_DVR_DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE";
 const DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_ENV: &str =
@@ -1776,6 +1782,8 @@ static CIDX_INTENT_QUEUE: Lazy<Mutex<CidxIntentQueue>> =
     Lazy::new(|| Mutex::new(CidxIntentQueue::default()));
 static PREVIEW_INTENT_QUEUE: Lazy<Mutex<PreviewIntentQueue>> =
     Lazy::new(|| Mutex::new(PreviewIntentQueue::default()));
+static NATIVE_PIDX_MATERIALIZER_RUNNING: AtomicBool = AtomicBool::new(false);
+static NATIVE_PIDX_MATERIALIZER_LAST_TRIGGER_MS: AtomicI64 = AtomicI64::new(0);
 static HIDX_ACTUAL_HEADERS: Lazy<Mutex<HashMap<String, HidxHeader>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
 static HIDX_INTENT_QUEUE: Lazy<Mutex<HidxIntentQueue>> =
@@ -7182,7 +7190,8 @@ fn nif_actual_index_retention_delete_batch<'a>(
     hidx_actual_tail_ttl_ms: i64,
     cidx_actual_ttl_ms: i64,
 ) -> NifResult<Term<'a>> {
-    let mut successful = Vec::new();
+    let mut successful_actual = Vec::new();
+    let mut successful_previews = Vec::new();
     let mut failures: Vec<(String, Atom)> = Vec::new();
 
     for task in tasks {
@@ -7199,18 +7208,65 @@ fn nif_actual_index_retention_delete_batch<'a>(
         }
 
         match raw_file_rm_path(&task.path, task.recursive) {
-            Ok(()) => successful.push(task),
+            Ok(()) if task.kind == "preview" => successful_previews.push(task),
+            Ok(()) => successful_actual.push(task),
             Err(error) => failures.push((task.path.clone(), raw_file_error_atom(&error))),
         }
     }
 
-    let marked = actual_index_state::mark_retention_delete_done_batch(
-        successful,
+    let successful_hour_deletes = successful_actual
+        .iter()
+        .filter(|task| task.kind == "hour")
+        .cloned()
+        .collect::<Vec<_>>();
+
+    let actual_marked = actual_index_state::mark_retention_delete_done_batch(
+        successful_actual,
         hidx_actual_tail_ttl_ms,
         cidx_actual_ttl_ms,
     );
+    let mut preview_marked = 0_u64;
 
-    Ok((atoms::ok(), marked, failures).encode(env))
+    for task in successful_hour_deletes {
+        if !task.volume_root.is_empty() && !task.camera.is_empty() && !task.hour_key.is_empty() {
+            let _ = pidx_actual::retention_cleanup(
+                env,
+                task.volume_id,
+                task.volume_root,
+                task.writer_id,
+                task.camera,
+                Vec::new(),
+                vec![task.hour_key],
+                0,
+                0,
+            );
+        }
+    }
+
+    for task in successful_previews {
+        if pidx_actual::preview_delete_done(
+            env,
+            task.volume_id,
+            task.volume_root,
+            task.writer_id,
+            task.camera,
+            task.hour_key,
+            task.path,
+            0,
+            0,
+        )
+        .is_ok()
+        {
+            preview_marked = preview_marked.saturating_add(1);
+        }
+    }
+
+    Ok((
+        atoms::ok(),
+        actual_marked.saturating_add(preview_marked),
+        failures,
+    )
+        .encode(env))
 }
 
 #[rustler::nif]
@@ -7524,6 +7580,31 @@ fn nif_actual_index_pidx_retention_cleanup<'a>(
         camera,
         changed_hour_keys,
         deleted_hour_keys,
+        pidx_actual_ttl_ms,
+        pidx_disk_mirror_ttl_ms,
+    )
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_actual_index_pidx_retention_plan<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    volume_root: String,
+    writer_id: String,
+    camera: String,
+    cutoff_ms: i64,
+    limit: u64,
+    pidx_actual_ttl_ms: i64,
+    pidx_disk_mirror_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    pidx_actual::retention_plan(
+        env,
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+        cutoff_ms,
+        limit,
         pidx_actual_ttl_ms,
         pidx_disk_mirror_ttl_ms,
     )
@@ -10420,7 +10501,7 @@ fn notify_archive_segment_committed(
     preview_generated: Option<&ArchivePreviewGenerated>,
     memory_payload: Option<Vec<u8>>,
 ) {
-    let Some(pid) = config.commit_event_pid.or(config.target_request_pid) else {
+    let Some(pid) = config.commit_event_pid else {
         return;
     };
 
@@ -10468,6 +10549,245 @@ fn notify_archive_segment_committed(
             ],
         )
     });
+}
+
+fn commit_archive_segment_to_native_actual(
+    config: &IngestConfig,
+    target: &ArchiveTarget,
+    unix_ms: u64,
+    duration: f64,
+    mp4_info: Option<&DirectArchiveMp4Info>,
+    native_hour_index: Option<&HidxSummaryIndex>,
+    preview_generated: Option<&ArchivePreviewGenerated>,
+) -> bool {
+    if !native_direct_actual_commit_supported(config, target) {
+        return false;
+    }
+
+    let Some(segment_id) = Path::new(&target.segment_path)
+        .file_name()
+        .and_then(|filename| filename.to_str())
+        .map(str::to_string)
+    else {
+        return false;
+    };
+    let Some(hour_path) = Path::new(&target.segment_path)
+        .parent()
+        .and_then(|path| path.to_str())
+        .map(str::to_string)
+    else {
+        return false;
+    };
+    let Some(hidx_path) = target.hidx_path.as_ref().cloned() else {
+        return false;
+    };
+
+    let duration_ms = if duration.is_finite() && duration > 0.0 {
+        (duration * 1000.0).round().max(0.0) as i64
+    } else {
+        0
+    };
+    let bytes = mp4_info
+        .map(|info| info.file_len)
+        .or_else(|| {
+            fs::metadata(&target.segment_path)
+                .ok()
+                .map(|metadata| metadata.len())
+        })
+        .unwrap_or(0);
+    let (init_offset, init_length, segment_offset, segment_length) =
+        actual_segment_byteranges(mp4_info);
+
+    actual_index_state::segment_committed(
+        target.volume_id.clone(),
+        config.camera_name.clone(),
+        target.hour_key.clone(),
+        target.volume_root.clone(),
+        hour_path,
+        hidx_path,
+        segment_id,
+        target.segment_path.clone(),
+        unix_ms as i64,
+        duration_ms,
+        bytes,
+        duration_ms > 0,
+        "archive_fmp4".to_string(),
+        init_offset,
+        init_length,
+        segment_offset,
+        segment_length,
+        mp4_info
+            .and_then(|info| info.base_decode_time)
+            .map(|value| value as i64)
+            .unwrap_or(-1),
+        mp4_info.map(|info| info.fragment_count as u64).unwrap_or(0),
+        mp4_info
+            .and_then(|info| info.init_signature.clone())
+            .unwrap_or_default(),
+        "ingest".to_string(),
+        native_hour_index.map(|index| index.generation).unwrap_or(0),
+        native_hour_index.and_then(|index| actual_index_header_from_native(&index.header)),
+        NATIVE_ACTUAL_HEAD_TTL_MS,
+        NATIVE_ACTUAL_CIDX_TTL_MS,
+        native_hour_index.map(|index| index.live_count).unwrap_or(0),
+        native_hour_index
+            .and_then(|index| index.from_unix_ms)
+            .unwrap_or(-1),
+        native_hour_index
+            .and_then(|index| index.to_unix_ms)
+            .unwrap_or(-1),
+        native_hour_index
+            .map(|index| index.bytes_total)
+            .unwrap_or(0),
+        native_hour_index
+            .map(|index| {
+                index
+                    .ranges
+                    .iter()
+                    .map(|range| (range.from, range.duration.max(0)))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default(),
+        true,
+        String::new(),
+        0,
+    );
+
+    commit_archive_preview_to_pidx(preview_generated);
+    true
+}
+
+fn native_direct_actual_commit_supported(config: &IngestConfig, target: &ArchiveTarget) -> bool {
+    matches!(config.output_mode, IngestOutputMode::ArchiveFmp4Direct)
+        && config.archive_target_plan.is_some()
+        && !target.memory_avio
+        && !target.volume_id.is_empty()
+        && !target.volume_root.is_empty()
+        && !target.segment_path.is_empty()
+}
+
+fn actual_segment_byteranges(mp4_info: Option<&DirectArchiveMp4Info>) -> (i64, i64, i64, i64) {
+    if let Some(info) = mp4_info {
+        if let Some(moov_end) = info.moov_end.filter(|moov_end| *moov_end < info.file_len) {
+            return (
+                0,
+                moov_end as i64,
+                moov_end as i64,
+                info.file_len.saturating_sub(moov_end) as i64,
+            );
+        }
+    }
+
+    (-1, -1, -1, -1)
+}
+
+fn actual_index_header_from_native(header: &HidxHeader) -> Option<actual_index_state::HidxHeader> {
+    actual_index_state::hidx_header_from_values(
+        header.slot,
+        header.generation,
+        header.committed_offset,
+        header.record_count,
+        header.live_count,
+        header.deleted_through_seq,
+        header.created_at_unix,
+        header.updated_at_unix,
+        header.from_unix_ms,
+        header.to_unix_ms,
+        header.latest_segment_unix_ms,
+        header.bytes_total,
+        header.flags,
+        header.layout,
+        &header.coverage_bitmap,
+    )
+}
+
+fn commit_archive_preview_to_pidx(preview_generated: Option<&ArchivePreviewGenerated>) {
+    let Some(generated) = preview_generated else {
+        return;
+    };
+    let Some(fact) = generated.fact.as_ref() else {
+        return;
+    };
+    if fact.volume_id.is_empty()
+        || fact.volume_root.is_empty()
+        || fact.camera.is_empty()
+        || fact.hour_key.is_empty()
+        || fact.preview_path.is_empty()
+        || fact.unix_ms < 0
+    {
+        return;
+    }
+
+    let mode = if generated.target.mode == "disk_live_buffer" {
+        pidx_actual::PreviewUpsertMode::ReplaceLatest
+    } else {
+        pidx_actual::PreviewUpsertMode::Append
+    };
+
+    let env = OwnedEnv::new();
+    env.run(|env| {
+        let _ = pidx_actual::upsert_preview_with_mode(
+            env,
+            fact.volume_id.clone(),
+            fact.volume_root.clone(),
+            fact.writer_id.clone(),
+            fact.camera.clone(),
+            fact.hour_key.clone(),
+            fact.preview_path.clone(),
+            fact.unix_ms,
+            fact.format.clone(),
+            fact.unix_ms,
+            fact.source_segment_path.clone(),
+            fact.settings_hash.clone(),
+            NATIVE_PIDX_ACTUAL_TTL_MS,
+            NATIVE_PIDX_DISK_MIRROR_TTL_MS,
+            mode,
+        );
+    });
+    maybe_trigger_native_pidx_materializer();
+}
+
+fn maybe_trigger_native_pidx_materializer() {
+    let now = unix_now_milliseconds();
+    let last = NATIVE_PIDX_MATERIALIZER_LAST_TRIGGER_MS.load(Ordering::Relaxed);
+    if now.saturating_sub(last) < NATIVE_PIDX_MATERIALIZER_TRIGGER_MIN_INTERVAL_MS {
+        return;
+    }
+    if NATIVE_PIDX_MATERIALIZER_LAST_TRIGGER_MS
+        .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+    if NATIVE_PIDX_MATERIALIZER_RUNNING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+
+    let spawn_result = thread::Builder::new()
+        .name("sesame-pidx-materializer".to_string())
+        .spawn(|| {
+            let env = OwnedEnv::new();
+            env.run(|env| loop {
+                let result = pidx_actual::materialize_pending(
+                    env,
+                    NATIVE_PIDX_MATERIALIZER_LIMIT,
+                    NATIVE_PIDX_ACTUAL_TTL_MS,
+                    NATIVE_PIDX_DISK_MIRROR_TTL_MS,
+                );
+
+                if result.attempted == 0 || result.failed > 0 {
+                    break;
+                }
+            });
+            NATIVE_PIDX_MATERIALIZER_RUNNING.store(false, Ordering::Release);
+        });
+
+    if spawn_result.is_err() {
+        NATIVE_PIDX_MATERIALIZER_RUNNING.store(false, Ordering::Release);
+    }
 }
 
 fn direct_archive_metadata_term<'a>(
@@ -17238,7 +17558,7 @@ fn close_direct_archive_segment(
         .stats
         .archive_commit_events
         .fetch_add(1, Ordering::Relaxed);
-    notify_archive_segment_committed(
+    let native_actual_committed = commit_archive_segment_to_native_actual(
         config,
         &segment.target,
         segment.started_unix_ms,
@@ -17246,8 +17566,20 @@ fn close_direct_archive_segment(
         Some(&mp4_info),
         native_hour_index.as_ref(),
         preview_generated.as_ref(),
-        memory_payload.take(),
     );
+
+    if !native_actual_committed {
+        notify_archive_segment_committed(
+            config,
+            &segment.target,
+            segment.started_unix_ms,
+            duration,
+            Some(&mp4_info),
+            native_hour_index.as_ref(),
+            preview_generated.as_ref(),
+            memory_payload.take(),
+        );
+    }
     add_elapsed_ns(&shared.stats.archive_commit_notify_ns, commit_start);
     Ok(())
 }

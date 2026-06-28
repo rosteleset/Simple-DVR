@@ -6,6 +6,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Ingest.LiveBuffer
+  alias SesameDvr.Previews.Generator, as: PreviewGenerator
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.VolumeManager
 
@@ -225,23 +226,53 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
 
   defp maybe_put_preview_plan(plan, %Config{} = config, %Camera{} = camera, output_mode)
        when is_map(plan) do
-    if preview_plan_enabled?(config, camera) do
-      Map.put(plan, "preview", %{
-        "mode" => preview_plan_mode(config, camera, output_mode),
-        "format" => "mp4",
-        "duration" => config.preview_duration,
-        "settingsHash" => preview_mp4_settings_hash(config),
-        "minIntervalMs" => normalize_preview_min_interval_ms(config.preview_min_interval_ms)
-      })
+    plan
+    |> maybe_put_mp4_preview_plan(config, camera, output_mode)
+    |> maybe_put_jpeg_preview_plan(config, camera, output_mode)
+  end
+
+  defp maybe_put_mp4_preview_plan(plan, %Config{} = config, %Camera{} = camera, output_mode) do
+    if mp4_preview_plan_enabled?(config, camera) do
+      Map.put(plan, "preview", preview_plan(config, camera, output_mode, "mp4"))
     else
       plan
     end
   end
 
-  defp preview_plan_enabled?(%Config{} = config, %Camera{} = camera) do
+  defp maybe_put_jpeg_preview_plan(plan, %Config{} = config, %Camera{} = camera, output_mode) do
+    if jpeg_preview_plan_enabled?(config, camera) do
+      Map.put(
+        plan,
+        "jpegPreview",
+        config
+        |> preview_plan(camera, output_mode, "jpg")
+        |> Map.put("jpegWidth", PreviewGenerator.jpeg_preview_width(config))
+      )
+    else
+      plan
+    end
+  end
+
+  defp mp4_preview_plan_enabled?(%Config{} = config, %Camera{} = camera) do
     config.preview_enabled != false and
       config.preview_mp4_cache_enabled == true and
       not Camera.static_image?(camera)
+  end
+
+  defp jpeg_preview_plan_enabled?(%Config{} = config, %Camera{} = camera) do
+    config.preview_enabled != false and
+      config.preview_jpeg_enabled == true and
+      not Camera.static_image?(camera)
+  end
+
+  defp preview_plan(%Config{} = config, %Camera{} = camera, output_mode, format) do
+    %{
+      "mode" => preview_plan_mode(config, camera, output_mode),
+      "format" => format,
+      "duration" => config.preview_duration,
+      "settingsHash" => preview_settings_hash(config, format),
+      "minIntervalMs" => normalize_preview_min_interval_ms(config.preview_min_interval_ms)
+    }
   end
 
   defp preview_plan_mode(
@@ -257,8 +288,13 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
 
   defp preview_plan_mode(_config, _camera, _output_mode), do: "archive"
 
-  defp preview_mp4_settings_hash(%Config{} = config) do
+  defp preview_settings_hash(%Config{} = config, "mp4") do
     :erlang.phash2({:mp4, config.preview_duration})
+    |> Integer.to_string(36)
+  end
+
+  defp preview_settings_hash(%Config{} = config, "jpg") do
+    :erlang.phash2({:jpg, config.preview_jpeg_scale, PreviewGenerator.jpeg_preview_width(config)})
     |> Integer.to_string(36)
   end
 

@@ -220,8 +220,7 @@ paths отражали свежую картину без ожидания `.hid
 Содержимое:
 
 - актуальные preview placements по camera/hour;
-- per-preview status (`present`, `delete_queued`, `delete_active`, `deleted`,
-  `delete_failed`);
+- per-preview status (`present`, `delete_pending`, `deleted`);
 - dirty hour keys и dirty camera keys;
 - `generation`;
 - `disk_generation`;
@@ -234,7 +233,7 @@ paths отражали свежую картину без ожидания `.hid
 layout details. Разрешенный внешний API:
 
 - `preview_generated(...)`;
-- `preview_delete_queued(...)`;
+- `preview_delete_pending(...)`;
 - `preview_delete_done(...)`;
 - `preview_hour_deleted(...)`;
 - `pidx_snapshot(...)` / lookup nearest preview;

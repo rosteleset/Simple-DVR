@@ -1,5 +1,5 @@
 use once_cell::sync::Lazy;
-use rustler::{Atom, Env, NifResult, Term};
+use rustler::{Atom, Encoder, Env, NifResult, Term};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -186,11 +186,24 @@ struct PidxState {
 }
 
 #[derive(Clone)]
-struct PidxMaterializeResult {
-    attempted: u64,
-    written: u64,
-    failed: u64,
-    errors: Vec<String>,
+pub(crate) struct PidxMaterializeResult {
+    pub(crate) attempted: u64,
+    pub(crate) written: u64,
+    pub(crate) failed: u64,
+    pub(crate) errors: Vec<String>,
+}
+
+#[derive(Clone)]
+struct PidxRetentionPlanTask {
+    path: String,
+    bytes: Option<u64>,
+    volume_id: String,
+    volume_root: String,
+    writer_id: String,
+    camera: String,
+    hour_key: String,
+    format: String,
+    unix_ms: i64,
 }
 
 impl Default for PidxMaterializeResult {
@@ -205,9 +218,14 @@ impl Default for PidxMaterializeResult {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum PreviewUpsertMode {
+pub(crate) enum PreviewUpsertMode {
     Append,
     ReplaceLatest,
+}
+
+pub(crate) struct PidxUpsertResult {
+    generation: u64,
+    replaced_previews: u64,
 }
 
 static STATE: Lazy<Mutex<PidxState>> = Lazy::new(|| Mutex::new(PidxState::default()));
@@ -230,7 +248,7 @@ pub fn upsert_preview<'a>(
     actual_ttl_ms: i64,
     disk_mirror_ttl_ms: i64,
 ) -> NifResult<Term<'a>> {
-    upsert_preview_with_mode(
+    let result = upsert_preview_with_mode(
         env,
         volume_id,
         volume_root,
@@ -246,7 +264,9 @@ pub fn upsert_preview<'a>(
         actual_ttl_ms,
         disk_mirror_ttl_ms,
         PreviewUpsertMode::Append,
-    )
+    );
+
+    pidx_upsert_result_term(env, result)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -266,7 +286,7 @@ pub fn replace_latest_preview<'a>(
     actual_ttl_ms: i64,
     disk_mirror_ttl_ms: i64,
 ) -> NifResult<Term<'a>> {
-    upsert_preview_with_mode(
+    let result = upsert_preview_with_mode(
         env,
         volume_id,
         volume_root,
@@ -282,12 +302,14 @@ pub fn replace_latest_preview<'a>(
         actual_ttl_ms,
         disk_mirror_ttl_ms,
         PreviewUpsertMode::ReplaceLatest,
-    )
+    );
+
+    pidx_upsert_result_term(env, result)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn upsert_preview_with_mode<'a>(
-    env: Env<'a>,
+pub(crate) fn upsert_preview_with_mode(
+    env: Env<'_>,
     volume_id: String,
     volume_root: String,
     writer_id: String,
@@ -302,7 +324,7 @@ fn upsert_preview_with_mode<'a>(
     actual_ttl_ms: i64,
     disk_mirror_ttl_ms: i64,
     mode: PreviewUpsertMode,
-) -> NifResult<Term<'a>> {
+) -> PidxUpsertResult {
     let now = now_ms();
     let format = normalize_format(&format);
     let writer_id = writer_id.trim().to_string();
@@ -438,11 +460,18 @@ fn upsert_preview_with_mode<'a>(
     }
     state.upserts = state.upserts.saturating_add(1);
 
-    Ok(Term::map_new(env)
+    PidxUpsertResult {
+        generation,
+        replaced_previews,
+    }
+}
+
+fn pidx_upsert_result_term<'a>(env: Env<'a>, result: PidxUpsertResult) -> NifResult<Term<'a>> {
+    Term::map_new(env)
         .map_put("status", "ok")?
-        .map_put("generation", generation)?
-        .map_put("replacedPreviews", replaced_previews)?
-        .map_put("dirty", true)?)
+        .map_put("generation", result.generation)?
+        .map_put("replacedPreviews", result.replaced_previews)?
+        .map_put("dirty", true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -634,6 +663,16 @@ pub fn retention_cleanup<'a>(
         }
     }
 
+    for hour_key in deleted_hour_keys.iter().filter(|key| !key.is_empty()) {
+        let hour_key_struct = HourKey {
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
+            hour_key: hour_key.clone(),
+        };
+        state.hours.remove(&hour_key_struct);
+        state.hour_disk_mirror.remove(&hour_key_struct);
+    }
+
     state.deleted_hours = state.deleted_hours.saturating_add(deleted);
 
     Ok(Term::map_new(env)
@@ -641,6 +680,157 @@ pub fn retention_cleanup<'a>(
         .map_put("changedHours", changed)?
         .map_put("deletedHours", deleted)?
         .map_put("generation", generation)?)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn retention_plan<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    volume_root: String,
+    writer_id: String,
+    camera: String,
+    cutoff_ms: i64,
+    limit: u64,
+    actual_ttl_ms: i64,
+    disk_mirror_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    if volume_id.is_empty() || volume_root.is_empty() || camera.is_empty() {
+        let empty: Vec<Term<'a>> = Vec::new();
+        return Ok(empty.encode(env));
+    }
+
+    let now = now_ms();
+    let writer_id = writer_id.trim().to_string();
+    let camera_key = CameraKey {
+        volume_id: volume_id.clone(),
+        camera: camera.clone(),
+    };
+    let camera_pidx_path = preview_camera_pidx_path(&volume_root, &camera, &writer_id);
+    let max = if limit == 0 {
+        usize::MAX
+    } else {
+        limit as usize
+    };
+
+    let mut summaries = {
+        let mut state = STATE.lock().unwrap();
+        ensure_camera_loaded(
+            env,
+            &mut state,
+            &camera_key,
+            &volume_id,
+            &volume_root,
+            &writer_id,
+            &camera,
+            &camera_pidx_path,
+            now,
+            actual_ttl_ms,
+            disk_mirror_ttl_ms,
+        );
+
+        state
+            .cameras
+            .get(&camera_key)
+            .map(|camera_state| {
+                camera_state
+                    .hours
+                    .values()
+                    .filter(|summary| {
+                        summary
+                            .from_unix_ms
+                            .map(|from_unix_ms| from_unix_ms < cutoff_ms)
+                            .unwrap_or(false)
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+    };
+
+    summaries.sort_by(|left, right| {
+        left.from_unix_ms
+            .unwrap_or(i64::MAX)
+            .cmp(&right.from_unix_ms.unwrap_or(i64::MAX))
+            .then_with(|| left.hour_key.cmp(&right.hour_key))
+    });
+
+    let mut tasks = Vec::new();
+    {
+        let mut state = STATE.lock().unwrap();
+
+        for summary in summaries {
+            if tasks.len() >= max {
+                break;
+            }
+
+            let preview_dir_abs = absolute_from_root(&volume_root, &summary.preview_dir);
+            let hour_pidx_path =
+                preview_hour_pidx_path_from_summary(&preview_dir_abs, &summary, &writer_id);
+            let hour_key_struct = HourKey {
+                volume_id: volume_id.clone(),
+                camera: camera.clone(),
+                hour_key: summary.hour_key.clone(),
+            };
+
+            ensure_hour_loaded(
+                env,
+                &mut state,
+                &hour_key_struct,
+                &volume_id,
+                &volume_root,
+                &writer_id,
+                &camera,
+                &summary.hour_key,
+                &summary.preview_dir,
+                &hour_pidx_path,
+                now,
+                actual_ttl_ms,
+                disk_mirror_ttl_ms,
+            );
+
+            let Some(hour) = state.hours.get(&hour_key_struct) else {
+                continue;
+            };
+
+            for entry in sorted_previews(&hour.previews)
+                .into_iter()
+                .filter(preview_entry_present)
+                .filter(|entry| entry.unix_ms < cutoff_ms)
+            {
+                if tasks.len() >= max {
+                    break;
+                }
+
+                let path = absolute_from_root(&volume_root, &entry.path);
+                if path.is_empty() {
+                    continue;
+                }
+
+                tasks.push(PidxRetentionPlanTask {
+                    path,
+                    bytes: entry.size,
+                    volume_id: volume_id.clone(),
+                    volume_root: volume_root.clone(),
+                    writer_id: writer_id.clone(),
+                    camera: camera.clone(),
+                    hour_key: summary.hour_key.clone(),
+                    format: entry.format,
+                    unix_ms: entry.unix_ms,
+                });
+            }
+        }
+    }
+
+    tasks.sort_by(|left, right| {
+        left.unix_ms
+            .cmp(&right.unix_ms)
+            .then_with(|| left.path.cmp(&right.path))
+    });
+    if tasks.len() > max {
+        tasks.truncate(max);
+    }
+
+    pidx_retention_plan_term(env, tasks)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -959,6 +1149,16 @@ pub fn materialize_pending_term<'a>(
     actual_ttl_ms: i64,
     disk_mirror_ttl_ms: i64,
 ) -> NifResult<Term<'a>> {
+    let result = materialize_pending(env, limit, actual_ttl_ms, disk_mirror_ttl_ms);
+    materialize_result_term(env, &result)
+}
+
+pub(crate) fn materialize_pending(
+    env: Env<'_>,
+    limit: u64,
+    actual_ttl_ms: i64,
+    disk_mirror_ttl_ms: i64,
+) -> PidxMaterializeResult {
     let jobs = {
         let mut state = STATE.lock().unwrap();
         state.materializer_reads = state.materializer_reads.saturating_add(1);
@@ -1003,7 +1203,7 @@ pub fn materialize_pending_term<'a>(
         }
     }
 
-    materialize_result_term(env, &result)
+    result
 }
 
 pub fn stats_term<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
@@ -2012,6 +2212,40 @@ fn preview_entry_term<'a>(env: Env<'a>, entry: &PreviewEntry) -> NifResult<Term<
     Ok(term)
 }
 
+fn pidx_retention_plan_term<'a>(
+    env: Env<'a>,
+    tasks: Vec<PidxRetentionPlanTask>,
+) -> NifResult<Term<'a>> {
+    let terms = tasks
+        .into_iter()
+        .map(|task| {
+            let mut term = Term::map_new(env)
+                .map_put("type", "file")?
+                .map_put("path", task.path.clone())?
+                .map_put("metric", "preview_file")?
+                .map_put("source", "pidx_actual_retention_plan")?
+                .map_put("volumeId", task.volume_id)?
+                .map_put("volumeRoot", task.volume_root)?
+                .map_put("writerId", task.writer_id)?
+                .map_put("camera", task.camera)?
+                .map_put("hourKey", task.hour_key)?
+                .map_put("previewFormat", task.format)?
+                .map_put("previewUnixMs", task.unix_ms)?
+                .map_put("pidxActual", true)?
+                .map_put("pidxDeleteTaskId", task.path)?;
+
+            term = match task.bytes {
+                Some(bytes) if bytes > 0 => term.map_put("bytes", bytes)?,
+                _other => term.map_put("bytes", "unknown")?,
+            };
+
+            Ok(term)
+        })
+        .collect::<NifResult<Vec<_>>>()?;
+
+    Ok(terms.encode(env))
+}
+
 fn counts_term<'a>(env: Env<'a>, mp4: u64, jpg: u64) -> NifResult<Term<'a>> {
     Term::map_new(env)
         .map_put(atoms::mp4(), mp4)?
@@ -2214,9 +2448,7 @@ fn preview_status_from_term(term: Term<'_>) -> String {
 
 fn normalize_status(status: &str) -> String {
     match status {
-        "ready" | "present" | "delete_queued" | "delete_active" | "delete_failed" => {
-            status.to_string()
-        }
+        "ready" | "present" | "delete_pending" => status.to_string(),
         _other => "ready".to_string(),
     }
 }
@@ -2305,6 +2537,22 @@ fn relative_to_root(volume_root: &str, path: &str) -> String {
         .to_string_lossy()
         .trim_start_matches('/')
         .to_string()
+}
+
+fn absolute_from_root(volume_root: &str, path: &str) -> String {
+    if path.is_empty() {
+        return String::new();
+    }
+
+    let path_ref = Path::new(path);
+    if path_ref.is_absolute() {
+        path.to_string()
+    } else {
+        Path::new(volume_root)
+            .join(path_ref)
+            .to_string_lossy()
+            .to_string()
+    }
 }
 
 fn non_empty_string(value: String) -> Option<String> {

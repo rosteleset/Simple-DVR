@@ -183,6 +183,32 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     end
   end
 
+  def retention_plan(volume, camera_name, cutoff_ms, limit \\ 512, opts \\ [])
+
+  def retention_plan(%Volume{} = volume, camera_name, cutoff_ms, limit, opts)
+      when is_binary(camera_name) and is_integer(cutoff_ms) do
+    case FFmpegIngest.actual_index_pidx_retention_plan(
+           volume.id,
+           volume.root,
+           writer_id(volume, opts),
+           camera_name,
+           cutoff_ms,
+           limit,
+           actual_ttl_ms(opts),
+           disk_mirror_ttl_ms(opts)
+         ) do
+      tasks when is_list(tasks) ->
+        tasks
+        |> Enum.map(&normalize_retention_plan_task/1)
+        |> Enum.reject(&is_nil/1)
+
+      _other ->
+        []
+    end
+  end
+
+  def retention_plan(_volume, _camera_name, _cutoff_ms, _limit, _opts), do: []
+
   def hour_snapshot(%Volume{} = volume, camera_name, hour_key, preview_dir, opts \\ [])
       when is_binary(camera_name) and is_binary(hour_key) and is_binary(preview_dir) do
     result =
@@ -386,7 +412,7 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     native_result_to_ok(result)
   end
 
-  def preview_delete_queued(
+  def preview_delete_pending(
         volume_id,
         volume_root,
         writer_id,
@@ -403,49 +429,7 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
           camera_name,
           hour_key,
           preview_path,
-          "delete_queued",
-          opts
-        )
-
-  def preview_delete_active(
-        volume_id,
-        volume_root,
-        writer_id,
-        camera_name,
-        hour_key,
-        preview_path,
-        opts \\ []
-      ),
-      do:
-        preview_mark_status(
-          volume_id,
-          volume_root,
-          writer_id,
-          camera_name,
-          hour_key,
-          preview_path,
-          "delete_active",
-          opts
-        )
-
-  def preview_delete_failed(
-        volume_id,
-        volume_root,
-        writer_id,
-        camera_name,
-        hour_key,
-        preview_path,
-        opts \\ []
-      ),
-      do:
-        preview_mark_status(
-          volume_id,
-          volume_root,
-          writer_id,
-          camera_name,
-          hour_key,
-          preview_path,
-          "delete_failed",
+          "delete_pending",
           opts
         )
 
@@ -866,6 +850,60 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
   end
 
   defp absolute_index_path(_root, path), do: path
+
+  defp normalize_retention_plan_task(%{} = task) do
+    type = retention_plan_task_type(native_get(task, :type))
+    path = native_get(task, :path, "")
+
+    if is_nil(type) or path == "" do
+      nil
+    else
+      %{
+        type: type,
+        path: path,
+        bytes: retention_plan_task_bytes(native_get(task, :bytes)),
+        metric: retention_plan_task_metric(native_get(task, :metric)),
+        source: retention_plan_task_source(native_get(task, :source)),
+        pidx_actual: true,
+        volume_id: native_get(task, :volumeId),
+        volume_root: native_get(task, :volumeRoot),
+        writer_id: native_get(task, :writerId),
+        camera: native_get(task, :camera),
+        hour_key: native_get(task, :hourKey),
+        preview_format: native_get(task, :previewFormat),
+        preview_unix_ms: native_get(task, :previewUnixMs),
+        pidx_delete_task_id: native_get(task, :pidxDeleteTaskId, path)
+      }
+      |> Enum.reject(fn {_key, value} -> value in [nil, ""] end)
+      |> Map.new()
+    end
+  end
+
+  defp normalize_retention_plan_task(_task), do: nil
+
+  defp retention_plan_task_type("file"), do: :file
+  defp retention_plan_task_type(:file), do: :file
+  defp retention_plan_task_type(_value), do: nil
+
+  defp retention_plan_task_metric("preview_file"), do: :preview_file
+  defp retention_plan_task_metric(:preview_file), do: :preview_file
+  defp retention_plan_task_metric(_value), do: :preview_file
+
+  defp retention_plan_task_source("pidx_actual_retention_plan"), do: :pidx_actual_retention_plan
+  defp retention_plan_task_source(:pidx_actual_retention_plan), do: :pidx_actual_retention_plan
+  defp retention_plan_task_source(_value), do: :pidx_actual_retention_plan
+
+  defp retention_plan_task_bytes("unknown"), do: :unknown
+  defp retention_plan_task_bytes(value) when is_integer(value) and value > 0, do: value
+
+  defp retention_plan_task_bytes(value) when is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {parsed, ""} when parsed > 0 -> parsed
+      _other -> :unknown
+    end
+  end
+
+  defp retention_plan_task_bytes(_value), do: :unknown
 
   defp source_shard_preview_file(preview_path, camera_root) when is_binary(preview_path) do
     with basename <- Path.basename(preview_path),

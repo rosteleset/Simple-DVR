@@ -7,6 +7,8 @@
 
 Смежные документы:
 
+- [media-server-architecture-constitution.ru.md](./media-server-architecture-constitution.ru.md) -
+  архитектурный контракт медиасервера и запреты на legacy bypass.
 - [elixir-architecture.ru.md](./elixir-architecture.ru.md) - общий runtime и
   HLS/WebRTC path.
 - [dvr-storage-configuration.ru.md](./dvr-storage-configuration.ru.md) - схема
