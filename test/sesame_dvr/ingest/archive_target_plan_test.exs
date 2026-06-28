@@ -179,6 +179,22 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlanTest do
            )
   end
 
+  test "adds native jpeg preview plan when jpeg previews are enabled" do
+    root = tmp_dir()
+    config = config(root, preview_jpeg_enabled: true, preview_jpeg_scale: "480p")
+    camera = %Camera{name: "cam-a", source: "rtsp://example.invalid/live"}
+
+    assert %{
+             "preview" => %{"format" => "mp4"},
+             "jpegPreview" => jpeg_preview
+           } = ArchiveTargetPlan.build(config, camera, "archive_fmp4_direct")
+
+    assert jpeg_preview["mode"] == "archive"
+    assert jpeg_preview["format"] == "jpg"
+    assert jpeg_preview["jpegWidth"] == 480
+    assert is_binary(jpeg_preview["settingsHash"])
+  end
+
   test "passes native cidx materializer flag to native plan" do
     previous = Application.fetch_env(:sesame_dvr, :native_cidx_materializer_enabled)
     root = tmp_dir()
@@ -217,6 +233,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlanTest do
       dvr_root: Path.join(root, "legacy"),
       preview_enabled: Keyword.get(opts, :preview_enabled, true),
       preview_mp4_cache_enabled: Keyword.get(opts, :preview_mp4_cache_enabled, true),
+      preview_jpeg_enabled: Keyword.get(opts, :preview_jpeg_enabled, false),
+      preview_jpeg_scale: Keyword.get(opts, :preview_jpeg_scale, "320p"),
       preview_duration: Keyword.get(opts, :preview_duration, 0.2),
       preview_min_interval_ms: Keyword.get(opts, :preview_min_interval_ms, 60_000),
       storage: %Storage{

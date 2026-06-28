@@ -264,6 +264,7 @@ static NATIVE_HIDX_PREFIX_TRIM_MAX_NS: AtomicU64 = AtomicU64::new(0);
 static NATIVE_HIDX_FAILURES: AtomicU64 = AtomicU64::new(0);
 static NATIVE_HIDX_FALLBACKS: AtomicU64 = AtomicU64::new(0);
 static NATIVE_HIDX_INTENT_FLUSHER_RUNNING: AtomicBool = AtomicBool::new(false);
+static NATIVE_PREVIEW_INTENT_FLUSHER_RUNNING: AtomicBool = AtomicBool::new(false);
 static DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE: AtomicUsize =
     AtomicUsize::new(DirectArchiveVideoTimelineRepairMode::Auto as usize);
 static DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -1782,6 +1783,8 @@ static CIDX_INTENT_QUEUE: Lazy<Mutex<CidxIntentQueue>> =
     Lazy::new(|| Mutex::new(CidxIntentQueue::default()));
 static PREVIEW_INTENT_QUEUE: Lazy<Mutex<PreviewIntentQueue>> =
     Lazy::new(|| Mutex::new(PreviewIntentQueue::default()));
+static PREVIEW_COMMIT_ATTEMPTS: Lazy<Mutex<HashMap<String, PreviewCommitAttempt>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
 static NATIVE_PIDX_MATERIALIZER_RUNNING: AtomicBool = AtomicBool::new(false);
 static NATIVE_PIDX_MATERIALIZER_LAST_TRIGGER_MS: AtomicI64 = AtomicI64::new(0);
 static HIDX_ACTUAL_HEADERS: Lazy<Mutex<HashMap<String, HidxHeader>>> =
@@ -1845,6 +1848,12 @@ struct PreviewIntentQueue {
     failed_jpg: u64,
     failed_mp4: u64,
     failed_index: u64,
+}
+
+#[derive(Clone, Copy)]
+struct PreviewCommitAttempt {
+    latest_key: i64,
+    attempted_ms: i64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -2462,6 +2471,9 @@ fn preview_intent_enqueue_owned(intent: PreviewNativeIntent) {
         queue.enqueued_jobs = queue.enqueued_jobs.saturating_add(1);
         queue.intents.insert(key, intent);
     }
+
+    drop(queue);
+    preview_intent_maybe_spawn_flusher();
 }
 
 fn prefer_non_empty(current: String, incoming: String) -> String {
@@ -2469,6 +2481,54 @@ fn prefer_non_empty(current: String, incoming: String) -> String {
         current
     } else {
         incoming
+    }
+}
+
+fn preview_intent_maybe_spawn_flusher() {
+    if NATIVE_PREVIEW_INTENT_FLUSHER_RUNNING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+
+    if thread::Builder::new()
+        .name("sesame-preview-intent-flusher".to_string())
+        .spawn(preview_intent_flusher_loop)
+        .is_err()
+    {
+        NATIVE_PREVIEW_INTENT_FLUSHER_RUNNING.store(false, Ordering::Release);
+    }
+}
+
+fn preview_intent_flusher_loop() {
+    const MAX_JOBS_PER_DRAIN: usize = 128;
+    const MAX_WORKERS: usize = 2;
+    const MAX_WORKERS_PER_VOLUME: usize = 1;
+
+    loop {
+        let (results, _stats) =
+            preview_intent_flush_owned(MAX_JOBS_PER_DRAIN, MAX_WORKERS, MAX_WORKERS_PER_VOLUME);
+
+        if results.is_empty() {
+            NATIVE_PREVIEW_INTENT_FLUSHER_RUNNING.store(false, Ordering::Release);
+            let has_more = !PREVIEW_INTENT_QUEUE.lock().unwrap().intents.is_empty();
+            if has_more
+                && NATIVE_PREVIEW_INTENT_FLUSHER_RUNNING
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                continue;
+            }
+            break;
+        }
+
+        maybe_trigger_native_pidx_materializer();
+
+        if results.iter().any(|(_meta, result)| result.is_err()) {
+            NATIVE_PREVIEW_INTENT_FLUSHER_RUNNING.store(false, Ordering::Release);
+            break;
+        }
     }
 }
 
@@ -2830,10 +2890,31 @@ fn preview_process_intent(
         }
     }
 
-    stats.generated_files = generated
+    let generated_files = generated
         .iter()
         .map(|file| preview_generated_fact(intent, file))
-        .collect();
+        .collect::<Vec<_>>();
+
+    let mode = if intent.overwrite {
+        pidx_actual::PreviewUpsertMode::ReplaceLatest
+    } else {
+        pidx_actual::PreviewUpsertMode::Append
+    };
+
+    for fact in &generated_files {
+        if commit_preview_fact_to_pidx(fact, mode) {
+            stats.indexed_hour = stats.indexed_hour.saturating_add(1);
+            stats.indexed_camera = stats.indexed_camera.saturating_add(1);
+        } else {
+            stats.failed_index = stats.failed_index.saturating_add(1);
+            return Err(PreviewProcessError {
+                stats,
+                reason: "preview_pidx_upsert_failed".to_string(),
+            });
+        }
+    }
+
+    stats.generated_files = generated_files;
 
     Ok(stats)
 }
@@ -3993,6 +4074,7 @@ struct ArchiveTargetPlan {
     mode: ArchiveTargetPlanMode,
     volumes: Vec<ArchiveTargetPlanVolume>,
     preview: Option<ArchivePreviewTargetPlan>,
+    jpeg_preview: Option<ArchivePreviewTargetPlan>,
     cursor: Arc<AtomicUsize>,
 }
 
@@ -4017,6 +4099,8 @@ struct ArchivePreviewTargetPlan {
     duration: f64,
     settings_hash: String,
     min_interval_ms: u64,
+    #[allow(dead_code)]
+    jpeg_width: u32,
 }
 
 #[derive(Clone)]
@@ -4028,6 +4112,8 @@ struct ArchivePreviewTarget {
     duration: f64,
     settings_hash: String,
     min_interval_ms: u64,
+    #[allow(dead_code)]
+    jpeg_width: u32,
 }
 
 struct ArchivePreviewGenerated {
@@ -4050,6 +4136,8 @@ struct ArchiveTarget {
     native_cidx_materializer: bool,
     memory_avio: bool,
     preview_target: Option<ArchivePreviewTarget>,
+    #[allow(dead_code)]
+    jpeg_preview_target: Option<ArchivePreviewTarget>,
 }
 
 #[derive(Clone)]
@@ -9797,6 +9885,7 @@ fn nif_resolve_archive_target(
                 native_cidx_materializer: false,
                 memory_avio: false,
                 preview_target,
+                jpeg_preview_target: None,
             })
         } else {
             Err(reason)
@@ -9882,11 +9971,19 @@ fn archive_target_plan_from_json(raw: &str) -> Result<Option<ArchiveTargetPlan>,
         .and_then(|cursor| cursor.as_u64())
         .unwrap_or(0) as usize;
     let preview = archive_preview_target_plan_from_value(value.get("preview"))?;
+    let jpeg_preview = archive_preview_target_plan_from_value(
+        value
+            .get("jpegPreview")
+            .or_else(|| value.get("jpgPreview"))
+            .or_else(|| value.get("jpeg_preview"))
+            .or_else(|| value.get("jpg_preview")),
+    )?;
 
     Ok(Some(ArchiveTargetPlan {
         mode,
         volumes,
         preview,
+        jpeg_preview,
         cursor: Arc::new(AtomicUsize::new(initial_cursor)),
     }))
 }
@@ -9913,15 +10010,18 @@ fn archive_preview_target_plan_from_value(
         .map(str::trim)
         .filter(|format| !format.is_empty())
         .unwrap_or("mp4");
-    if format != "mp4" {
-        return Err(format!("preview_unsupported_format:{format}"));
-    }
+    let format = match format {
+        "mp4" => "mp4",
+        "jpg" | "jpeg" => "jpg",
+        other => return Err(format!("preview_unsupported_format:{other}")),
+    };
 
     let settings_hash = archive_json_string(value, &["settingsHash", "settings_hash"])
         .map(str::trim)
         .unwrap_or("");
     let duration = archive_json_f64(value, &["duration"], 0.0);
     let min_interval_ms = archive_json_u64(value, &["minIntervalMs", "min_interval_ms"], 0);
+    let jpeg_width = archive_json_u64(value, &["jpegWidth", "jpeg_width"], 0).min(u32::MAX as u64);
 
     if mode.contains('\0') || format.contains('\0') || settings_hash.contains('\0') {
         return Err("preview_invalid_nul".to_string());
@@ -9933,6 +10033,7 @@ fn archive_preview_target_plan_from_value(
         duration,
         settings_hash: settings_hash.to_string(),
         min_interval_ms,
+        jpeg_width: jpeg_width as u32,
     }))
 }
 
@@ -9972,6 +10073,7 @@ fn archive_preview_target_from_json(raw: &str) -> Result<Option<ArchivePreviewTa
         duration: plan.duration,
         settings_hash: plan.settings_hash,
         min_interval_ms: plan.min_interval_ms,
+        jpeg_width: plan.jpeg_width,
     }))
 }
 
@@ -10066,6 +10168,12 @@ fn archive_target_from_plan(
         unix_ms,
         request_index,
     )?;
+    let jpeg_preview_target = archive_preview_target_from_plan(
+        &hour_path,
+        plan.jpeg_preview.as_ref(),
+        unix_ms,
+        request_index,
+    )?;
     let mut tmp_path = hour_path;
     tmp_path.push(tmp_filename);
 
@@ -10082,6 +10190,7 @@ fn archive_target_from_plan(
         native_cidx_materializer,
         memory_avio: volume.memory_avio,
         preview_target,
+        jpeg_preview_target,
     })
 }
 
@@ -10104,6 +10213,7 @@ fn archive_preview_target_from_plan(
             duration: plan.duration,
             settings_hash: plan.settings_hash.clone(),
             min_interval_ms: plan.min_interval_ms,
+            jpeg_width: plan.jpeg_width,
         }));
     }
 
@@ -10123,6 +10233,7 @@ fn archive_preview_target_from_plan(
         duration: plan.duration,
         settings_hash: plan.settings_hash.clone(),
         min_interval_ms: plan.min_interval_ms,
+        jpeg_width: plan.jpeg_width,
     }))
 }
 
@@ -10151,6 +10262,10 @@ fn generate_archive_preview(
     };
 
     if preview.format != "mp4" {
+        return Ok(None);
+    }
+
+    if !archive_preview_commit_due(&config.camera_name, preview, unix_ms) {
         return Ok(None);
     }
 
@@ -10290,6 +10405,41 @@ fn preview_max_duration(preview: &ArchivePreviewTarget) -> Option<f64> {
     } else {
         None
     }
+}
+
+fn archive_preview_commit_due(
+    camera_name: &str,
+    preview: &ArchivePreviewTarget,
+    unix_ms: u64,
+) -> bool {
+    let latest_key = (unix_ms / 60_000).min(i64::MAX as u64) as i64;
+    let now_ms = unix_now_milliseconds();
+    let min_interval_ms = i64::try_from(preview.min_interval_ms).unwrap_or(i64::MAX);
+    let key = format!(
+        "{}\0{}\0{}",
+        camera_name, preview.format, preview.settings_hash
+    );
+    let mut attempts = PREVIEW_COMMIT_ATTEMPTS.lock().unwrap();
+
+    let due = match attempts.get(&key) {
+        Some(attempt) if attempt.latest_key == latest_key => false,
+        Some(attempt) if min_interval_ms > 0 => {
+            now_ms.saturating_sub(attempt.attempted_ms) >= min_interval_ms
+        }
+        _other => true,
+    };
+
+    if due {
+        attempts.insert(
+            key,
+            PreviewCommitAttempt {
+                latest_key,
+                attempted_ms: now_ms,
+            },
+        );
+    }
+
+    due
 }
 
 fn archive_target_hidx_path(
@@ -10654,6 +10804,7 @@ fn commit_archive_segment_to_native_actual(
     );
 
     commit_archive_preview_to_pidx(preview_generated);
+    enqueue_archive_jpeg_preview_intent(config, target, unix_ms, &target.segment_path);
     true
 }
 
@@ -10724,6 +10875,73 @@ fn commit_archive_preview_to_pidx(preview_generated: Option<&ArchivePreviewGener
         pidx_actual::PreviewUpsertMode::Append
     };
 
+    let _ = commit_preview_fact_to_pidx(fact, mode);
+    maybe_trigger_native_pidx_materializer();
+}
+
+fn enqueue_archive_jpeg_preview_intent(
+    config: &IngestConfig,
+    target: &ArchiveTarget,
+    unix_ms: u64,
+    source_segment_path: &str,
+) {
+    let Some(preview) = target.jpeg_preview_target.as_ref() else {
+        return;
+    };
+
+    if preview.format != "jpg"
+        || preview.mode == "memory_live_buffer"
+        || preview.path.is_empty()
+        || !archive_preview_commit_due(&config.camera_name, preview, unix_ms)
+    {
+        return;
+    }
+
+    let Some(preview_dir) = Path::new(&preview.path)
+        .parent()
+        .and_then(|path| path.to_str())
+        .map(str::to_string)
+    else {
+        return;
+    };
+
+    let overwrite = preview.mode == "disk_live_buffer";
+    preview_intent_enqueue_owned(PreviewNativeIntent {
+        camera: config.camera_name.clone(),
+        volume_id: target.volume_id.clone(),
+        volume_root: target.volume_root.clone(),
+        writer_id: target.writer_id.clone(),
+        segment_path: source_segment_path.to_string(),
+        hour_key: target.hour_key.clone(),
+        preview_dir,
+        hour_pidx_path: String::new(),
+        camera_pidx_path: String::new(),
+        jpg_path: preview.path.clone(),
+        mp4_path: String::new(),
+        jpg_settings_hash: preview.settings_hash.clone(),
+        mp4_settings_hash: String::new(),
+        unix_ms: unix_ms.min(i64::MAX as u64) as i64,
+        preview_duration: preview.duration,
+        jpeg_width: preview.jpeg_width,
+        overwrite,
+        queued_ms: unix_now_milliseconds(),
+    });
+}
+
+fn commit_preview_fact_to_pidx(
+    fact: &PreviewGeneratedFact,
+    mode: pidx_actual::PreviewUpsertMode,
+) -> bool {
+    if fact.volume_id.is_empty()
+        || fact.volume_root.is_empty()
+        || fact.camera.is_empty()
+        || fact.hour_key.is_empty()
+        || fact.preview_path.is_empty()
+        || fact.unix_ms < 0
+    {
+        return false;
+    }
+
     let env = OwnedEnv::new();
     env.run(|env| {
         let _ = pidx_actual::upsert_preview_with_mode(
@@ -10744,7 +10962,7 @@ fn commit_archive_preview_to_pidx(preview_generated: Option<&ArchivePreviewGener
             mode,
         );
     });
-    maybe_trigger_native_pidx_materializer();
+    true
 }
 
 fn maybe_trigger_native_pidx_materializer() {
@@ -10863,7 +11081,8 @@ fn archive_preview_target_term<'a>(
         .map_put("tmpPath", target.tmp_path.clone())?
         .map_put("duration", target.duration)?
         .map_put("settingsHash", target.settings_hash.clone())?
-        .map_put("minIntervalMs", target.min_interval_ms)
+        .map_put("minIntervalMs", target.min_interval_ms)?
+        .map_put("jpegWidth", target.jpeg_width)
 }
 
 fn archive_preview_generated_term<'a>(

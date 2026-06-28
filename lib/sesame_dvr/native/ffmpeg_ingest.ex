@@ -1872,7 +1872,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
       "tmpPath" => preview_target_string(target, :tmp_path),
       "settingsHash" => preview_target_string(target, :settings_hash),
       "duration" => preview_target_number(target, :duration, 0.0),
-      "minIntervalMs" => normalize_int(preview_target_value(target, :min_interval_ms), 0)
+      "minIntervalMs" => normalize_int(preview_target_value(target, :min_interval_ms), 0),
+      "jpegWidth" => normalize_int(preview_target_value(target, :jpeg_width), 0)
     })
   rescue
     _error -> ""
