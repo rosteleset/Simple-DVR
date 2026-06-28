@@ -15,8 +15,7 @@ defmodule SesameDvr.Storage.ArchiveStorage do
   def ensure_base_dirs(%Config{} = config, opts \\ []) do
     roots = writable_roots_from_opts(config, opts)
 
-    with :ok <- mkdir_p(config.dvr_root),
-         :ok <- mkdir_p(Config.previews_root(config)) do
+    with :ok <- mkdir_p(config.dvr_root) do
       Enum.reduce_while(roots, :ok, fn root, :ok ->
         case mkdir_p(root) do
           :ok -> {:cont, :ok}
@@ -30,8 +29,7 @@ defmodule SesameDvr.Storage.ArchiveStorage do
       when is_binary(camera_name) do
     roots = writable_roots_from_opts(config, opts)
 
-    with :ok <- ensure_base_dirs(config, Keyword.put(opts, :writable_roots, roots)),
-         :ok <- mkdir_p(Config.preview_camera_path(config, camera_name)) do
+    with :ok <- ensure_base_dirs(config, Keyword.put(opts, :writable_roots, roots)) do
       roots
       |> Enum.map(&Path.join(&1, camera_name))
       |> Enum.reduce_while(:ok, fn path, :ok ->
@@ -189,6 +187,11 @@ defmodule SesameDvr.Storage.ArchiveStorage do
           %Volume{} = volume -> preview_path_for_entry(volume, camera_name, entry, format)
           nil -> nil
         end
+
+      StorageLayout.self_initializing?(entry) ->
+        config
+        |> default_write_volume()
+        |> preview_path_for_entry(camera_name, entry, format)
 
       true ->
         nil

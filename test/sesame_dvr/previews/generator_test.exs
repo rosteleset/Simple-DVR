@@ -53,7 +53,7 @@ defmodule SesameDvr.Previews.GeneratorTest do
              "/mnt/archive-a/segments/cam2/2026/04/20/18/.previews/1776700864123_preview.jpg"
   end
 
-  test "stores live-only source-shard preview as one latest file in live-buffer" do
+  test "stores live-only source-shard preview next to the live-buffer hour" do
     root = tmp_dir()
     volume = %Volume{id: "archive-a", root: Path.join(root, "volume-a")}
     live_volume = LiveBuffer.disk_volume(volume)
@@ -115,7 +115,17 @@ defmodule SesameDvr.Previews.GeneratorTest do
     preview_path = Generator.preview_path(config, camera.name, entry, :mp4)
 
     assert preview_path ==
-             Path.join([live_volume.root, "previews", camera.name, "latest_preview.mp4"])
+             Path.join([
+               live_volume.root,
+               "segments",
+               camera.name,
+               "2026",
+               "05",
+               "09",
+               "12",
+               ".previews",
+               "#{unix_ms}_preview.mp4"
+             ])
 
     assert Generator.preview_key(camera, entry) == entry.relative
 
@@ -132,7 +142,7 @@ defmodule SesameDvr.Previews.GeneratorTest do
     assert tmp_path_2 != tmp_path_1
     assert File.read!(preview_path) == "live-preview"
 
-    refute File.exists?(Path.join(Path.dirname(segment_path), ".previews"))
+    assert File.exists?(Path.join(Path.dirname(segment_path), ".previews"))
 
     assert Path.wildcard(Path.join([live_volume.root, "segments", camera.name, "**/*.pidx"])) ==
              []

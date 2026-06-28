@@ -129,32 +129,6 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert File.exists?(retained)
   end
 
-  test "removes expired previews from the separate preview root", %{dvr_root: dvr_root} do
-    camera = %Camera{name: "cam3", source: "rtsp://example.invalid/stream", retention_days: 0.125}
-    now = ~N[2026-04-27 12:30:00]
-    now_ms = unix_ms!(now)
-
-    expired = write_preview(dvr_root, camera.name, ~N[2026-04-27 09:29:00])
-    expired_jpg = write_preview(dvr_root, camera.name, ~N[2026-04-27 09:29:00], "jpg")
-    retained = write_preview(dvr_root, camera.name, ~N[2026-04-27 09:31:00])
-
-    report = Cleaner.cleanup_previews_with_report(dvr_root, [camera], now_ms)
-
-    refute File.exists?(expired)
-    refute File.exists?(expired_jpg)
-    assert File.exists?(retained)
-
-    assert %{
-             mode: :previews,
-             cameras: 1,
-             deleted_files: 2,
-             deleted_bytes: 14,
-             deleted_segments: 0
-           } = report
-
-    assert %{deletedBytes: 14} = DiskFlowMetrics.counters()
-  end
-
   test "removes expired archive fmp4 segments", %{dvr_root: dvr_root} do
     camera = %Camera{name: "cam4", source: "rtsp://example.invalid/stream", retention_days: 0.125}
     now = ~U[2026-04-27 12:30:00Z]
@@ -2633,18 +2607,6 @@ defmodule SesameDvr.Retention.CleanerTest do
     "#{unix_ms!(naive)}.fmp4"
   end
 
-  defp write_preview(dvr_root, camera_name, naive, extension \\ "mp4") do
-    day_dir = Date.to_iso8601(NaiveDateTime.to_date(naive))
-    hour_dir = naive.hour |> Integer.to_string() |> String.pad_leading(2, "0")
-    preview_dir = Path.join([dvr_root, camera_name, day_dir, hour_dir])
-
-    File.mkdir_p!(preview_dir)
-
-    preview_path = Path.join(preview_dir, preview_filename(naive, extension))
-    File.write!(preview_path, "preview")
-    preview_path
-  end
-
   defp write_archive_fmp4_segment(dvr_root, camera_name, %DateTime{} = datetime) do
     segment_dir =
       Path.join([
@@ -2827,12 +2789,6 @@ defmodule SesameDvr.Retention.CleanerTest do
       hour_path: hour_path,
       hour_index: hour_index
     }
-  end
-
-  defp preview_filename(naive, extension) do
-    date = pad(naive.year, 4) <> pad(naive.month) <> pad(naive.day)
-    time = pad(naive.hour) <> pad(naive.minute)
-    "#{date}_#{time}_preview.#{extension}"
   end
 
   defp unix_ms!(naive) do

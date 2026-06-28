@@ -132,24 +132,16 @@ defmodule SesameDvr.Archive.Orphans do
       |> Kernel.++(Enum.flat_map(archive_roots, &loose_archive_file_entries(&1, active_names)))
       |> Kernel.++(Enum.flat_map(archive_roots, &empty_archive_parent_entries(&1, active_names)))
 
-    preview_entries =
-      config
-      |> Config.previews_root()
-      |> orphan_entries(active_names, :preview)
-      |> Kernel.++(loose_preview_file_entries(Config.previews_root(config)))
-
     %{
-      entries: archive_entries ++ preview_entries,
+      entries: archive_entries,
       archive_root: ArchiveStorage.segments_root(config),
-      archive_roots: archive_roots,
-      preview_root: Config.previews_root(config)
+      archive_roots: archive_roots
     }
   end
 
   defp build_stats(%Config{} = config, collected, started_at, started_monotonic_ms) do
     entries = collected.entries
     archive_entries = Enum.filter(entries, &(&1.kind == :archive))
-    preview_entries = Enum.filter(entries, &(&1.kind == :preview))
     empty_archive_parent_entries = Enum.filter(entries, &(&1.reason == :empty_archive_parent))
     directory_entries = Enum.filter(entries, &(&1.entry_type == :directory))
     file_entries = Enum.filter(entries, &(&1.entry_type == :file))
@@ -165,22 +157,16 @@ defmodule SesameDvr.Archive.Orphans do
       activeCameraCount: length(config.cameras),
       totalBytes: sum_bytes(entries),
       archiveBytes: sum_bytes(archive_entries),
-      previewBytes: sum_bytes(preview_entries),
       entryCount: length(entries),
       archiveEntryCount: length(archive_entries),
-      previewEntryCount: length(preview_entries),
       directoryCount: length(directory_entries),
       archiveDirectoryCount: count_entry_type(archive_entries, :directory),
-      previewDirectoryCount: count_entry_type(preview_entries, :directory),
       emptyArchiveParentDirectoryCount: length(empty_archive_parent_entries),
       fileCount: length(file_entries),
       archiveFileCount: count_entry_type(archive_entries, :file),
-      previewFileCount: count_entry_type(preview_entries, :file),
       archiveRoot: collected.archive_root,
       archiveRoots: collected.archive_roots,
-      previewRoot: collected.preview_root,
       archiveNames: names(archive_entries),
-      previewNames: names(preview_entries),
       failed: []
     }
   end
@@ -197,22 +183,16 @@ defmodule SesameDvr.Archive.Orphans do
       activeCameraCount: length(config.cameras),
       totalBytes: nil,
       archiveBytes: nil,
-      previewBytes: nil,
       entryCount: 0,
       archiveEntryCount: 0,
-      previewEntryCount: 0,
       directoryCount: 0,
       archiveDirectoryCount: 0,
-      previewDirectoryCount: 0,
       emptyArchiveParentDirectoryCount: 0,
       fileCount: 0,
       archiveFileCount: 0,
-      previewFileCount: 0,
       archiveRoot: ArchiveStorage.segments_root(config),
       archiveRoots: archive_roots(config),
-      previewRoot: Config.previews_root(config),
       archiveNames: [],
-      previewNames: [],
       failed: []
     }
   end
@@ -372,44 +352,10 @@ defmodule SesameDvr.Archive.Orphans do
 
   defp digits?(chars), do: Enum.all?(chars, &(&1 >= ?0 and &1 <= ?9))
 
-  defp loose_preview_file_entries(root) do
-    expanded_root = Path.expand(root)
-
-    expanded_root
-    |> safe_ls()
-    |> Enum.sort()
-    |> Enum.flat_map(fn name ->
-      path = Path.join(expanded_root, name)
-
-      if safe_child_file?(expanded_root, path) do
-        [
-          entry_for_path(
-            :preview,
-            name,
-            path,
-            :file,
-            file_size_bytes(path),
-            :loose_preview_root_file
-          )
-        ]
-      else
-        []
-      end
-    end)
-  end
-
   defp safe_child_dir?(root, path) do
     expanded = Path.expand(path)
 
     RawFileIO.dir?(expanded, source: :archive_orphans_safe_child_dir) and
-      Path.dirname(expanded) == root and
-      Path.basename(expanded) not in [".", ".."]
-  end
-
-  defp safe_child_file?(root, path) do
-    expanded = Path.expand(path)
-
-    RawFileIO.regular?(expanded, source: :archive_orphans_safe_child_file) and
       Path.dirname(expanded) == root and
       Path.basename(expanded) not in [".", ".."]
   end
@@ -567,7 +513,6 @@ defmodule SesameDvr.Archive.Orphans do
       deleteCompletedEntryCount: 0,
       deletedBytes: 0,
       deletedArchiveBytes: 0,
-      deletedPreviewBytes: 0,
       deletedEntryCount: 0,
       deletedDirectoryCount: 0,
       deletedFileCount: 0,
@@ -700,7 +645,6 @@ defmodule SesameDvr.Archive.Orphans do
       deleteQueuedFileCount: 0,
       deletedBytes: 0,
       deletedArchiveBytes: 0,
-      deletedPreviewBytes: 0,
       deletedEntryCount: 0,
       deletedDirectoryCount: 0,
       deletedFileCount: 0,
@@ -720,22 +664,13 @@ defmodule SesameDvr.Archive.Orphans do
   defp collect_planner_delete_entries(%Config{} = config) do
     active_names = config.cameras |> Enum.map(& &1.name) |> MapSet.new()
     archive_roots = archive_roots(config)
-    preview_root = Config.previews_root(config)
 
-    archive_entries =
-      archive_roots
-      |> Enum.flat_map(&orphan_entries_without_size(&1, active_names, :archive))
-      |> Kernel.++(
-        Enum.flat_map(archive_roots, &loose_archive_file_entries_without_size(&1, active_names))
-      )
-      |> Kernel.++(Enum.flat_map(archive_roots, &empty_archive_parent_entries(&1, active_names)))
-
-    preview_entries =
-      preview_root
-      |> orphan_entries_without_size(active_names, :preview)
-      |> Kernel.++(loose_preview_file_entries_without_size(preview_root))
-
-    archive_entries ++ preview_entries
+    archive_roots
+    |> Enum.flat_map(&orphan_entries_without_size(&1, active_names, :archive))
+    |> Kernel.++(
+      Enum.flat_map(archive_roots, &loose_archive_file_entries_without_size(&1, active_names))
+    )
+    |> Kernel.++(Enum.flat_map(archive_roots, &empty_archive_parent_entries(&1, active_names)))
   end
 
   defp orphan_entries_without_size(root, active_names, kind) do
@@ -797,32 +732,6 @@ defmodule SesameDvr.Archive.Orphans do
     end)
   end
 
-  defp loose_preview_file_entries_without_size(root) do
-    expanded_root = Path.expand(root)
-
-    expanded_root
-    |> safe_ls()
-    |> Enum.sort()
-    |> Enum.flat_map(fn name ->
-      path = Path.join(expanded_root, name)
-
-      if safe_child_file?(expanded_root, path) do
-        [
-          entry_for_path(
-            :preview,
-            name,
-            path,
-            :file,
-            :unknown,
-            :loose_preview_root_file
-          )
-        ]
-      else
-        []
-      end
-    end)
-  end
-
   defp planner_delete_group_name(%{reason: :orphan_camera, name: name}) when is_binary(name),
     do: name
 
@@ -830,7 +739,6 @@ defmodule SesameDvr.Archive.Orphans do
     name |> String.split("/", parts: 2) |> List.first()
   end
 
-  defp planner_delete_group_name(%{kind: :preview, name: name}) when is_binary(name), do: name
   defp planner_delete_group_name(_entry), do: "_orphans"
 
   defp plan_delete_job_slice(_config, _key, _table, job, progress, max_cameras)
@@ -1165,7 +1073,6 @@ defmodule SesameDvr.Archive.Orphans do
         |> Map.put(:status, if(failed_entries == [], do: "deleted", else: "partial"))
         |> Map.put(:deletedBytes, sum_bytes(deleted_entries))
         |> Map.put(:deletedArchiveBytes, sum_bytes(deleted_entries, :archive))
-        |> Map.put(:deletedPreviewBytes, sum_bytes(deleted_entries, :preview))
         |> Map.put(:deletedEntryCount, length(deleted_entries))
         |> Map.put(:deletedDirectoryCount, count_entry_type(deleted_entries, :directory))
         |> Map.put(:deletedFileCount, count_entry_type(deleted_entries, :file))
@@ -1318,10 +1225,6 @@ defmodule SesameDvr.Archive.Orphans do
 
   defp update_deleted_kind(progress, %{kind: :archive, bytes: bytes}) do
     Map.update(progress, :deletedArchiveBytes, bytes || 0, &(&1 + (bytes || 0)))
-  end
-
-  defp update_deleted_kind(progress, %{kind: :preview, bytes: bytes}) do
-    Map.update(progress, :deletedPreviewBytes, bytes || 0, &(&1 + (bytes || 0)))
   end
 
   defp update_deleted_kind(progress, _entry), do: progress
@@ -1582,7 +1485,6 @@ defmodule SesameDvr.Archive.Orphans do
   defp cache_key(%Config{} = config) do
     {
       ArchiveStorage.segments_root(config),
-      Config.previews_root(config),
       archive_roots(config),
       volume_roots(config),
       config.cameras |> Enum.map(& &1.name) |> Enum.sort()

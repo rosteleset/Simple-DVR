@@ -674,17 +674,13 @@ defmodule SesameDvr.Streams do
           {segments_root, Path.join([segments_root, "_ingest", camera_name])}
         end)
 
-    preview_paths = [
-      {Config.previews_root(config), Config.preview_camera_path(config, camera_name)}
-    ]
-
     timelapse_paths =
       Enum.map(volumes, fn volume ->
         {ArchiveStorage.timelapse_root(volume),
          ArchiveStorage.timelapse_camera_path(volume, camera_name)}
       end)
 
-    (segment_paths ++ ingest_paths ++ preview_paths ++ timelapse_paths)
+    (segment_paths ++ ingest_paths ++ timelapse_paths)
     |> Enum.map(fn {root, path} -> {Path.expand(root), Path.expand(path)} end)
     |> Enum.uniq_by(fn {_root, path} -> path end)
   end

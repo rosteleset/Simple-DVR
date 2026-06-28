@@ -885,7 +885,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert missing_conn.status == 404
   end
 
-  test "deletes orphan archive and preview directories" do
+  test "deletes orphan archive directories" do
     root =
       Path.join(
         System.tmp_dir!(),
@@ -910,12 +910,10 @@ defmodule SesameDvr.Web.SystemControllerTest do
     active = Path.join([root, "segments", "cam1"])
     old_archive = Path.join([root, "segments", "cam-old"])
     ingest = Path.join([root, "segments", "_ingest"])
-    old_preview = Path.join([root, "previews", "cam-old"])
 
     write_file([active, "2026", "05", "05", "10", "active.fmp4"], "active")
     write_file([old_archive, "2026", "05", "05", "10", "old.fmp4"], "old")
     write_file([ingest, "cam-old", "staged.fmp4"], "staged")
-    write_file([old_preview, "2026-05-05", "10", "old_preview.jpg"], "jpg")
 
     conn = conn(:delete, "/api/system/orphan-archives") |> Router.call([])
 
@@ -940,7 +938,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
              "archiveOrphans" => %{
                "status" => "deleted",
                "deleting" => false,
-               "deletedDirectoryCount" => 2,
+               "deletedDirectoryCount" => 1,
                "failed" => []
              }
            } = Jason.decode!(status_conn.resp_body)
@@ -948,7 +946,6 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert File.dir?(active)
     assert File.dir?(ingest)
     refute File.exists?(old_archive)
-    refute File.exists?(old_preview)
   end
 
   test "starts orphan archive stats scan explicitly" do

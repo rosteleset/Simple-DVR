@@ -317,7 +317,6 @@ defmodule SesameDvr.Web.SystemController do
         event: "orphan_archives_deleted",
         deletedBytes: Map.get(result, :deletedBytes, 0),
         deletedArchiveBytes: Map.get(result, :deletedArchiveBytes, 0),
-        deletedPreviewBytes: Map.get(result, :deletedPreviewBytes, 0),
         deletedEntryCount: Map.get(result, :deletedEntryCount),
         deletedDirectoryCount: Map.get(result, :deletedDirectoryCount),
         deletedFileCount: Map.get(result, :deletedFileCount),

@@ -2583,16 +2583,11 @@
     const directoryCount = Number(orphanArchives.directoryCount) || 0;
     const fileCount = Number(orphanArchives.fileCount) || 0;
     const archiveCount = Number(orphanArchives.archiveDirectoryCount) || 0;
-    const previewCount = Number(orphanArchives.previewDirectoryCount) || 0;
     const parts = [
       tr("orphanArchiveTotalBytes", "всего {value}", { value: formatBytes(totalBytes) }),
       tr("orphanArchiveArchiveBytes", "архивы {value}/{count}", {
         value: formatBytes(orphanArchives.archiveBytes),
         count: archiveCount
-      }),
-      tr("orphanArchivePreviewBytes", "превью {value}/{count}", {
-        value: formatBytes(orphanArchives.previewBytes),
-        count: previewCount
       }),
       tr("entryCount", "{count} объект(ов)", { count: entryCount }),
       tr("directoryCount", "{count} каталог(ов)", { count: directoryCount }),

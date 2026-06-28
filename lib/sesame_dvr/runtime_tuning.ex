@@ -461,13 +461,6 @@ defmodule SesameDvr.RuntimeTuning do
       apply: :app_env
     },
     %{
-      key: "legacy_preview_root_cleanup_enabled",
-      label: "Legacy preview root cleanup",
-      type: :boolean,
-      default: false,
-      apply: :app_env
-    },
-    %{
       key: "retention_directory_delete_queue_limit",
       label: "Directory enqueue limit",
       type: :integer,
@@ -1226,8 +1219,6 @@ defmodule SesameDvr.RuntimeTuning do
       "Включает catalog-based retention lookup через индексы. Обычно это основной путь без широких filesystem scans.",
     "retentionScheduler.retention_filesystem_fallback_enabled" =>
       "Разрешает legacy fallback к filesystem scan, если catalog/native actual lookup не дал данных. В normal planner path должен быть выключен; включать только для repair/compatibility.",
-    "retentionScheduler.legacy_preview_root_cleanup_enabled" =>
-      "Включает legacy cleanup отдельного previews root из Config.previews_root. По умолчанию выключено; adjacent .previews в hour-dir удаляются через archive/index path.",
     "retentionScheduler.retention_directory_delete_queue_limit" =>
       "Глобальный лимит directory delete tasks, которые retention может поставить в DeleteQueue за один tick. Лимит распределяется по volumes; 0 отключает лимит.",
     "retentionScheduler.retention_catalog_cache_ttl_ms" =>

@@ -373,12 +373,6 @@ defmodule SesameDvr.Config do
     Path.join(dvr_root, "segments")
   end
 
-  def previews_root(%__MODULE__{dvr_root: dvr_root}), do: previews_root(dvr_root)
-
-  def previews_root(dvr_root) when is_binary(dvr_root) do
-    Path.join(dvr_root, "previews")
-  end
-
   def static_sources_root(%__MODULE__{dvr_root: dvr_root}), do: static_sources_root(dvr_root)
 
   def static_sources_root(dvr_root) when is_binary(dvr_root) do
@@ -387,10 +381,6 @@ defmodule SesameDvr.Config do
 
   def segment_camera_path(%__MODULE__{} = config, camera_name) when is_binary(camera_name) do
     Path.join(segments_root(config), camera_name)
-  end
-
-  def preview_camera_path(%__MODULE__{} = config, camera_name) when is_binary(camera_name) do
-    Path.join(previews_root(config), camera_name)
   end
 
   def storage(%__MODULE__{storage: %Storage{} = storage}), do: storage

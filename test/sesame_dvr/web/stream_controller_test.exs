@@ -1364,18 +1364,14 @@ defmodule SesameDvr.Web.StreamControllerTest do
   test "delete stream with purge removes archive files", %{camera: camera} do
     config = Store.get()
     camera_segments_dir = Config.segment_camera_path(config, camera.name)
-    camera_previews_dir = Config.preview_camera_path(config, camera.name)
     camera_ingest_dir = Path.join([Config.segments_root(config), "_ingest", camera.name])
 
     segment_file = Path.join([camera_segments_dir, "2026", "05", "15", "10", "segment.fmp4"])
-    preview_file = Path.join([camera_previews_dir, "preview.jpg"])
     ingest_file = Path.join(camera_ingest_dir, "partial.tmp")
 
     File.mkdir_p!(Path.dirname(segment_file))
-    File.mkdir_p!(Path.dirname(preview_file))
     File.mkdir_p!(Path.dirname(ingest_file))
     File.write!(segment_file, "segment")
-    File.write!(preview_file, "preview")
     File.write!(ingest_file, "partial")
 
     delete_conn = conn(:delete, "/api/streams/#{camera.name}?purge=true") |> Router.call([])
@@ -1390,10 +1386,9 @@ defmodule SesameDvr.Web.StreamControllerTest do
            } = Jason.decode!(delete_conn.resp_body)
 
     assert camera_name == camera.name
-    assert queued_paths >= 3
+    assert queued_paths >= 2
     assert :ok = DeleteQueue.flush()
     refute File.exists?(camera_segments_dir)
-    refute File.exists?(camera_previews_dir)
     refute File.exists?(camera_ingest_dir)
     assert :error = Store.fetch_camera(camera.name)
   end
@@ -1586,18 +1581,14 @@ defmodule SesameDvr.Web.StreamControllerTest do
   test "bulk delete with purge removes archive files", %{camera: camera} do
     config = Store.get()
     camera_segments_dir = Config.segment_camera_path(config, camera.name)
-    camera_previews_dir = Config.preview_camera_path(config, camera.name)
     camera_ingest_dir = Path.join([Config.segments_root(config), "_ingest", camera.name])
 
     segment_file = Path.join([camera_segments_dir, "2026", "05", "15", "10", "segment.fmp4"])
-    preview_file = Path.join([camera_previews_dir, "preview.jpg"])
     ingest_file = Path.join(camera_ingest_dir, "partial.tmp")
 
     File.mkdir_p!(Path.dirname(segment_file))
-    File.mkdir_p!(Path.dirname(preview_file))
     File.mkdir_p!(Path.dirname(ingest_file))
     File.write!(segment_file, "segment")
-    File.write!(preview_file, "preview")
     File.write!(ingest_file, "partial")
 
     bulk_conn =
@@ -1633,7 +1624,6 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert camera_name == camera.name
     assert :ok = DeleteQueue.flush()
     refute File.exists?(camera_segments_dir)
-    refute File.exists?(camera_previews_dir)
     refute File.exists?(camera_ingest_dir)
     assert :error = Store.fetch_camera(camera.name)
   end

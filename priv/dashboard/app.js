@@ -9890,15 +9890,10 @@
     if (orphanArchives.status === "unavailable") return tr("statisticsUnavailable", "статистика недоступна");
 
     const archiveCount = Number(orphanArchives.archiveDirectoryCount) || 0;
-    const previewCount = Number(orphanArchives.previewDirectoryCount) || 0;
     const parts = [
       tr("archiveDirectoryCount", "архив {bytes} / {count} каталог(ов)", {
         bytes: formatBytes(orphanArchives.archiveBytes),
         count: archiveCount
-      }),
-      tr("previewDirectoryCount", "превью {bytes} / {count} каталог(ов)", {
-        bytes: formatBytes(orphanArchives.previewBytes),
-        count: previewCount
       })
     ];
     if (orphanArchives.refreshing) parts.push(tr("updating", "обновляется"));

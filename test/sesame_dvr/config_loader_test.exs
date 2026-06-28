@@ -1034,7 +1034,6 @@ defmodule SesameDvr.Config.LoaderTest do
     assert Config.segments_root(config) == "/var/custom/segments"
     assert Enum.at(config.cameras, 0).webrtc_fast_start == true
     assert Enum.at(config.cameras, 1).webrtc_fast_start == false
-    assert Config.previews_root(config) == "/var/custom/previews"
     assert config.preview_enabled == false
     assert config.preview_mp4_cache_enabled == false
     assert config.preview_jpeg_enabled == true

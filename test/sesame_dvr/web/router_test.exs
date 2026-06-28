@@ -20,7 +20,6 @@ defmodule SesameDvr.Web.RouterTest do
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.MP4SegmentInfo
   alias SesameDvr.DVR.StorageLayout
-  alias SesameDvr.DVR.Timestamps
   alias SesameDvr.Ingest.PushEndpoint
   alias SesameDvr.License
   alias SesameDvr.LicenseGuard
@@ -94,21 +93,16 @@ defmodule SesameDvr.Web.RouterTest do
     MotionTimelineCache.clear()
 
     segments_root = Config.segments_root(config)
-    previews_root = Config.previews_root(config)
 
     segment_dir = Path.join([segments_root, camera.name, "2024", "02", "28", "10"])
     File.mkdir_p!(segment_dir)
     write_fmp4(segments_root, camera.name, @first_relative, 100)
     write_fmp4(segments_root, camera.name, @second_relative, 200)
 
-    {:ok, preview_parts} = Timestamps.preview_local_from_utc_parts(2024, 2, 28, 10, 0, 0)
-
-    preview_dir =
-      Path.join([previews_root, camera.name, preview_parts.day_dir, preview_parts.hour_dir])
-
+    preview_dir = Path.join(segment_dir, ".previews")
     File.mkdir_p!(preview_dir)
-    File.write!(Path.join(preview_dir, "#{preview_parts.minute_key}_preview.mp4"), "preview")
-    File.write!(Path.join(preview_dir, "#{preview_parts.minute_key}_preview.jpg"), "jpeg")
+    File.write!(Path.join(preview_dir, "#{@first_ms}_preview.mp4"), "preview")
+    File.write!(Path.join(preview_dir, "#{@first_ms}_preview.jpg"), "jpeg")
 
     pid = start_supervised!({SegmentIndex, camera})
     wait_for_entries(camera.name, 2)
@@ -129,11 +123,7 @@ defmodule SesameDvr.Web.RouterTest do
     end)
 
     {:ok,
-     camera: camera,
-     camera_name: camera.name,
-     dvr_root: dvr_root,
-     segments_root: segments_root,
-     previews_root: previews_root}
+     camera: camera, camera_name: camera.name, dvr_root: dvr_root, segments_root: segments_root}
   end
 
   test "request completion log includes the request path" do
@@ -2649,11 +2639,7 @@ defmodule SesameDvr.Web.RouterTest do
     assert get_resp_header(conn, "accept-ranges") == ["bytes"]
   end
 
-  test "serves latest preview alias", %{camera_name: camera_name, previews_root: previews_root} do
-    latest_preview_dir = Path.join([previews_root, camera_name, "2024-02-28", "10"])
-    File.mkdir_p!(latest_preview_dir)
-    File.write!(Path.join(latest_preview_dir, "20240228_1000_preview.mp4"), "preview")
-
+  test "serves latest preview alias", %{camera_name: camera_name} do
     conn = conn(:get, "/#{camera_name}/preview.mp4") |> Router.call([])
 
     assert conn.status == 200
@@ -2892,9 +2878,10 @@ defmodule SesameDvr.Web.RouterTest do
   end
 
   test "serves latest jpeg preview for camera names ending in digits", %{
-    previews_root: previews_root
+    segments_root: segments_root
   } do
     camera_name = "cam-318"
+    relative = "2024/02/28/10/#{@first_ms}.fmp4"
 
     :sys.replace_state(Store, fn config ->
       %{
@@ -2903,9 +2890,18 @@ defmodule SesameDvr.Web.RouterTest do
       }
     end)
 
-    preview_dir = Path.join([previews_root, camera_name, "2024-02-28", "10"])
+    segment_dir = Path.join([segments_root, camera_name, "2024", "02", "28", "10"])
+    write_fmp4(segments_root, camera_name, relative, 100)
+
+    preview_dir = Path.join(segment_dir, ".previews")
     File.mkdir_p!(preview_dir)
-    File.write!(Path.join(preview_dir, "20240228_1000_preview.jpg"), "digits-jpeg")
+    File.write!(Path.join(preview_dir, "#{@first_ms}_preview.jpg"), "digits-jpeg")
+
+    start_supervised!({SegmentIndex, %Camera{name: camera_name}},
+      id: {:segment_index, camera_name}
+    )
+
+    wait_for_entries(camera_name, 1)
 
     conn = conn(:get, "/#{camera_name}/preview.jpg") |> Router.call([])
 
@@ -2923,10 +2919,10 @@ defmodule SesameDvr.Web.RouterTest do
     assert get_resp_header(conn, "content-type") == ["image/jpeg"]
   end
 
-  test "serves nearest timestamp jpeg preview when exact minute is missing", %{
+  test "serves nearest timestamp jpeg preview from indexed adjacent previews", %{
     camera_name: camera_name
   } do
-    requested_unix = DateTime.to_unix(~U[2024-02-28 10:30:00Z])
+    requested_unix = DateTime.to_unix(~U[2024-02-28 10:00:04Z])
 
     conn = conn(:get, "/#{camera_name}/#{requested_unix}-preview.jpg") |> Router.call([])
 

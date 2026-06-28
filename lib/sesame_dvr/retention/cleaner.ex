@@ -12,7 +12,6 @@ defmodule SesameDvr.Retention.Cleaner do
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.DVR.StorageLayout
   alias SesameDvr.DVR.Timestamps
-  alias SesameDvr.EventLogStore
   alias SesameDvr.FallbackJournal
   alias SesameDvr.LicenseGuard
   alias SesameDvr.Onvif.MotionEventRangeStore
@@ -32,7 +31,6 @@ defmodule SesameDvr.Retention.Cleaner do
   @hour_ms 60 * 60 * 1_000
   @event_archive_padding_ms 5_000
   @event_archive_retention_feature "event_archive_retention"
-  @preview_file_regex ~r/^(\d{8})_(\d{4})_preview\.(?:mp4|jpg)$/
   @default_max_expired_dirs_per_camera 5
   @default_max_expired_files_per_camera 200
   @retention_catalog_cache_table :sesame_dvr_retention_catalog_cache
@@ -1994,36 +1992,6 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp delete_queue_task_reject_key(task), do: task
 
-  def cleanup_previews(previews_root, cameras) do
-    cleanup_previews(previews_root, cameras, System.system_time(:millisecond))
-  end
-
-  def cleanup_previews(previews_root, cameras, now_ms) when is_integer(now_ms) do
-    _report = cleanup_previews_with_report(previews_root, cameras, now_ms)
-    :ok
-  end
-
-  def cleanup_previews_with_report(previews_root, cameras, now_ms, opts \\ [])
-      when is_integer(now_ms) and is_list(opts) do
-    retention_days_limit = LicenseGuard.retention_days_limit()
-    {cameras, camera_window} = camera_window(cameras, opts)
-
-    Enum.reduce(cameras, new_retention_report(:previews) |> put_camera_window(camera_window), fn
-      %Camera{} = camera, report ->
-        result = cleanup_preview_camera(previews_root, camera, now_ms, retention_days_limit, opts)
-
-        camera_report =
-          new_retention_report(:previews)
-          |> increment_report(:cameras, 1)
-          |> merge_cleanup_result(result)
-
-        merge_retention_reports(report, camera_report)
-
-      _other, report ->
-        report
-    end)
-  end
-
   defp cleanup_camera(dvr_root, %Camera{} = camera, now_ms, retention_days_limit) do
     case effective_retention_days(camera.retention_days, retention_days_limit) do
       retention_days when is_number(retention_days) ->
@@ -2063,65 +2031,6 @@ defmodule SesameDvr.Retention.Cleaner do
     if result.deleted? do
       prune_empty_child_dirs(base_dir)
       notify_archive_retention_deleted(camera_name, result)
-    end
-
-    result
-  end
-
-  defp cleanup_preview_camera(
-         previews_root,
-         %Camera{} = camera,
-         now_ms,
-         retention_days_limit,
-         opts
-       ) do
-    case effective_retention_days(camera.retention_days, retention_days_limit) do
-      retention_days when is_number(retention_days) ->
-        cleanup_preview_camera_with_retention(previews_root, camera, now_ms, retention_days, opts)
-
-      nil ->
-        new_cleanup_result(opts)
-    end
-  end
-
-  defp cleanup_preview_camera_with_retention(
-         previews_root,
-         %Camera{name: camera_name},
-         now_ms,
-         retention_days,
-         opts
-       ) do
-    base_dir = Path.join(previews_root, camera_name)
-    retention_ms = trunc(retention_days * @day_ms)
-
-    result =
-      if RawFileIO.dir?(base_dir, source: :retention_preview_camera_dir) do
-        base_dir
-        |> safe_ls()
-        |> Enum.reduce_while(new_cleanup_result(opts), fn day_name, result ->
-          result = cleanup_preview_day(base_dir, day_name, retention_ms, now_ms, result)
-
-          if cleanup_budget_exhausted?(result) do
-            {:halt, result}
-          else
-            {:cont, result}
-          end
-        end)
-      else
-        new_cleanup_result(opts)
-      end
-
-    if result.deleted? do
-      EventLogStore.append(
-        :info,
-        "Retention cleanup deleted expired preview data: #{camera_name}",
-        %{
-          source: "retention",
-          event: "retention_previews_deleted",
-          camera: camera_name,
-          retentionDays: retention_days
-        }
-      )
     end
 
     result
@@ -7376,91 +7285,6 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp cleanup_preview_day(base_dir, day_name, retention_ms, now_ms, result) do
-    day_path = Path.join(base_dir, day_name)
-
-    if RawFileIO.dir?(day_path, source: :retention_preview_day_dir) and
-         String.match?(day_name, ~r/^\d{4}-\d{2}-\d{2}$/) do
-      case day_end_ms(day_name) do
-        {:ok, day_end_ms} when now_ms - day_end_ms > retention_ms ->
-          delete_expired_dir(day_path, result)
-
-        {:ok, _day_end_ms} ->
-          result =
-            day_path
-            |> safe_ls()
-            |> Enum.reduce_while(result, fn hour_name, result ->
-              result =
-                cleanup_preview_hour(day_path, day_name, hour_name, retention_ms, now_ms, result)
-
-              if cleanup_budget_exhausted?(result) do
-                {:halt, result}
-              else
-                {:cont, result}
-              end
-            end)
-
-          if result.delete_mode == :sync, do: remove_empty_dir(day_path, result)
-          result
-
-        {:error, _reason} ->
-          result
-      end
-    else
-      result
-    end
-  end
-
-  defp cleanup_preview_hour(day_path, day_name, hour_name, retention_ms, now_ms, result) do
-    hour_path = Path.join(day_path, hour_name)
-
-    if RawFileIO.dir?(hour_path, source: :retention_preview_hour_dir) and
-         String.match?(hour_name, ~r/^\d{2}$/) do
-      case hour_end_ms(day_name, hour_name) do
-        {:ok, hour_end_ms} when now_ms - hour_end_ms > retention_ms ->
-          delete_expired_dir(hour_path, result)
-
-        {:ok, _hour_end_ms} ->
-          result =
-            hour_path
-            |> safe_ls()
-            |> Enum.reduce_while(result, fn file_name, result ->
-              case cleanup_preview_file(hour_path, file_name, retention_ms, now_ms, result) do
-                {:cont, result} -> {:cont, result}
-                {:halt, result} -> {:halt, result}
-              end
-            end)
-
-          if result.delete_mode == :sync, do: remove_empty_dir(hour_path, result)
-          result
-
-        {:error, _reason} ->
-          result
-      end
-    else
-      result
-    end
-  end
-
-  defp cleanup_preview_file(hour_path, file_name, retention_ms, now_ms, result) do
-    case preview_unix(file_name) do
-      {:ok, preview_unix} when now_ms - preview_unix * 1_000 > retention_ms ->
-        result = delete_expired_file(Path.join(hour_path, file_name), result)
-
-        if cleanup_budget_exhausted?(result) do
-          {:halt, result}
-        else
-          {:cont, result}
-        end
-
-      {:ok, _preview_unix} ->
-        {:halt, result}
-
-      {:error, _reason} ->
-        {:cont, result}
-    end
-  end
-
   defp new_cleanup_result(opts \\ []) do
     %{
       deleted?: false,
@@ -7901,12 +7725,7 @@ defmodule SesameDvr.Retention.Cleaner do
   defp merge_cleanup_result(report, result) when is_map(result) do
     result = flush_delete_queue_tasks(result)
 
-    deleted_segments =
-      if report.mode == :previews do
-        0
-      else
-        MapSet.size(result.deleted_segment_paths)
-      end
+    deleted_segments = MapSet.size(result.deleted_segment_paths)
 
     changed_hour_count =
       result.changed_hour_keys
@@ -8044,8 +7863,6 @@ defmodule SesameDvr.Retention.Cleaner do
   defp increment_result(result, key, value) when is_integer(value) do
     Map.update!(result, key, &(&1 + value))
   end
-
-  defp delete_expired_dir(path, result), do: delete_expired_dir(path, result, :unknown, :dir, [])
 
   defp delete_expired_dir(
          _path,
@@ -8730,50 +8547,6 @@ defmodule SesameDvr.Retention.Cleaner do
       hour_keys: deleted_hour_keys,
       segment_paths: deleted_segment_paths
     })
-  end
-
-  defp day_end_ms(day_name) do
-    with [year, month, day] <- String.split(day_name, "-", trim: true),
-         {year, ""} <- Integer.parse(year),
-         {month, ""} <- Integer.parse(month),
-         {day, ""} <- Integer.parse(day),
-         {:ok, naive} <- NaiveDateTime.new(year, month, day, 23, 59, 59),
-         {:ok, unix} <- Timestamps.local_naive_to_unix(naive) do
-      {:ok, unix * 1_000 + 999}
-    else
-      _other -> {:error, :bad_day}
-    end
-  end
-
-  defp hour_end_ms(day_name, hour_name) do
-    with [year, month, day] <- String.split(day_name, "-", trim: true),
-         {year, ""} <- Integer.parse(year),
-         {month, ""} <- Integer.parse(month),
-         {day, ""} <- Integer.parse(day),
-         {hour, ""} <- Integer.parse(hour_name),
-         {:ok, naive} <- NaiveDateTime.new(year, month, day, hour, 59, 59),
-         {:ok, unix} <- Timestamps.local_naive_to_unix(naive) do
-      {:ok, unix * 1_000 + 999}
-    else
-      _other -> {:error, :bad_hour}
-    end
-  end
-
-  defp preview_unix(file_name) do
-    with [date, hm] <- Regex.run(@preview_file_regex, file_name, capture: :all_but_first),
-         <<year::binary-size(4), month::binary-size(2), day::binary-size(2)>> <- date,
-         <<hour::binary-size(2), minute::binary-size(2)>> <- hm,
-         {year, ""} <- Integer.parse(year),
-         {month, ""} <- Integer.parse(month),
-         {day, ""} <- Integer.parse(day),
-         {hour, ""} <- Integer.parse(hour),
-         {minute, ""} <- Integer.parse(minute),
-         {:ok, naive} <- NaiveDateTime.new(year, month, day, hour, minute, 0),
-         {:ok, unix} <- Timestamps.local_naive_to_unix(naive) do
-      {:ok, unix}
-    else
-      _other -> {:error, :bad_preview}
-    end
   end
 
   defp safe_ls(path) do

@@ -88,8 +88,7 @@ defmodule SesameDvr.Previews.Generator do
 
   def preview_path(%Config{} = config, camera_name, entry, format)
       when is_binary(camera_name) and format in [:mp4, :jpg] do
-    live_buffer_preview_path(config, camera_name, entry, format) ||
-      ArchiveStorage.preview_path_for_entry(config, camera_name, entry, format)
+    ArchiveStorage.preview_path_for_entry(config, camera_name, entry, format)
   end
 
   def live_buffer_preview_path(%Config{} = config, camera_name, entry, format)
@@ -105,7 +104,7 @@ defmodule SesameDvr.Previews.Generator do
          %{relative: relative} when is_binary(relative) <- entry,
          true <- StorageLayout.self_initializing?(relative),
          %Volume{} = volume <- live_buffer_preview_volume(config, entry) do
-      Path.join([volume.root, "previews", camera.name, "latest_preview.#{format}"])
+      ArchiveStorage.preview_path_for_entry(volume, camera.name, entry, format)
     else
       _other -> nil
     end
