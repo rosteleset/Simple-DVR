@@ -1329,7 +1329,6 @@ defmodule SesameDvr.SystemMetricsHistory do
       storageArchiveWriteBytesPerSecond:
         storage_archive_write_bytes_per_second(
           disk_flow,
-          ingest_profile,
           previous_sample,
           unix_ms
         ),
@@ -3517,22 +3516,13 @@ defmodule SesameDvr.SystemMetricsHistory do
     |> number_value()
   end
 
-  defp storage_archive_write_bytes_per_second(disk_flow, ingest_profile, previous_sample, unix_ms) do
-    [
-      ingest_output_mode_total(
-        ingest_profile,
-        "archive_fmp4_direct",
-        :directFileWriteBytesPerSecond
-      ),
-      number_value(get_in_map(ingest_profile, [:summary, :totalDirectFileWriteBytesPerSecond])),
-      counter_rate(
-        integer_value(map_value(disk_flow, :archiveWrittenBytes)),
-        map_value(previous_sample, :storageArchiveWrittenBytes),
-        unix_ms,
-        map_value(previous_sample, :unixMs)
-      )
-    ]
-    |> Enum.find(&positive_number?/1)
+  defp storage_archive_write_bytes_per_second(disk_flow, previous_sample, unix_ms) do
+    counter_rate(
+      integer_value(map_value(disk_flow, :archiveWrittenBytes)),
+      map_value(previous_sample, :storageArchiveWrittenBytes),
+      unix_ms,
+      map_value(previous_sample, :unixMs)
+    )
   end
 
   defp ingest_output_mode_streams(ingest_profile, mode) when is_binary(mode) do
