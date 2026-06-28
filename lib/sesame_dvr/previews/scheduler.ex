@@ -8,7 +8,6 @@ defmodule SesameDvr.Previews.Scheduler do
   alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
-  alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.EventLogStore
   alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Previews.Generator
@@ -282,7 +281,7 @@ defmodule SesameDvr.Previews.Scheduler do
   end
 
   defp preview_candidates(
-         %{storage: %SesameDvr.Config.Storage{}, cameras: cameras} = config,
+         %{cameras: cameras} = config,
          latest_seen,
          last_attempted_at_ms,
          now_ms,
@@ -302,49 +301,6 @@ defmodule SesameDvr.Previews.Scheduler do
       &actual_index_latest_preview_entry(volumes, &1),
       max_candidates_per_scan(config),
       max_camera_lookups_per_scan(config)
-    )
-  end
-
-  defp preview_candidates(
-         %{cameras: cameras} = config,
-         latest_seen,
-         last_attempted_at_ms,
-         now_ms,
-         min_interval_ms,
-         camera_cursor
-       ) do
-    preview_candidates_from_segment_index(
-      cameras,
-      latest_seen,
-      last_attempted_at_ms,
-      now_ms,
-      min_interval_ms,
-      camera_cursor,
-      max_candidates_per_scan(config),
-      max_camera_lookups_per_scan(config)
-    )
-  end
-
-  defp preview_candidates_from_segment_index(
-         cameras,
-         latest_seen,
-         last_attempted_at_ms,
-         now_ms,
-         min_interval_ms,
-         camera_cursor,
-         max_candidates,
-         max_camera_lookups
-       ) do
-    preview_candidates_from_latest(
-      cameras,
-      latest_seen,
-      last_attempted_at_ms,
-      now_ms,
-      min_interval_ms,
-      camera_cursor,
-      &segment_index_latest_preview_entry/1,
-      max_candidates,
-      max_camera_lookups
     )
   end
 
@@ -431,8 +387,8 @@ defmodule SesameDvr.Previews.Scheduler do
 
   defp normalize_camera_cursor(_cursor, _total), do: 0
 
-  defp segment_index_latest_preview_entry(%{name: camera_name} = camera) do
-    case SegmentIndex.latest_entry(camera_name) do
+  defp actual_index_latest_preview_entry(volumes, %{name: _camera_name} = camera) do
+    case ActualIndexState.latest_archive_entry(volumes, camera.name) do
       %{relative: _relative, unix: _unix, full_path: _full_path} = entry ->
         case Generator.preview_key(camera, entry) do
           nil -> nil
@@ -444,21 +400,6 @@ defmodule SesameDvr.Previews.Scheduler do
     end
   catch
     :exit, _reason -> nil
-  end
-
-  defp actual_index_latest_preview_entry(volumes, %{name: _camera_name} = camera) do
-    case ActualIndexState.latest_archive_entry(volumes, camera.name) do
-      %{relative: _relative, unix: _unix, full_path: _full_path} = entry ->
-        case Generator.preview_key(camera, entry) do
-          nil -> nil
-          latest_key -> {latest_key, entry}
-        end
-
-      _other ->
-        segment_index_latest_preview_entry(camera)
-    end
-  catch
-    :exit, _reason -> segment_index_latest_preview_entry(camera)
   end
 
   defp actual_preview_volumes(%Config{} = config) do
