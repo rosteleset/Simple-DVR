@@ -4,6 +4,7 @@ defmodule SesameDvr.Camera.Manager do
   alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Camera.AsyncStopper
   alias SesameDvr.Camera.FFmpegRunner
+  alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
   alias SesameDvr.DVR.SegmentIndex
@@ -25,7 +26,7 @@ defmodule SesameDvr.Camera.Manager do
       true ->
         with :ok <- LicenseGuard.require_valid() do
           :ok = ensure_segment_index_started(camera)
-          SegmentIndex.archive_changed(camera.name, :runtime_start)
+          maybe_notify_legacy_archive_changed(camera.name, :runtime_start)
           ensure_runtime_started(camera)
         end
     end
@@ -35,7 +36,7 @@ defmodule SesameDvr.Camera.Manager do
     with :ok <- LicenseGuard.require_valid() do
       :ok = ensure_camera_dir(camera.name)
       :ok = ensure_segment_index_started(camera)
-      SegmentIndex.archive_changed(camera.name, :runtime_start)
+      maybe_notify_legacy_archive_changed(camera.name, :runtime_start)
       ensure_runtime_started(camera)
     end
   end
@@ -218,6 +219,13 @@ defmodule SesameDvr.Camera.Manager do
   defp log_segment_index_start_result({:error, {:already_started, _pid}}, _camera_name), do: :ok
   defp log_segment_index_start_result({:error, :already_present}, _camera_name), do: :ok
   defp log_segment_index_start_result({:error, reason}, _camera_name), do: {:error, reason}
+
+  defp maybe_notify_legacy_archive_changed(camera_name, reason) when is_binary(camera_name) do
+    case Store.get() do
+      %Config{storage: nil} -> SegmentIndex.archive_changed(camera_name, reason)
+      _config -> :ok
+    end
+  end
 
   # Per-camera segment-index lifecycle events are too noisy on large installs:
   # a bulk start/stop of 1000+ streams used to flood EventLogStore and show up

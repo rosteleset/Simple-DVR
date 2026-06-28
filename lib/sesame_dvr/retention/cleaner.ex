@@ -1914,13 +1914,8 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp finalize_storage_volume_cleanup_result(volume, camera_name, result) do
     result = refresh_storage_preview_indexes(volume, camera_name, result)
-    result = flush_delete_queue_tasks(result)
 
-    if result.deleted? do
-      notify_archive_retention_deleted(camera_name, result)
-    end
-
-    result
+    flush_delete_queue_tasks(result)
   end
 
   defp cleanup_storage_hour_dirs(

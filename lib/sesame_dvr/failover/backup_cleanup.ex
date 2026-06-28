@@ -7,7 +7,6 @@ defmodule SesameDvr.Failover.BackupCleanup do
   alias SesameDvr.Config.RetentionDuration
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Store
-  alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.Failover.EventStore
   alias SesameDvr.Failover.Log
   alias SesameDvr.Storage.ArchiveStorage
@@ -450,8 +449,6 @@ defmodule SesameDvr.Failover.BackupCleanup do
         delete_entry(camera.name, entry, result)
       end)
 
-    notify_deleted(camera.name, result)
-
     %{
       deletedSegments: MapSet.size(result.deleted_segment_paths),
       deletedBytes: result.deleted_bytes,
@@ -516,20 +513,6 @@ defmodule SesameDvr.Failover.BackupCleanup do
 
   defp actual_delete_task_id(_entry),
     do: "failover-backup-cleanup:" <> Integer.to_string(System.unique_integer([:positive]))
-
-  defp notify_deleted(camera_name, result) do
-    deleted_segment_paths =
-      result.deleted_segment_paths
-      |> MapSet.to_list()
-      |> Enum.sort()
-
-    if deleted_segment_paths != [] do
-      SegmentIndex.retention_deleted(camera_name, %{
-        hour_keys: result.deleted_hour_keys |> MapSet.to_list() |> Enum.sort(),
-        segment_paths: deleted_segment_paths
-      })
-    end
-  end
 
   defp delete_adjacent_previews(path) do
     basename = Path.basename(path, Path.extname(path))

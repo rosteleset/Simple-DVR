@@ -105,7 +105,7 @@ defmodule SesameDvr.Failover.Repair do
       all_results = overlap_results ++ import_results
 
       if Enum.any?(import_results, &(Map.get(&1, :status) == :imported)) do
-        SegmentIndex.archive_changed(camera.name, :failover_repair_import)
+        maybe_notify_legacy_archive_changed(config, camera.name, :failover_repair_import)
       end
 
       if log_repair? do
@@ -142,6 +142,13 @@ defmodule SesameDvr.Failover.Repair do
       {:ok, summary}
     end
   end
+
+  defp maybe_notify_legacy_archive_changed(%Config{storage: nil}, camera_name, reason)
+       when is_binary(camera_name) do
+    SegmentIndex.archive_changed(camera_name, reason)
+  end
+
+  defp maybe_notify_legacy_archive_changed(_config, _camera_name, _reason), do: :ok
 
   defp fetch_repair_segments(%PeerUrl{} = peer, local_entries, from_unix, to_unix, opts) do
     case fetch_segments(peer, from_unix, to_unix, opts) do

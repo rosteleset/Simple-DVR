@@ -466,7 +466,14 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     if live_buffer_catalog_bypass?(camera) do
       :ok = register_live_buffer_segment_for_camera(camera, target, segment_metadata)
       DiskIoScheduler.record(:archive_write, volume, archive_write_metrics(segment_metadata))
-      notify_segment_index(context, camera.name, target.segment_path, segment_index_metadata)
+
+      maybe_notify_segment_index(
+        context,
+        camera.name,
+        target.segment_path,
+        segment_index_metadata
+      )
+
       maybe_generate_timelapse(config, camera, segment_index_metadata)
 
       limit = live_buffer_segment_limit(config, camera) || live_buffer_limit(config)
@@ -476,7 +483,14 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     else
       with :ok <- register_archive_segment_for_camera(config, camera, target, segment_metadata) do
         DiskIoScheduler.record(:archive_write, volume, archive_write_metrics(segment_metadata))
-        notify_segment_index(context, camera.name, target.segment_path, segment_index_metadata)
+
+        maybe_notify_segment_index(
+          context,
+          camera.name,
+          target.segment_path,
+          segment_index_metadata
+        )
+
         maybe_generate_timelapse(config, camera, segment_index_metadata)
 
         maybe_prune_live_buffer_archive(context, camera, target)
@@ -850,8 +864,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     stale_count = max(length(entries) - limit, 0)
     {stale_entries, kept_entries} = Enum.split(entries, stale_count)
 
-    result = enqueue_live_buffer_ring_deletes(camera_name, stale_entries)
-    notify_live_buffer_pruned(camera_name, result)
+    enqueue_live_buffer_ring_deletes(camera_name, stale_entries)
 
     if kept_entries == [] do
       Map.delete(live_buffer_segments, camera_name)
@@ -1054,10 +1067,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     )
   end
 
-  defp finish_live_buffer_prune(_volume, camera_name, result) do
-    notify_live_buffer_pruned(camera_name, result)
-    :ok
-  end
+  defp finish_live_buffer_prune(_volume, _camera_name, _result), do: :ok
 
   defp live_buffer_camera_hours(%Volume{} = volume, snapshot_hours) when is_map(snapshot_hours) do
     Enum.reduce(snapshot_hours, %{}, fn {hour_key, entry}, acc ->
@@ -1379,25 +1389,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end
   end
 
-  defp notify_live_buffer_pruned(camera_name, result) do
-    deleted_hour_keys =
-      result.deleted_hour_keys
-      |> MapSet.to_list()
-      |> Enum.sort()
-
-    deleted_segment_paths =
-      result.deleted_segment_paths
-      |> MapSet.to_list()
-      |> Enum.sort()
-
-    if deleted_hour_keys != [] or deleted_segment_paths != [] do
-      SegmentIndex.retention_deleted(camera_name, %{
-        hour_keys: deleted_hour_keys,
-        segment_paths: deleted_segment_paths
-      })
-    end
-  end
-
   defp placement_hour_path(%Volume{root: root}, %{hour_path: hour_path})
        when is_binary(hour_path),
        do: Path.expand(Path.join(root, hour_path))
@@ -1512,7 +1503,11 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end
   end
 
-  defp notify_segment_index(
+  defp maybe_notify_segment_index(%{config: %Config{} = config}, _camera_name, _path, _metadata)
+       when not is_nil(config.storage),
+       do: :ok
+
+  defp maybe_notify_segment_index(
          %{segment_index_pids_by_name: pids_by_name},
          camera_name,
          path,
@@ -1531,7 +1526,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end
   end
 
-  defp notify_segment_index(_context, camera_name, path, metadata) do
+  defp maybe_notify_segment_index(_context, camera_name, path, metadata) do
     SegmentIndex.segment_created(camera_name, path, metadata)
   end
 
@@ -1573,7 +1568,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       volumes_by_id: volumes_by_id(config)
     }
 
-    if SesameDvr.segment_index_sharded?() do
+    if not is_nil(config.storage) or SesameDvr.segment_index_sharded?() do
       context
     else
       Map.put(context, :segment_index_pids_by_name, segment_index_pids_by_name(config))
