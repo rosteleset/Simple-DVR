@@ -90,6 +90,24 @@ defmodule SesameDvr.Previews.JPEGGeneratorQueueTest do
     refute File.exists?(mp4_path)
   end
 
+  test "worker limit follows preview max concurrency from global config" do
+    ensure_queue_started()
+
+    old_state = :sys.get_state(Store)
+    old_public_config = :persistent_term.get({Store, :public_config}, :__missing__)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_state end)
+      restore_persistent_term({Store, :public_config}, old_public_config)
+    end)
+
+    put_public_config(%{old_state | preview_max_concurrency: 7})
+    assert %{maxWorkers: 7} = JPEGGeneratorQueue.stats()
+
+    put_public_config(%{old_state | preview_max_concurrency: 0})
+    assert %{maxWorkers: 0} = JPEGGeneratorQueue.stats()
+  end
+
   defp ensure_queue_started do
     if Process.whereis(SesameDvr.PreviewTaskSupervisor) == nil do
       start_supervised!({Task.Supervisor, name: SesameDvr.PreviewTaskSupervisor})
@@ -125,6 +143,14 @@ defmodule SesameDvr.Previews.JPEGGeneratorQueueTest do
 
   defp restore_app_env(key, :error), do: Application.delete_env(:sesame_dvr, key)
   defp restore_app_env(key, {:ok, value}), do: Application.put_env(:sesame_dvr, key, value)
+
+  defp put_public_config(%Config{} = config) do
+    :sys.replace_state(Store, fn _state -> config end)
+    :persistent_term.put({Store, :public_config}, config)
+  end
+
+  defp restore_persistent_term(key, :__missing__), do: :persistent_term.erase(key)
+  defp restore_persistent_term(key, value), do: :persistent_term.put(key, value)
 
   defp tmp_dir do
     Path.join(System.tmp_dir!(), "sms_jpeg_preview_queue_#{System.unique_integer([:positive])}")

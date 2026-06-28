@@ -5,7 +5,9 @@ defmodule SesameDvr.Previews.JPEGGeneratorQueue do
 
   require Logger
 
+  alias SesameDvr.Config.Store
   alias SesameDvr.Previews.Generator
+  alias SesameDvr.RuntimeEnv
 
   @default_max_pending 5_000
   @default_max_workers 2
@@ -25,6 +27,12 @@ defmodule SesameDvr.Previews.JPEGGeneratorQueue do
     GenServer.call(__MODULE__, :stats, timeout)
   catch
     :exit, _reason -> %{status: :unavailable}
+  end
+
+  def refresh do
+    GenServer.cast(__MODULE__, :dispatch)
+  catch
+    :exit, _reason -> :ok
   end
 
   @impl true
@@ -61,8 +69,8 @@ defmodule SesameDvr.Previews.JPEGGeneratorQueue do
        lastMs: state.lastMs,
        maxMs: state.maxMs,
        lastError: state.lastError,
-       maxPending: state.max_pending,
-       maxWorkers: state.max_workers
+       maxPending: max_pending(state),
+       maxWorkers: max_workers(state)
      }, state}
   end
 
@@ -87,6 +95,11 @@ defmodule SesameDvr.Previews.JPEGGeneratorQueue do
 
       {:reply, :ok, state}
     end
+  end
+
+  @impl true
+  def handle_cast(:dispatch, state) do
+    {:noreply, dispatch(state)}
   end
 
   @impl true
@@ -207,7 +220,15 @@ defmodule SesameDvr.Previews.JPEGGeneratorQueue do
   end
 
   defp max_workers(state) do
-    app_int(:jpeg_preview_queue_max_workers, state.max_workers)
+    case Process.whereis(Store) do
+      pid when is_pid(pid) ->
+        Store.get()
+        |> Map.get(:preview_max_concurrency, state.max_workers)
+        |> normalize_int(state.max_workers)
+
+      _other ->
+        state.max_workers
+    end
   end
 
   defp option_int(opts, key, default) do
@@ -217,8 +238,8 @@ defmodule SesameDvr.Previews.JPEGGeneratorQueue do
   end
 
   defp app_int(key, default) do
-    :sesame_dvr
-    |> Application.get_env(key, default)
+    key
+    |> RuntimeEnv.app_or_system_env(default)
     |> normalize_int(default)
   end
 

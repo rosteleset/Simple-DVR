@@ -18,7 +18,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Previews.Generator, as: PreviewGenerator
-  alias SesameDvr.Previews.JPEGGeneratorQueue, as: PreviewJPEGGeneratorQueue
   alias SesameDvr.Previews.MemoryCache, as: PreviewMemoryCache
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.ArchiveStorage
@@ -779,10 +778,35 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
 
   defp maybe_register_or_generate_preview(config, camera, entry, segment_metadata) do
     case maybe_register_native_generated_preview(config, camera, entry, segment_metadata) do
-      :registered -> maybe_enqueue_jpeg_preview(config, camera, entry)
-      _other -> maybe_generate_preview(camera, entry)
+      :registered ->
+        maybe_enqueue_jpeg_preview(config, camera, entry)
+
+      _other ->
+        if native_preview_handled_by_ingest?(config, camera, segment_metadata) do
+          :ok
+        else
+          maybe_generate_preview(camera, entry)
+        end
     end
   end
+
+  defp native_preview_handled_by_ingest?(
+         %Config{preview_enabled: preview_enabled, preview_mp4_cache_enabled: true},
+         %Camera{} = camera,
+         segment_metadata
+       )
+       when preview_enabled != false do
+    not Camera.static_image?(camera) and native_direct_segment?(segment_metadata)
+  end
+
+  defp native_preview_handled_by_ingest?(_config, _camera, _segment_metadata), do: false
+
+  defp native_direct_segment?(%{source_timing: %{source: "native_archive_fmp4_direct"}}), do: true
+
+  defp native_direct_segment?(%{source_timing: %{"source" => "native_archive_fmp4_direct"}}),
+    do: true
+
+  defp native_direct_segment?(_segment_metadata), do: false
 
   defp maybe_register_native_generated_preview(
          %Config{} = config,
@@ -939,21 +963,11 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   defp maybe_enqueue_jpeg_preview(%Config{preview_enabled: false}, _camera, _entry), do: :ok
 
   defp maybe_enqueue_jpeg_preview(
-         %Config{preview_jpeg_enabled: true},
+         %Config{} = config,
          %Camera{} = camera,
          segment_index_metadata
        ) do
-    case PreviewJPEGGeneratorQueue.enqueue(camera.name, segment_index_metadata) do
-      :ok ->
-        :ok
-
-      {:error, reason} ->
-        Logger.debug("failed to enqueue jpeg preview for #{camera.name}: #{inspect(reason)}")
-        :ok
-
-      _other ->
-        :ok
-    end
+    PreviewGenerator.enqueue_jpeg_for_committed_segment(config, camera, segment_index_metadata)
   catch
     :exit, reason ->
       Logger.debug("failed to enqueue jpeg preview for #{camera.name}: #{inspect(reason)}")

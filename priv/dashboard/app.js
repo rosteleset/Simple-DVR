@@ -2514,7 +2514,6 @@
         ["Last scan", previewSchedulerLastScanText(previewScheduler.lastScan || {})],
         ["State", previewSchedulerStateText(previewScheduler)],
         ["Totals", previewSchedulerTotalsText(previewScheduler.totals || {})],
-        ["Native queue", previewNativeQueueText(previewScheduler.nativeQueue || {})],
         ["JPEG queue", previewJpegQueueText(previewScheduler.jpegQueue || {})],
         ["PIDX actual", previewPidxActualText(previewScheduler.pidxActual || {})]
       ],
@@ -4333,26 +4332,6 @@
       `${formatCount(totals.generated)} generated`,
       totals.failures ? `${formatCount(totals.failures)} failures` : null,
       totals.timeouts ? `${formatCount(totals.timeouts)} timeouts` : null
-    ].filter(Boolean).join(" · ");
-  }
-
-  function previewNativeQueueText(queue) {
-    if (!queue || queue.status === "unavailable") return "unavailable";
-    if (queue.status === "error") return `error ${queue.reason || ""}`.trim();
-    const flusher = queue.flusher || {};
-    return [
-      `pending ${formatCount(queue.pending)}`,
-      queue.oldestQueuedMs ? `oldest ${formatMs(queue.oldestQueuedMs)}` : null,
-      `enqueued ${formatCount(queue.enqueuedJobs)}`,
-      `coalesced ${formatCount(queue.coalescedJobs)}`,
-      `flushed ${formatCount(queue.flushedJobs)}`,
-      `jpg ${formatCount(queue.generatedJpg)}`,
-      `mp4 ${formatCount(queue.generatedMp4)}`,
-      `indexed ${formatCount(queue.indexedHour)}h/${formatCount(queue.indexedCamera)}c`,
-      `failures ${formatCount(queue.failedJobs)}`,
-      `flushes ${formatCount(flusher.flushes)}`,
-      `last ${formatMs(flusher.lastFlushMs)}`,
-      `max ${formatMs(flusher.maxFlushMs)}`
     ].filter(Boolean).join(" · ");
   }
 

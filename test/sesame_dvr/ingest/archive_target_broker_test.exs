@@ -25,7 +25,12 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
 
   test "resolves an archive segment target through storage policy" do
     root = tmp_dir()
-    camera = %Camera{name: "cam1", source: "rtsp://example.invalid"}
+
+    camera = %Camera{
+      name: "cam-target-preview-#{System.unique_integer([:positive])}",
+      source: "rtsp://example.invalid"
+    }
+
     config = %Config{dvr_root: root, cameras: [camera], segment_duration: 4}
     old_config = Store.get()
     unix_ms = DateTime.to_unix(~U[2026-05-10 07:20:00Z], :millisecond)
@@ -37,7 +42,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
 
     :sys.replace_state(Store, fn _state -> config end)
 
-    assert {:ok, target} = ArchiveTargetBroker.target_for("cam1", unix_ms)
+    assert {:ok, target} = ArchiveTargetBroker.target_for(camera.name, unix_ms)
     assert target.volume_id == "default"
     assert String.ends_with?(target.relative, "2026/05/10/07/#{unix_ms}.fmp4")
     assert String.ends_with?(target.segment_path, target.relative)

@@ -1213,100 +1213,6 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> :unavailable
   end
 
-  def preview_intent_enqueue(intent) when is_map(intent) do
-    case nif_preview_intent_enqueue(preview_intent_tuple(intent)) do
-      :ok -> :ok
-      {:ok, _result} -> :ok
-      {:error, reason} -> {:error, reason}
-      other -> {:error, {:unexpected_result, other}}
-    end
-  rescue
-    _error -> :unavailable
-  catch
-    :exit, _reason -> :unavailable
-  end
-
-  def preview_intent_flush(max_jobs, max_workers \\ 1, max_workers_per_volume \\ 1)
-      when is_integer(max_jobs) and is_integer(max_workers) and is_integer(max_workers_per_volume) do
-    case nif_preview_intent_flush(max_jobs, max(max_workers, 1), max(max_workers_per_volume, 1)) do
-      {:ok, results, stats} when is_list(results) -> {:ok, results, stats}
-      {:error, reason} -> {:error, reason}
-      other -> {:error, {:unexpected_result, other}}
-    end
-  rescue
-    _error -> :unavailable
-  catch
-    :exit, _reason -> :unavailable
-  end
-
-  def preview_intent_stats do
-    case nif_preview_intent_stats() do
-      {:ok, stats} -> {:ok, preview_intent_stats_from_native(stats)}
-      {:error, reason} -> {:error, reason}
-      other -> {:error, {:unexpected_result, other}}
-    end
-  rescue
-    _error -> :unavailable
-  catch
-    :exit, _reason -> :unavailable
-  end
-
-  defp preview_intent_tuple(intent) do
-    {
-      {
-        to_string(Map.get(intent, :camera, "")),
-        to_string(Map.get(intent, :volume_id, "")),
-        to_string(Map.get(intent, :volume_root, "")),
-        to_string(Map.get(intent, :writer_id, "")),
-        to_string(Map.get(intent, :segment_path, ""))
-      },
-      {
-        to_string(Map.get(intent, :hour_key, "")),
-        to_string(Map.get(intent, :preview_dir, "")),
-        to_string(Map.get(intent, :hour_pidx_path, "")),
-        to_string(Map.get(intent, :camera_pidx_path, ""))
-      },
-      {
-        to_string(Map.get(intent, :jpg_path, "")),
-        to_string(Map.get(intent, :mp4_path, "")),
-        to_string(Map.get(intent, :jpg_settings_hash, "")),
-        to_string(Map.get(intent, :mp4_settings_hash, ""))
-      },
-      {
-        int_value(intent, :unix_ms, 0),
-        (Map.get(intent, :preview_duration, 0.0) || 0.0) * 1.0,
-        int_value(intent, :jpeg_width, 0),
-        bool_value(intent, :overwrite, false),
-        int_value(intent, :queued_ms, 0)
-      }
-    }
-  end
-
-  defp preview_intent_stats_from_native({
-         {pending, oldest_queued_ms},
-         {enqueue_calls, enqueued_jobs, coalesced_jobs},
-         {flush_calls, flushed_jobs, generated_jpg, generated_mp4, indexed_hour, indexed_camera},
-         {failed_jobs, failed_jpg, failed_mp4, failed_index}
-       }) do
-    %{
-      pending: pending,
-      oldestQueuedMs: oldest_queued_ms,
-      enqueueCalls: enqueue_calls,
-      enqueuedJobs: enqueued_jobs,
-      coalescedJobs: coalesced_jobs,
-      flushCalls: flush_calls,
-      flushedJobs: flushed_jobs,
-      generatedJpg: generated_jpg,
-      generatedMp4: generated_mp4,
-      indexedHour: indexed_hour,
-      indexedCamera: indexed_camera,
-      failedJobs: failed_jobs,
-      failedJpg: failed_jpg,
-      failedMp4: failed_mp4,
-      failedIndex: failed_index
-    }
-  end
-
   def raw_file_rename(source, target) when is_binary(source) and is_binary(target) do
     normalize_raw_file_result(nif_raw_file_rename(source, target))
   rescue
@@ -3064,15 +2970,6 @@ defmodule SesameDvr.Native.FFmpegIngest do
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_cidx_intent_stats,
-    do: :erlang.nif_error(:nif_not_loaded)
-
-  defp nif_preview_intent_enqueue(_intent),
-    do: :erlang.nif_error(:nif_not_loaded)
-
-  defp nif_preview_intent_flush(_max_jobs, _max_workers, _max_workers_per_volume),
-    do: :erlang.nif_error(:nif_not_loaded)
-
-  defp nif_preview_intent_stats,
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_raw_file_pwrite(_path, _writes),
