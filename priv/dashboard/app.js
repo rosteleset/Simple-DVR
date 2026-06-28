@@ -2447,6 +2447,7 @@
     );
     const actualIndexState = caches.actualIndexState || {};
     const writeQueue = snapshot.writeQueue || {};
+    const pidxActual = previewScheduler.pidxActual || {};
     const partialRefresh = options.onlyKeys && options.onlyKeys.size > 0;
     const verdict = retentionDiagnosticsVerdict(retention, deleteQueue);
 
@@ -2466,6 +2467,10 @@
         ["HIDX materializer", actualIndexHidxMaterializerText(actualIndexState, deleteQueue)],
         ["CIDX actual", actualIndexCidxActualText(actualIndexState)],
         ["CIDX materializer", actualIndexCidxMaterializerText(actualIndexState)],
+        ["PIDX actual", previewPidxActualCacheText(pidxActual)],
+        ["PIDX disk mirror", previewPidxDiskMirrorText(pidxActual)],
+        ["PIDX materializer", previewPidxMaterializerText(pidxActual)],
+        ["PIDX handoff", previewPidxHandoffText(pidxActual)],
         ["Native hidx write", hourIndexHidxNativeText(hourIndexHidx && hourIndexHidx.native)],
         [
           "Native hidx queue",
@@ -4353,7 +4358,7 @@
   function previewPidxActualText(actual) {
     if (!actual || actual.status === "unavailable") return "unavailable";
     if (actual.status && actual.status !== "ok") return String(actual.status);
-    const native = actual.native || {};
+    const native = previewPidxNativeStats(actual);
     const nativeActual = native.actual || {};
     const nativeMirror = native.diskMirror || {};
     const nativeMaterializer = native.materializer || {};
@@ -4376,6 +4381,112 @@
       actual.flushWaiters ? `flush waiters ${formatCount(actual.flushWaiters)}` : null,
       actual.lastError ? `last error ${actual.lastError}` : null
     ].filter(Boolean).join(" · ");
+  }
+
+  function previewPidxActualCacheText(actual) {
+    const unavailable = previewPidxUnavailableText(actual);
+    if (unavailable) return unavailable;
+    const native = previewPidxNativeStats(actual);
+    const pidx = native.actual || {};
+    const mirror = native.diskMirror || {};
+    if (!pidx.running && Object.keys(pidx).length === 0) return "not populated yet";
+    return [
+      actualIndexLocalMemoryText(pidx, "actual"),
+      actualIndexSharedCacheText(pidx, mirror, {
+        entries: pidx.previews,
+        peerEntries: mirror.hours
+      }),
+      actualIndexSharedOverLimitText(pidx, mirror),
+      `${formatCount(pidx.previews || 0)} previews`,
+      `${formatCount(pidx.hours || 0)} hours`,
+      `${formatCount(pidx.cameras || 0)} cameras`,
+      `${formatCount(pidx.hourSummaries || 0)} hour summaries`,
+      `${formatCount(pidx.deletedPreviews || 0)} deleted previews`,
+      `${formatCount(pidx.deletedHours || 0)} deleted hours`,
+      `${formatCount(pidx.dirtyHours || 0)} dirty hours`,
+      `${formatCount(pidx.dirtyCameras || 0)} dirty cameras`,
+      `${formatCount(pidx.syncedHours || 0)} synced hours`,
+      `${formatCount(pidx.syncedCameras || 0)} synced cameras`,
+      pidx.oldestDirtyAgeMs != null ? `oldest dirty ${formatDurationMsShort(pidx.oldestDirtyAgeMs)}` : null,
+      `${formatCount(pidx.reads || 0)} reads`,
+      `${formatCount(pidx.hits || 0)} hits`,
+      `${formatCount(pidx.misses || 0)} misses`,
+      `${formatCount(pidx.loadFailures || 0)} load failures`,
+      `${formatCount(pidx.upserts || 0)} upserts`,
+      actualIndexTtlText(pidx.ttlMs)
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function previewPidxDiskMirrorText(actual) {
+    const unavailable = previewPidxUnavailableText(actual);
+    if (unavailable) return unavailable;
+    const native = previewPidxNativeStats(actual);
+    const pidx = native.actual || {};
+    const mirror = native.diskMirror || {};
+    if (!mirror.running && Object.keys(mirror).length === 0) return "not populated yet";
+    return [
+      actualIndexLocalMemoryText(mirror, "mirror"),
+      actualIndexSharedCacheText(mirror, pidx, {
+        entries: mirror.hours,
+        peerEntries: pidx.previews
+      }),
+      actualIndexSharedOverLimitText(mirror, pidx),
+      `${formatCount(mirror.hours || 0)} baseline hours`,
+      `${formatCount(mirror.cameras || 0)} baseline cameras`,
+      formatBytes(mirror.bytes || 0),
+      actualIndexTtlText(mirror.ttlMs)
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function previewPidxMaterializerText(actual) {
+    const unavailable = previewPidxUnavailableText(actual);
+    if (unavailable) return unavailable;
+    const native = previewPidxNativeStats(actual);
+    const mat = native.materializer || {};
+    if (!mat.running && Object.keys(mat).length === 0) return "not populated yet";
+    return [
+      `${formatCount(mat.pendingHours || 0)} pending hours`,
+      `${formatCount(mat.pendingCameras || 0)} pending cameras`,
+      `${formatCount(mat.reads || 0)} reads`,
+      `${formatCount(mat.writes || 0)} writes`,
+      `${formatCount(mat.acks || 0)} acks`,
+      mat.lagMs != null ? `lag ${formatDurationMsShort(mat.lagMs)}` : null,
+      `${formatCount(mat.failures || 0)} failures`
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function previewPidxHandoffText(actual) {
+    const unavailable = previewPidxUnavailableText(actual);
+    if (unavailable) return unavailable;
+    return [
+      actual.running ? "running" : "idle",
+      `pending ${formatCount(actual.pendingJobs)} jobs`,
+      `${formatCount(actual.pendingChangedHours)} changed h`,
+      `${formatCount(actual.pendingDeletedHours)} deleted h`,
+      `enqueued ${formatCount(actual.enqueuedJobs)}`,
+      `coalesced ${formatCount(actual.coalescedJobs)}`,
+      `materialized ${formatCount(actual.materializedJobs)}`,
+      `changed ${formatCount(actual.changedHours)}`,
+      `deleted ${formatCount(actual.deletedHours)}`,
+      `failures ${formatCount(actual.failures)}`,
+      `last ${formatMs(actual.lastBatchMs)}`,
+      `max ${formatMs(actual.maxBatchMs)}`,
+      actual.flushWaiters ? `flush waiters ${formatCount(actual.flushWaiters)}` : null,
+      actual.lastError ? `last error ${actual.lastError}` : null
+    ].filter(Boolean).join(" · ") || "-";
+  }
+
+  function previewPidxUnavailableText(actual) {
+    if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) {
+      return "not populated yet";
+    }
+    if (actual.status === "unavailable") return "unavailable";
+    if (actual.status && actual.status !== "ok") return String(actual.status);
+    return null;
+  }
+
+  function previewPidxNativeStats(actual) {
+    return (actual && actual.native) || actual || {};
   }
 
   function retentionDeletedSomething(archive) {
