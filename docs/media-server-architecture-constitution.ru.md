@@ -209,6 +209,11 @@ Storage placement выбирает, куда писать следующий о�
 Materializer сам генерирует disk operations из Actual и Disk Mirror. Внешний
 код не должен приносить ему полуготовые jobs, построенные из legacy cache.
 
+Actual сам внутри себя уведомляет о необходимости материализации. Никакой
+внешний по отношению к Actual код не должен знать, что materialization cycle,
+materialization queue, disk baseline diff или ack/fail protocol вообще
+существуют.
+
 ### 0.7. Retention planner
 
 Отвечает за поиск работы на удаление:
@@ -472,29 +477,41 @@ baseline для diff, либо actual должен сохранить доста
 - `missing_mirror`;
 - format-specific block/table offsets;
 - generation diff;
-- materialization queue internals.
+- materialization queue internals;
+- materializer triggers/timers;
+- materialization job cursors;
+- materialization ack/fail protocol.
 
 Если эти детали протекают наружу из Actual/materializer boundary, это
 архитектурная ошибка.
 
 ## 4. Materializer принадлежит Actual-домену
 
-HIDX/CIDX/PIDX materializer-ы являются внутренней частью Actual subsystem.
+HIDX/CIDX/PIDX materializer-ы являются внутренней частью Actual subsystem, а не
+отдельным внешним сервисом.
 
-Они не должны получать от внешних BEAM-модулей готовые "jobs", построенные из
-частичного состояния или legacy cache. Materializer сам генерирует disk
-operations из полного `Actual` и полного `Disk Mirror`, учитывая format policy
-соответствующего индексного файла.
+Actual сам решает, когда конкретная запись стала materializable, сам будит свои
+внутренние materializer-ы, сам строит disk operations из полного `Actual` и
+полного `Disk Mirror`, сам применяет format policy соответствующего индексного
+файла и сам обрабатывает ack/fail результата записи.
 
-BEAM может иметь только тонкий control/status wrapper:
+Никакой внешний BEAM/native-модуль не должен:
 
-- включить/выключить;
-- изменить runtime limits;
-- показать статистику;
-- вызвать flush/repair как явную административную операцию.
+- вызывать periodic trigger/tick materializer-а;
+- просить Actual "сделать проход материализации";
+- получать готовые materialization jobs;
+- приносить materializer-у jobs, построенные из legacy cache;
+- подтверждать materialization ack/fail за Actual;
+- читать или менять materialization queue напрямую.
 
-BEAM не должен быть hot/wakeup path для частых materialization cycles, если
-цикл может жить внутри native scheduler/timer.
+Для всех внешних потребителей Actual выглядит как единая актуальная точка
+доступа к HIDX/CIDX/PIDX. Внешний код сообщает факты и читает snapshots, а
+durable index files появляются как внутренняя обязанность Actual, без отдельного
+публичного materialization protocol.
+
+Административные recovery/repair операции могут явно просить Actual выполнить
+repair/flush, но это отдельный recovery path. Normal read/planner/ingest/delete
+path не должен знать о существовании materialization.
 
 ## 5. Запрещенные bypass-и
 
