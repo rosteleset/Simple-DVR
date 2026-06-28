@@ -8708,8 +8708,9 @@ fn preview_intent_stats_term(
     (u64, u64, u64, u64, u64, u64),
     (u64, u64, u64, u64),
 ) {
+    let oldest_queued_ms = queued_age_ms(unix_now_milliseconds(), stats.oldest_queued_ms);
     (
-        (stats.pending_jobs, stats.oldest_queued_ms),
+        (stats.pending_jobs, oldest_queued_ms),
         (
             stats.enqueue_calls,
             stats.enqueued_jobs,
