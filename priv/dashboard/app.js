@@ -2493,6 +2493,8 @@
         [tr("cameraSlice", "Slice камер"), retentionCameraSliceText(retention.archive || {})],
         [tr("plannerWork", "Работа"), retentionWorkText(retention.archive || {})],
         ["Archive lookup", retentionArchiveLookupText(retention.archive || {})],
+        ["DeleteQueue enqueue", retentionDeleteQueueEnqueueText(retention.archive || {})],
+        ["DeleteQueue mark/journal", retentionDeleteQueueMarkText(retention.archive || {})],
         ["Workset cache", retentionWorksetCacheText(retention.archive || {})],
         ["Archive index", retentionArchiveIndexText(retention.archive || {})]
       ],
@@ -4238,6 +4240,23 @@
       `workset ${formatMs(archive.cameraWorksetLoadMs)} / ${formatCount(archive.cameraWorksetLoadCount)}`,
       `total ${formatMs(archive.hourDirLookupMs)} / ${formatCount(archive.hourDirLookupCount)}`,
       `fs fallback ${formatMs(archive.filesystemFallbackMs)} / ${formatCount(archive.filesystemFallbackCount)}`
+    ].join(" · ");
+  }
+
+  function retentionDeleteQueueEnqueueText(archive) {
+    return [
+      `total ${formatMs(archive.deleteQueueEnqueueMs)} / ${formatCount(archive.deleteQueueEnqueueCount)}`,
+      `server ${formatMs(archive.deleteQueueEnqueueServerMs)}`,
+      `reduce ${formatMs(archive.deleteQueueEnqueueReduceMs)}`,
+      `accepted ${formatCount(archive.deleteQueueEnqueueAccepted)}`,
+      `rejected ${formatCount(archive.deleteQueueEnqueueRejected)}`
+    ].join(" · ");
+  }
+
+  function retentionDeleteQueueMarkText(archive) {
+    return [
+      `actual mark ${formatMs(archive.deleteQueueActualMarkQueuedMs)} / ${formatCount(archive.deleteQueueActualMarkQueuedCount)}`,
+      `pending journal ${formatMs(archive.deleteQueuePendingJournalMs)} / ${formatCount(archive.deleteQueuePendingJournalCount)}`
     ].join(" · ");
   }
 
