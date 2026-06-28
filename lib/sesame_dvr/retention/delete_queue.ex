@@ -1597,11 +1597,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
       DeletePendingJournal.put_pending(task, volume_key, state.volume_roots, opts)
     end
 
+    :ok = mark_preview_actual_delete_queued(task, state)
+
     {:ok, deferred_actual_index_mark}
   end
 
   defp mark_delete_active(task_or_tasks, volume_key, state) do
     :ok = mark_path_delete_block_state_active(task_or_tasks)
+    :ok = mark_preview_actual_delete_active(task_or_tasks, state)
 
     DeletePendingJournal.put_active(
       journal_delete_tasks(task_or_tasks),
@@ -1620,6 +1623,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp mark_delete_failed(task_or_tasks, reason, state) do
     :ok = mark_path_delete_block_state_failed(task_or_tasks, reason)
     :ok = mark_actual_index_delete_failed(task_or_tasks)
+    :ok = mark_preview_actual_delete_failed(task_or_tasks, state)
 
     DeletePendingJournal.put_failed(
       journal_delete_tasks(task_or_tasks),
@@ -1755,26 +1759,42 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp mark_preview_actual_delete_done(task_or_tasks, state) do
-    Enum.each(List.wrap(task_or_tasks), &maybe_mark_preview_actual_delete_done(&1, state))
+    Enum.each(List.wrap(task_or_tasks), &maybe_mark_preview_actual_status(&1, state, :done))
     :ok
   end
 
-  defp maybe_mark_preview_actual_delete_done(%{pidx_actual: true, path: path} = task, state)
-       when is_binary(path) do
-    with volume_id when is_binary(volume_id) <- task_volume_id(task),
+  defp mark_preview_actual_delete_queued(task_or_tasks, state) do
+    Enum.each(List.wrap(task_or_tasks), &maybe_mark_preview_actual_status(&1, state, :queued))
+    :ok
+  end
+
+  defp mark_preview_actual_delete_active(task_or_tasks, state) do
+    Enum.each(List.wrap(task_or_tasks), &maybe_mark_preview_actual_status(&1, state, :active))
+    :ok
+  end
+
+  defp mark_preview_actual_delete_failed(task_or_tasks, state) do
+    Enum.each(List.wrap(task_or_tasks), &maybe_mark_preview_actual_status(&1, state, :failed))
+    :ok
+  end
+
+  defp maybe_mark_preview_actual_status(task, state, status) do
+    with true <- pidx_actual_delete_task?(task),
+         path when is_binary(path) <- task_path(task),
+         volume_id when is_binary(volume_id) <- task_volume_id(task),
          volume_root when is_binary(volume_root) <- task_volume_root(task, state),
          writer_id when is_binary(writer_id) <- task_writer_id(task),
          camera when is_binary(camera) <- task_camera_name(task),
          hour_key when is_binary(hour_key) <- task_hour_key(task) do
       _ =
-        PreviewActualIndex.preview_delete_done(
+        mark_preview_actual_status(
+          status,
           volume_id,
           volume_root,
           writer_id,
           camera,
           hour_key,
-          path,
-          []
+          path
         )
 
       :ok
@@ -1783,34 +1803,85 @@ defmodule SesameDvr.Retention.DeleteQueue do
     end
   end
 
-  defp maybe_mark_preview_actual_delete_done(
-         %{"pidx_actual" => true, "path" => path} = task,
-         state
-       )
-       when is_binary(path) do
-    with volume_id when is_binary(volume_id) <- task_volume_id(task),
-         volume_root when is_binary(volume_root) <- task_volume_root(task, state),
-         writer_id when is_binary(writer_id) <- task_writer_id(task),
-         camera when is_binary(camera) <- task_camera_name(task),
-         hour_key when is_binary(hour_key) <- task_hour_key(task) do
-      _ =
-        PreviewActualIndex.preview_delete_done(
-          volume_id,
-          volume_root,
-          writer_id,
-          camera,
-          hour_key,
-          path,
-          []
-        )
-
-      :ok
-    else
-      _missing -> :ok
-    end
+  defp mark_preview_actual_status(
+         :queued,
+         volume_id,
+         volume_root,
+         writer_id,
+         camera,
+         hour_key,
+         path
+       ) do
+    PreviewActualIndex.preview_delete_queued(
+      volume_id,
+      volume_root,
+      writer_id,
+      camera,
+      hour_key,
+      path,
+      []
+    )
   end
 
-  defp maybe_mark_preview_actual_delete_done(_task, _state), do: :ok
+  defp mark_preview_actual_status(
+         :active,
+         volume_id,
+         volume_root,
+         writer_id,
+         camera,
+         hour_key,
+         path
+       ) do
+    PreviewActualIndex.preview_delete_active(
+      volume_id,
+      volume_root,
+      writer_id,
+      camera,
+      hour_key,
+      path,
+      []
+    )
+  end
+
+  defp mark_preview_actual_status(
+         :failed,
+         volume_id,
+         volume_root,
+         writer_id,
+         camera,
+         hour_key,
+         path
+       ) do
+    PreviewActualIndex.preview_delete_failed(
+      volume_id,
+      volume_root,
+      writer_id,
+      camera,
+      hour_key,
+      path,
+      []
+    )
+  end
+
+  defp mark_preview_actual_status(
+         :done,
+         volume_id,
+         volume_root,
+         writer_id,
+         camera,
+         hour_key,
+         path
+       ) do
+    PreviewActualIndex.preview_delete_done(
+      volume_id,
+      volume_root,
+      writer_id,
+      camera,
+      hour_key,
+      path,
+      []
+    )
+  end
 
   defp mark_actual_index_delete_failed(task_or_tasks) do
     Enum.each(List.wrap(task_or_tasks), fn task ->
@@ -3859,6 +3930,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp task_hour_key(%{"hour_key" => hour_key}) when is_binary(hour_key), do: hour_key
   defp task_hour_key(%{"hourKey" => hour_key}) when is_binary(hour_key), do: hour_key
   defp task_hour_key(_task), do: nil
+
+  defp task_path(%{path: path}) when is_binary(path), do: path
+  defp task_path(%{"path" => path}) when is_binary(path), do: path
+  defp task_path(_task), do: nil
+
+  defp pidx_actual_delete_task?(%{pidx_actual: true}), do: true
+  defp pidx_actual_delete_task?(%{"pidx_actual" => true}), do: true
+  defp pidx_actual_delete_task?(_task), do: false
 
   defp task_writer_id(%{writer_id: writer_id}) when is_binary(writer_id), do: writer_id
   defp task_writer_id(%{writerId: writer_id}) when is_binary(writer_id), do: writer_id

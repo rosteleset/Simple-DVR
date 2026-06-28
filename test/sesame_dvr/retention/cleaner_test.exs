@@ -25,10 +25,8 @@ defmodule SesameDvr.Retention.CleanerTest do
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
-  alias SesameDvr.Storage.PreviewCameraIndex
   alias SesameDvr.Storage.PreviewActualIndex
   alias SesameDvr.Storage.PreviewIndexCache
-  alias SesameDvr.Storage.PreviewHourIndex
   alias SesameDvr.Storage.VolumeIndex
 
   setup do
@@ -237,9 +235,10 @@ defmodule SesameDvr.Retention.CleanerTest do
     retained_preview = write_adjacent_preview(retained, "jpg")
 
     assert {:ok, %{cameras: %{"cam-mv" => _summary}}} = VolumeIndex.rebuild(volume)
+    assert {:ok, %{indexed: 2}} = PreviewActualIndex.rebuild_camera(volume, camera.name)
     expired_unix = DateTime.to_unix(~U[2026-04-27 09:29:00Z])
 
-    assert PreviewCameraIndex.nearest_preview_path(config, camera.name, expired_unix, :jpg) ==
+    assert PreviewActualIndex.nearest_preview_path(config, camera.name, expired_unix, :jpg) ==
              {:ok, expired_preview}
 
     report = cleanup_with_report(config, now_ms)
@@ -272,11 +271,22 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert {:ok, %{hours: hours}} = CameraIndex.load(volume, camera.name)
     assert [%{summary: %{count: 1}}] = Map.fetch!(hours, "2026/04/27/09")
 
-    assert {:ok, %{previews: previews}} = PreviewHourIndex.load(Path.dirname(retained_preview))
-    assert Enum.map(previews, & &1.path) == [Path.relative_to(retained_preview, volume.root)]
+    assert {:ok, previews} =
+             PreviewActualIndex.hour_previews(
+               volume,
+               camera.name,
+               "2026/04/27/09",
+               Path.dirname(retained_preview)
+             )
 
-    assert {:ok, %{hours: preview_hours}} = PreviewCameraIndex.load(volume, camera.name)
-    assert [%{counts: %{jpg: 1}}] = Map.fetch!(preview_hours, "2026/04/27/09")
+    assert Enum.map(previews, &preview_entry_path/1) == [
+             Path.relative_to(retained_preview, volume.root)
+           ]
+
+    assert {:ok, preview_camera_index} = PreviewActualIndex.camera_snapshot(volume, camera.name)
+    preview_hours = preview_index_hours(preview_camera_index)
+    assert [summary] = Map.fetch!(preview_hours, "2026/04/27/09")
+    assert preview_summary_count(summary, :jpg) == 1
 
     assert [
              %{
@@ -304,28 +314,23 @@ defmodule SesameDvr.Retention.CleanerTest do
     expired = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:29:00Z])
     retained = write_archive_fmp4_segment(segments_root, camera.name, ~U[2026-04-27 09:31:00Z])
     expired_preview = write_adjacent_preview(expired, "jpg")
-    preview_dir = Path.dirname(expired_preview)
     expired_ms = DateTime.to_unix(~U[2026-04-27 09:29:00Z], :millisecond)
 
     assert {:ok, _index} = VolumeIndex.rebuild(volume)
 
-    assert {:ok, _preview_index} =
-             PreviewHourIndex.save(preview_dir, %{
-               volume_id: volume.id,
-               camera: camera.name,
-               hour_key: "2026/04/27/09",
-               preview_dir: Path.relative_to(preview_dir, volume.root),
-               previews: [
-                 %{
-                   unix_ms: expired_ms,
-                   format: :jpg,
-                   path: Path.relative_to(expired_preview, volume.root),
-                   source_segment_unix_ms: expired_ms,
-                   source_segment_relative: Path.relative_to(expired, volume.root),
-                   status: :ready
-                 }
-               ]
-             })
+    assert :ok =
+             PreviewActualIndex.preview_generated(
+               volume.id,
+               volume.root,
+               HourIndex.writer_id_for_volume(volume),
+               camera.name,
+               "2026/04/27/09",
+               expired_preview,
+               expired_ms,
+               :jpg,
+               Path.relative_to(expired, volume.root),
+               ""
+             )
 
     PreviewIndexCache.clear()
 
@@ -1901,8 +1906,9 @@ defmodule SesameDvr.Retention.CleanerTest do
     expired_preview = write_adjacent_preview(expired, "jpg")
 
     assert {:ok, _index} = VolumeIndex.rebuild(volume)
-    assert {:ok, %{hours: preview_hours}} = PreviewCameraIndex.load(volume, camera.name)
-    assert Map.has_key?(preview_hours, "2026/04/27/10")
+    assert {:ok, %{indexed: 1}} = PreviewActualIndex.rebuild_camera(volume, camera.name)
+    assert {:ok, preview_camera_index} = PreviewActualIndex.camera_snapshot(volume, camera.name)
+    assert Map.has_key?(preview_index_hours(preview_camera_index), "2026/04/27/10")
 
     report = cleanup_with_report(config, now_ms)
 
@@ -1918,8 +1924,9 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     assert %{deletedBytes: 16} = DiskFlowMetrics.counters()
 
-    assert {:ok, %{hours: preview_hours}} = PreviewCameraIndex.load(volume, camera.name)
-    refute Map.has_key?(preview_hours, "2026/04/27/10")
+    assert :ok = PreviewActualIndex.flush()
+    assert {:ok, preview_camera_index} = PreviewActualIndex.camera_snapshot(volume, camera.name)
+    refute Map.has_key?(preview_index_hours(preview_camera_index), "2026/04/27/10")
   end
 
   test "passes catalog hour size estimate to async delete queue", %{dvr_root: dvr_root} do
@@ -2682,6 +2689,23 @@ defmodule SesameDvr.Retention.CleanerTest do
     File.write!(preview_path, "preview")
     preview_path
   end
+
+  defp preview_entry_path(entry), do: map_get(entry, :path)
+
+  defp preview_index_hours(index), do: map_get(index, :hours, %{})
+
+  defp preview_summary_count(summary, format) do
+    summary
+    |> map_get(:counts, %{})
+    |> map_get(format, 0)
+  end
+
+  defp map_get(map, key, default \\ nil)
+
+  defp map_get(%{} = map, key, default) when is_atom(key),
+    do: Map.get(map, key, Map.get(map, Atom.to_string(key), default))
+
+  defp map_get(_map, _key, default), do: default
 
   defp storage_config(%Volume{} = volume, cameras) do
     %Config{

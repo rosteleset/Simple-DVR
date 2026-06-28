@@ -14,8 +14,7 @@ defmodule SesameDvr.Web.PreviewController do
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.HourIndex
-  alias SesameDvr.Storage.PreviewCameraIndex
-  alias SesameDvr.Storage.PreviewIndexCache
+  alias SesameDvr.Storage.PreviewActualIndex
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
@@ -25,8 +24,6 @@ defmodule SesameDvr.Web.PreviewController do
   @timestamp_jpeg_resource_regex ~r/^(\d+)-preview\.jpg$/
   @preview_fallback_window_minutes 10
   @latest_preview_hour_scan_limit 48
-  @preview_filesystem_fallback_cache_ttl_ms 5_000
-  @preview_filesystem_fallback_cache_max_size 4096
   @hidx_actual_preview_ttl_ms 5 * 60 * 1_000
 
   def show(conn, camera_name, year, month, day, hour, minute, resource) do
@@ -110,8 +107,6 @@ defmodule SesameDvr.Web.PreviewController do
   defp latest_preview_path(%Config{storage: %Config.Storage{}} = config, camera_name, format) do
     with {:error, _reason} <- latest_preview_path_from_actual_index(config, camera_name, format),
          {:error, _reason} <-
-           PreviewCameraIndex.latest_preview_path(config, camera_name, format),
-         {:error, _reason} <-
            latest_source_shard_preview_path_from_hour_indexes(config, camera_name, format),
          {:error, _reason} <-
            latest_source_shard_preview_path_from_filesystem(config, camera_name, format) do
@@ -128,16 +123,9 @@ defmodule SesameDvr.Web.PreviewController do
   end
 
   defp latest_preview_path_from_actual_index(%Config{} = config, camera_name, format) do
-    case CatalogReader.latest_entry(config, camera_name, preview_catalog_reader_opts()) do
-      %{relative: _relative} = entry ->
-        preview_path_from_entry(config, camera_name, entry, format)
-
-      _other ->
-        {:error, :preview_not_found}
-    end
+    PreviewActualIndex.latest_preview_path(config, camera_name, format)
   catch
-    :exit, _reason ->
-      {:error, :preview_not_found}
+    :exit, _reason -> {:error, :preview_not_found}
   end
 
   defp latest_preview_path_from_index(%Config{} = config, camera_name, format) do
@@ -217,22 +205,10 @@ defmodule SesameDvr.Web.PreviewController do
   end
 
   defp cached_preview_dir_entries(path) do
-    # These directory walks are only a safety net after the preview indexes miss.
-    # Cache both hits and missing dirs briefly so a preview-miss storm from the UI
-    # does not repeatedly scan the same metadata path, while new generated previews
-    # still become visible within the next normal refresh window.
-    PreviewIndexCache.get_or_list_paths(
-      :web_preview_fallback_dir_entries,
-      path,
-      fn ->
-        case RawFileIO.ls(path) do
-          {:ok, entries} -> entries
-          {:error, _reason} -> []
-        end
-      end,
-      preview_index_cache_ttl_ms: @preview_filesystem_fallback_cache_ttl_ms,
-      preview_index_cache_max_size: @preview_filesystem_fallback_cache_max_size
-    )
+    case RawFileIO.ls(path) do
+      {:ok, entries} -> entries
+      {:error, _reason} -> []
+    end
   end
 
   defp entry_unix(%{unix: unix}) when is_integer(unix), do: unix
@@ -288,15 +264,13 @@ defmodule SesameDvr.Web.PreviewController do
          format
        ) do
     with {:error, :preview_not_found} <-
-           PreviewCameraIndex.nearest_preview_path(config, camera_name, unix, format,
+           PreviewActualIndex.nearest_preview_path(config, camera_name, unix, format,
              window_seconds: @preview_fallback_window_minutes * 60
            ),
          {:error, :preview_not_found} <-
            source_shard_preview_path_from_hour_indexes(config, camera_name, unix, format),
          {:error, :preview_not_found} <-
            source_shard_preview_path_from_filesystem(config, camera_name, unix, format),
-         {:error, :preview_not_found} <-
-           PreviewCameraIndex.fallback_preview_path(config, camera_name, unix, format),
          {:error, :preview_not_found} <-
            generate_source_shard_preview_from_hour_indexes(config, camera_name, unix, format),
          {:error, :preview_not_found} <-
@@ -473,15 +447,13 @@ defmodule SesameDvr.Web.PreviewController do
          format
        ) do
     with {:error, :preview_not_found} <-
-           PreviewCameraIndex.nearest_preview_path(config, camera_name, unix, format,
+           PreviewActualIndex.nearest_preview_path(config, camera_name, unix, format,
              window_seconds: @preview_fallback_window_minutes * 60
            ),
          {:error, :preview_not_found} <-
            source_shard_preview_path_from_hour_indexes(config, camera_name, unix, format),
          {:error, :preview_not_found} <-
            source_shard_preview_path_from_filesystem(config, camera_name, unix, format),
-         {:error, :preview_not_found} <-
-           PreviewCameraIndex.fallback_preview_path(config, camera_name, unix, format),
          {:error, :preview_not_found} <-
            generate_source_shard_preview_from_hour_indexes(config, camera_name, unix, format),
          {:error, :preview_not_found} <-

@@ -1044,41 +1044,6 @@ defmodule SesameDvr.RuntimeTuning do
     }
   ]
 
-  @preview_index_cache_fields [
-    %{
-      key: "storage_preview_index_cache_ttl_ms",
-      label: "Preview index cache TTL, ms",
-      type: :integer,
-      min: 0,
-      default: 3_600_000,
-      apply: :app_env
-    },
-    %{
-      key: "storage_preview_index_cache_max_size",
-      label: "Preview index cache max entries",
-      type: :integer,
-      min: 0,
-      default: 32_000,
-      apply: :app_env
-    },
-    %{
-      key: "storage_preview_index_cache_error_ttl_ms",
-      label: "Preview index error cache TTL, ms",
-      type: :integer,
-      min: 0,
-      default: 300_000,
-      apply: :app_env
-    },
-    %{
-      key: "storage_preview_index_cache_error_max_size",
-      label: "Preview index error cache max entries",
-      type: :integer,
-      min: 0,
-      default: 8_000,
-      apply: :app_env
-    }
-  ]
-
   @recording_status_cache_fields [
     %{
       key: "recording_status_cache_ttl_ms",
@@ -1347,14 +1312,6 @@ defmodule SesameDvr.RuntimeTuning do
       "Максимальное число CIDX disk mirror camera entries. 0 отключает entry limit.",
     "actualIndexState.actual_index_cidx_disk_mirror_max_bytes" =>
       "Memory budget CIDX disk mirror cache. 0 отключает byte limit.",
-    "previewIndexCache.storage_preview_index_cache_ttl_ms" =>
-      "TTL PreviewHourIndex cache entries. Больше TTL снижает повторные чтения .preview_index при retention cleanup и playback preview lookups.",
-    "previewIndexCache.storage_preview_index_cache_max_size" =>
-      "Максимальное число PreviewHourIndex/path cache entries. Значение 0 отключает PreviewIndexCache.",
-    "previewIndexCache.storage_preview_index_cache_error_ttl_ms" =>
-      "TTL negative/error entries в PreviewIndexCache. Должен быть существенно меньше positive TTL, чтобы missing preview indexes не вытесняли полезный кеш.",
-    "previewIndexCache.storage_preview_index_cache_error_max_size" =>
-      "Отдельный лимит negative/error entries в PreviewIndexCache внутри общего max size.",
     "recordingStatusCache.recording_status_cache_ttl_ms" =>
       "TTL готовых merged ranges для recording_status/timeline reads. Значение 0 отключает cache path.",
     "recordingStatusCache.recording_status_cache_max_entries" =>
@@ -1433,13 +1390,6 @@ defmodule SesameDvr.RuntimeTuning do
       description:
         "Controls native HIDX/CIDX actual state and disk mirror TTLs used by planner and materializers.",
       fields: @actual_index_state_fields
-    },
-    %{
-      id: "previewIndexCache",
-      title: "Preview index cache",
-      description:
-        "Controls cached PreviewHourIndex entries used by retention and preview reads.",
-      fields: @preview_index_cache_fields
     },
     %{
       id: "recordingStatusCache",

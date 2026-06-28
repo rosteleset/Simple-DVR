@@ -19,8 +19,6 @@ defmodule SesameDvr.Previews.Generator do
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.PreviewActualIndex
-  alias SesameDvr.Storage.PreviewCameraIndex
-  alias SesameDvr.Storage.PreviewHourIndex
   alias SesameDvr.Storage.RawFileIO
 
   @jpeg_preview_widths %{
@@ -337,8 +335,8 @@ defmodule SesameDvr.Previews.Generator do
            hour_key: hour_key,
            unix_ms: unix_ms,
            preview_dir: preview_dir,
-           hour_pidx_path: PreviewHourIndex.path(preview_dir, writer_id: writer_id),
-           camera_pidx_path: PreviewCameraIndex.path(volume, camera_name, writer_id: writer_id),
+           hour_pidx_path: "",
+           camera_pidx_path: "",
            jpg_path: jpg_path,
            mp4_path: mp4_path,
            jpg_settings_hash: preview_settings_hash(config, :jpg),

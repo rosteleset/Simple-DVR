@@ -8,8 +8,11 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
   alias SesameDvr.Config
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Native.FFmpegIngest
+  alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.RawFileIO
 
+  @source_shard_preview_filename_regex ~r/^(\d+)_preview\.(mp4|jpg)$/
   @default_materializer_limit 128
   @default_actual_ttl_ms 2 * 60 * 60 * 1_000
   @default_disk_mirror_ttl_ms 2 * 60 * 60 * 1_000
@@ -50,6 +53,49 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
       native_result_to_ok(result)
     else
       _other -> {:error, :invalid_preview_entry}
+    end
+  end
+
+  def preview_generated(
+        volume_id,
+        volume_root,
+        writer_id,
+        camera_name,
+        hour_key,
+        preview_path,
+        unix_ms,
+        format,
+        source_segment_path,
+        settings_hash,
+        opts \\ []
+      )
+      when is_binary(volume_id) and is_binary(volume_root) and is_binary(writer_id) and
+             is_binary(camera_name) and is_binary(hour_key) and is_binary(preview_path) and
+             is_integer(unix_ms) do
+    format = normalize_format(format)
+
+    if format in [:mp4, :jpg] do
+      result =
+        FFmpegIngest.actual_index_pidx_upsert_preview(
+          volume_id,
+          volume_root,
+          writer_id,
+          camera_name,
+          hour_key,
+          preview_path,
+          unix_ms,
+          Atom.to_string(format),
+          unix_ms,
+          source_segment_path || "",
+          settings_hash || "",
+          actual_ttl_ms(opts),
+          disk_mirror_ttl_ms(opts)
+        )
+
+      poke_materializer()
+      native_result_to_ok(result)
+    else
+      {:error, :invalid_preview_format}
     end
   end
 
@@ -146,6 +192,139 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     end
   end
 
+  def camera_snapshot(%Volume{} = volume, camera_name, opts \\ [])
+      when is_binary(camera_name) do
+    result =
+      FFmpegIngest.actual_index_pidx_camera_snapshot(
+        volume.id,
+        volume.root,
+        writer_id(volume, opts),
+        camera_name,
+        actual_ttl_ms(opts),
+        disk_mirror_ttl_ms(opts)
+      )
+
+    case native_get(result, :status) do
+      "ok" -> {:ok, native_get(result, :index, %{})}
+      :ok -> {:ok, native_get(result, :index, %{})}
+      "missing" -> :error
+      :missing -> :error
+      status when not is_nil(status) -> {:error, status}
+      nil -> {:error, result}
+    end
+  end
+
+  def latest_preview_path(config, camera_name, format, opts \\ [])
+
+  def latest_preview_path(%Config{storage: %Config.Storage{}} = config, camera_name, format, opts)
+      when is_binary(camera_name) do
+    format = normalize_format(format)
+
+    config
+    |> Config.storage_volumes()
+    |> enabled_storage_volumes()
+    |> Enum.flat_map(fn volume ->
+      case camera_snapshot(volume, camera_name, opts) do
+        {:ok, index} -> latest_candidate_from_camera_index(volume, index, format)
+        _other -> []
+      end
+    end)
+    |> Enum.max_by(fn {unix_ms, _path} -> unix_ms end, fn -> nil end)
+    |> case do
+      {_unix_ms, path} -> {:ok, path}
+      nil -> {:error, :preview_not_found}
+    end
+  end
+
+  def latest_preview_path(_config, _camera_name, _format, _opts),
+    do: {:error, :preview_not_found}
+
+  def nearest_preview_path(config, camera_name, unix, format, opts \\ [])
+
+  def nearest_preview_path(
+        %Config{storage: %Config.Storage{}} = config,
+        camera_name,
+        unix,
+        format,
+        opts
+      )
+      when is_binary(camera_name) and is_integer(unix) do
+    format = normalize_format(format)
+    requested_ms = unix * 1_000
+    window_ms = Keyword.get(opts, :window_seconds, 10 * 60) * 1_000
+
+    config
+    |> Config.storage_volumes()
+    |> enabled_storage_volumes()
+    |> Enum.flat_map(fn volume ->
+      case camera_snapshot(volume, camera_name, opts) do
+        {:ok, index} ->
+          index
+          |> camera_hour_summaries()
+          |> Enum.filter(&summary_intersects_window?(&1, requested_ms, window_ms))
+          |> Enum.flat_map(fn summary ->
+            hour_preview_candidates(volume, camera_name, summary, format, opts)
+          end)
+
+        _other ->
+          []
+      end
+    end)
+    |> Enum.filter(fn {unix_ms, _path} -> abs(unix_ms - requested_ms) <= window_ms end)
+    |> Enum.min_by(fn {unix_ms, _path} -> {abs(unix_ms - requested_ms), -unix_ms} end, fn ->
+      nil
+    end)
+    |> case do
+      {_unix_ms, path} -> {:ok, path}
+      nil -> {:error, :preview_not_found}
+    end
+  end
+
+  def nearest_preview_path(_config, _camera_name, _unix, _format, _opts),
+    do: {:error, :preview_not_found}
+
+  def rebuild_camera(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
+    camera_root = Path.join(ArchiveStorage.segments_root(volume), camera_name)
+    writer_id = writer_id(volume, opts)
+
+    indexed =
+      camera_root
+      |> Path.join("**/.previews/*_preview.*")
+      |> Path.wildcard(match_dot: true)
+      |> Enum.reduce(0, fn preview_path, count ->
+        case source_shard_preview_file(preview_path, camera_root) do
+          {:ok, hour_key, unix_ms, format} ->
+            case preview_generated(
+                   volume.id,
+                   volume.root,
+                   writer_id,
+                   camera_name,
+                   hour_key,
+                   preview_path,
+                   unix_ms,
+                   format,
+                   "",
+                   "",
+                   opts
+                 ) do
+              :ok -> count + 1
+              {:error, _reason} -> count
+            end
+
+          :error ->
+            count
+        end
+      end)
+
+    result = materialize_pending(opts)
+
+    if native_get(result, :failed, 0) == 0 do
+      {:ok, %{indexed: indexed, materialized: native_get(result, :written, 0)}}
+    else
+      {:error, {:pidx_rebuild_failed, native_get(result, :errors, [])}}
+    end
+  end
+
   def preview_delete_done(%Volume{} = volume, camera_name, hour_key, preview_path, opts \\ [])
       when is_binary(camera_name) and is_binary(hour_key) and is_binary(preview_path) do
     preview_delete_done(
@@ -185,6 +364,69 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     poke_materializer()
     native_result_to_ok(result)
   end
+
+  def preview_delete_queued(
+        volume_id,
+        volume_root,
+        writer_id,
+        camera_name,
+        hour_key,
+        preview_path,
+        opts \\ []
+      ),
+      do:
+        preview_mark_status(
+          volume_id,
+          volume_root,
+          writer_id,
+          camera_name,
+          hour_key,
+          preview_path,
+          "delete_queued",
+          opts
+        )
+
+  def preview_delete_active(
+        volume_id,
+        volume_root,
+        writer_id,
+        camera_name,
+        hour_key,
+        preview_path,
+        opts \\ []
+      ),
+      do:
+        preview_mark_status(
+          volume_id,
+          volume_root,
+          writer_id,
+          camera_name,
+          hour_key,
+          preview_path,
+          "delete_active",
+          opts
+        )
+
+  def preview_delete_failed(
+        volume_id,
+        volume_root,
+        writer_id,
+        camera_name,
+        hour_key,
+        preview_path,
+        opts \\ []
+      ),
+      do:
+        preview_mark_status(
+          volume_id,
+          volume_root,
+          writer_id,
+          camera_name,
+          hour_key,
+          preview_path,
+          "delete_failed",
+          opts
+        )
 
   def flush(timeout \\ 30_000) do
     GenServer.call(__MODULE__, :flush, timeout)
@@ -314,6 +556,33 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     native_result_to_ok(result)
   end
 
+  defp preview_mark_status(
+         volume_id,
+         volume_root,
+         writer_id,
+         camera_name,
+         hour_key,
+         preview_path,
+         status,
+         opts
+       ) do
+    result =
+      FFmpegIngest.actual_index_pidx_preview_mark_status(
+        volume_id,
+        volume_root,
+        writer_id,
+        camera_name,
+        hour_key,
+        preview_path,
+        status,
+        actual_ttl_ms(opts),
+        disk_mirror_ttl_ms(opts)
+      )
+
+    poke_materializer()
+    native_result_to_ok(result)
+  end
+
   defp materialize_pending(opts \\ []) do
     started = System.monotonic_time(:millisecond)
     result = do_materialize_pending(materializer_limit(opts), opts, empty_materialize_result())
@@ -435,6 +704,153 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     end
   end
 
+  defp enabled_storage_volumes(volumes) when is_list(volumes) do
+    Enum.filter(volumes, &(&1.enabled != false and is_binary(&1.root)))
+  end
+
+  defp enabled_storage_volumes(_volumes), do: []
+
+  defp latest_candidate_from_camera_index(%Volume{} = volume, %{} = index, format)
+       when format in [:mp4, :jpg] do
+    index
+    |> native_get(:latest_by_format, %{})
+    |> native_get(format)
+    |> then(fn
+      %{} = entry -> if preview_entry_present?(entry), do: entry, else: nil
+      other -> other
+    end)
+    |> preview_entry_candidate(volume)
+    |> List.wrap()
+  end
+
+  defp latest_candidate_from_camera_index(_volume, _index, _format), do: []
+
+  defp preview_entry_candidate(entry, %Volume{} = volume) when is_map(entry) do
+    with unix_ms when is_integer(unix_ms) <- native_get(entry, :unix_ms),
+         path when is_binary(path) <- native_get(entry, :path),
+         absolute_path <- absolute_index_path(volume.root, path),
+         true <- RawFileIO.exists?(absolute_path, source: :preview_actual_index_lookup_exists) do
+      {unix_ms, absolute_path}
+    else
+      _other -> nil
+    end
+  end
+
+  defp preview_entry_candidate(_entry, _volume), do: nil
+
+  defp camera_hour_summaries(%{} = index) do
+    case native_get(index, :hours, %{}) do
+      %{} = hours ->
+        Enum.flat_map(hours, fn {hour_key, value} ->
+          value
+          |> List.wrap()
+          |> Enum.flat_map(fn
+            %{} = summary -> [Map.put_new(summary, :hour_key, to_string(hour_key))]
+            _other -> []
+          end)
+        end)
+
+      _other ->
+        []
+    end
+  end
+
+  defp summary_intersects_window?(%{} = summary, requested_ms, window_ms) do
+    from_ms = native_get(summary, :from_unix_ms)
+    to_ms = native_get(summary, :to_unix_ms)
+
+    cond do
+      is_integer(from_ms) and is_integer(to_ms) ->
+        to_ms >= requested_ms - window_ms and from_ms <= requested_ms + window_ms
+
+      is_integer(from_ms) ->
+        abs(from_ms - requested_ms) <= window_ms
+
+      is_integer(to_ms) ->
+        abs(to_ms - requested_ms) <= window_ms
+
+      true ->
+        true
+    end
+  end
+
+  defp summary_intersects_window?(_summary, _requested_ms, _window_ms), do: false
+
+  defp hour_preview_candidates(%Volume{} = volume, camera_name, %{} = summary, format, opts)
+       when format in [:mp4, :jpg] do
+    with hour_key when is_binary(hour_key) <- native_get(summary, :hour_key),
+         preview_dir when is_binary(preview_dir) <- native_get(summary, :preview_dir),
+         preview_dir when preview_dir != "" <- absolute_index_path(volume.root, preview_dir),
+         {:ok, previews} <- hour_previews(volume, camera_name, hour_key, preview_dir, opts) do
+      previews
+      |> Enum.filter(&preview_entry_matches_format?(&1, format))
+      |> Enum.filter(&preview_entry_present?/1)
+      |> Enum.flat_map(fn preview ->
+        preview
+        |> preview_entry_candidate(volume)
+        |> List.wrap()
+      end)
+    else
+      _other ->
+        summary
+        |> native_get(:latest_by_format, %{})
+        |> native_get(format)
+        |> preview_entry_candidate(volume)
+        |> List.wrap()
+    end
+  end
+
+  defp hour_preview_candidates(_volume, _camera_name, _summary, _format, _opts), do: []
+
+  defp preview_entry_matches_format?(%{} = entry, format) do
+    case native_get(entry, :format) do
+      ^format -> true
+      value when is_binary(value) -> normalize_format(value) == format
+      _other -> false
+    end
+  end
+
+  defp preview_entry_matches_format?(_entry, _format), do: false
+
+  defp preview_entry_present?(%{} = entry) do
+    case native_get(entry, :status) do
+      nil -> true
+      :ready -> true
+      :present -> true
+      "ready" -> true
+      "present" -> true
+      _other -> false
+    end
+  end
+
+  defp preview_entry_present?(_entry), do: false
+
+  defp absolute_index_path(root, path) when is_binary(root) and is_binary(path) do
+    if Path.type(path) == :absolute, do: path, else: Path.join(root, path)
+  end
+
+  defp absolute_index_path(_root, path), do: path
+
+  defp source_shard_preview_file(preview_path, camera_root) when is_binary(preview_path) do
+    with basename <- Path.basename(preview_path),
+         [unix_ms, extension] <-
+           Regex.run(@source_shard_preview_filename_regex, basename, capture: :all_but_first),
+         {unix_ms, ""} <- Integer.parse(unix_ms),
+         format <- normalize_format(extension),
+         true <- format in [:mp4, :jpg],
+         preview_dir <- Path.dirname(preview_path),
+         ".previews" <- Path.basename(preview_dir),
+         hour_path <- Path.dirname(preview_dir),
+         hour_key when is_binary(hour_key) <- Path.relative_to(hour_path, camera_root),
+         true <- hour_key != "." and hour_key != "" do
+      {:ok, hour_key, unix_ms, format}
+    else
+      _other -> :error
+    end
+  end
+
+  defp source_shard_preview_file(_preview_path, _camera_root), do: :error
+
   defp stats_snapshot(nil) do
     native_stats()
     |> Map.put_new(:status, :ok)
@@ -532,6 +948,11 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     |> Enum.filter(&is_binary/1)
     |> Enum.uniq()
   end
+
+  defp normalize_format(format) when format in [:mp4, :jpg], do: format
+  defp normalize_format("mp4"), do: :mp4
+  defp normalize_format("jpg"), do: :jpg
+  defp normalize_format(_format), do: :invalid
 
   defp writer_id(%Volume{} = volume, opts) do
     Keyword.get_lazy(opts, :writer_id, fn -> HourIndex.writer_id_for_volume(volume) end)

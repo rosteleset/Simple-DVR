@@ -123,20 +123,6 @@ const HIDX_FLAG_HAS_FRAGMENT_COUNT: u32 = 0x40;
 const HIDX_HEADER_FLAG_HAS_DELETED_FILENAMES: u32 = 0x01;
 const HIDX_NIL_I64: i64 = -1;
 const HIDX_LAYOUT_ARCHIVE_FMP4: u16 = 1;
-const PIDX_VERSION: u16 = 1;
-const PIDX_HEADER_SIZE: usize = 4096;
-const PIDX_DATA_OFFSET: u64 = (PIDX_HEADER_SIZE * 2) as u64;
-const PIDX_HEADER_MAGIC: &[u8; 16] = b"SESAME_PIDX_HDR1";
-const PIDX_RECORD_MAGIC: &[u8; 8] = b"PIDXREC1";
-const PIDX_KIND_PREVIEW_HOUR: u8 = 1;
-const PIDX_KIND_PREVIEW_CAMERA: u8 = 2;
-const ETF_VERSION: u8 = 131;
-const ETF_SMALL_INTEGER_EXT: u8 = 97;
-const ETF_INTEGER_EXT: u8 = 98;
-const ETF_SMALL_BIG_EXT: u8 = 110;
-const ETF_SMALL_ATOM_UTF8_EXT: u8 = 119;
-const ETF_MAP_EXT: u8 = 116;
-const ETF_BINARY_EXT: u8 = 109;
 const NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_ENV: &str =
     "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_WRITES";
 const NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_ENV: &str =
@@ -1881,6 +1867,7 @@ struct PreviewProcessStats {
     failed_jpg: u64,
     failed_mp4: u64,
     failed_index: u64,
+    generated_files: Vec<PreviewGeneratedFact>,
 }
 
 struct PreviewProcessError {
@@ -1897,12 +1884,20 @@ struct PreviewGeneratedFile {
     mtime: i64,
 }
 
-#[derive(Clone, Copy)]
-struct PidxHeader {
-    slot: u8,
-    generation: u64,
-    record_count: u64,
-    committed_offset: u64,
+#[derive(Clone)]
+struct PreviewGeneratedFact {
+    volume_id: String,
+    volume_root: String,
+    writer_id: String,
+    camera: String,
+    hour_key: String,
+    preview_path: String,
+    unix_ms: i64,
+    format: String,
+    source_segment_path: String,
+    settings_hash: String,
+    size: u64,
+    mtime: i64,
 }
 
 #[derive(Clone)]
@@ -2827,26 +2822,32 @@ fn preview_process_intent(
         }
     }
 
-    for file in generated {
-        let payload = preview_encode_upsert_preview_record(intent, &file);
-        if let Err(reason) =
-            preview_pidx_append_record(&intent.hour_pidx_path, PIDX_KIND_PREVIEW_HOUR, &payload)
-        {
-            stats.failed_index = stats.failed_index.saturating_add(1);
-            return Err(PreviewProcessError { stats, reason });
-        }
-        stats.indexed_hour = stats.indexed_hour.saturating_add(1);
-
-        if let Err(reason) =
-            preview_pidx_append_record(&intent.camera_pidx_path, PIDX_KIND_PREVIEW_CAMERA, &payload)
-        {
-            stats.failed_index = stats.failed_index.saturating_add(1);
-            return Err(PreviewProcessError { stats, reason });
-        }
-        stats.indexed_camera = stats.indexed_camera.saturating_add(1);
-    }
+    stats.generated_files = generated
+        .iter()
+        .map(|file| preview_generated_fact(intent, file))
+        .collect();
 
     Ok(stats)
+}
+
+fn preview_generated_fact(
+    intent: &PreviewNativeIntent,
+    file: &PreviewGeneratedFile,
+) -> PreviewGeneratedFact {
+    PreviewGeneratedFact {
+        volume_id: intent.volume_id.clone(),
+        volume_root: intent.volume_root.clone(),
+        writer_id: intent.writer_id.clone(),
+        camera: intent.camera.clone(),
+        hour_key: intent.hour_key.clone(),
+        preview_path: file.path.clone(),
+        unix_ms: intent.unix_ms,
+        format: file.format.to_string(),
+        source_segment_path: intent.segment_path.clone(),
+        settings_hash: file.settings_hash.clone(),
+        size: file.size,
+        mtime: file.mtime,
+    }
 }
 
 fn preview_generate_file(
@@ -2978,349 +2979,6 @@ fn metadata_modified_unix_seconds(metadata: &fs::Metadata) -> i64 {
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or_else(unix_now_seconds)
-}
-
-fn preview_pidx_append_record(path: &str, kind_id: u8, payload: &[u8]) -> Result<(), String> {
-    if path.is_empty() {
-        return Err("pidx_empty_path".to_string());
-    }
-
-    if let Some(parent) = Path::new(path).parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| format!("pidx_mkdir_failed:{e}"))?;
-        }
-    }
-
-    let existed = Path::new(path).exists();
-    let mut file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .open(path)
-        .map_err(|e| format!("pidx_open_failed:{e}"))?;
-
-    let header = match preview_pidx_read_best_header(&file, kind_id) {
-        Ok(Some(header)) => header,
-        Ok(None) if !existed => {
-            file.set_len(PIDX_DATA_OFFSET)
-                .map_err(|e| format!("pidx_init_set_len_failed:{e}"))?;
-            PidxHeader {
-                slot: 1,
-                generation: 0,
-                record_count: 0,
-                committed_offset: PIDX_DATA_OFFSET,
-            }
-        }
-        Ok(None) => {
-            let len = file
-                .metadata()
-                .map(|metadata| metadata.len())
-                .unwrap_or_default();
-
-            if len == 0 {
-                file.set_len(PIDX_DATA_OFFSET)
-                    .map_err(|e| format!("pidx_init_set_len_failed:{e}"))?;
-                PidxHeader {
-                    slot: 1,
-                    generation: 0,
-                    record_count: 0,
-                    committed_offset: PIDX_DATA_OFFSET,
-                }
-            } else {
-                return Err("pidx_invalid_header".to_string());
-            }
-        }
-        Err(reason) => return Err(reason),
-    };
-
-    let sequence = header.generation.saturating_add(1);
-    let record = preview_pidx_encode_record(kind_id, sequence, payload)?;
-    let committed_offset = header.committed_offset.saturating_add(record.len() as u64);
-    let slot = if header.slot == 0 { 1 } else { 0 };
-    let header_payload = preview_pidx_encode_header(
-        kind_id,
-        slot,
-        sequence,
-        header.record_count.saturating_add(1),
-        committed_offset,
-        unix_now_seconds(),
-    );
-
-    raw_file_write_all_at(&mut file, header.committed_offset, &record)
-        .map_err(|e| format!("pidx_record_write_failed:{e}"))?;
-    raw_file_write_all_at(
-        &mut file,
-        (slot as usize * PIDX_HEADER_SIZE) as u64,
-        &header_payload,
-    )
-    .map_err(|e| format!("pidx_header_write_failed:{e}"))?;
-
-    Ok(())
-}
-
-fn preview_pidx_read_best_header(
-    file: &fs::File,
-    kind_id: u8,
-) -> Result<Option<PidxHeader>, String> {
-    let mut best: Option<PidxHeader> = None;
-
-    for slot in 0..=1_u8 {
-        let offset = slot as u64 * PIDX_HEADER_SIZE as u64;
-        let mut payload = vec![0_u8; PIDX_HEADER_SIZE];
-
-        match raw_file_read_exact_at(file, offset, &mut payload) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => continue,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("pidx_header_read_failed:{error}")),
-        }
-
-        if let Some(header) = preview_pidx_decode_header(&payload, kind_id) {
-            if best
-                .as_ref()
-                .map(|current| header.generation > current.generation)
-                .unwrap_or(true)
-            {
-                best = Some(header);
-            }
-        }
-    }
-
-    Ok(best)
-}
-
-fn preview_pidx_decode_header(input: &[u8], kind_id: u8) -> Option<PidxHeader> {
-    if input.len() < PIDX_HEADER_SIZE {
-        return None;
-    }
-
-    if input.get(0..16)? != PIDX_HEADER_MAGIC {
-        return None;
-    }
-
-    let version = read_u16(input, 16)?;
-    let header_kind = *input.get(18)?;
-    let slot = *input.get(19)?;
-    let generation = read_u64(input, 20)?;
-    let _updated_at_unix = read_i64(input, 28)?;
-    let record_count = read_u64(input, 36)?;
-    let committed_offset = read_u64(input, 44)?;
-    let crc = read_u32(input, 52)?;
-    let prefix_len = 16 + 2 + 1 + 1 + 8 + 8 + 8 + 8;
-
-    if version != PIDX_VERSION
-        || header_kind != kind_id
-        || !matches!(slot, 0 | 1)
-        || committed_offset < PIDX_DATA_OFFSET
-        || crc32fast::hash(&input[0..prefix_len]) != crc
-    {
-        return None;
-    }
-
-    Some(PidxHeader {
-        slot,
-        generation,
-        record_count,
-        committed_offset,
-    })
-}
-
-fn preview_pidx_encode_header(
-    kind_id: u8,
-    slot: u8,
-    generation: u64,
-    record_count: u64,
-    committed_offset: u64,
-    updated_at_unix: i64,
-) -> Vec<u8> {
-    let mut prefix = Vec::with_capacity(56);
-    prefix.extend_from_slice(PIDX_HEADER_MAGIC);
-    prefix.extend_from_slice(&PIDX_VERSION.to_be_bytes());
-    prefix.push(kind_id);
-    prefix.push(slot);
-    prefix.extend_from_slice(&generation.to_be_bytes());
-    prefix.extend_from_slice(&updated_at_unix.to_be_bytes());
-    prefix.extend_from_slice(&record_count.to_be_bytes());
-    prefix.extend_from_slice(&committed_offset.to_be_bytes());
-    let crc = crc32fast::hash(&prefix);
-    prefix.extend_from_slice(&crc.to_be_bytes());
-    prefix.resize(PIDX_HEADER_SIZE, 0);
-    prefix
-}
-
-fn preview_pidx_encode_record(
-    kind_id: u8,
-    sequence: u64,
-    payload: &[u8],
-) -> Result<Vec<u8>, String> {
-    if payload.len() > u32::MAX as usize {
-        return Err("pidx_payload_too_large".to_string());
-    }
-
-    let mut record = Vec::with_capacity(8 + 2 + 1 + 1 + 8 + 4 + 4 + payload.len());
-    record.extend_from_slice(PIDX_RECORD_MAGIC);
-    record.extend_from_slice(&PIDX_VERSION.to_be_bytes());
-    record.push(kind_id);
-    record.push(0);
-    record.extend_from_slice(&sequence.to_be_bytes());
-    record.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-    record.extend_from_slice(&crc32fast::hash(payload).to_be_bytes());
-    record.extend_from_slice(payload);
-    Ok(record)
-}
-
-fn preview_encode_upsert_preview_record(
-    intent: &PreviewNativeIntent,
-    file: &PreviewGeneratedFile,
-) -> Vec<u8> {
-    let mut payload = Vec::new();
-    payload.push(ETF_VERSION);
-    etf_map_start(&mut payload, 7);
-    etf_atom_key(&mut payload, "type");
-    etf_atom(&mut payload, "upsert_preview");
-    etf_atom_key(&mut payload, "volume_id");
-    etf_binary(&mut payload, &intent.volume_id);
-    etf_atom_key(&mut payload, "writer_id");
-    etf_binary(&mut payload, &intent.writer_id);
-    etf_atom_key(&mut payload, "camera");
-    etf_binary(&mut payload, &intent.camera);
-    etf_atom_key(&mut payload, "hour_key");
-    etf_binary(&mut payload, &intent.hour_key);
-    etf_atom_key(&mut payload, "preview_dir");
-    etf_binary(
-        &mut payload,
-        &relative_to_root(&intent.preview_dir, &intent.volume_root),
-    );
-    etf_atom_key(&mut payload, "entry");
-    preview_encode_entry_map(&mut payload, intent, file);
-    payload
-}
-
-fn preview_encode_entry_map(
-    payload: &mut Vec<u8>,
-    intent: &PreviewNativeIntent,
-    file: &PreviewGeneratedFile,
-) {
-    let arity = if file.settings_hash.is_empty() { 8 } else { 9 };
-    etf_map_start(payload, arity);
-    etf_atom_key(payload, "unix_ms");
-    etf_integer_i64(payload, intent.unix_ms);
-    etf_atom_key(payload, "format");
-    etf_atom(payload, file.format);
-    etf_atom_key(payload, "path");
-    etf_binary(payload, &relative_to_root(&file.path, &intent.volume_root));
-    etf_atom_key(payload, "source_segment_unix_ms");
-    etf_integer_i64(payload, intent.unix_ms);
-    etf_atom_key(payload, "source_segment_relative");
-    etf_binary(
-        payload,
-        &relative_to_root(&intent.segment_path, &intent.volume_root),
-    );
-
-    if !file.settings_hash.is_empty() {
-        etf_atom_key(payload, "settings_hash");
-        etf_binary(payload, &file.settings_hash);
-    }
-
-    etf_atom_key(payload, "size");
-    etf_unsigned_u64(payload, file.size);
-    etf_atom_key(payload, "mtime");
-    etf_integer_i64(payload, file.mtime);
-    etf_atom_key(payload, "status");
-    etf_atom(payload, "ready");
-}
-
-fn relative_to_root(path: &str, root: &str) -> String {
-    let path_ref = Path::new(path);
-    let root_ref = Path::new(root);
-
-    path_ref
-        .strip_prefix(root_ref)
-        .ok()
-        .and_then(|relative| relative.to_str())
-        .map(|relative| relative.trim_start_matches('/').to_string())
-        .unwrap_or_else(|| path.to_string())
-}
-
-fn etf_map_start(payload: &mut Vec<u8>, arity: u32) {
-    payload.push(ETF_MAP_EXT);
-    payload.extend_from_slice(&arity.to_be_bytes());
-}
-
-fn etf_atom_key(payload: &mut Vec<u8>, name: &str) {
-    etf_atom(payload, name);
-}
-
-fn etf_atom(payload: &mut Vec<u8>, name: &str) {
-    let bytes = name.as_bytes();
-    let len = bytes.len().min(u8::MAX as usize);
-    payload.push(ETF_SMALL_ATOM_UTF8_EXT);
-    payload.push(len as u8);
-    payload.extend_from_slice(&bytes[0..len]);
-}
-
-fn etf_binary(payload: &mut Vec<u8>, value: &str) {
-    let bytes = value.as_bytes();
-    let len = bytes.len().min(u32::MAX as usize);
-    payload.push(ETF_BINARY_EXT);
-    payload.extend_from_slice(&(len as u32).to_be_bytes());
-    payload.extend_from_slice(&bytes[0..len]);
-}
-
-fn etf_integer_i64(payload: &mut Vec<u8>, value: i64) {
-    if (0..=255).contains(&value) {
-        payload.push(ETF_SMALL_INTEGER_EXT);
-        payload.push(value as u8);
-    } else if (i32::MIN as i64..=i32::MAX as i64).contains(&value) {
-        payload.push(ETF_INTEGER_EXT);
-        payload.extend_from_slice(&(value as i32).to_be_bytes());
-    } else {
-        etf_big_integer(payload, value as i128);
-    }
-}
-
-fn etf_unsigned_u64(payload: &mut Vec<u8>, value: u64) {
-    if value <= 255 {
-        payload.push(ETF_SMALL_INTEGER_EXT);
-        payload.push(value as u8);
-    } else if value <= i32::MAX as u64 {
-        payload.push(ETF_INTEGER_EXT);
-        payload.extend_from_slice(&(value as i32).to_be_bytes());
-    } else {
-        etf_big_unsigned(payload, value);
-    }
-}
-
-fn etf_big_integer(payload: &mut Vec<u8>, value: i128) {
-    let sign = if value < 0 { 1 } else { 0 };
-    let magnitude = if value < 0 {
-        value.wrapping_neg() as u128
-    } else {
-        value as u128
-    };
-    etf_big_magnitude(payload, magnitude, sign);
-}
-
-fn etf_big_unsigned(payload: &mut Vec<u8>, value: u64) {
-    etf_big_magnitude(payload, value as u128, 0);
-}
-
-fn etf_big_magnitude(payload: &mut Vec<u8>, mut magnitude: u128, sign: u8) {
-    let mut digits = Vec::new();
-    while magnitude > 0 {
-        digits.push((magnitude & 0xff) as u8);
-        magnitude >>= 8;
-    }
-
-    if digits.is_empty() {
-        digits.push(0);
-    }
-
-    let len = digits.len().min(u8::MAX as usize);
-    payload.push(ETF_SMALL_BIG_EXT);
-    payload.push(len as u8);
-    payload.push(sign);
-    payload.extend_from_slice(&digits[0..len]);
 }
 
 struct CidxPatchResult {
@@ -7826,6 +7484,27 @@ fn nif_actual_index_pidx_hour_snapshot<'a>(
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
+fn nif_actual_index_pidx_camera_snapshot<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    volume_root: String,
+    writer_id: String,
+    camera: String,
+    pidx_actual_ttl_ms: i64,
+    pidx_disk_mirror_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    pidx_actual::camera_snapshot(
+        env,
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+        pidx_actual_ttl_ms,
+        pidx_disk_mirror_ttl_ms,
+    )
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
 fn nif_actual_index_pidx_preview_delete_done<'a>(
     env: Env<'a>,
     volume_id: String,
@@ -7845,6 +7524,33 @@ fn nif_actual_index_pidx_preview_delete_done<'a>(
         camera,
         hour_key,
         preview_path,
+        pidx_actual_ttl_ms,
+        pidx_disk_mirror_ttl_ms,
+    )
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_actual_index_pidx_preview_mark_status<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    volume_root: String,
+    writer_id: String,
+    camera: String,
+    hour_key: String,
+    preview_path: String,
+    status: String,
+    pidx_actual_ttl_ms: i64,
+    pidx_disk_mirror_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    pidx_actual::preview_mark_status(
+        env,
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+        hour_key,
+        preview_path,
+        status,
         pidx_actual_ttl_ms,
         pidx_disk_mirror_ttl_ms,
     )
@@ -8599,6 +8305,64 @@ fn cidx_patch_result_term<'a>(env: Env<'a>, result: Result<CidxPatchResult, Atom
 }
 
 fn preview_process_result_term<'a>(
+    env: Env<'a>,
+    result: Result<PreviewProcessStats, PreviewProcessError>,
+) -> Term<'a> {
+    match result {
+        Ok(stats) => {
+            let generated_files = stats
+                .generated_files
+                .iter()
+                .map(preview_generated_fact_term)
+                .collect::<Vec<_>>();
+
+            (
+                atoms::ok(),
+                (
+                    (
+                        stats.generated_jpg,
+                        stats.generated_mp4,
+                        stats.indexed_hour,
+                        stats.indexed_camera,
+                    ),
+                    (stats.failed_jpg, stats.failed_mp4, stats.failed_index),
+                    generated_files,
+                ),
+            )
+                .encode(env)
+        }
+        Err(error) => (atoms::error(), error.reason).encode(env),
+    }
+}
+
+fn preview_generated_fact_term(
+    fact: &PreviewGeneratedFact,
+) -> (
+    (String, String, String, String, String),
+    (String, i64, String, String, String),
+    (u64, i64),
+) {
+    (
+        (
+            fact.volume_id.clone(),
+            fact.volume_root.clone(),
+            fact.writer_id.clone(),
+            fact.camera.clone(),
+            fact.hour_key.clone(),
+        ),
+        (
+            fact.preview_path.clone(),
+            fact.unix_ms,
+            fact.format.clone(),
+            fact.source_segment_path.clone(),
+            fact.settings_hash.clone(),
+        ),
+        (fact.size, fact.mtime),
+    )
+}
+
+#[allow(dead_code)]
+fn preview_process_result_term_legacy<'a>(
     env: Env<'a>,
     result: Result<PreviewProcessStats, PreviewProcessError>,
 ) -> Term<'a> {

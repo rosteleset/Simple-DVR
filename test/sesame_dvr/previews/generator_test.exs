@@ -12,7 +12,6 @@ defmodule SesameDvr.Previews.GeneratorTest do
   alias SesameDvr.Previews.Generator
   alias SesameDvr.Previews.MemoryCache
   alias SesameDvr.Storage.CatalogAudit
-  alias SesameDvr.Storage.PreviewCameraIndex
 
   test "builds stable preview keys per minute" do
     assert Generator.preview_key(%{
@@ -134,7 +133,9 @@ defmodule SesameDvr.Previews.GeneratorTest do
     assert File.read!(preview_path) == "live-preview"
 
     refute File.exists?(Path.join(Path.dirname(segment_path), ".previews"))
-    assert PreviewCameraIndex.paths(live_volume, camera.name) == []
+
+    assert Path.wildcard(Path.join([live_volume.root, "segments", camera.name, "**/*.pidx"])) ==
+             []
   end
 
   test "stores memory live-buffer preview only in memory cache" do

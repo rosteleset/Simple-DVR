@@ -81,6 +81,7 @@ struct PreviewEntry {
     unix_ms: i64,
     format: String,
     path: String,
+    status: String,
     source_segment_unix_ms: Option<i64>,
     source_segment_path: Option<String>,
     settings_hash: Option<String>,
@@ -232,6 +233,7 @@ pub fn upsert_preview<'a>(
         unix_ms,
         format: format.clone(),
         path: relative_to_root(&volume_root, &preview_path),
+        status: "ready".to_string(),
         source_segment_unix_ms: if source_segment_unix_ms >= 0 {
             Some(source_segment_unix_ms)
         } else {
@@ -441,6 +443,160 @@ pub fn hour_snapshot<'a>(
             .map_put("status", "missing")?
             .map_put("index", Term::map_new(env))?),
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn camera_snapshot<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    volume_root: String,
+    writer_id: String,
+    camera: String,
+    actual_ttl_ms: i64,
+    disk_mirror_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    let now = now_ms();
+    let writer_id = writer_id.trim().to_string();
+    let camera_pidx_path = preview_camera_pidx_path(&volume_root, &camera, &writer_id);
+    let camera_key = CameraKey {
+        volume_id: volume_id.clone(),
+        camera: camera.clone(),
+    };
+
+    let camera_state = {
+        let mut state = STATE.lock().unwrap();
+        ensure_camera_loaded(
+            env,
+            &mut state,
+            &camera_key,
+            &volume_id,
+            &volume_root,
+            &writer_id,
+            &camera,
+            &camera_pidx_path,
+            now,
+            actual_ttl_ms,
+            disk_mirror_ttl_ms,
+        );
+        state.cameras.get(&camera_key).cloned()
+    };
+
+    match camera_state {
+        Some(camera_state) => Ok(Term::map_new(env)
+            .map_put("status", "ok")?
+            .map_put("index", camera_index_term(env, &camera_state)?)?),
+        None => Ok(Term::map_new(env)
+            .map_put("status", "missing")?
+            .map_put("index", Term::map_new(env))?),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn preview_mark_status<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    volume_root: String,
+    writer_id: String,
+    camera: String,
+    hour_key: String,
+    preview_path: String,
+    status: String,
+    actual_ttl_ms: i64,
+    disk_mirror_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    let now = now_ms();
+    let writer_id = writer_id.trim().to_string();
+    let status = normalize_status(&status);
+    let preview_dir_abs = parent_dir_string(&preview_path);
+    let preview_dir_rel = relative_to_root(&volume_root, &preview_dir_abs);
+    let hour_pidx_path = preview_hour_pidx_path(&preview_dir_abs, &writer_id);
+    let camera_pidx_path = preview_camera_pidx_path(&volume_root, &camera, &writer_id);
+    let hour_key_struct = HourKey {
+        volume_id: volume_id.clone(),
+        camera: camera.clone(),
+        hour_key: hour_key.clone(),
+    };
+    let camera_key = CameraKey {
+        volume_id: volume_id.clone(),
+        camera: camera.clone(),
+    };
+
+    let mut state = STATE.lock().unwrap();
+    ensure_hour_loaded(
+        env,
+        &mut state,
+        &hour_key_struct,
+        &volume_id,
+        &volume_root,
+        &writer_id,
+        &camera,
+        &hour_key,
+        &preview_dir_rel,
+        &hour_pidx_path,
+        now,
+        actual_ttl_ms,
+        disk_mirror_ttl_ms,
+    );
+    ensure_camera_loaded(
+        env,
+        &mut state,
+        &camera_key,
+        &volume_id,
+        &volume_root,
+        &writer_id,
+        &camera,
+        &camera_pidx_path,
+        now,
+        actual_ttl_ms,
+        disk_mirror_ttl_ms,
+    );
+    ensure_hour_mirror_before_mutation(&mut state, &hour_key_struct, now, disk_mirror_ttl_ms);
+    ensure_camera_mirror_before_mutation(&mut state, &camera_key, now, disk_mirror_ttl_ms);
+
+    let relative = relative_to_root(&volume_root, &preview_path);
+    let generation = next_generation();
+    let mut updated = 0_u64;
+    if let Some(hour) = state.hours.get_mut(&hour_key_struct) {
+        for entry in hour.previews.values_mut() {
+            if entry.path == relative && entry.status != status {
+                entry.status = status.clone();
+                updated = updated.saturating_add(1);
+            }
+        }
+        if updated > 0 {
+            hour.generation = generation;
+            hour.dirty = true;
+            hour.disk_synced = false;
+            hour.updated_ms = now;
+            hour.expires_at_ms = expires_at(now, actual_ttl_ms);
+        }
+    }
+
+    if updated > 0 {
+        let summary = state.hours.get(&hour_key_struct).map(hour_summary);
+        if let Some(camera_state) = state.cameras.get_mut(&camera_key) {
+            match summary {
+                Some(summary) if summary.counts_mp4 + summary.counts_jpg > 0 => {
+                    camera_state.hours.insert(hour_key.clone(), summary);
+                    camera_state.deleted_hours.remove(&hour_key);
+                }
+                _other => {
+                    camera_state.hours.remove(&hour_key);
+                    camera_state.deleted_hours.insert(hour_key.clone());
+                }
+            }
+            camera_state.generation = generation;
+            camera_state.dirty = true;
+            camera_state.disk_synced = false;
+            camera_state.updated_ms = now;
+            camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
+        }
+    }
+
+    Ok(Term::map_new(env)
+        .map_put("status", "ok")?
+        .map_put("updatedPreviews", updated)?
+        .map_put("generation", generation)?)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1217,6 +1373,7 @@ fn preview_entry_from_term(term: Term<'_>) -> Option<PreviewEntry> {
         unix_ms,
         format,
         path,
+        status: preview_status_from_term(term),
         source_segment_unix_ms: record_i64(term, atoms::source_segment_unix_ms()),
         source_segment_path: record_string(term, atoms::source_segment_path()),
         settings_hash: record_string(term, atoms::settings_hash()),
@@ -1588,7 +1745,7 @@ fn preview_entry_term<'a>(env: Env<'a>, entry: &PreviewEntry) -> NifResult<Term<
         .map_put(atoms::unix_ms(), entry.unix_ms)?
         .map_put(atoms::format(), format)?
         .map_put(atoms::path(), entry.path.clone())?
-        .map_put(atoms::status(), atoms::ready())?;
+        .map_put(atoms::status(), entry.status.clone())?;
 
     if let Some(value) = entry.source_segment_unix_ms {
         term = term.map_put(atoms::source_segment_unix_ms(), value)?;
@@ -1666,7 +1823,10 @@ fn latest_camera_by_format_term<'a>(
 }
 
 fn hour_summary(hour: &PidxHourState) -> PreviewHourSummary {
-    let previews = sorted_previews(&hour.previews);
+    let previews = sorted_previews(&hour.previews)
+        .into_iter()
+        .filter(preview_entry_present)
+        .collect::<Vec<_>>();
     let counts_mp4 = previews
         .iter()
         .filter(|entry| entry.format == "mp4")
@@ -1700,6 +1860,10 @@ fn hour_summary(hour: &PidxHourState) -> PreviewHourSummary {
         latest_jpg,
         generation: hour.generation,
     }
+}
+
+fn preview_entry_present(entry: &PreviewEntry) -> bool {
+    matches!(entry.status.as_str(), "ready" | "present")
 }
 
 fn empty_hour_summary(hour_key: &str, preview_dir: &str, writer_id: &str) -> PreviewHourSummary {
@@ -1796,6 +1960,30 @@ fn record_u64(term: Term<'_>, key: Atom) -> Option<u64> {
                 .and_then(|v| u64::try_from(v).ok())
         })
     })
+}
+
+fn preview_status_from_term(term: Term<'_>) -> String {
+    if let Ok(status_term) = term.map_get(atoms::status()) {
+        if let Ok(status) = status_term.decode::<String>() {
+            return normalize_status(&status);
+        }
+        if let Ok(atom) = status_term.decode::<Atom>() {
+            if atom == atoms::ready() {
+                return "ready".to_string();
+            }
+        }
+    }
+
+    "ready".to_string()
+}
+
+fn normalize_status(status: &str) -> String {
+    match status {
+        "ready" | "present" | "delete_queued" | "delete_active" | "delete_failed" => {
+            status.to_string()
+        }
+        _other => "ready".to_string(),
+    }
 }
 
 fn record_format(term: Term<'_>, key: Atom) -> Option<String> {

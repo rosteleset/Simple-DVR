@@ -4822,7 +4822,6 @@
     return {
       retentionCatalog: caches.retentionCatalog || catalogFallback || {},
       actualIndexState: caches.actualIndexState || {},
-      previewIndex: caches.previewIndex || {},
       segmentIndex: caches.segmentIndex || {},
       recordingStatus: caches.recordingStatus || recordingFallback || {},
       timelapseSegments: caches.timelapseSegments || timelapseSegmentsFallback || {},
@@ -4843,8 +4842,6 @@
     const buckets = catalog.buckets || {};
     const previousBuckets = previousCatalog.buckets || {};
     const actualIndexState = caches.actualIndexState || {};
-    const previewIndex = caches.previewIndex || {};
-    const previousPreviewIndex = (previousCaches && previousCaches.previewIndex) || {};
     const segmentIndex = caches.segmentIndex || {};
     const recordingStatus = caches.recordingStatus || {};
     const previousRecordingStatus = (previousCaches && previousCaches.recordingStatus) || {};
@@ -4907,11 +4904,6 @@
       ["CIDX disk mirror cache", actualIndexCidxDiskMirrorText(actualIndexState)],
       ["CIDX materializer", actualIndexCidxMaterializerText(actualIndexState)],
       ["Delete pending journal", deletePendingJournalCacheText(deleteQueue.deletePendingJournal || {})],
-      ["Preview index cache", previewIndexCacheText(previewIndex, previousPreviewIndex, snapshot, previousSnapshot)],
-      [
-        "Preview index paths",
-        cacheStatsText(previewIndex.paths || {}, previousPreviewIndex.paths || {}, snapshot, previousSnapshot)
-      ],
       ["SegmentIndex live head", segmentIndexLiveHeadText(segmentIndex)],
       [
         "Recording status cache",
@@ -5269,36 +5261,6 @@
       cache.syncBuildMsMax != null ? `max ${formatMs(cache.syncBuildMsMax)}` : null,
       cache.syncBuildMsTotal != null ? `total ${formatMs(cache.syncBuildMsTotal)}` : null,
       `${formatCount(cache.failures)} failures`
-    ].filter(Boolean).join(" · ") || "-";
-  }
-
-  function previewIndexCacheText(cache, previousCache, snapshot, previousSnapshot) {
-    if (!cache) return "-";
-    if (cache.running === false) return "not running";
-
-    const base = cacheStatsText(cache, previousCache, snapshot, previousSnapshot);
-    const pidxOk = numberOrNull(cache.pidxOkEntries);
-    const pidxError = numberOrNull(cache.pidxErrorEntries);
-    const legacyOk = numberOrNull(cache.legacyOkEntries);
-    const legacyError = numberOrNull(cache.legacyErrorEntries);
-    const okEntries = numberOrNull(cache.okEntries);
-    const errorEntries = numberOrNull(cache.errorEntries);
-    const indexEntries = numberOrNull(cache.indexEntries);
-    const pathEntries = numberOrNull(cache.pathEntries);
-
-    return [
-      base && base !== "-" ? base : null,
-      indexEntries != null ? `index ${formatCount(indexEntries)}` : null,
-      pidxOk != null || pidxError != null
-        ? `pidx ok/error ${formatCount(pidxOk || 0)} / ${formatCount(pidxError || 0)}`
-        : null,
-      legacyOk != null || legacyError != null
-        ? `legacy ok/error ${formatCount(legacyOk || 0)} / ${formatCount(legacyError || 0)}`
-        : null,
-      okEntries != null || errorEntries != null
-        ? `total ok/error ${formatCount(okEntries || 0)} / ${formatCount(errorEntries || 0)}`
-        : null,
-      pathEntries != null ? `paths ${formatCount(pathEntries)}` : null
     ].filter(Boolean).join(" · ") || "-";
   }
 

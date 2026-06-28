@@ -6,9 +6,7 @@ defmodule SesameDvr.Previews.NativeQueue do
   require Logger
 
   alias SesameDvr.Native.FFmpegIngest
-  alias SesameDvr.Storage.PreviewCameraIndex
-  alias SesameDvr.Storage.PreviewHourIndex
-  alias SesameDvr.Storage.PreviewIndexCache
+  alias SesameDvr.Storage.PreviewActualIndex
 
   @default_interval_ms 1_000
   @default_max_jobs 64
@@ -120,39 +118,67 @@ defmodule SesameDvr.Previews.NativeQueue do
   defp invalidate_completed_results(_results), do: :ok
 
   defp invalidate_completed_result({
-         {
-           {_camera, _volume_id, _hour_key, _unix_ms},
-           {hour_pidx_path, camera_pidx_path, preview_dir}
-         },
-         {:ok, _stats}
+         _meta,
+         {:ok, stats}
        }) do
-    invalidate_index_path(hour_pidx_path)
-    invalidate_index_path(camera_pidx_path)
-    remember_hour_index_path(preview_dir, hour_pidx_path)
-    remember_camera_index_path(camera_pidx_path)
+    index_generated_previews(stats)
   end
 
   defp invalidate_completed_result(_result), do: :ok
 
-  defp invalidate_index_path(path) when is_binary(path) and path != "" do
-    PreviewIndexCache.invalidate(path)
+  defp index_generated_previews(stats) do
+    stats
+    |> generated_preview_facts()
+    |> Enum.each(&index_generated_preview/1)
   end
 
-  defp invalidate_index_path(_path), do: :ok
-
-  defp remember_hour_index_path(preview_dir, index_path)
-       when is_binary(preview_dir) and preview_dir != "" and is_binary(index_path) and
-              index_path != "" do
-    PreviewHourIndex.remember_index_path(preview_dir, index_path)
+  defp generated_preview_facts({
+         {_generated_jpg, _generated_mp4, _indexed_hour, _indexed_camera},
+         {_failed_jpg, _failed_mp4, _failed_index},
+         generated_files
+       })
+       when is_list(generated_files) do
+    generated_files
   end
 
-  defp remember_hour_index_path(_preview_dir, _index_path), do: :ok
-
-  defp remember_camera_index_path(index_path) when is_binary(index_path) and index_path != "" do
-    PreviewCameraIndex.remember_index_path(index_path)
+  defp generated_preview_facts(
+         {_generated_jpg, _generated_mp4, _indexed_hour, _indexed_camera, _failed_jpg,
+          _failed_mp4, _failed_index, generated_files}
+       )
+       when is_list(generated_files) do
+    generated_files
   end
 
-  defp remember_camera_index_path(_index_path), do: :ok
+  defp generated_preview_facts(_stats), do: []
+
+  defp index_generated_preview({
+         {volume_id, volume_root, writer_id, camera, hour_key},
+         {preview_path, unix_ms, format, source_segment_path, settings_hash},
+         {_size, _mtime}
+       }) do
+    case PreviewActualIndex.preview_generated(
+           volume_id,
+           volume_root,
+           writer_id,
+           camera,
+           hour_key,
+           preview_path,
+           unix_ms,
+           format,
+           source_segment_path,
+           settings_hash
+         ) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.debug(
+          "native preview actual index update failed for #{camera}/#{hour_key}: #{inspect(reason)}"
+        )
+    end
+  end
+
+  defp index_generated_preview(_fact), do: :ok
 
   defp app_int(key, default) do
     case Application.get_env(:sesame_dvr, key, default) do

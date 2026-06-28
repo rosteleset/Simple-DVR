@@ -1,0 +1,200 @@
+defmodule SesameDvr.Storage.PreviewActualIndexTest do
+  use ExUnit.Case, async: false
+
+  alias SesameDvr.Config
+  alias SesameDvr.Config.Storage
+  alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.PreviewActualIndex
+
+  setup do
+    root = tmp_dir()
+    on_exit(fn -> File.rm_rf(root) end)
+    {:ok, root: root}
+  end
+
+  test "preview rebuild writes PIDX Actual files and lookup reads from Actual", %{
+    root: root
+  } do
+    volume = %Volume{id: "pidx-rebuild", root: Path.join(root, "a")}
+    camera = "cam1"
+    hour_key = "2026/05/09/12"
+    unix_ms = 1_778_342_400_000
+
+    write_segment(volume.root, camera, hour_key, unix_ms)
+    preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
+    config = storage_config(volume)
+
+    assert {:ok, %{indexed: 1}} = PreviewActualIndex.rebuild_camera(volume, camera)
+    assert File.exists?(hour_pidx_path(volume, preview_path))
+    assert File.exists?(camera_pidx_path(volume, camera))
+
+    assert PreviewActualIndex.nearest_preview_path(config, camera, div(unix_ms, 1_000), :jpg) ==
+             {:ok, preview_path}
+
+    assert {:ok, camera_index} = PreviewActualIndex.camera_snapshot(volume, camera)
+    hours = map_get(camera_index, :hours, %{})
+    assert [summary] = Map.fetch!(hours, hour_key)
+    assert map_get(map_get(summary, :counts, %{}), :jpg) == 1
+  end
+
+  test "direct preview upsert updates Actual and materializes PIDX files", %{root: root} do
+    volume = %Volume{id: "pidx-upsert", root: Path.join(root, "a")}
+    camera = "cam-upsert"
+    hour_key = "2026/05/09/12"
+    unix_ms = 1_778_342_410_000
+
+    preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
+    segment_path = write_segment(volume.root, camera, hour_key, unix_ms)
+    config = storage_config(volume)
+
+    entry = %{
+      volume_id: volume.id,
+      hour_key: hour_key,
+      unix_ms: unix_ms,
+      full_path: segment_path
+    }
+
+    assert :ok = PreviewActualIndex.upsert_preview(config, camera, entry, :jpg, preview_path)
+    assert :ok = PreviewActualIndex.flush()
+
+    assert File.exists?(hour_pidx_path(volume, preview_path))
+    assert File.exists?(camera_pidx_path(volume, camera))
+
+    assert PreviewActualIndex.nearest_preview_path(config, camera, div(unix_ms, 1_000), :jpg) ==
+             {:ok, preview_path}
+  end
+
+  test "preview lookup does not scan filesystem before explicit PIDX rebuild", %{root: root} do
+    volume = %Volume{id: "pidx-miss", root: Path.join(root, "a")}
+    camera = "cam-miss"
+    hour_key = "2026/05/09/12"
+    unix_ms = 1_778_342_420_000
+
+    write_segment(volume.root, camera, hour_key, unix_ms)
+    preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
+    config = storage_config(volume)
+
+    assert PreviewActualIndex.nearest_preview_path(config, camera, div(unix_ms, 1_000), :jpg) ==
+             {:error, :preview_not_found}
+
+    refute File.exists?(hour_pidx_path(volume, preview_path))
+    refute File.exists?(camera_pidx_path(volume, camera))
+
+    assert {:ok, %{indexed: 1}} = PreviewActualIndex.rebuild_camera(volume, camera)
+
+    assert PreviewActualIndex.nearest_preview_path(config, camera, div(unix_ms, 1_000), :jpg) ==
+             {:ok, preview_path}
+  end
+
+  test "delete status transitions hide and then remove preview entries", %{root: root} do
+    volume = %Volume{id: "pidx-delete", root: Path.join(root, "a")}
+    camera = "cam-delete"
+    hour_key = "2026/05/09/12"
+    unix_ms = 1_778_342_430_000
+
+    preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
+    segment_path = write_segment(volume.root, camera, hour_key, unix_ms)
+    config = storage_config(volume)
+
+    entry = %{
+      volume_id: volume.id,
+      hour_key: hour_key,
+      unix_ms: unix_ms,
+      full_path: segment_path
+    }
+
+    assert :ok = PreviewActualIndex.upsert_preview(config, camera, entry, :jpg, preview_path)
+
+    assert PreviewActualIndex.nearest_preview_path(config, camera, div(unix_ms, 1_000), :jpg) ==
+             {:ok, preview_path}
+
+    assert :ok =
+             PreviewActualIndex.preview_delete_queued(
+               volume.id,
+               volume.root,
+               HourIndex.writer_id_for_volume(volume),
+               camera,
+               hour_key,
+               preview_path
+             )
+
+    assert PreviewActualIndex.nearest_preview_path(config, camera, div(unix_ms, 1_000), :jpg) ==
+             {:error, :preview_not_found}
+
+    assert :ok =
+             PreviewActualIndex.preview_delete_done(
+               volume,
+               camera,
+               hour_key,
+               preview_path
+             )
+
+    assert {:ok, []} =
+             PreviewActualIndex.hour_previews(
+               volume,
+               camera,
+               hour_key,
+               Path.dirname(preview_path)
+             )
+  end
+
+  defp storage_config(volume) do
+    %Config{storage: %Storage{mode: "multi_volume", volumes: [volume]}}
+  end
+
+  defp write_adjacent_preview(root, camera, hour_key, unix_ms, extension) do
+    preview_dir =
+      Path.join([root, "segments", camera | String.split(hour_key, "/") ++ [".previews"]])
+
+    File.mkdir_p!(preview_dir)
+    path = Path.join(preview_dir, "#{unix_ms}_preview.#{extension}")
+    File.write!(path, "preview")
+    path
+  end
+
+  defp write_segment(root, camera, hour_key, unix_ms) do
+    hour_path = Path.join([root, "segments", camera | String.split(hour_key, "/")])
+    File.mkdir_p!(hour_path)
+    path = Path.join(hour_path, "#{unix_ms}.fmp4")
+    File.write!(path, "segment")
+    path
+  end
+
+  defp hour_pidx_path(volume, preview_path) do
+    Path.join(
+      Path.dirname(preview_path),
+      pidx_filename(volume, ".preview_index.pidx", ".preview_index.")
+    )
+  end
+
+  defp camera_pidx_path(volume, camera) do
+    Path.join([
+      volume.root,
+      "segments",
+      camera,
+      pidx_filename(volume, ".preview_camera_index.pidx", ".preview_camera_index.")
+    ])
+  end
+
+  defp pidx_filename(volume, default, prefix) do
+    writer_id = HourIndex.writer_id_for_volume(volume)
+
+    if writer_id == "" do
+      default
+    else
+      prefix <> writer_id <> ".pidx"
+    end
+  end
+
+  defp map_get(map, key, default \\ nil)
+
+  defp map_get(%{} = map, key, default),
+    do: Map.get(map, key, Map.get(map, Atom.to_string(key), default))
+
+  defp map_get(_map, _key, default), do: default
+
+  defp tmp_dir do
+    Path.join(System.tmp_dir!(), "sms_preview_actual_index_#{System.unique_integer([:positive])}")
+  end
+end
