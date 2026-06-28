@@ -109,6 +109,14 @@ enum SegmentStatus {
     DeleteFailed,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum DiskBaselineState {
+    Unknown,
+    Present,
+    KnownMissing,
+    LoadFailed,
+}
+
 #[derive(Clone)]
 struct ActualHourState {
     volume_id: String,
@@ -124,6 +132,7 @@ struct ActualHourState {
     disk_generation: u64,
     disk_header: Option<HidxHeader>,
     disk_synced: bool,
+    disk_baseline: DiskBaselineState,
     last_materialized_at_ms: i64,
     loaded_from: String,
     expires_at_ms: i64,
@@ -198,6 +207,7 @@ struct ActualCameraState {
     disk_generation: u64,
     disk_header: Option<CidxHeader>,
     disk_synced: bool,
+    disk_baseline: DiskBaselineState,
     last_materialized_at_ms: i64,
     updated_ms: i64,
     expires_at_ms: i64,
@@ -1270,9 +1280,33 @@ fn needs_cidx_disk_baseline(
     key: &CameraKey,
     camera_state: &ActualCameraState,
 ) -> bool {
-    camera_state.dirty_cidx
+    matches!(
+        camera_state.disk_baseline,
+        DiskBaselineState::Unknown | DiskBaselineState::LoadFailed
+    ) || (camera_state.dirty_cidx
         && !camera_state.disk_synced
-        && !state.cidx_disk_mirror.contains_key(key)
+        && camera_state.disk_generation > 0
+        && !state.cidx_disk_mirror.contains_key(key))
+}
+
+fn cidx_needs_disk_read(camera_state: Option<&ActualCameraState>) -> bool {
+    match camera_state {
+        Some(camera_state) => matches!(
+            camera_state.disk_baseline,
+            DiskBaselineState::Unknown | DiskBaselineState::LoadFailed
+        ),
+        None => true,
+    }
+}
+
+fn hidx_needs_disk_read(hour: Option<&ActualHourState>) -> bool {
+    match hour {
+        Some(hour) => matches!(
+            hour.disk_baseline,
+            DiskBaselineState::Unknown | DiskBaselineState::LoadFailed
+        ),
+        None => true,
+    }
 }
 
 fn writer_id_from_cidx_path(cidx_path: &str) -> String {
@@ -1339,6 +1373,7 @@ fn remember_camera_cidx_identity_for_key(
             disk_generation: 0,
             disk_header: None,
             disk_synced: false,
+            disk_baseline: DiskBaselineState::Unknown,
             last_materialized_at_ms: 0,
             updated_ms: now_ms,
             expires_at_ms: expires_at(now_ms, cidx_actual_ttl_ms),
@@ -1434,6 +1469,35 @@ pub fn segment_committed(
         camera: camera.clone(),
     };
 
+    if durable_indexed && materialized_hidx_generation == 0 {
+        ensure_hidx_disk_baseline_known(
+            hour_key_struct.clone(),
+            volume_id.clone(),
+            camera.clone(),
+            hour_key.clone(),
+            volume_root.clone(),
+            hour_path.clone(),
+            hidx_path.clone(),
+            hidx_actual_ttl_ms,
+            TTL_INFINITY_MS,
+            cidx_actual_ttl_ms,
+            now_ms,
+        );
+    }
+    if durable_indexed {
+        ensure_cidx_disk_baseline_known(
+            camera_key.clone(),
+            volume_id.clone(),
+            camera.clone(),
+            volume_root.clone(),
+            camera_path_from_volume_root(&volume_root, &camera),
+            cidx_path.clone(),
+            now_ms,
+            cidx_actual_ttl_ms,
+            TTL_INFINITY_MS,
+        );
+    }
+
     let mut state = STATE.lock().unwrap();
     remember_camera_cidx_identity_for_key(
         &mut state,
@@ -1467,6 +1531,7 @@ pub fn segment_committed(
                 disk_generation: 0,
                 disk_header: None,
                 disk_synced: false,
+                disk_baseline: DiskBaselineState::Unknown,
                 last_materialized_at_ms: 0,
                 loaded_from: loaded_from.clone(),
                 expires_at_ms: 0,
@@ -1488,6 +1553,7 @@ pub fn segment_committed(
             if let Some(header) = materialized_hidx_header.clone() {
                 hour.disk_header = Some(header);
             }
+            hour.disk_baseline = DiskBaselineState::Present;
             hour.last_materialized_at_ms = now_ms;
             hour.dirty_hidx = hour.disk_generation < hour.generation;
             hour.disk_synced = !hour.dirty_hidx && hour.disk_generation >= hour.generation;
@@ -1725,7 +1791,7 @@ fn ensure_cidx_camera_loaded_for_plan(
         let mut state = STATE.lock().unwrap();
         maybe_prune_state(&mut state, now);
         state.cidx_actual_reads = state.cidx_actual_reads.saturating_add(1);
-        if state.cameras.contains_key(&key) {
+        if !cidx_needs_disk_read(state.cameras.get(&key)) {
             remember_camera_cidx_identity_for_key(
                 &mut state,
                 &key,
@@ -1743,42 +1809,17 @@ fn ensure_cidx_camera_loaded_for_plan(
         state.cidx_actual_misses = state.cidx_actual_misses.saturating_add(1);
     }
 
-    if request.cidx_path.is_empty() {
-        return;
-    }
-
-    let loaded = cidx_load_snapshot(&request.cidx_path);
-    let mut state = STATE.lock().unwrap();
-    if state.cameras.contains_key(&key) {
-        remember_camera_cidx_identity_for_key(
-            &mut state,
-            &key,
-            &request.volume_id,
-            &request.camera,
-            &request.volume_root,
-            &request.cidx_path,
-            "",
-            now,
-            ttl_config.cidx_actual_ttl_ms,
-        );
-        return;
-    }
-
-    if let Ok(Some(snapshot)) = loaded {
-        install_cidx_snapshot(
-            &mut state,
-            key,
-            request.volume_id.clone(),
-            request.camera.clone(),
-            request.volume_root.clone(),
-            request.camera_path.clone(),
-            request.cidx_path.clone(),
-            snapshot,
-            now,
-            ttl_config.cidx_actual_ttl_ms,
-            ttl_config.cidx_disk_mirror_ttl_ms,
-        );
-    }
+    ensure_cidx_disk_baseline_known(
+        key,
+        request.volume_id.clone(),
+        request.camera.clone(),
+        request.volume_root.clone(),
+        request.camera_path.clone(),
+        request.cidx_path.clone(),
+        now,
+        ttl_config.cidx_actual_ttl_ms,
+        ttl_config.cidx_disk_mirror_ttl_ms,
+    );
 }
 
 fn retention_plan_candidate_scan_limit(
@@ -1857,6 +1898,7 @@ fn install_cidx_snapshot(
                 disk_generation: snapshot.generation,
                 disk_header: Some(snapshot.header.clone()),
                 disk_synced: true,
+                disk_baseline: DiskBaselineState::Present,
                 last_materialized_at_ms: now,
                 updated_ms: now,
                 expires_at_ms: expires_at(now, cidx_actual_ttl_ms),
@@ -1866,6 +1908,7 @@ fn install_cidx_snapshot(
         remember_camera_cidx_identity(camera_state, &cidx_path, "");
         camera_state.disk_generation = camera_state.disk_generation.max(snapshot.generation);
         camera_state.disk_header = Some(snapshot.header.clone());
+        camera_state.disk_baseline = DiskBaselineState::Present;
         camera_state.last_materialized_at_ms = now;
         camera_state.expires_at_ms = expires_at(now, cidx_actual_ttl_ms);
         if camera_state.generation == 0 {
@@ -1895,6 +1938,175 @@ fn install_cidx_snapshot(
         state.cidx_disk_mirror.insert(key, mirror);
     } else {
         state.cidx_disk_mirror.remove(&key);
+    }
+}
+
+fn install_cidx_known_missing(
+    state: &mut ActualIndexState,
+    key: CameraKey,
+    volume_id: String,
+    camera: String,
+    volume_root: String,
+    cidx_path: String,
+    now: i64,
+    cidx_actual_ttl_ms: i64,
+) {
+    let dirty = {
+        let camera_state = state
+            .cameras
+            .entry(key.clone())
+            .or_insert_with(|| ActualCameraState {
+                volume_id: volume_id.clone(),
+                camera: camera.clone(),
+                volume_root: volume_root.clone(),
+                writer_id: writer_id_from_cidx_path(&cidx_path),
+                cidx_path: cidx_path.clone(),
+                hours: HashMap::new(),
+                retention_hour_keys: BTreeSet::new(),
+                deleted_hours: HashSet::new(),
+                generation: 0,
+                dirty_cidx: false,
+                disk_generation: 0,
+                disk_header: None,
+                disk_synced: true,
+                disk_baseline: DiskBaselineState::KnownMissing,
+                last_materialized_at_ms: now,
+                updated_ms: now,
+                expires_at_ms: expires_at(now, cidx_actual_ttl_ms),
+            });
+
+        camera_state.volume_root = volume_root;
+        remember_camera_cidx_identity(camera_state, &cidx_path, "");
+        camera_state.disk_generation = 0;
+        camera_state.disk_header = None;
+        camera_state.disk_baseline = DiskBaselineState::KnownMissing;
+        camera_state.last_materialized_at_ms = now;
+        camera_state.expires_at_ms = expires_at(now, cidx_actual_ttl_ms);
+        camera_has_unapplied_cidx_changes_against_mirror(camera_state, None)
+    };
+
+    if let Some(camera_state) = state.cameras.get_mut(&key) {
+        camera_state.dirty_cidx = dirty;
+        camera_state.disk_synced = !dirty;
+    }
+    state.cidx_disk_mirror.remove(&key);
+}
+
+fn mark_cidx_load_failed(
+    state: &mut ActualIndexState,
+    key: CameraKey,
+    volume_id: String,
+    camera: String,
+    volume_root: String,
+    cidx_path: String,
+    now: i64,
+    cidx_actual_ttl_ms: i64,
+) {
+    let camera_state = state
+        .cameras
+        .entry(key.clone())
+        .or_insert_with(|| ActualCameraState {
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
+            volume_root: volume_root.clone(),
+            writer_id: writer_id_from_cidx_path(&cidx_path),
+            cidx_path: cidx_path.clone(),
+            hours: HashMap::new(),
+            retention_hour_keys: BTreeSet::new(),
+            deleted_hours: HashSet::new(),
+            generation: 0,
+            dirty_cidx: false,
+            disk_generation: 0,
+            disk_header: None,
+            disk_synced: false,
+            disk_baseline: DiskBaselineState::LoadFailed,
+            last_materialized_at_ms: 0,
+            updated_ms: now,
+            expires_at_ms: expires_at(now, cidx_actual_ttl_ms),
+        });
+
+    camera_state.volume_root = volume_root;
+    remember_camera_cidx_identity(camera_state, &cidx_path, "");
+    camera_state.disk_baseline = DiskBaselineState::LoadFailed;
+    camera_state.disk_synced = false;
+    camera_state.updated_ms = now;
+    camera_state.expires_at_ms = expires_at(now, cidx_actual_ttl_ms);
+    state.cidx_disk_mirror.remove(&key);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ensure_cidx_disk_baseline_known(
+    key: CameraKey,
+    volume_id: String,
+    camera: String,
+    volume_root: String,
+    camera_path: String,
+    cidx_path: String,
+    now: i64,
+    cidx_actual_ttl_ms: i64,
+    cidx_disk_mirror_ttl_ms: i64,
+) -> bool {
+    {
+        let state = STATE.lock().unwrap();
+        if !cidx_needs_disk_read(state.cameras.get(&key)) {
+            return true;
+        }
+    }
+
+    let loaded = if cidx_path.is_empty() {
+        Err("missing_cidx_path".to_string())
+    } else {
+        cidx_load_snapshot(&cidx_path)
+    };
+
+    let mut state = STATE.lock().unwrap();
+    if !cidx_needs_disk_read(state.cameras.get(&key)) {
+        return true;
+    }
+
+    match loaded {
+        Ok(Some(snapshot)) => {
+            install_cidx_snapshot(
+                &mut state,
+                key,
+                volume_id,
+                camera,
+                volume_root,
+                camera_path,
+                cidx_path,
+                snapshot,
+                now,
+                cidx_actual_ttl_ms,
+                cidx_disk_mirror_ttl_ms,
+            );
+            true
+        }
+        Ok(None) => {
+            install_cidx_known_missing(
+                &mut state,
+                key,
+                volume_id,
+                camera,
+                volume_root,
+                cidx_path,
+                now,
+                cidx_actual_ttl_ms,
+            );
+            true
+        }
+        Err(_reason) => {
+            mark_cidx_load_failed(
+                &mut state,
+                key,
+                volume_id,
+                camera,
+                volume_root,
+                cidx_path,
+                now,
+                cidx_actual_ttl_ms,
+            );
+            false
+        }
     }
 }
 
@@ -2356,12 +2568,15 @@ fn ensure_hidx_hour_loaded_for_plan(
     {
         let mut state = STATE.lock().unwrap();
         if let Some(hour) = state.hours.get(&key).cloned() {
-            if hour.deleted {
+            if hidx_needs_disk_read(Some(&hour)) {
+                // Fall through to disk load: an Actual hit with unknown baseline is not authoritative.
+            } else if hour.deleted {
                 state.hidx_deleted_hits = state.hidx_deleted_hits.saturating_add(1);
                 return None;
+            } else {
+                state.hidx_actual_hits = state.hidx_actual_hits.saturating_add(1);
+                return Some(hour);
             }
-            state.hidx_actual_hits = state.hidx_actual_hits.saturating_add(1);
-            return Some(hour);
         }
     }
 
@@ -2377,7 +2592,9 @@ fn ensure_hidx_hour_loaded_for_plan(
         Ok(Some(loaded)) => {
             let mut state = STATE.lock().unwrap();
             if let Some(hour) = state.hours.get(&key).cloned() {
-                return Some(hour);
+                if !hidx_needs_disk_read(Some(&hour)) {
+                    return if hour.deleted { None } else { Some(hour) };
+                }
             }
             let hour = install_loaded_hidx_hour(
                 &mut state,
@@ -2399,6 +2616,11 @@ fn ensure_hidx_hour_loaded_for_plan(
         }
         Ok(None) => {
             let mut state = STATE.lock().unwrap();
+            if let Some(hour) = state.hours.get(&key).cloned() {
+                if !hidx_needs_disk_read(Some(&hour)) {
+                    return if hour.deleted { None } else { Some(hour) };
+                }
+            }
             install_known_absent_hidx_hour(
                 &mut state,
                 key.clone(),
@@ -2428,6 +2650,10 @@ fn ensure_hidx_hour_loaded_for_plan(
         }
         Err(_reason) => {
             let mut state = STATE.lock().unwrap();
+            if let Some(hour) = state.hours.get_mut(&key) {
+                hour.disk_baseline = DiskBaselineState::LoadFailed;
+                hour.disk_synced = false;
+            }
             state.hidx_actual_load_failures = state.hidx_actual_load_failures.saturating_add(1);
             None
         }
@@ -3073,6 +3299,7 @@ pub fn mark_hour_deleted(
         disk_generation: generation,
         disk_header: None,
         disk_synced: true,
+        disk_baseline: DiskBaselineState::KnownMissing,
         last_materialized_at_ms: now,
         loaded_from: "delete_done".to_string(),
         expires_at_ms: expires_at(now, hidx_actual_tail_ttl_ms),
@@ -3159,6 +3386,7 @@ pub fn cidx_restore_entries(entries: Vec<CidxRestoreEntryTerm>) -> u64 {
                     disk_generation: 0,
                     disk_header: None,
                     disk_synced: false,
+                    disk_baseline: DiskBaselineState::Unknown,
                     last_materialized_at_ms: 0,
                     updated_ms: now,
                     expires_at_ms: TTL_INFINITY_MS,
@@ -3255,7 +3483,7 @@ pub fn cidx_camera_snapshot_term<'a>(
     {
         let mut state = STATE.lock().unwrap();
         state.cidx_actual_reads = state.cidx_actual_reads.saturating_add(1);
-        if state.cameras.contains_key(&key) {
+        if !cidx_needs_disk_read(state.cameras.get(&key)) {
             remember_camera_cidx_identity_for_key(
                 &mut state,
                 &key,
@@ -3274,33 +3502,19 @@ pub fn cidx_camera_snapshot_term<'a>(
         state.cidx_actual_misses = state.cidx_actual_misses.saturating_add(1);
     }
 
-    let loaded = if cidx_path.is_empty() {
-        Ok(None)
-    } else {
-        cidx_load_snapshot(&cidx_path)
-    };
+    ensure_cidx_disk_baseline_known(
+        key.clone(),
+        volume_id.clone(),
+        camera.clone(),
+        volume_root,
+        camera_path,
+        cidx_path,
+        now,
+        cidx_actual_ttl_ms,
+        cidx_disk_mirror_ttl_ms,
+    );
 
-    let mut state = STATE.lock().unwrap();
-    match loaded {
-        Ok(Some(snapshot)) => {
-            install_cidx_snapshot(
-                &mut state,
-                key.clone(),
-                volume_id.clone(),
-                camera.clone(),
-                volume_root,
-                camera_path,
-                cidx_path,
-                snapshot,
-                now,
-                cidx_actual_ttl_ms,
-                cidx_disk_mirror_ttl_ms,
-            );
-        }
-        Ok(None) => {}
-        Err(_reason) => {}
-    }
-
+    let state = STATE.lock().unwrap();
     let Some(camera_state) = state.cameras.get(&CameraKey { volume_id, camera }) else {
         return Term::map_new(env)
             .map_put("status", "not_found")?
@@ -3395,7 +3609,7 @@ pub fn cidx_ensure_camera_loaded(
     {
         let mut state = STATE.lock().unwrap();
         state.cidx_actual_reads = state.cidx_actual_reads.saturating_add(1);
-        if state.cameras.contains_key(&key) {
+        if !cidx_needs_disk_read(state.cameras.get(&key)) {
             remember_camera_cidx_identity_for_key(
                 &mut state,
                 &key,
@@ -3413,36 +3627,17 @@ pub fn cidx_ensure_camera_loaded(
         state.cidx_actual_misses = state.cidx_actual_misses.saturating_add(1);
     }
 
-    let loaded = if cidx_path.is_empty() {
-        Ok(None)
-    } else {
-        cidx_load_snapshot(&cidx_path)
-    };
-
-    let mut state = STATE.lock().unwrap();
-    if state.cameras.contains_key(&key) {
-        return true;
-    }
-
-    match loaded {
-        Ok(Some(snapshot)) => {
-            install_cidx_snapshot(
-                &mut state,
-                key,
-                volume_id,
-                camera,
-                volume_root,
-                camera_path,
-                cidx_path,
-                snapshot,
-                now,
-                cidx_actual_ttl_ms,
-                cidx_disk_mirror_ttl_ms,
-            );
-            true
-        }
-        Ok(None) | Err(_) => false,
-    }
+    ensure_cidx_disk_baseline_known(
+        key,
+        volume_id,
+        camera,
+        volume_root,
+        camera_path,
+        cidx_path,
+        now,
+        cidx_actual_ttl_ms,
+        cidx_disk_mirror_ttl_ms,
+    )
 }
 
 pub fn cidx_ensure_disk_baseline(
@@ -3467,7 +3662,7 @@ pub fn cidx_ensure_disk_baseline(
     {
         let mut state = STATE.lock().unwrap();
         state.cidx_actual_reads = state.cidx_actual_reads.saturating_add(1);
-        if state.cameras.contains_key(&key) {
+        if !cidx_needs_disk_read(state.cameras.get(&key)) {
             remember_camera_cidx_identity_for_key(
                 &mut state,
                 &key,
@@ -3494,44 +3689,21 @@ pub fn cidx_ensure_disk_baseline(
             }
             None => {
                 state.cidx_actual_misses = state.cidx_actual_misses.saturating_add(1);
-                return false;
             }
         }
     }
 
-    let loaded = if cidx_path.is_empty() {
-        Ok(None)
-    } else {
-        cidx_load_snapshot(&cidx_path)
-    };
-
-    match loaded {
-        Ok(Some(snapshot)) => {
-            let mut state = STATE.lock().unwrap();
-            install_cidx_snapshot(
-                &mut state,
-                key,
-                volume_id,
-                camera,
-                volume_root,
-                camera_path,
-                cidx_path,
-                snapshot,
-                now,
-                cidx_actual_ttl_ms,
-                cidx_disk_mirror_ttl_ms,
-            );
-            true
-        }
-        Ok(None) => {
-            let state = STATE.lock().unwrap();
-            state
-                .cameras
-                .get(&key)
-                .is_some_and(|camera_state| camera_state.disk_generation == 0)
-        }
-        Err(_) => false,
-    }
+    ensure_cidx_disk_baseline_known(
+        key,
+        volume_id,
+        camera,
+        volume_root,
+        camera_path,
+        cidx_path,
+        now,
+        cidx_actual_ttl_ms,
+        cidx_disk_mirror_ttl_ms,
+    )
 }
 
 #[cfg(test)]
@@ -4108,6 +4280,13 @@ fn cidx_materialize_job(
     key: &CameraKey,
     camera: &ActualCameraState,
 ) -> Result<Option<CidxMaterializeJob>, &'static str> {
+    if matches!(
+        camera.disk_baseline,
+        DiskBaselineState::Unknown | DiskBaselineState::LoadFailed
+    ) {
+        return Err("unknown_cidx_disk_baseline");
+    }
+
     if camera.cidx_path.is_empty() {
         return Err("missing_cidx_path");
     }
@@ -4235,6 +4414,13 @@ fn hidx_materialize_job(
     hour: &ActualHourState,
     mirror: Option<&HidxDiskMirrorState>,
 ) -> Result<Option<HidxMaterializePlan>, String> {
+    if matches!(
+        hour.disk_baseline,
+        DiskBaselineState::Unknown | DiskBaselineState::LoadFailed
+    ) {
+        return Err("hidx_materialize_unknown_disk_baseline".to_string());
+    }
+
     if hour.hidx_path.is_empty() {
         return Err("hidx_materialize_missing_path".to_string());
     }
@@ -5114,6 +5300,7 @@ fn install_repair_file_hour(
         disk_generation: 0,
         disk_header: None,
         disk_synced: false,
+        disk_baseline: DiskBaselineState::Unknown,
         last_materialized_at_ms: 0,
         loaded_from: "repair_files".to_string(),
         expires_at_ms: expires_at(now, hidx_actual_ttl_ms),
@@ -5564,21 +5751,25 @@ fn hidx_hour_snapshot(
         );
 
         if let Some(hour) = state.hours.get(&key).cloned() {
-            if hour.deleted {
-                state.hidx_deleted_hits = state.hidx_deleted_hits.saturating_add(1);
-                return Snapshot::Deleted {
-                    volume_id,
-                    camera,
-                    hour_key,
-                    source: "hidx_actual_absent".to_string(),
+            if hidx_needs_disk_read(Some(&hour)) {
+                // Fall through to disk load: a partial Actual hour is not an authoritative read.
+            } else {
+                if hour.deleted {
+                    state.hidx_deleted_hits = state.hidx_deleted_hits.saturating_add(1);
+                    return Snapshot::Deleted {
+                        volume_id,
+                        camera,
+                        hour_key,
+                        source: "hidx_actual_absent".to_string(),
+                    };
+                }
+                state.hidx_actual_hits = state.hidx_actual_hits.saturating_add(1);
+                ensure_cidx_summary_matches_hidx_hour(&mut state, &hour, now, cidx_actual_ttl_ms);
+                return Snapshot::Present {
+                    source: "hidx_actual".to_string(),
+                    hour,
                 };
             }
-            state.hidx_actual_hits = state.hidx_actual_hits.saturating_add(1);
-            ensure_cidx_summary_matches_hidx_hour(&mut state, &hour, now, cidx_actual_ttl_ms);
-            return Snapshot::Present {
-                source: "hidx_actual".to_string(),
-                hour,
-            };
         }
     }
 
@@ -5596,6 +5787,29 @@ fn hidx_hour_snapshot(
     match load_hidx_hour_from_file(&hidx_path) {
         Ok(Some(loaded)) => {
             let mut state = STATE.lock().unwrap();
+            if let Some(hour) = state.hours.get(&key).cloned() {
+                if !hidx_needs_disk_read(Some(&hour)) {
+                    return if hour.deleted {
+                        Snapshot::Deleted {
+                            volume_id,
+                            camera,
+                            hour_key,
+                            source: "hidx_actual_absent".to_string(),
+                        }
+                    } else {
+                        ensure_cidx_summary_matches_hidx_hour(
+                            &mut state,
+                            &hour,
+                            now,
+                            cidx_actual_ttl_ms,
+                        );
+                        Snapshot::Present {
+                            source: "hidx_actual".to_string(),
+                            hour,
+                        }
+                    };
+                }
+            }
             let hour = install_loaded_hidx_hour(
                 &mut state,
                 key,
@@ -5680,6 +5894,10 @@ fn hidx_hour_snapshot(
         }
         Err(reason) => {
             let mut state = STATE.lock().unwrap();
+            if let Some(hour) = state.hours.get_mut(&key) {
+                hour.disk_baseline = DiskBaselineState::LoadFailed;
+                hour.disk_synced = false;
+            }
             state.hidx_actual_load_failures = state.hidx_actual_load_failures.saturating_add(1);
             Snapshot::NotFound {
                 volume_id,
@@ -5796,7 +6014,7 @@ fn install_loaded_hidx_hour(
         );
     }
 
-    let hour = ActualHourState {
+    let mut hour = ActualHourState {
         volume_id: volume_id.clone(),
         camera: camera.clone(),
         hour_key: hour_key.clone(),
@@ -5810,6 +6028,7 @@ fn install_loaded_hidx_hour(
         disk_generation: loaded.header.generation,
         disk_header: Some(loaded.header.clone()),
         disk_synced: true,
+        disk_baseline: DiskBaselineState::Present,
         last_materialized_at_ms: now,
         loaded_from: "hidx_file".to_string(),
         expires_at_ms: expires_at(now, hidx_actual_ttl_ms),
@@ -5817,6 +6036,20 @@ fn install_loaded_hidx_hour(
         deleted: false,
         updated_ms: now,
     };
+
+    if let Some(existing) = state.hours.get(&key) {
+        hour.generation = hour.generation.max(existing.generation);
+        hour.expires_at_ms = hour.expires_at_ms.max(existing.expires_at_ms);
+        hour.is_head = existing.is_head;
+        hour.updated_ms = hour.updated_ms.max(existing.updated_ms);
+        for (segment_id, segment) in &existing.segments {
+            if segment.hidx_seq == 0 || segment.status != SegmentStatus::Present {
+                hour.segments.insert(segment_id.clone(), segment.clone());
+            }
+        }
+        hour.dirty_hidx = hidx_hour_has_materializable_changes(&hour);
+        hour.disk_synced = !hour.dirty_hidx && hour.disk_generation >= hour.generation;
+    }
 
     let summary = hour_summary(&hour);
     state.hidx_disk_mirror.remove(&key);
@@ -5936,6 +6169,7 @@ fn install_known_absent_hidx_hour(
         disk_generation: generation,
         disk_header: None,
         disk_synced: true,
+        disk_baseline: DiskBaselineState::KnownMissing,
         last_materialized_at_ms: now,
         loaded_from: loaded_from.to_string(),
         expires_at_ms: expires_at(now, hidx_actual_ttl_ms),
@@ -5947,6 +6181,144 @@ fn install_known_absent_hidx_hour(
     state.hidx_disk_mirror.remove(&key);
     state.hours.insert(key.clone(), hour);
     index_hour(state, &key);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_empty_hidx_baseline_hour(
+    state: &mut ActualIndexState,
+    key: HourKey,
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    volume_root: String,
+    hour_path: String,
+    hidx_path: String,
+    disk_baseline: DiskBaselineState,
+    hidx_actual_ttl_ms: i64,
+    now: i64,
+    loaded_from: &str,
+) {
+    if !hidx_needs_disk_read(state.hours.get(&key)) {
+        return;
+    }
+
+    let hour = ActualHourState {
+        volume_id,
+        camera,
+        hour_key,
+        volume_root,
+        hour_path,
+        hidx_path,
+        layout: HIDX_LAYOUT_UNKNOWN,
+        segments: HashMap::new(),
+        generation: 0,
+        dirty_hidx: false,
+        disk_generation: 0,
+        disk_header: None,
+        disk_synced: disk_baseline == DiskBaselineState::KnownMissing,
+        disk_baseline,
+        last_materialized_at_ms: 0,
+        loaded_from: loaded_from.to_string(),
+        expires_at_ms: expires_at(now, hidx_actual_ttl_ms),
+        is_head: false,
+        deleted: false,
+        updated_ms: now,
+    };
+
+    state.hidx_disk_mirror.remove(&key);
+    state.hours.insert(key.clone(), hour);
+    index_hour(state, &key);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ensure_hidx_disk_baseline_known(
+    key: HourKey,
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    volume_root: String,
+    hour_path: String,
+    hidx_path: String,
+    hidx_actual_ttl_ms: i64,
+    hidx_disk_mirror_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+    now: i64,
+) -> bool {
+    {
+        let state = STATE.lock().unwrap();
+        if !hidx_needs_disk_read(state.hours.get(&key)) {
+            return true;
+        }
+    }
+
+    let loaded = if hidx_path.is_empty() {
+        Err("missing_hidx_path".to_string())
+    } else {
+        load_hidx_hour_from_file(&hidx_path)
+    };
+
+    let mut state = STATE.lock().unwrap();
+    if !hidx_needs_disk_read(state.hours.get(&key)) {
+        return true;
+    }
+
+    match loaded {
+        Ok(Some(loaded)) => {
+            install_loaded_hidx_hour(
+                &mut state,
+                key,
+                volume_id,
+                camera,
+                hour_key,
+                volume_root,
+                hour_path,
+                hidx_path,
+                loaded,
+                hidx_actual_ttl_ms,
+                hidx_disk_mirror_ttl_ms,
+                cidx_actual_ttl_ms,
+                now,
+            );
+            state.hidx_actual_cold_loads = state.hidx_actual_cold_loads.saturating_add(1);
+            true
+        }
+        Ok(None) => {
+            install_empty_hidx_baseline_hour(
+                &mut state,
+                key,
+                volume_id,
+                camera,
+                hour_key,
+                volume_root,
+                hour_path,
+                hidx_path,
+                DiskBaselineState::KnownMissing,
+                hidx_actual_ttl_ms,
+                now,
+                "hidx_file_not_found",
+            );
+            state.hidx_not_found = state.hidx_not_found.saturating_add(1);
+            true
+        }
+        Err(_reason) => {
+            install_empty_hidx_baseline_hour(
+                &mut state,
+                key,
+                volume_id,
+                camera,
+                hour_key,
+                volume_root,
+                hour_path,
+                hidx_path,
+                DiskBaselineState::LoadFailed,
+                hidx_actual_ttl_ms,
+                now,
+                "hidx_file_error",
+            );
+            state.hidx_actual_load_failures = state.hidx_actual_load_failures.saturating_add(1);
+            false
+        }
+    }
 }
 
 fn hidx_disk_mirror_segments_from_hour(
@@ -6257,6 +6629,7 @@ fn put_camera_summary(
                 disk_generation: 0,
                 disk_header: None,
                 disk_synced: false,
+                disk_baseline: DiskBaselineState::Unknown,
                 last_materialized_at_ms: 0,
                 updated_ms: now_ms,
                 expires_at_ms: expires_at(now_ms, cidx_actual_ttl_ms),
@@ -8008,6 +8381,13 @@ fn camera_has_materializable_cidx_delta(
     key: &CameraKey,
     camera: &ActualCameraState,
 ) -> bool {
+    if matches!(
+        camera.disk_baseline,
+        DiskBaselineState::Unknown | DiskBaselineState::LoadFailed
+    ) {
+        return false;
+    }
+
     let mirror = state.cidx_disk_mirror.get(key);
     camera.dirty_cidx
         && camera
@@ -8831,6 +9211,10 @@ fn join_path(left: &str, right: &str) -> String {
     } else {
         format!("{left}/{right}")
     }
+}
+
+fn camera_path_from_volume_root(volume_root: &str, camera: &str) -> String {
+    join_path(&join_path(volume_root, "segments"), camera)
 }
 
 fn segment_status_str(status: SegmentStatus) -> &'static str {

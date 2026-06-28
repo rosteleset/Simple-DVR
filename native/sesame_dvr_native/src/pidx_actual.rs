@@ -102,6 +102,14 @@ struct PreviewHourSummary {
     generation: u64,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum PidxDiskBaselineState {
+    Unknown,
+    Present,
+    KnownMissing,
+    LoadFailed,
+}
+
 #[derive(Clone)]
 struct PidxHourState {
     volume_id: String,
@@ -116,6 +124,7 @@ struct PidxHourState {
     disk_generation: u64,
     dirty: bool,
     disk_synced: bool,
+    disk_baseline: PidxDiskBaselineState,
     deleted: bool,
     updated_ms: i64,
     expires_at_ms: i64,
@@ -134,6 +143,7 @@ struct PidxCameraState {
     disk_generation: u64,
     dirty: bool,
     disk_synced: bool,
+    disk_baseline: PidxDiskBaselineState,
     updated_ms: i64,
     expires_at_ms: i64,
 }
@@ -357,7 +367,7 @@ pub(crate) fn upsert_preview_with_mode(
     };
 
     let mut state = STATE.lock().unwrap();
-    ensure_hour_loaded(
+    let hour_loaded = ensure_hour_loaded(
         env,
         &mut state,
         &hour_key_struct,
@@ -372,7 +382,7 @@ pub(crate) fn upsert_preview_with_mode(
         actual_ttl_ms,
         disk_mirror_ttl_ms,
     );
-    ensure_camera_loaded(
+    let camera_loaded = ensure_camera_loaded(
         env,
         &mut state,
         &camera_key,
@@ -385,6 +395,12 @@ pub(crate) fn upsert_preview_with_mode(
         actual_ttl_ms,
         disk_mirror_ttl_ms,
     );
+    if !hour_loaded || !camera_loaded {
+        return PidxUpsertResult {
+            generation: 0,
+            replaced_previews: 0,
+        };
+    }
     ensure_hour_mirror_before_mutation(&mut state, &hour_key_struct, now, disk_mirror_ttl_ms);
     ensure_camera_mirror_before_mutation(&mut state, &camera_key, now, disk_mirror_ttl_ms);
 
@@ -471,7 +487,7 @@ fn pidx_upsert_result_term<'a>(env: Env<'a>, result: PidxUpsertResult) -> NifRes
         .map_put("status", "ok")?
         .map_put("generation", result.generation)?
         .map_put("replacedPreviews", result.replaced_previews)?
-        .map_put("dirty", true)
+        .map_put("dirty", result.generation > 0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -513,7 +529,7 @@ fn replace_existing_format_previews(
             hour_key: summary.hour_key.clone(),
         };
 
-        ensure_hour_loaded(
+        if !ensure_hour_loaded(
             env,
             state,
             &hour_key_struct,
@@ -527,7 +543,9 @@ fn replace_existing_format_previews(
             now,
             actual_ttl_ms,
             disk_mirror_ttl_ms,
-        );
+        ) {
+            continue;
+        }
         ensure_hour_mirror_before_mutation(state, &hour_key_struct, now, disk_mirror_ttl_ms);
 
         if let Some(hour) = state.hours.get_mut(&hour_key_struct) {
@@ -625,7 +643,7 @@ pub fn retention_cleanup<'a>(
     let mut deleted = 0_u64;
     let mut state = STATE.lock().unwrap();
 
-    ensure_camera_loaded(
+    let camera_loaded = ensure_camera_loaded(
         env,
         &mut state,
         &camera_key,
@@ -638,6 +656,14 @@ pub fn retention_cleanup<'a>(
         actual_ttl_ms,
         disk_mirror_ttl_ms,
     );
+    if !camera_loaded {
+        return Ok(Term::map_new(env)
+            .map_put("status", "error")?
+            .map_put("reason", "pidx_camera_baseline_load_failed")?
+            .map_put("changedHours", changed)?
+            .map_put("deletedHours", deleted)?
+            .map_put("generation", 0_u64)?);
+    }
     ensure_camera_mirror_before_mutation(&mut state, &camera_key, now, disk_mirror_ttl_ms);
 
     let generation = next_generation();
@@ -714,7 +740,7 @@ pub fn retention_plan<'a>(
 
     let mut summaries = {
         let mut state = STATE.lock().unwrap();
-        ensure_camera_loaded(
+        let camera_loaded = ensure_camera_loaded(
             env,
             &mut state,
             &camera_key,
@@ -727,24 +753,27 @@ pub fn retention_plan<'a>(
             actual_ttl_ms,
             disk_mirror_ttl_ms,
         );
-
-        state
-            .cameras
-            .get(&camera_key)
-            .map(|camera_state| {
-                camera_state
-                    .hours
-                    .values()
-                    .filter(|summary| {
-                        summary
-                            .from_unix_ms
-                            .map(|from_unix_ms| from_unix_ms < cutoff_ms)
-                            .unwrap_or(false)
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
+        if !camera_loaded {
+            Vec::new()
+        } else {
+            state
+                .cameras
+                .get(&camera_key)
+                .map(|camera_state| {
+                    camera_state
+                        .hours
+                        .values()
+                        .filter(|summary| {
+                            summary
+                                .from_unix_ms
+                                .map(|from_unix_ms| from_unix_ms < cutoff_ms)
+                                .unwrap_or(false)
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        }
     };
 
     summaries.sort_by(|left, right| {
@@ -772,7 +801,7 @@ pub fn retention_plan<'a>(
                 hour_key: summary.hour_key.clone(),
             };
 
-            ensure_hour_loaded(
+            if !ensure_hour_loaded(
                 env,
                 &mut state,
                 &hour_key_struct,
@@ -786,7 +815,9 @@ pub fn retention_plan<'a>(
                 now,
                 actual_ttl_ms,
                 disk_mirror_ttl_ms,
-            );
+            ) {
+                continue;
+            }
 
             let Some(hour) = state.hours.get(&hour_key_struct) else {
                 continue;
@@ -857,7 +888,7 @@ pub fn hour_snapshot<'a>(
 
     let hour = {
         let mut state = STATE.lock().unwrap();
-        ensure_hour_loaded(
+        let loaded = ensure_hour_loaded(
             env,
             &mut state,
             &hour_key_struct,
@@ -872,7 +903,11 @@ pub fn hour_snapshot<'a>(
             actual_ttl_ms,
             disk_mirror_ttl_ms,
         );
-        state.hours.get(&hour_key_struct).cloned()
+        if loaded {
+            state.hours.get(&hour_key_struct).cloned()
+        } else {
+            None
+        }
     };
 
     match hour {
@@ -905,7 +940,7 @@ pub fn camera_snapshot<'a>(
 
     let camera_state = {
         let mut state = STATE.lock().unwrap();
-        ensure_camera_loaded(
+        let loaded = ensure_camera_loaded(
             env,
             &mut state,
             &camera_key,
@@ -918,7 +953,11 @@ pub fn camera_snapshot<'a>(
             actual_ttl_ms,
             disk_mirror_ttl_ms,
         );
-        state.cameras.get(&camera_key).cloned()
+        if loaded {
+            state.cameras.get(&camera_key).cloned()
+        } else {
+            None
+        }
     };
 
     match camera_state {
@@ -962,7 +1001,7 @@ pub fn preview_mark_status<'a>(
     };
 
     let mut state = STATE.lock().unwrap();
-    ensure_hour_loaded(
+    let hour_loaded = ensure_hour_loaded(
         env,
         &mut state,
         &hour_key_struct,
@@ -977,7 +1016,7 @@ pub fn preview_mark_status<'a>(
         actual_ttl_ms,
         disk_mirror_ttl_ms,
     );
-    ensure_camera_loaded(
+    let camera_loaded = ensure_camera_loaded(
         env,
         &mut state,
         &camera_key,
@@ -990,6 +1029,13 @@ pub fn preview_mark_status<'a>(
         actual_ttl_ms,
         disk_mirror_ttl_ms,
     );
+    if !hour_loaded || !camera_loaded {
+        return Ok(Term::map_new(env)
+            .map_put("status", "error")?
+            .map_put("reason", "pidx_baseline_load_failed")?
+            .map_put("updatedPreviews", 0_u64)?
+            .map_put("generation", 0_u64)?);
+    }
     ensure_hour_mirror_before_mutation(&mut state, &hour_key_struct, now, disk_mirror_ttl_ms);
     ensure_camera_mirror_before_mutation(&mut state, &camera_key, now, disk_mirror_ttl_ms);
 
@@ -1068,7 +1114,7 @@ pub fn preview_delete_done<'a>(
     };
 
     let mut state = STATE.lock().unwrap();
-    ensure_hour_loaded(
+    let hour_loaded = ensure_hour_loaded(
         env,
         &mut state,
         &hour_key_struct,
@@ -1083,7 +1129,7 @@ pub fn preview_delete_done<'a>(
         actual_ttl_ms,
         disk_mirror_ttl_ms,
     );
-    ensure_camera_loaded(
+    let camera_loaded = ensure_camera_loaded(
         env,
         &mut state,
         &camera_key,
@@ -1096,6 +1142,13 @@ pub fn preview_delete_done<'a>(
         actual_ttl_ms,
         disk_mirror_ttl_ms,
     );
+    if !hour_loaded || !camera_loaded {
+        return Ok(Term::map_new(env)
+            .map_put("status", "error")?
+            .map_put("reason", "pidx_baseline_load_failed")?
+            .map_put("deletedPreviews", 0_u64)?
+            .map_put("generation", 0_u64)?);
+    }
     ensure_hour_mirror_before_mutation(&mut state, &hour_key_struct, now, disk_mirror_ttl_ms);
     ensure_camera_mirror_before_mutation(&mut state, &camera_key, now, disk_mirror_ttl_ms);
 
@@ -1315,14 +1368,22 @@ fn collect_materialize_jobs(state: &PidxState, limit: u64) -> Vec<PidxJob> {
     let mut jobs = Vec::new();
     let limit = limit.max(1) as usize;
 
-    for hour in state.hours.values().filter(|hour| hour.dirty) {
+    for hour in state
+        .hours
+        .values()
+        .filter(|hour| hour.dirty && pidx_hour_baseline_materializable(hour))
+    {
         if jobs.len() >= limit {
             return jobs;
         }
         jobs.push(PidxJob::Hour(hour.clone()));
     }
 
-    for camera in state.cameras.values().filter(|camera| camera.dirty) {
+    for camera in state
+        .cameras
+        .values()
+        .filter(|camera| camera.dirty && pidx_camera_baseline_materializable(camera))
+    {
         if jobs.len() >= limit {
             return jobs;
         }
@@ -1343,6 +1404,7 @@ fn ack_materialized(ack: PidxAck, actual_ttl_ms: i64, disk_mirror_ttl_ms: i64) {
                     hour.disk_generation = header.generation;
                     hour.dirty = false;
                     hour.disk_synced = true;
+                    hour.disk_baseline = PidxDiskBaselineState::Present;
                     hour.expires_at_ms = expires_at(now, actual_ttl_ms);
                     state.hour_disk_mirror.remove(&key);
                     state.materializer_acks = state.materializer_acks.saturating_add(1);
@@ -1357,6 +1419,7 @@ fn ack_materialized(ack: PidxAck, actual_ttl_ms: i64, disk_mirror_ttl_ms: i64) {
                     camera.disk_generation = header.generation;
                     camera.dirty = false;
                     camera.disk_synced = true;
+                    camera.disk_baseline = PidxDiskBaselineState::Present;
                     camera.expires_at_ms = expires_at(now, actual_ttl_ms);
                     state.camera_disk_mirror.remove(&key);
                     state.materializer_acks = state.materializer_acks.saturating_add(1);
@@ -1365,6 +1428,42 @@ fn ack_materialized(ack: PidxAck, actual_ttl_ms: i64, disk_mirror_ttl_ms: i64) {
             }
             let _ = disk_mirror_ttl_ms;
         }
+    }
+}
+
+fn pidx_hour_needs_disk_read(hour: &PidxHourState) -> bool {
+    matches!(
+        hour.disk_baseline,
+        PidxDiskBaselineState::Unknown | PidxDiskBaselineState::LoadFailed
+    )
+}
+
+fn pidx_camera_needs_disk_read(camera: &PidxCameraState) -> bool {
+    matches!(
+        camera.disk_baseline,
+        PidxDiskBaselineState::Unknown | PidxDiskBaselineState::LoadFailed
+    )
+}
+
+fn pidx_hour_baseline_materializable(hour: &PidxHourState) -> bool {
+    matches!(
+        hour.disk_baseline,
+        PidxDiskBaselineState::Present | PidxDiskBaselineState::KnownMissing
+    )
+}
+
+fn pidx_camera_baseline_materializable(camera: &PidxCameraState) -> bool {
+    matches!(
+        camera.disk_baseline,
+        PidxDiskBaselineState::Present | PidxDiskBaselineState::KnownMissing
+    )
+}
+
+fn pidx_failed_load_baseline(path: &str) -> PidxDiskBaselineState {
+    if !path.is_empty() && !Path::new(path).exists() {
+        PidxDiskBaselineState::KnownMissing
+    } else {
+        PidxDiskBaselineState::LoadFailed
     }
 }
 
@@ -1383,16 +1482,21 @@ fn ensure_hour_loaded(
     now: i64,
     actual_ttl_ms: i64,
     disk_mirror_ttl_ms: i64,
-) {
+) -> bool {
     state.reads = state.reads.saturating_add(1);
 
     if let Some(hour) = state.hours.get_mut(key) {
-        state.hits = state.hits.saturating_add(1);
-        hour.expires_at_ms = expires_at(now, actual_ttl_ms);
-        return;
+        if pidx_hour_needs_disk_read(hour) {
+            // Fall through to disk load: partial Actual state is not authoritative.
+        } else {
+            state.hits = state.hits.saturating_add(1);
+            hour.expires_at_ms = expires_at(now, actual_ttl_ms);
+            return true;
+        }
     }
 
     state.misses = state.misses.saturating_add(1);
+    let existing = state.hours.get(key).cloned();
 
     match load_hour_from_pidx(
         env,
@@ -1406,7 +1510,19 @@ fn ensure_hour_loaded(
     ) {
         Ok((hour, header, bytes)) => {
             let mut hour = hour;
+            if let Some(existing) = existing {
+                hour.generation = hour.generation.max(existing.generation);
+                hour.updated_ms = hour.updated_ms.max(existing.updated_ms);
+                hour.expires_at_ms = hour.expires_at_ms.max(existing.expires_at_ms);
+                hour.deleted = existing.deleted;
+                for (preview_key, preview) in existing.previews {
+                    hour.previews.insert(preview_key, preview);
+                }
+                hour.dirty = existing.dirty;
+                hour.disk_synced = !hour.dirty && hour.disk_generation >= hour.generation;
+            }
             hour.expires_at_ms = expires_at(now, actual_ttl_ms);
+            hour.disk_baseline = PidxDiskBaselineState::Present;
             if header.generation > 0 {
                 state.hour_disk_mirror.insert(
                     key.clone(),
@@ -1419,26 +1535,67 @@ fn ensure_hour_loaded(
                     },
                 );
                 hour.disk_generation = header.generation;
-                hour.disk_synced = true;
+                hour.disk_synced = !hour.dirty && hour.disk_generation >= hour.generation;
             }
             state.hours.insert(key.clone(), hour);
+            true
         }
         Err(_reason) => {
-            state.load_failures = state.load_failures.saturating_add(1);
-            state.hours.insert(
-                key.clone(),
-                empty_hour_state(
-                    volume_id,
-                    volume_root,
-                    writer_id,
-                    camera,
-                    hour_key,
-                    preview_dir,
-                    hour_pidx_path,
-                    now,
-                    actual_ttl_ms,
-                ),
-            );
+            let baseline = pidx_failed_load_baseline(hour_pidx_path);
+            if baseline == PidxDiskBaselineState::KnownMissing {
+                match state.hours.get_mut(key) {
+                    Some(hour) => {
+                        hour.disk_baseline = PidxDiskBaselineState::KnownMissing;
+                        hour.disk_synced = !hour.dirty;
+                        hour.expires_at_ms = expires_at(now, actual_ttl_ms);
+                    }
+                    None => {
+                        state.hours.insert(
+                            key.clone(),
+                            empty_hour_state(
+                                volume_id,
+                                volume_root,
+                                writer_id,
+                                camera,
+                                hour_key,
+                                preview_dir,
+                                hour_pidx_path,
+                                PidxDiskBaselineState::KnownMissing,
+                                now,
+                                actual_ttl_ms,
+                            ),
+                        );
+                    }
+                }
+                true
+            } else {
+                state.load_failures = state.load_failures.saturating_add(1);
+                match state.hours.get_mut(key) {
+                    Some(hour) => {
+                        hour.disk_baseline = PidxDiskBaselineState::LoadFailed;
+                        hour.disk_synced = false;
+                        hour.expires_at_ms = expires_at(now, actual_ttl_ms);
+                    }
+                    None => {
+                        state.hours.insert(
+                            key.clone(),
+                            empty_hour_state(
+                                volume_id,
+                                volume_root,
+                                writer_id,
+                                camera,
+                                hour_key,
+                                preview_dir,
+                                hour_pidx_path,
+                                PidxDiskBaselineState::LoadFailed,
+                                now,
+                                actual_ttl_ms,
+                            ),
+                        );
+                    }
+                }
+                false
+            }
         }
     }
 }
@@ -1456,16 +1613,21 @@ fn ensure_camera_loaded(
     now: i64,
     actual_ttl_ms: i64,
     disk_mirror_ttl_ms: i64,
-) {
+) -> bool {
     state.reads = state.reads.saturating_add(1);
 
     if let Some(camera_state) = state.cameras.get_mut(key) {
-        state.hits = state.hits.saturating_add(1);
-        camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
-        return;
+        if pidx_camera_needs_disk_read(camera_state) {
+            // Fall through to disk load: partial Actual state is not authoritative.
+        } else {
+            state.hits = state.hits.saturating_add(1);
+            camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
+            return true;
+        }
     }
 
     state.misses = state.misses.saturating_add(1);
+    let existing = state.cameras.get(key).cloned();
 
     match load_camera_from_pidx(
         env,
@@ -1477,7 +1639,22 @@ fn ensure_camera_loaded(
     ) {
         Ok((camera_state, header, bytes)) => {
             let mut camera_state = camera_state;
+            if let Some(existing) = existing {
+                camera_state.generation = camera_state.generation.max(existing.generation);
+                camera_state.updated_ms = camera_state.updated_ms.max(existing.updated_ms);
+                camera_state.expires_at_ms = camera_state.expires_at_ms.max(existing.expires_at_ms);
+                for (hour_key, summary) in existing.hours {
+                    camera_state.hours.insert(hour_key, summary);
+                }
+                for hour_key in existing.deleted_hours {
+                    camera_state.deleted_hours.insert(hour_key);
+                }
+                camera_state.dirty = existing.dirty;
+                camera_state.disk_synced =
+                    !camera_state.dirty && camera_state.disk_generation >= camera_state.generation;
+            }
             camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
+            camera_state.disk_baseline = PidxDiskBaselineState::Present;
             if header.generation > 0 {
                 state.camera_disk_mirror.insert(
                     key.clone(),
@@ -1490,24 +1667,64 @@ fn ensure_camera_loaded(
                     },
                 );
                 camera_state.disk_generation = header.generation;
-                camera_state.disk_synced = true;
+                camera_state.disk_synced =
+                    !camera_state.dirty && camera_state.disk_generation >= camera_state.generation;
             }
             state.cameras.insert(key.clone(), camera_state);
+            true
         }
         Err(_reason) => {
-            state.load_failures = state.load_failures.saturating_add(1);
-            state.cameras.insert(
-                key.clone(),
-                empty_camera_state(
-                    volume_id,
-                    volume_root,
-                    writer_id,
-                    camera,
-                    camera_pidx_path,
-                    now,
-                    actual_ttl_ms,
-                ),
-            );
+            let baseline = pidx_failed_load_baseline(camera_pidx_path);
+            if baseline == PidxDiskBaselineState::KnownMissing {
+                match state.cameras.get_mut(key) {
+                    Some(camera_state) => {
+                        camera_state.disk_baseline = PidxDiskBaselineState::KnownMissing;
+                        camera_state.disk_synced = !camera_state.dirty;
+                        camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
+                    }
+                    None => {
+                        state.cameras.insert(
+                            key.clone(),
+                            empty_camera_state(
+                                volume_id,
+                                volume_root,
+                                writer_id,
+                                camera,
+                                camera_pidx_path,
+                                PidxDiskBaselineState::KnownMissing,
+                                now,
+                                actual_ttl_ms,
+                            ),
+                        );
+                    }
+                }
+                true
+            } else {
+                state.load_failures = state.load_failures.saturating_add(1);
+                match state.cameras.get_mut(key) {
+                    Some(camera_state) => {
+                        camera_state.disk_baseline = PidxDiskBaselineState::LoadFailed;
+                        camera_state.disk_synced = false;
+                        camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
+                    }
+                    None => {
+                        state.cameras.insert(
+                            key.clone(),
+                            empty_camera_state(
+                                volume_id,
+                                volume_root,
+                                writer_id,
+                                camera,
+                                camera_pidx_path,
+                                PidxDiskBaselineState::LoadFailed,
+                                now,
+                                actual_ttl_ms,
+                            ),
+                        );
+                    }
+                }
+                false
+            }
         }
     }
 }
@@ -1573,6 +1790,7 @@ fn empty_hour_state(
     hour_key: &str,
     preview_dir: &str,
     hour_pidx_path: &str,
+    disk_baseline: PidxDiskBaselineState,
     now: i64,
     actual_ttl_ms: i64,
 ) -> PidxHourState {
@@ -1589,6 +1807,7 @@ fn empty_hour_state(
         disk_generation: 0,
         dirty: false,
         disk_synced: false,
+        disk_baseline,
         deleted: false,
         updated_ms: now,
         expires_at_ms: expires_at(now, actual_ttl_ms),
@@ -1602,6 +1821,7 @@ fn empty_camera_state(
     writer_id: &str,
     camera: &str,
     camera_pidx_path: &str,
+    disk_baseline: PidxDiskBaselineState,
     now: i64,
     actual_ttl_ms: i64,
 ) -> PidxCameraState {
@@ -1617,6 +1837,7 @@ fn empty_camera_state(
         disk_generation: 0,
         dirty: false,
         disk_synced: false,
+        disk_baseline,
         updated_ms: now,
         expires_at_ms: expires_at(now, actual_ttl_ms),
     }
@@ -1642,6 +1863,7 @@ fn load_hour_from_pidx(
         hour_key,
         preview_dir,
         path,
+        PidxDiskBaselineState::Unknown,
         now_ms(),
         DEFAULT_PIDX_ACTUAL_TTL_MS,
     );
@@ -1652,6 +1874,7 @@ fn load_hour_from_pidx(
     hour.disk_generation = header.generation;
     hour.generation = header.generation;
     hour.disk_synced = true;
+    hour.disk_baseline = PidxDiskBaselineState::Present;
     Ok((hour, header, bytes))
 }
 
@@ -1670,6 +1893,7 @@ fn load_camera_from_pidx(
         writer_id,
         camera,
         path,
+        PidxDiskBaselineState::Unknown,
         now_ms(),
         DEFAULT_PIDX_ACTUAL_TTL_MS,
     );
@@ -1680,6 +1904,7 @@ fn load_camera_from_pidx(
     camera_state.disk_generation = header.generation;
     camera_state.generation = header.generation;
     camera_state.disk_synced = true;
+    camera_state.disk_baseline = PidxDiskBaselineState::Present;
     Ok((camera_state, header, bytes))
 }
 
