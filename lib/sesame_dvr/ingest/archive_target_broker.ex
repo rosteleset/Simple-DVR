@@ -690,6 +690,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   defp register_native_hour_index_segment(config, target, segment_metadata, opts) do
     case native_hour_index_from_segment_metadata(segment_metadata, target) do
       {:ok, hour_index} ->
+        mark_actual_native_segment_committed(target, segment_metadata, hour_index)
+
         index_opts =
           opts
           |> Keyword.put_new(:assume_index_dir_exists, true)
@@ -720,6 +722,47 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end
   end
 
+  defp mark_actual_native_segment_committed(target, segment_metadata, hour_index) do
+    metadata =
+      segment_metadata
+      |> Map.put(:unix_ms, target.unix_ms)
+      |> Map.put(:relative, target.relative)
+      |> Map.put(:volume_id, target.volume_id)
+      |> Map.put(:layout, target.layout)
+      |> Map.put_new(:bytes, metadata_bytes(segment_metadata))
+
+    ActualIndexState.segment_committed(
+      target.volume,
+      target.camera,
+      target.hour_key,
+      target.hour_path,
+      target.segment_path,
+      metadata,
+      loaded_from: :ingest
+    )
+
+    ack_native_hidx_materialized(target, hour_index)
+  end
+
+  defp ack_native_hidx_materialized(
+         %{volume: %Volume{} = volume, camera: camera, hour_key: hour_key},
+         %{generation: generation} = hour_index
+       )
+       when is_binary(camera) and is_binary(hour_key) and is_integer(generation) and
+              generation > 0 do
+    ActualIndexState.hidx_ack_materialized(
+      volume.id,
+      camera,
+      hour_key,
+      generation,
+      Map.get(hour_index, :native_hidx_header)
+    )
+
+    :ok
+  end
+
+  defp ack_native_hidx_materialized(_target, _hour_index), do: :ok
+
   defp native_hour_index_from_segment_metadata(%{native_hour_index: %{} = hour_index}, target),
     do: normalize_native_hour_index(hour_index, target)
 
@@ -741,6 +784,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       created_at_unix: map_get(index, :created_at_unix),
       updated_at_unix: map_get(index, :updated_at_unix),
       native_cidx_enqueued?: map_get(index, :native_cidx_enqueued) == true,
+      native_hidx_header: map_get(index, :native_hidx_header),
       folder_fingerprint: normalize_native_fingerprint(map_get(index, :folder_fingerprint, %{})),
       summary: normalize_native_summary(map_get(index, :summary, %{}))
     }

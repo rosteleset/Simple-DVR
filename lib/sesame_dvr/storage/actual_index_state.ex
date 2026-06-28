@@ -978,6 +978,22 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   def latest_archive_unix_by_camera(_camera_names), do: %{}
 
+  def latest_archive_entry(volumes, camera, opts \\ [])
+
+  def latest_archive_entry(volumes, camera, opts) when is_list(volumes) and is_binary(camera) do
+    volumes
+    |> Enum.flat_map(&latest_archive_hour_candidates(&1, camera, opts))
+    |> Enum.sort_by(&Map.get(&1, :latest_unix_ms, 0), :desc)
+    |> Enum.reduce_while(nil, fn candidate, _acc ->
+      case latest_archive_entry_from_hour(candidate, opts) do
+        nil -> {:cont, nil}
+        entry -> {:halt, entry}
+      end
+    end)
+  end
+
+  def latest_archive_entry(_volumes, _camera, _opts), do: nil
+
   def cidx_ack_delta(volume_id, camera, generation, opts \\ []) do
     disk_header = Keyword.get(opts, :disk_header)
 
@@ -1541,6 +1557,119 @@ defmodule SesameDvr.Storage.ActualIndexState do
   end
 
   defp normalize_latest_archive_unix_by_camera(_latest_by_camera), do: %{}
+
+  defp latest_archive_hour_candidates(%Volume{} = volume, camera, opts) do
+    case cidx_camera_snapshot(volume, camera, opts) do
+      {:ok, %{hours: hours}} when is_map(hours) ->
+        hours
+        |> Enum.flat_map(fn {hour_key, hour} ->
+          case latest_archive_hour_candidate(volume, camera, hour_key, hour) do
+            nil -> []
+            candidate -> [candidate]
+          end
+        end)
+
+      _other ->
+        []
+    end
+  rescue
+    _error -> []
+  catch
+    :exit, _reason -> []
+  end
+
+  defp latest_archive_hour_candidates(_volume, _camera, _opts), do: []
+
+  defp latest_archive_hour_candidate(%Volume{} = volume, camera, hour_key, %{} = hour) do
+    latest_unix_ms = latest_archive_hour_unix_ms(hour)
+
+    if latest_unix_ms > 0 do
+      %{
+        volume: volume,
+        camera: camera,
+        hour_key: hour_key,
+        hour_path:
+          non_empty_string(Map.get(hour, :hour_path)) ||
+            ArchiveStorage.hour_path(volume, camera, hour_key),
+        latest_unix_ms: latest_unix_ms
+      }
+    end
+  end
+
+  defp latest_archive_hour_candidate(_volume, _camera, _hour_key, _hour), do: nil
+
+  defp latest_archive_hour_unix_ms(%{hour_index: %{summary: %{to_unix_ms: to_unix_ms}}})
+       when is_integer(to_unix_ms) and to_unix_ms > 0,
+       do: to_unix_ms
+
+  defp latest_archive_hour_unix_ms(%{hour_index: %{summary: %{ranges: ranges}}})
+       when is_list(ranges) do
+    ranges
+    |> Enum.map(fn
+      %{from: from, duration: duration} when is_integer(from) and is_integer(duration) ->
+        from + duration
+
+      _range ->
+        0
+    end)
+    |> Enum.max(fn -> 0 end)
+  end
+
+  defp latest_archive_hour_unix_ms(_hour), do: 0
+
+  defp latest_archive_entry_from_hour(
+         %{volume: %Volume{} = volume, camera: camera, hour_key: hour_key, hour_path: hour_path},
+         opts
+       ) do
+    case hidx_hour_snapshot(volume, camera, hour_key, hour_path, opts) do
+      {:ok, %{hour_index: %{segments: segments}}} when is_list(segments) ->
+        segments
+        |> Enum.filter(&present_archive_segment?/1)
+        |> Enum.max_by(&segment_unix_ms/1, fn -> nil end)
+        |> latest_archive_entry_from_segment(volume, camera, hour_key, hour_path)
+
+      _other ->
+        nil
+    end
+  rescue
+    _error -> nil
+  catch
+    :exit, _reason -> nil
+  end
+
+  defp latest_archive_entry_from_hour(_candidate, _opts), do: nil
+
+  defp present_archive_segment?(%{filename: filename, status: status})
+       when is_binary(filename) and status in ["", "present"],
+       do: true
+
+  defp present_archive_segment?(_segment), do: false
+
+  defp segment_unix_ms(%{unix_ms: unix_ms}) when is_integer(unix_ms), do: unix_ms
+  defp segment_unix_ms(%{unix: unix}) when is_integer(unix), do: unix * 1_000
+  defp segment_unix_ms(_segment), do: 0
+
+  defp latest_archive_entry_from_segment(nil, _volume, _camera, _hour_key, _hour_path), do: nil
+
+  defp latest_archive_entry_from_segment(
+         %{filename: filename} = segment,
+         %Volume{} = volume,
+         camera,
+         hour_key,
+         _hour_path
+       )
+       when is_binary(filename) do
+    relative = Path.join(hour_key, filename)
+
+    segment
+    |> Map.put(:volume_id, volume.id)
+    |> Map.put(:hour_key, hour_key)
+    |> Map.put(:relative, relative)
+    |> Map.put(:full_path, ArchiveStorage.segment_path(volume, camera, relative))
+  end
+
+  defp latest_archive_entry_from_segment(_segment, _volume, _camera, _hour_key, _hour_path),
+    do: nil
 
   defp normalize_cidx_snapshot_hours(%{} = hours) do
     hours

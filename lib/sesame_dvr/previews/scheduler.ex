@@ -6,12 +6,16 @@ defmodule SesameDvr.Previews.Scheduler do
   require Logger
 
   alias SesameDvr.Camera.RuntimeState
+  alias SesameDvr.Config
   alias SesameDvr.Config.Store
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Previews.Generator
+  alias SesameDvr.Storage.ActualIndexState
 
   @default_max_candidates_per_scan 50
+  @default_max_camera_lookups_per_scan 64
   @preview_task_timeout_ms 30_000
 
   def start_link(_opts) do
@@ -78,6 +82,7 @@ defmodule SesameDvr.Previews.Scheduler do
         maxConcurrency: config.preview_max_concurrency,
         minIntervalMs: config.preview_min_interval_ms,
         maxCandidatesPerScan: max_candidates_per_scan(config),
+        maxCameraLookupsPerScan: max_camera_lookups_per_scan(config),
         mp4CacheEnabled: config.preview_mp4_cache_enabled,
         jpegEnabled: config.preview_jpeg_enabled
       }
@@ -221,7 +226,7 @@ defmodule SesameDvr.Previews.Scheduler do
   defp run_scan(config, latest_seen, last_attempted_at_ms, camera_cursor) do
     started_at_ms = System.monotonic_time(:millisecond)
 
-    {candidates, next_camera_cursor} =
+    {candidates, next_camera_cursor, scan_stats} =
       preview_candidates(
         config,
         latest_seen,
@@ -265,6 +270,10 @@ defmodule SesameDvr.Previews.Scheduler do
       timeouts: timeouts,
       latest_seen: latest_done,
       next_camera_cursor: next_camera_cursor,
+      cameraInspected: Map.get(scan_stats, :camera_inspected, 0),
+      cameraTotal: Map.get(scan_stats, :camera_total, 0),
+      cameraScanLimited: Map.get(scan_stats, :camera_scan_limited, false),
+      cameraCandidateLimited: Map.get(scan_stats, :camera_candidate_limited, false),
       last_attempted_at_ms:
         Map.new(candidates, fn {camera, _latest_key, _entry} ->
           {camera.name, started_at_ms}
@@ -280,15 +289,19 @@ defmodule SesameDvr.Previews.Scheduler do
          min_interval_ms,
          camera_cursor
        ) do
+    volumes = actual_preview_volumes(config)
+
     config
     |> runtime_preview_cameras(cameras)
-    |> preview_candidates_from_segment_index(
+    |> preview_candidates_from_latest(
       latest_seen,
       last_attempted_at_ms,
       now_ms,
       min_interval_ms,
       camera_cursor,
-      max_candidates_per_scan(config)
+      &actual_index_latest_preview_entry(volumes, &1),
+      max_candidates_per_scan(config),
+      max_camera_lookups_per_scan(config)
     )
   end
 
@@ -307,7 +320,8 @@ defmodule SesameDvr.Previews.Scheduler do
       now_ms,
       min_interval_ms,
       camera_cursor,
-      max_candidates_per_scan(config)
+      max_candidates_per_scan(config),
+      max_camera_lookups_per_scan(config)
     )
   end
 
@@ -318,7 +332,8 @@ defmodule SesameDvr.Previews.Scheduler do
          now_ms,
          min_interval_ms,
          camera_cursor,
-         max_candidates
+         max_candidates,
+         max_camera_lookups
        ) do
     preview_candidates_from_latest(
       cameras,
@@ -328,7 +343,8 @@ defmodule SesameDvr.Previews.Scheduler do
       min_interval_ms,
       camera_cursor,
       &segment_index_latest_preview_entry/1,
-      max_candidates
+      max_candidates,
+      max_camera_lookups
     )
   end
 
@@ -340,57 +356,69 @@ defmodule SesameDvr.Previews.Scheduler do
          min_interval_ms,
          camera_cursor,
          latest_preview_entry,
-         max_candidates
+         max_candidates,
+         max_camera_lookups
        ) do
     min_interval_ms = max(min_interval_ms, 0)
     max_candidates = normalize_max_candidates_per_scan(max_candidates)
+    max_camera_lookups = normalize_max_camera_lookups_per_scan(max_camera_lookups)
     cameras = Enum.filter(cameras, & &1.enabled)
     total = length(cameras)
     cursor = normalize_camera_cursor(camera_cursor, total)
+    scan_limit = min(total, max_camera_lookups)
 
     {candidates, inspected, _count, capped?} =
       cameras
-      |> rotate_cameras(cursor)
+      |> camera_scan_stream(cursor)
+      |> Enum.take(scan_limit)
       |> Enum.reduce_while({[], 0, 0, false}, fn camera, {acc, inspected, count, _capped?} ->
         inspected = inspected + 1
 
-        case latest_preview_entry.(camera) do
-          nil ->
-            {:cont, {acc, inspected, count, false}}
+        if throttled?(Map.get(last_attempted_at_ms, camera.name), now_ms, min_interval_ms) do
+          {:cont, {acc, inspected, count, false}}
+        else
+          case latest_preview_entry.(camera) do
+            nil ->
+              {:cont, {acc, inspected, count, false}}
 
-          {latest_key, entry} ->
-            cond do
-              Map.get(latest_seen, camera.name) == latest_key ->
-                {:cont, {acc, inspected, count, false}}
+            {latest_key, entry} ->
+              cond do
+                Map.get(latest_seen, camera.name) == latest_key ->
+                  {:cont, {acc, inspected, count, false}}
 
-              throttled?(Map.get(last_attempted_at_ms, camera.name), now_ms, min_interval_ms) ->
-                {:cont, {acc, inspected, count, false}}
+                count + 1 >= max_candidates ->
+                  {:halt, {[{camera, latest_key, entry} | acc], inspected, count + 1, true}}
 
-              count + 1 >= max_candidates ->
-                {:halt, {[{camera, latest_key, entry} | acc], inspected, count + 1, true}}
-
-              true ->
-                {:cont, {[{camera, latest_key, entry} | acc], inspected, count + 1, false}}
-            end
+                true ->
+                  {:cont, {[{camera, latest_key, entry} | acc], inspected, count + 1, false}}
+              end
+          end
         end
       end)
+
+    scan_limited? = total > 0 and inspected >= scan_limit and inspected < total
 
     next_cursor =
       cond do
         total == 0 -> 0
-        capped? -> rem(cursor + inspected, total)
+        capped? or scan_limited? -> rem(cursor + inspected, total)
         true -> 0
       end
 
-    {Enum.reverse(candidates), next_cursor}
+    {Enum.reverse(candidates), next_cursor,
+     %{
+       camera_inspected: inspected,
+       camera_total: total,
+       camera_scan_limited: scan_limited?,
+       camera_candidate_limited: capped?
+     }}
   end
 
-  defp rotate_cameras([], _cursor), do: []
+  defp camera_scan_stream([], _cursor), do: []
 
-  defp rotate_cameras(cameras, cursor) do
+  defp camera_scan_stream(cameras, cursor) do
     cursor = normalize_camera_cursor(cursor, length(cameras))
-    {head, tail} = Enum.split(cameras, cursor)
-    tail ++ head
+    Stream.concat(Enum.drop(cameras, cursor), Enum.take(cameras, cursor))
   end
 
   defp normalize_camera_cursor(_cursor, total) when total <= 0, do: 0
@@ -418,6 +446,31 @@ defmodule SesameDvr.Previews.Scheduler do
     :exit, _reason -> nil
   end
 
+  defp actual_index_latest_preview_entry(volumes, %{name: _camera_name} = camera) do
+    case ActualIndexState.latest_archive_entry(volumes, camera.name) do
+      %{relative: _relative, unix: _unix, full_path: _full_path} = entry ->
+        case Generator.preview_key(camera, entry) do
+          nil -> nil
+          latest_key -> {latest_key, entry}
+        end
+
+      _other ->
+        segment_index_latest_preview_entry(camera)
+    end
+  catch
+    :exit, _reason -> segment_index_latest_preview_entry(camera)
+  end
+
+  defp actual_preview_volumes(%Config{} = config) do
+    volumes = Config.storage_volumes(config)
+
+    if LiveBuffer.memory_mode?() do
+      [LiveBuffer.memory_volume(config) | volumes]
+    else
+      volumes
+    end
+  end
+
   defp runtime_preview_cameras(_config, cameras) do
     statuses = RuntimeState.runtime_statuses(cameras)
 
@@ -443,6 +496,21 @@ defmodule SesameDvr.Previews.Scheduler do
   defp normalize_max_candidates_per_scan(value) when is_integer(value), do: max(value, 1)
   defp normalize_max_candidates_per_scan(_value), do: @default_max_candidates_per_scan
 
+  defp max_camera_lookups_per_scan(%{preview_max_camera_lookups_per_scan: value}),
+    do: normalize_max_camera_lookups_per_scan(value)
+
+  defp max_camera_lookups_per_scan(_config) do
+    :sesame_dvr
+    |> Application.get_env(
+      :preview_max_camera_lookups_per_scan,
+      @default_max_camera_lookups_per_scan
+    )
+    |> normalize_max_camera_lookups_per_scan()
+  end
+
+  defp normalize_max_camera_lookups_per_scan(value) when is_integer(value), do: max(value, 1)
+  defp normalize_max_camera_lookups_per_scan(_value), do: @default_max_camera_lookups_per_scan
+
   defp monotonic_age_ms(nil, _now_ms), do: nil
 
   defp monotonic_age_ms(started_at_ms, now_ms) when is_integer(started_at_ms),
@@ -467,5 +535,31 @@ defmodule SesameDvr.Previews.Scheduler do
 
   defp schedule_tick(interval_ms) do
     Process.send_after(self(), :tick, max(interval_ms, 1_000))
+  end
+
+  if Code.ensure_loaded?(Mix) and function_exported?(Mix, :env, 0) and Mix.env() == :test do
+    def preview_candidates_from_latest_for_test(
+          cameras,
+          latest_seen,
+          last_attempted_at_ms,
+          now_ms,
+          min_interval_ms,
+          camera_cursor,
+          latest_preview_entry,
+          max_candidates,
+          max_camera_lookups
+        ) do
+      preview_candidates_from_latest(
+        cameras,
+        latest_seen,
+        last_attempted_at_ms,
+        now_ms,
+        min_interval_ms,
+        camera_cursor,
+        latest_preview_entry,
+        max_candidates,
+        max_camera_lookups
+      )
+    end
   end
 end
