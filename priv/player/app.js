@@ -2321,17 +2321,20 @@
     }
 
     const span = state.viewEnd - state.viewStart;
+    const loadedSpans = timelineLoadedSpansForCurrentView();
     const visibleRanges = [];
 
     for (const range of state.ranges) {
       const start = Math.max(range.from, state.viewStart);
       const end = Math.min(range.from + range.duration, state.viewEnd);
       if (end <= start) continue;
-      visibleRanges.push({ start, end });
-      appendBar("range-bar", start, end, span);
+      for (const segment of clipSpanToCoverage(start, end, loadedSpans)) {
+        visibleRanges.push({ start: segment.from, end: segment.to });
+        appendBar("range-bar", segment.from, segment.to, span);
+      }
     }
 
-    appendGaps(visibleRanges, span);
+    appendUnavailableTimelineSpans(visibleRanges, loadedSpans, span);
     renderMotionSegments(span);
     renderTicks(span);
     renderMarkers();
@@ -2705,18 +2708,128 @@
     await jumpToNextMotionPlayback(unix);
   }
 
-  function appendGaps(visibleRanges, span) {
+  function timelineLoadedSpansForCurrentView() {
+    const view = normalizeTimelineRangeView({
+      from: state.viewStart,
+      to: state.viewEnd,
+      bucket: rangeAggregationSeconds()
+    });
+    if (!view) return [];
+
+    const spans = [];
+
+    for (const entry of state.rangesCache.values()) {
+      if (!timelineRangeCacheEntryFresh(entry)) continue;
+      if (!timelineRangeEntryCoversResolution(entry, view)) continue;
+
+      const loaded = timelineRangeEntryLoadedSpan(entry, view);
+      if (!loaded) continue;
+
+      const from = Math.max(view.from, loaded.from);
+      const to = Math.min(view.to, loaded.to);
+      if (to > from) spans.push({ from, to });
+    }
+
+    return mergeSimpleSpans(spans);
+  }
+
+  function normalizeTimelineRangeView(view) {
+    const from = Math.floor(Number(view?.from));
+    const to = Math.ceil(Number(view?.to));
+    const bucket = Math.max(0, Math.floor(Number(view?.bucket) || 0));
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) return null;
+    return { from, to, bucket };
+  }
+
+  function timelineRangeEntryCoversResolution(entry, view) {
+    if (!entry || !view) return false;
+    const bucket = Math.max(0, Math.floor(Number(entry.bucketSeconds) || 0));
+    if (view.bucket === 0) return bucket === 0;
+    return bucket === 0 || bucket <= view.bucket;
+  }
+
+  function timelineRangeEntryLoadedSpan(entry, view) {
+    if (!entry || !entry.view) return null;
+    if (!entry.view.initial) return { from: entry.view.from, to: entry.view.to };
+
+    const archiveStart = finiteNumber(entry.archiveStart);
+    const archiveEnd = finiteNumber(entry.archiveEnd);
+    if (Number.isFinite(archiveStart) && Number.isFinite(archiveEnd) && archiveEnd > archiveStart) {
+      return { from: archiveStart, to: archiveEnd };
+    }
+
+    const rangeStart = entry.ranges[0]?.from;
+    const rangeEnd = rangeListEnd(entry.ranges);
+    if (Number.isFinite(rangeStart) && Number.isFinite(rangeEnd) && rangeEnd > rangeStart) {
+      return { from: rangeStart, to: rangeEnd };
+    }
+
+    return view ? { from: view.from, to: view.to } : null;
+  }
+
+  function clipSpanToCoverage(start, end, coverage) {
+    return coverage
+      .map((span) => ({
+        from: Math.max(start, span.from),
+        to: Math.min(end, span.to)
+      }))
+      .filter((span) => span.to > span.from);
+  }
+
+  function appendUnavailableTimelineSpans(visibleRanges, loadedSpans, span) {
+    const view = normalizeTimelineRangeView({
+      from: state.viewStart,
+      to: state.viewEnd,
+      bucket: rangeAggregationSeconds()
+    });
+    if (!view) return;
+
+    const loaded = mergeSimpleSpans(loadedSpans);
+    const unknown = timelineMissingSpans(view, loaded);
+    for (const segment of unknown) appendUnknown(segment.from, segment.to, span);
+
+    for (const loadedSpan of loaded) {
+      const ranges = clipVisibleRangesToSpan(visibleRanges, loadedSpan.from, loadedSpan.to);
+      appendGaps(ranges, span, loadedSpan.from, loadedSpan.to);
+    }
+  }
+
+  function timelineMissingSpans(view, coverage) {
+    const missing = [];
+    let cursor = view.from;
+    for (const span of coverage) {
+      if (span.from > cursor) missing.push({ from: cursor, to: span.from });
+      cursor = Math.max(cursor, span.to);
+    }
+    if (cursor < view.to) missing.push({ from: cursor, to: view.to });
+    return missing.filter((span) => span.to > span.from);
+  }
+
+  function clipVisibleRangesToSpan(ranges, from, to) {
+    return mergeSimpleSpans(
+      ranges.map((range) => ({
+        from: Math.max(from, range.start),
+        to: Math.min(to, range.end)
+      }))
+    ).map((range) => ({ start: range.from, end: range.to }));
+  }
+
+  function appendGaps(visibleRanges, span, from = state.viewStart, to = state.viewEnd) {
     if (visibleRanges.length === 0) {
-      appendGap(state.viewStart, state.viewEnd, span);
+      appendGap(from, to, span);
       return;
     }
 
-    let cursor = state.viewStart;
+    let cursor = from;
     for (const range of visibleRanges) {
       if (range.start > cursor) appendGap(cursor, range.start, span);
       cursor = Math.max(cursor, range.end);
     }
-    if (cursor < state.viewEnd) appendGap(cursor, state.viewEnd, span);
+    if (cursor < to) appendGap(cursor, to, span);
+  }
+
+  function appendUnknown(start, end, span) {
+    appendBar("unknown-bar", start, end, span, "; информация об архиве ещё загружается");
   }
 
   function appendGap(start, end, span) {
