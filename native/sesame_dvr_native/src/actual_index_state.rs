@@ -5045,6 +5045,7 @@ fn hidx_hour_snapshot(
                 };
             }
             state.hidx_actual_hits = state.hidx_actual_hits.saturating_add(1);
+            ensure_cidx_summary_matches_hidx_hour(&mut state, &hour, now, cidx_actual_ttl_ms);
             return Snapshot::Present {
                 source: "hidx_actual".to_string(),
                 hour,
@@ -5290,7 +5291,7 @@ fn install_loaded_hidx_hour(
 
     let summary = hour_summary(&hour);
     state.hidx_disk_mirror.remove(&key);
-    put_camera_summary(
+    ensure_cidx_summary_matches_hidx_summary(
         state,
         volume_id,
         camera,
@@ -5302,6 +5303,76 @@ fn install_loaded_hidx_hour(
     state.hours.insert(key.clone(), hour.clone());
     index_hour(state, &key);
     hour
+}
+
+fn ensure_cidx_summary_matches_hidx_hour(
+    state: &mut ActualIndexState,
+    hour: &ActualHourState,
+    now: i64,
+    cidx_actual_ttl_ms: i64,
+) {
+    if hour.deleted {
+        return;
+    }
+
+    let summary = hour_summary(hour);
+    ensure_cidx_summary_matches_hidx_summary(
+        state,
+        hour.volume_id.clone(),
+        hour.camera.clone(),
+        hour.volume_root.clone(),
+        summary,
+        now,
+        cidx_actual_ttl_ms,
+    );
+}
+
+fn ensure_cidx_summary_matches_hidx_summary(
+    state: &mut ActualIndexState,
+    volume_id: String,
+    camera: String,
+    volume_root: String,
+    summary: HourSummary,
+    now: i64,
+    cidx_actual_ttl_ms: i64,
+) {
+    if !summary.durable_indexed {
+        return;
+    }
+
+    let key = CameraKey {
+        volume_id: volume_id.clone(),
+        camera: camera.clone(),
+    };
+    let current_matches = state
+        .cameras
+        .get(&key)
+        .and_then(|camera_state| camera_state.hours.get(&summary.hour_key))
+        .is_some_and(|current| cidx_summary_matches_hidx_summary(current, &summary));
+
+    if !current_matches {
+        put_camera_summary(
+            state,
+            volume_id,
+            camera,
+            volume_root,
+            summary,
+            now,
+            cidx_actual_ttl_ms,
+        );
+    } else {
+        refresh_camera_cidx_sync_state(state, &key);
+    }
+}
+
+fn cidx_summary_matches_hidx_summary(current: &HourSummary, hidx_summary: &HourSummary) -> bool {
+    current.durable_indexed == hidx_summary.durable_indexed
+        && current.hour_path == hidx_summary.hour_path
+        && current.layout == hidx_summary.layout
+        && current.hidx_source_generation == hidx_summary.hidx_source_generation
+        && current.hidx_materialized_generation == hidx_summary.hidx_materialized_generation
+        && current.hidx_status == hidx_summary.hidx_status
+        && hour_summaries_cidx_equal(current, hidx_summary)
 }
 
 fn install_known_absent_hidx_hour(
@@ -9126,6 +9197,107 @@ mod tests {
         assert!(!mirror.hours.contains_key(&unchanged_hour_key));
         assert_eq!(mirror.hours.len(), 1);
         assert_eq!(camera_state.hours.get(&hour_key).unwrap().count, 1);
+    }
+
+    #[test]
+    fn hidx_actual_snapshot_repairs_missing_cidx_actual_hour() {
+        let suffix = next_generation();
+        let key = CameraKey {
+            volume_id: format!("test-volume-{suffix}"),
+            camera: format!("test-camera-{suffix}"),
+        };
+        let hour_key = "2026/06/26/22".to_string();
+        let segment_id = "1782504000000.fmp4".to_string();
+        let header = test_hidx_header(42);
+        let hour = ActualHourState {
+            volume_id: key.volume_id.clone(),
+            camera: key.camera.clone(),
+            hour_key: hour_key.clone(),
+            volume_root: "/tmp/test-volume".to_string(),
+            hour_path: format!("/tmp/test-volume/{}/{}", key.camera, hour_key),
+            hidx_path: format!(
+                "/tmp/test-volume/{}/{}/.hour_index.hidx",
+                key.camera, hour_key
+            ),
+            layout: HIDX_LAYOUT_ARCHIVE_FMP4,
+            segments: HashMap::from([(
+                segment_id.clone(),
+                SegmentRecord {
+                    segment_id: segment_id.clone(),
+                    path: format!("/tmp/test-volume/{}/{hour_key}/{segment_id}", key.camera),
+                    unix_ms: 1_782_504_000_000,
+                    has_duration: true,
+                    duration_ms: 4_000,
+                    duration_exact: true,
+                    bytes: 123,
+                    layout: HIDX_LAYOUT_ARCHIVE_FMP4,
+                    init_byterange: None,
+                    segment_byterange: None,
+                    base_decode_time: None,
+                    fragment_count: None,
+                    init_signature: None,
+                    durable_indexed: true,
+                    payload_ref: None,
+                    payload_bytes: 0,
+                    hidx_seq: 1,
+                    status: SegmentStatus::Present,
+                    delete_task_id: None,
+                    updated_ms: 0,
+                },
+            )]),
+            generation: 42,
+            dirty_hidx: false,
+            disk_generation: 42,
+            disk_header: Some(header),
+            disk_synced: true,
+            last_materialized_at_ms: 0,
+            loaded_from: "test".to_string(),
+            expires_at_ms: TTL_INFINITY_MS,
+            is_head: false,
+            deleted: false,
+            updated_ms: 0,
+        };
+
+        let mut state = ActualIndexState::default();
+        state.hours.insert(
+            HourKey {
+                volume_id: key.volume_id.clone(),
+                camera: key.camera.clone(),
+                hour_key: hour_key.clone(),
+            },
+            hour.clone(),
+        );
+        state.cameras.insert(
+            key.clone(),
+            ActualCameraState {
+                volume_id: key.volume_id.clone(),
+                camera: key.camera.clone(),
+                volume_root: "/tmp/test-volume".to_string(),
+                hours: HashMap::new(),
+                retention_hour_keys: BTreeSet::new(),
+                deleted_hours: HashSet::new(),
+                generation: 42,
+                dirty_cidx: false,
+                disk_generation: 42,
+                disk_header: Some(crate::cidx_empty_header()),
+                disk_synced: true,
+                last_materialized_at_ms: 0,
+                updated_ms: 0,
+                expires_at_ms: TTL_INFINITY_MS,
+            },
+        );
+
+        ensure_cidx_summary_matches_hidx_hour(&mut state, &hour, 0, TTL_INFINITY_MS);
+
+        let camera_state = state.cameras.get(&key).unwrap();
+        assert!(camera_state.hours.contains_key(&hour_key));
+        assert!(camera_state.dirty_cidx);
+        assert!(!camera_state.disk_synced);
+        assert!(camera_has_materializable_cidx_delta(
+            &state,
+            &key,
+            camera_state
+        ));
     }
 
     fn test_cidx_summary(hour_key: &str, generation: u64, count: u64, bytes: u64) -> HourSummary {
