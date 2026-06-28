@@ -7275,7 +7275,7 @@
   }
 
   function diskIoArchiveWriteRate(row) {
-    return row && (row.diskIoArchiveWriteBytesPerSecond ?? row.storageArchiveWriteBytesPerSecond);
+    return row && (row.storageArchiveWriteBytesPerSecond ?? row.diskIoArchiveWriteBytesPerSecond);
   }
 
   function diskIoPhysicalDeleteRate(row) {
