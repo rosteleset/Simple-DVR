@@ -2496,8 +2496,20 @@ defmodule SesameDvr.Web.StreamControllerTest do
     Application.put_env(:sesame_dvr, :management_token, "secret")
     Application.put_env(:sesame_dvr, :management_allow_remote, true)
 
-    missing_current_conn =
+    first_run_password_conn =
       conn(:patch, "/api/config", Jason.encode!(%{"adminUiPassword" => "test-pass-123"}))
+      |> put_json_content_type()
+      |> put_req_header("authorization", "Bearer secret")
+      |> Map.put(:remote_ip, {10, 0, 0, 10})
+      |> Router.call([])
+
+    assert first_run_password_conn.status == 200
+
+    assert %{"adminUiPasswordConfigured" => true, "adminUiPasswordChangeRequired" => false} =
+             Jason.decode!(first_run_password_conn.resp_body)
+
+    missing_current_conn =
+      conn(:patch, "/api/config", Jason.encode!(%{"adminUiPassword" => "test-pass-456"}))
       |> put_json_content_type()
       |> put_req_header("authorization", "Bearer secret")
       |> Map.put(:remote_ip, {10, 0, 0, 10})
@@ -2514,7 +2526,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
         "/api/config",
         Jason.encode!(%{
           "currentAdminUiPassword" => "wrong-password",
-          "adminUiPassword" => "test-pass-123"
+          "adminUiPassword" => "test-pass-456"
         })
       )
       |> put_json_content_type()
@@ -2532,8 +2544,8 @@ defmodule SesameDvr.Web.StreamControllerTest do
         :patch,
         "/api/config",
         Jason.encode!(%{
-          "currentAdminUiPassword" => "admin",
-          "adminUiPassword" => "test-pass-123"
+          "currentAdminUiPassword" => "test-pass-123",
+          "adminUiPassword" => "test-pass-456"
         })
       )
       |> put_json_content_type()
@@ -2547,7 +2559,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     persisted = config_path |> File.read!() |> Jason.decode!()
     assert is_binary(persisted["adminUiPasswordHash"])
-    refute persisted["adminUiPasswordHash"] == "test-pass-123"
+    refute persisted["adminUiPasswordHash"] == "test-pass-456"
 
     denied_conn =
       conn(:get, "/api/config")
@@ -2557,7 +2569,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert denied_conn.status == 401
 
     login_conn =
-      conn(:post, "/api/admin/login", Jason.encode!(%{"password" => "test-pass-123"}))
+      conn(:post, "/api/admin/login", Jason.encode!(%{"password" => "test-pass-456"}))
       |> put_json_content_type()
       |> Map.put(:remote_ip, {10, 0, 0, 10})
       |> Router.call([])
@@ -2583,7 +2595,8 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert %{
              "authenticated" => false,
              "passwordConfigured" => true,
-             "passwordChangeRequired" => true
+             "passwordChangeRequired" => true,
+             "passwordChangeCurrentPasswordRequired" => true
            } = Jason.decode!(session_conn.resp_body)
 
     login_conn =
@@ -2602,7 +2615,8 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert %{
              "authenticated" => true,
              "passwordConfigured" => true,
-             "passwordChangeRequired" => true
+             "passwordChangeRequired" => true,
+             "passwordChangeCurrentPasswordRequired" => true
            } = Jason.decode!(logged_in_session_conn.resp_body)
 
     rejected_conn =
@@ -2631,6 +2645,47 @@ defmodule SesameDvr.Web.StreamControllerTest do
       )
       |> put_json_content_type()
       |> recycle_cookies(login_conn)
+      |> Router.call([])
+
+    assert changed_conn.status == 200
+
+    assert %{
+             "adminUiPasswordConfigured" => true,
+             "adminUiPasswordChangeRequired" => false
+           } = Jason.decode!(changed_conn.resp_body)
+
+    persisted = config_path |> File.read!() |> Jason.decode!()
+    assert is_binary(persisted["adminUiPasswordHash"])
+    refute persisted["adminUiPasswordHash"] == "new-admin-pass"
+  end
+
+  test "management token first-run admin password reset does not require current password",
+       %{config_path: config_path} do
+    Application.put_env(:sesame_dvr, :management_allow_remote, true)
+    Application.put_env(:sesame_dvr, :management_token, "secret-token")
+
+    session_conn =
+      conn(:get, "/api/admin/session")
+      |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
+      |> Map.put(:remote_ip, {203, 0, 113, 10})
+      |> Router.call([])
+
+    assert session_conn.status == 200
+
+    assert %{
+             "authenticated" => true,
+             "passwordConfigured" => true,
+             "passwordChangeRequired" => true,
+             "passwordChangeCurrentPasswordRequired" => false
+           } = Jason.decode!(session_conn.resp_body)
+
+    assert get_resp_header(session_conn, "set-cookie") != []
+
+    changed_conn =
+      conn(:patch, "/api/config", Jason.encode!(%{"adminUiPassword" => "new-admin-pass"}))
+      |> put_json_content_type()
+      |> Plug.Conn.put_req_header("authorization", "Bearer secret-token")
+      |> Map.put(:remote_ip, {203, 0, 113, 10})
       |> Router.call([])
 
     assert changed_conn.status == 200

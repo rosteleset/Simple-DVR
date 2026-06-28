@@ -7,6 +7,7 @@ defmodule SesameDvr.Web.ConfigController do
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Web.AdminPassword
   alias SesameDvr.Web.ControllerHelpers
+  alias SesameDvr.Web.ManagementAuth
   alias SesameDvr.Web.ManagementToken
 
   @max_body_bytes 100_000
@@ -27,7 +28,7 @@ defmodule SesameDvr.Web.ConfigController do
 
   def update(conn) do
     with {:ok, body, conn} <- read_json_object(conn),
-         :ok <- validate_sensitive_confirmations(body),
+         :ok <- validate_sensitive_confirmations(conn, body),
          updates <- Map.drop(body, @confirmation_fields),
          {:ok, config} <- Store.update_global_config(updates) do
       EventLogStore.append(:info, "Global config updated", %{
@@ -69,17 +70,21 @@ defmodule SesameDvr.Web.ConfigController do
     end
   end
 
-  defp validate_sensitive_confirmations(body) do
-    with :ok <- require_current_admin_password(body),
+  defp validate_sensitive_confirmations(conn, body) do
+    with :ok <- require_current_admin_password(conn, body),
          :ok <- require_current_management_token(body) do
       :ok
     end
   end
 
-  defp require_current_admin_password(%{"adminUiPassword" => _new_password} = body) do
+  defp require_current_admin_password(conn, %{"adminUiPassword" => _new_password} = body) do
     case normalized_secret(body["currentAdminUiPassword"]) do
       nil ->
-        {:error, :current_admin_password_required}
+        if token_authorized_first_run_password_reset?(conn) do
+          :ok
+        else
+          {:error, :current_admin_password_required}
+        end
 
       password ->
         if AdminPassword.verify_password(password, AdminPassword.password_hash()) do
@@ -90,7 +95,12 @@ defmodule SesameDvr.Web.ConfigController do
     end
   end
 
-  defp require_current_admin_password(_body), do: :ok
+  defp require_current_admin_password(_conn, _body), do: :ok
+
+  defp token_authorized_first_run_password_reset?(conn) do
+    AdminPassword.password_change_required?() and
+      ManagementAuth.explicit_token_authorized?(conn)
+  end
 
   defp require_current_management_token(%{"managementToken" => _new_token} = body) do
     validate_current_management_token(body)

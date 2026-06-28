@@ -130,7 +130,12 @@
     streamPageSize: loadStreamPageSize(),
     activePage: "main",
     activeTab: "monitor",
-    adminSession: { authenticated: false, passwordConfigured: false, passwordChangeRequired: false },
+    adminSession: {
+      authenticated: false,
+      passwordConfigured: false,
+      passwordChangeRequired: false,
+      passwordChangeCurrentPasswordRequired: true
+    },
     serverConfig: null,
     serverVersion: null,
     licenseStatus: null,
@@ -912,7 +917,10 @@
     state.adminSession = {
       authenticated: data && data.authenticated === true,
       passwordConfigured: data && data.passwordConfigured === true,
-      passwordChangeRequired: data && data.passwordChangeRequired === true
+      passwordChangeRequired: data && data.passwordChangeRequired === true,
+      passwordChangeCurrentPasswordRequired: data
+        ? data.passwordChangeCurrentPasswordRequired !== false
+        : true
     };
     renderAdminSession();
   }
@@ -928,6 +936,8 @@
     const loginRequired = session.passwordConfigured === true && session.authenticated !== true;
     const passwordChangeRequired =
       session.passwordChangeRequired === true && session.authenticated === true;
+    const firstRunCurrentPasswordRequired =
+      passwordChangeRequired && session.passwordChangeCurrentPasswordRequired !== false;
     const locked = loginRequired || passwordChangeRequired;
 
     document.body.classList.toggle("admin-auth-locked", locked);
@@ -940,6 +950,17 @@
     }
     if (els.firstRunPasswordForm) {
       els.firstRunPasswordForm.hidden = !passwordChangeRequired;
+    }
+    if (els.firstRunPasswordCurrent) {
+      const currentPasswordLabel = els.firstRunPasswordCurrent.closest("label");
+      els.firstRunPasswordCurrent.required = firstRunCurrentPasswordRequired;
+      els.firstRunPasswordCurrent.disabled = passwordChangeRequired && !firstRunCurrentPasswordRequired;
+      if (!firstRunCurrentPasswordRequired) {
+        els.firstRunPasswordCurrent.value = "";
+      }
+      if (currentPasswordLabel) {
+        currentPasswordLabel.hidden = passwordChangeRequired && !firstRunCurrentPasswordRequired;
+      }
     }
 
     if (els.adminPasswordStatus) {
@@ -2317,24 +2338,32 @@
     const password = els.firstRunPasswordInput.value.trim();
     const confirm = els.firstRunPasswordConfirm.value.trim();
 
-    await saveAdminPasswordValue(currentPassword, password, confirm);
+    const currentPasswordRequired =
+      (state.adminSession || {}).passwordChangeCurrentPasswordRequired !== false;
+
+    await saveAdminPasswordValue(currentPassword, password, confirm, { currentPasswordRequired });
     els.firstRunPasswordCurrent.value = "";
     els.firstRunPasswordInput.value = "";
     els.firstRunPasswordConfirm.value = "";
   }
 
-  async function saveAdminPasswordValue(currentPassword, password, confirm) {
-    if (!currentPassword) throw new Error(tr("enterCurrentAdminPassword", "Введите текущий пароль"));
+  async function saveAdminPasswordValue(currentPassword, password, confirm, options = {}) {
+    const currentPasswordRequired = options.currentPasswordRequired !== false;
+    if (currentPasswordRequired && !currentPassword) {
+      throw new Error(tr("enterCurrentAdminPassword", "Введите текущий пароль"));
+    }
     if (!password) throw new Error(tr("enterNewPassword", "Введите новый пароль"));
     if (password !== confirm) throw new Error(tr("passwordsDoNotMatch", "Пароли не совпадают"));
     if (password === "admin") {
       throw new Error(tr("defaultAdminPasswordRejected", "Новый пароль не должен быть admin"));
     }
 
-    const data = await jsonApi("/api/config", "PATCH", {
-      currentAdminUiPassword: currentPassword,
-      adminUiPassword: password
-    });
+    const payload = { adminUiPassword: password };
+    if (currentPasswordRequired || currentPassword) {
+      payload.currentAdminUiPassword = currentPassword;
+    }
+
+    const data = await jsonApi("/api/config", "PATCH", payload);
     state.serverConfig = data || {};
     renderServerConfig();
     await loadAdminSession();

@@ -37,7 +37,8 @@ defmodule SesameDvr.Web.AdminAuthController do
       |> ControllerHelpers.send_json(200, %{
         authenticated: true,
         passwordConfigured: true,
-        passwordChangeRequired: AdminPassword.password_change_required?()
+        passwordChangeRequired: AdminPassword.password_change_required?(),
+        passwordChangeCurrentPasswordRequired: password_change_current_password_required?(conn)
       })
     else
       false ->
@@ -69,7 +70,8 @@ defmodule SesameDvr.Web.AdminAuthController do
       |> ControllerHelpers.send_json(200, %{
         authenticated: false,
         passwordConfigured: AdminPassword.password_configured?(),
-        passwordChangeRequired: AdminPassword.password_change_required?()
+        passwordChangeRequired: AdminPassword.password_change_required?(),
+        passwordChangeCurrentPasswordRequired: true
       })
     else
       ControllerHelpers.send_json(conn, 403, %{error: "management_api_local_only"})
@@ -80,8 +82,14 @@ defmodule SesameDvr.Web.AdminAuthController do
     %{
       authenticated: session_authenticated?(conn),
       passwordConfigured: AdminPassword.password_configured?(),
-      passwordChangeRequired: AdminPassword.password_change_required?()
+      passwordChangeRequired: AdminPassword.password_change_required?(),
+      passwordChangeCurrentPasswordRequired: password_change_current_password_required?(conn)
     }
+  end
+
+  defp password_change_current_password_required?(conn) do
+    not AdminPassword.password_change_required?() or
+      not ManagementAuth.explicit_token_authorized?(conn)
   end
 
   defp session_authenticated?(conn) do
