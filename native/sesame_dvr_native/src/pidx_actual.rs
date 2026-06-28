@@ -1481,7 +1481,7 @@ fn ensure_hour_loaded(
     hour_pidx_path: &str,
     now: i64,
     actual_ttl_ms: i64,
-    disk_mirror_ttl_ms: i64,
+    _disk_mirror_ttl_ms: i64,
 ) -> bool {
     state.reads = state.reads.saturating_add(1);
 
@@ -1508,7 +1508,7 @@ fn ensure_hour_loaded(
         hour_key,
         preview_dir,
     ) {
-        Ok((hour, header, bytes)) => {
+        Ok((hour, header, _bytes)) => {
             let mut hour = hour;
             if let Some(existing) = existing {
                 hour.generation = hour.generation.max(existing.generation);
@@ -1524,16 +1524,6 @@ fn ensure_hour_loaded(
             hour.expires_at_ms = expires_at(now, actual_ttl_ms);
             hour.disk_baseline = PidxDiskBaselineState::Present;
             if header.generation > 0 {
-                state.hour_disk_mirror.insert(
-                    key.clone(),
-                    PidxHourDiskMirror {
-                        generation: header.generation,
-                        previews: hour.previews.clone(),
-                        bytes,
-                        loaded_at_ms: now,
-                        expires_at_ms: expires_at(now, disk_mirror_ttl_ms),
-                    },
-                );
                 hour.disk_generation = header.generation;
                 hour.disk_synced = !hour.dirty && hour.disk_generation >= hour.generation;
             }
@@ -1612,7 +1602,7 @@ fn ensure_camera_loaded(
     camera_pidx_path: &str,
     now: i64,
     actual_ttl_ms: i64,
-    disk_mirror_ttl_ms: i64,
+    _disk_mirror_ttl_ms: i64,
 ) -> bool {
     state.reads = state.reads.saturating_add(1);
 
@@ -1637,7 +1627,7 @@ fn ensure_camera_loaded(
         writer_id,
         camera,
     ) {
-        Ok((camera_state, header, bytes)) => {
+        Ok((camera_state, header, _bytes)) => {
             let mut camera_state = camera_state;
             if let Some(existing) = existing {
                 camera_state.generation = camera_state.generation.max(existing.generation);
@@ -1656,16 +1646,6 @@ fn ensure_camera_loaded(
             camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
             camera_state.disk_baseline = PidxDiskBaselineState::Present;
             if header.generation > 0 {
-                state.camera_disk_mirror.insert(
-                    key.clone(),
-                    PidxCameraDiskMirror {
-                        generation: header.generation,
-                        hours: camera_state.hours.clone(),
-                        bytes,
-                        loaded_at_ms: now,
-                        expires_at_ms: expires_at(now, disk_mirror_ttl_ms),
-                    },
-                );
                 camera_state.disk_generation = header.generation;
                 camera_state.disk_synced =
                     !camera_state.dirty && camera_state.disk_generation >= camera_state.generation;

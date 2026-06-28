@@ -65,6 +65,47 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
              {:ok, preview_path}
   end
 
+  test "cold synced PIDX reads do not retain disk mirror baselines", %{root: root} do
+    volume = %Volume{id: "pidx-synced-read", root: Path.join(root, "a")}
+    camera = "cam-synced-read"
+    hour_key = "2026/05/09/12"
+    unix_ms = 1_778_342_415_000
+
+    preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
+    segment_path = write_segment(volume.root, camera, hour_key, unix_ms)
+    config = storage_config(volume)
+
+    entry = %{
+      volume_id: volume.id,
+      hour_key: hour_key,
+      unix_ms: unix_ms,
+      full_path: segment_path
+    }
+
+    assert :ok = PreviewActualIndex.upsert_preview(config, camera, entry, :jpg, preview_path)
+    assert :ok = PreviewActualIndex.flush()
+    assert File.exists?(hour_pidx_path(volume, preview_path))
+    assert File.exists?(camera_pidx_path(volume, camera))
+
+    before_counts = pidx_disk_mirror_counts()
+    writer_id = HourIndex.writer_id_for_volume(volume)
+    cold_volume = %{volume | id: "pidx-synced-read-cold"}
+
+    assert {:ok, _camera_index} =
+             PreviewActualIndex.camera_snapshot(cold_volume, camera, writer_id: writer_id)
+
+    assert {:ok, [_preview]} =
+             PreviewActualIndex.hour_previews(
+               cold_volume,
+               camera,
+               hour_key,
+               Path.dirname(preview_path),
+               writer_id: writer_id
+             )
+
+    assert pidx_disk_mirror_counts() == before_counts
+  end
+
   test "preview lookup does not scan filesystem before explicit PIDX rebuild", %{root: root} do
     volume = %Volume{id: "pidx-miss", root: Path.join(root, "a")}
     camera = "cam-miss"
@@ -241,6 +282,13 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     do: Map.get(map, key, Map.get(map, Atom.to_string(key), default))
 
   defp map_get(_map, _key, default), do: default
+
+  defp pidx_disk_mirror_counts do
+    stats = PreviewActualIndex.stats()
+    native = map_get(stats, :native, %{})
+    mirror = map_get(native, :diskMirror, %{})
+    {map_get(mirror, :hours, 0), map_get(mirror, :cameras, 0)}
+  end
 
   defp tmp_dir do
     Path.join(System.tmp_dir!(), "sms_preview_actual_index_#{System.unique_integer([:positive])}")
