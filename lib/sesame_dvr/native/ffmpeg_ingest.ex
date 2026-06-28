@@ -485,6 +485,19 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> :unavailable
   end
 
+  def actual_index_cidx_latest_by_camera(camera_names) when is_list(camera_names) do
+    case nif_actual_index_cidx_latest_by_camera(Enum.filter(camera_names, &is_binary/1)) do
+      %{} = latest -> latest
+      _other -> %{}
+    end
+  rescue
+    _error -> %{}
+  catch
+    :exit, _reason -> %{}
+  end
+
+  def actual_index_cidx_latest_by_camera(_camera_names), do: %{}
+
   def actual_index_cidx_ensure_loaded(
         volume_id,
         camera,
@@ -2441,6 +2454,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _cidx_disk_mirror_ttl_ms
        ),
        do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_cidx_latest_by_camera(_camera_names),
+    do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_actual_index_cidx_ensure_loaded(
          _volume_id,

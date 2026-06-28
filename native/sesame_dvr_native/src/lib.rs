@@ -7590,6 +7590,14 @@ fn nif_actual_index_cidx_camera_snapshot<'a>(
     )
 }
 
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_actual_index_cidx_latest_by_camera<'a>(
+    env: Env<'a>,
+    camera_names: Vec<String>,
+) -> NifResult<Term<'a>> {
+    actual_index_state::cidx_latest_segment_unix_ms_by_camera_term(env, camera_names)
+}
+
 #[rustler::nif(schedule = "DirtyIo")]
 fn nif_actual_index_cidx_ensure_loaded(
     volume_id: String,

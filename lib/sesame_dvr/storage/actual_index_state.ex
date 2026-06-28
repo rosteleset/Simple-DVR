@@ -3,13 +3,11 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DVR.StorageLayout
-  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexCidx
-  alias SesameDvr.Storage.CameraIndexDirtyJournal
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.RawFileIO
 
@@ -75,14 +73,7 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
     case result do
       {:ok, report} ->
-        report = normalize_repair_report(report)
-
-        Enum.each(
-          Map.get(report, :camera_names, []),
-          &persist_cidx_actual_journal(volume.id, &1, opts)
-        )
-
-        {:ok, report}
+        {:ok, normalize_repair_report(report)}
 
       :unavailable ->
         :unavailable
@@ -694,10 +685,6 @@ defmodule SesameDvr.Storage.ActualIndexState do
         payload_bytes(metadata)
       )
 
-    if durable_indexed?(opts) and persist_cidx_actual_journal?(volume_id(volume), opts) do
-      persist_cidx_actual_journal(volume_id(volume), camera, opts)
-    end
-
     result
   end
 
@@ -765,10 +752,6 @@ defmodule SesameDvr.Storage.ActualIndexState do
         Keyword.get(opts, :cidx_actual_ttl_ms, cidx_actual_ttl_ms())
       )
       |> normalize_hidx_snapshot()
-
-    if persist_cidx_actual_journal?(volume_id, opts) do
-      persist_cidx_actual_journal(volume_id, camera, opts)
-    end
 
     result
   end
@@ -874,10 +857,6 @@ defmodule SesameDvr.Storage.ActualIndexState do
         delete_task_id
       )
 
-    if persist_cidx_actual_journal?(volume_id) do
-      persist_cidx_actual_journal(volume_id, camera, [])
-    end
-
     result
   end
 
@@ -894,10 +873,6 @@ defmodule SesameDvr.Storage.ActualIndexState do
         cidx_actual_ttl_ms()
       )
 
-    if persist_cidx_actual_journal?(volume_id) do
-      persist_cidx_actual_journal(volume_id, camera, [])
-    end
-
     result
   end
 
@@ -909,14 +884,6 @@ defmodule SesameDvr.Storage.ActualIndexState do
         entries,
         cidx_actual_ttl_ms()
       )
-
-    entries
-    |> Enum.flat_map(&mark_entry_camera_key/1)
-    |> Enum.uniq()
-    |> Enum.reject(fn {volume_id, _camera} -> live_buffer_volume_id?(volume_id) end)
-    |> Enum.each(fn {volume_id, camera} ->
-      persist_cidx_actual_journal(volume_id, camera, [])
-    end)
 
     result
   end
@@ -952,24 +919,10 @@ defmodule SesameDvr.Storage.ActualIndexState do
         cidx_actual_ttl_ms()
       )
 
-    if persist_cidx_actual_journal?(volume_id) do
-      persist_cidx_actual_journal(volume_id, camera, [])
-    end
-
     result
   end
 
   def cidx_pending_keys(_opts \\ []), do: FFmpegIngest.actual_index_cidx_pending_keys()
-
-  defp mark_entry_camera_key(%{volume_id: volume_id, camera: camera})
-       when is_binary(volume_id) and volume_id != "" and is_binary(camera) and camera != "",
-       do: [{volume_id, camera}]
-
-  defp mark_entry_camera_key(%{"volume_id" => volume_id, "camera" => camera})
-       when is_binary(volume_id) and volume_id != "" and is_binary(camera) and camera != "",
-       do: [{volume_id, camera}]
-
-  defp mark_entry_camera_key(_entry), do: []
 
   def cidx_pending_key_age_stats(keys, _opts \\ []) do
     keys
@@ -1017,6 +970,14 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   def cidx_camera_snapshot(_volume, _camera, _opts), do: :not_found
 
+  def latest_archive_unix_by_camera(camera_names) when is_list(camera_names) do
+    camera_names
+    |> FFmpegIngest.actual_index_cidx_latest_by_camera()
+    |> normalize_latest_archive_unix_by_camera()
+  end
+
+  def latest_archive_unix_by_camera(_camera_names), do: %{}
+
   def cidx_ack_delta(volume_id, camera, generation, opts \\ []) do
     disk_header = Keyword.get(opts, :disk_header)
 
@@ -1058,7 +1019,6 @@ defmodule SesameDvr.Storage.ActualIndexState do
         cidx_actual_ttl_ms()
       )
 
-    persist_cidx_actual_journal(volume_id, camera, [])
     result
   end
 
@@ -1570,6 +1530,18 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   defp normalize_cidx_snapshot(_snapshot), do: :not_found
 
+  defp normalize_latest_archive_unix_by_camera(%{} = latest_by_camera) do
+    latest_by_camera
+    |> Enum.reduce(%{}, fn {camera, latest_ms}, acc ->
+      case int_value(latest_ms, 0) do
+        value when value > 0 -> Map.put(acc, to_string(camera), div(value, 1_000))
+        _other -> acc
+      end
+    end)
+  end
+
+  defp normalize_latest_archive_unix_by_camera(_latest_by_camera), do: %{}
+
   defp normalize_cidx_snapshot_hours(%{} = hours) do
     hours
     |> Enum.map(fn {hour_key, hour} ->
@@ -1630,18 +1602,6 @@ defmodule SesameDvr.Storage.ActualIndexState do
   end
 
   defp normalize_cidx_entry(_entry), do: nil
-
-  defp persist_cidx_actual_journal(volume_id, camera, opts)
-       when is_binary(volume_id) and volume_id != "" and is_binary(camera) and camera != "" do
-    [{volume_id, camera}]
-    |> cidx_deltas(opts)
-    |> Enum.flat_map(&Map.get(&1, :entries, []))
-    |> Enum.each(&CameraIndexDirtyJournal.put_entry(&1, opts))
-
-    :ok
-  end
-
-  defp persist_cidx_actual_journal(_volume_id, _camera, _opts), do: :ok
 
   defp restore_cidx_actual_entry(%{} = entry) do
     with state when state in [:present, :deleted] <- Map.get(entry, :state),
@@ -2038,16 +1998,6 @@ defmodule SesameDvr.Storage.ActualIndexState do
   defp durable_indexed?(opts) do
     Keyword.get(opts, :durable_indexed, Keyword.get(opts, :materialize?, true)) != false
   end
-
-  defp persist_cidx_actual_journal?(volume_id, opts \\ []) do
-    Keyword.get(opts, :persist_cidx_journal?, true) and not live_buffer_volume_id?(volume_id)
-  end
-
-  defp live_buffer_volume_id?(volume_id) when is_binary(volume_id) do
-    volume_id == LiveBuffer.memory_volume_id() or LiveBuffer.disk_volume?(volume_id)
-  end
-
-  defp live_buffer_volume_id?(_volume_id), do: false
 
   defp duration_exact(metadata) do
     case map_get(metadata, :duration_exact) do

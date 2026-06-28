@@ -69,6 +69,60 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
              CameraIndexCidx.stats()
   end
 
+  test "actual cidx latest archive lookup returns max durable segment by camera" do
+    root = tmp_dir()
+    on_exit(fn -> File.rm_rf(root) end)
+
+    unique = System.unique_integer([:positive])
+    camera = "cam-cidx-latest-#{unique}"
+    live_buffer_only_camera = "cam-cidx-live-buffer-#{unique}"
+    missing_camera = "cam-cidx-missing-#{unique}"
+    old_volume = %Volume{id: "dvr-cidx-latest-old-#{unique}", root: root}
+    new_volume = %Volume{id: "dvr-cidx-latest-new-#{unique}", root: root}
+
+    old_ms = DateTime.to_unix(~U[2026-06-26 10:00:00Z], :millisecond)
+    new_ms = DateTime.to_unix(~U[2026-06-26 10:05:00Z], :millisecond)
+    live_buffer_ms = DateTime.to_unix(~U[2026-06-26 10:10:00Z], :millisecond)
+
+    ActualIndexState.segment_committed(
+      old_volume,
+      camera,
+      "2026/06/26/10",
+      Path.join([root, "segments", camera, "2026/06/26/10"]),
+      "#{old_ms}.fmp4",
+      %{unix_ms: old_ms, duration_ms: 4_000, bytes: 1}
+    )
+
+    ActualIndexState.segment_committed(
+      new_volume,
+      camera,
+      "2026/06/26/10",
+      Path.join([root, "segments", camera, "2026/06/26/10"]),
+      "#{new_ms}.fmp4",
+      %{unix_ms: new_ms, duration_ms: 4_000, bytes: 1}
+    )
+
+    ActualIndexState.live_buffer_segment_committed(
+      new_volume,
+      live_buffer_only_camera,
+      "2026/06/26/10",
+      Path.join([root, "live-buffer", live_buffer_only_camera, "2026/06/26/10"]),
+      "#{live_buffer_ms}.fmp4",
+      %{unix_ms: live_buffer_ms, duration_ms: 4_000, bytes: 1}
+    )
+
+    latest =
+      ActualIndexState.latest_archive_unix_by_camera([
+        camera,
+        live_buffer_only_camera,
+        missing_camera
+      ])
+
+    assert latest[camera] == div(new_ms, 1_000)
+    refute Map.has_key?(latest, live_buffer_only_camera)
+    refute Map.has_key?(latest, missing_camera)
+  end
+
   test "materializer writes full actual cidx summary without hidx fallback read" do
     root = tmp_dir()
     on_exit(fn -> File.rm_rf(root) end)

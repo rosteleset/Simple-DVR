@@ -44,6 +44,8 @@ const TTL_INFINITY_MS: i64 = 0;
 const TTL_PRESERVE_MS: i64 = -1;
 const TTL_INFINITY_STATS_MS: i64 = -1;
 const ACTUAL_INDEX_PRUNE_INTERVAL_MS: i64 = 30_000;
+const HIDX_DIRTY_JOURNAL_DIR: &str = ".sesame-dvr/camera-index-dirty";
+const HIDX_DIRTY_JOURNAL_VERSION: u8 = 3;
 
 mod atoms {
     rustler::atoms! {
@@ -535,8 +537,10 @@ struct LoadedHidxHour {
 struct HidxMaterializeJob {
     key: HourKey,
     volume_id: String,
+    volume_root: String,
     camera: String,
     hour_key: String,
+    hour_path: String,
     hidx_path: String,
     generation: u64,
     disk_header: HidxHeader,
@@ -571,8 +575,10 @@ struct HidxFullSegment {
 struct HidxFullMaterializeJob {
     key: HourKey,
     volume_id: String,
+    volume_root: String,
     camera: String,
     hour_key: String,
+    hour_path: String,
     hidx_path: String,
     layout: u16,
     generation: u64,
@@ -707,6 +713,9 @@ struct ActualIndexRepairReport {
 
 static STATE: Lazy<Mutex<ActualIndexState>> = Lazy::new(|| Mutex::new(ActualIndexState::default()));
 static GENERATION: AtomicU64 = AtomicU64::new(1);
+static HIDX_DIRTY_JOURNAL_COUNTER: AtomicU64 = AtomicU64::new(1);
+static HIDX_DIRTY_JOURNAL_KEYS: Lazy<Mutex<HashSet<String>>> =
+    Lazy::new(|| Mutex::new(HashSet::new()));
 static HIDX_MATERIALIZER_SCHEDULER: Lazy<HidxMaterializerScheduler> =
     Lazy::new(HidxMaterializerScheduler::new);
 
@@ -2894,6 +2903,69 @@ pub fn cidx_camera_snapshot_term<'a>(
     cidx_camera_snapshot_from_state_term(env, camera_state)
 }
 
+pub fn cidx_latest_segment_unix_ms_by_camera_term<'a>(
+    env: Env<'a>,
+    camera_names: Vec<String>,
+) -> NifResult<Term<'a>> {
+    let requested = camera_names
+        .into_iter()
+        .filter(|camera| !camera.is_empty())
+        .collect::<HashSet<_>>();
+
+    if requested.is_empty() {
+        return Ok(Term::map_new(env));
+    }
+
+    let mut latest_by_camera: HashMap<String, i64> = HashMap::new();
+    {
+        let mut state = STATE.lock().unwrap();
+        state.cidx_actual_reads = state
+            .cidx_actual_reads
+            .saturating_add(requested.len() as u64);
+
+        for camera_state in state.cameras.values() {
+            if !requested.contains(&camera_state.camera) {
+                continue;
+            }
+
+            let Some(latest_ms) = cidx_camera_latest_segment_unix_ms(camera_state) else {
+                continue;
+            };
+
+            latest_by_camera
+                .entry(camera_state.camera.clone())
+                .and_modify(|existing| *existing = (*existing).max(latest_ms))
+                .or_insert(latest_ms);
+        }
+
+        state.cidx_actual_hits = state
+            .cidx_actual_hits
+            .saturating_add(latest_by_camera.len() as u64);
+        state.cidx_actual_misses = state
+            .cidx_actual_misses
+            .saturating_add(requested.len().saturating_sub(latest_by_camera.len()) as u64);
+    }
+
+    let mut result = Term::map_new(env);
+    for (camera, latest_ms) in latest_by_camera {
+        result = result.map_put(camera, latest_ms)?;
+    }
+    Ok(result)
+}
+
+fn cidx_camera_latest_segment_unix_ms(camera_state: &ActualCameraState) -> Option<i64> {
+    camera_state
+        .hours
+        .values()
+        .filter(|summary| {
+            summary.durable_indexed
+                && summary.count > 0
+                && !camera_state.deleted_hours.contains(&summary.hour_key)
+        })
+        .filter_map(|summary| summary.to_unix_ms)
+        .max()
+}
+
 pub fn cidx_ensure_camera_loaded(
     volume_id: String,
     camera: String,
@@ -3531,8 +3603,10 @@ fn hidx_materialize_job(
     Ok(Some(HidxMaterializePlan::PrefixTrim(HidxMaterializeJob {
         key: key.clone(),
         volume_id: hour.volume_id.clone(),
+        volume_root: hour.volume_root.clone(),
         camera: hour.camera.clone(),
         hour_key: hour.hour_key.clone(),
+        hour_path: hour.hour_path.clone(),
         hidx_path: hour.hidx_path.clone(),
         generation: hour.generation,
         disk_header,
@@ -3616,8 +3690,10 @@ fn hidx_full_materialize_job(
         HidxFullMaterializeJob {
             key: key.clone(),
             volume_id: hour.volume_id.clone(),
+            volume_root: hour.volume_root.clone(),
             camera: hour.camera.clone(),
             hour_key: hour.hour_key.clone(),
+            hour_path: hour.hour_path.clone(),
             hidx_path: hour.hidx_path.clone(),
             layout: hour.layout,
             generation: hour.generation,

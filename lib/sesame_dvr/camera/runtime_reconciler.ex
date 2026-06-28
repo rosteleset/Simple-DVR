@@ -12,6 +12,7 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.EventLogStore
   alias SesameDvr.LicenseGuard
+  alias SesameDvr.Storage.ActualIndexState
 
   @initial_delay_ms 10_000
   @interval_ms 10_000
@@ -132,8 +133,7 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
           cycle
 
         desired? ->
-          latest_unix = latest_archive_unix(camera.name, latest_archive_unix_lookup)
-          maybe_restart_stale_archive(camera, config, cycle, latest_unix)
+          maybe_restart_stale_archive(camera, config, cycle, latest_archive_unix_lookup)
 
         true ->
           cycle
@@ -167,12 +167,8 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
   defp maybe_ensure_index(camera, true), do: ensure_index(camera)
   defp maybe_ensure_index(_camera, false), do: :ok
 
-  defp maybe_restart_stale_archive(%Camera{} = camera, config, cycle, latest_unix) do
-    runtime = Manager.runtime_status(camera)
+  defp maybe_restart_stale_archive(%Camera{} = camera, config, cycle, latest_archive_unix_lookup) do
     now_ms = System.monotonic_time(:millisecond)
-
-    {threshold, jitter_seconds, cycle} =
-      archive_stale_restart_threshold(config, camera.name, latest_unix, cycle)
 
     cond do
       not archive_stale_restart_applicable?(camera) ->
@@ -181,15 +177,53 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
       not config.archive_stale_restart_enabled ->
         cycle
 
+      archive_stale_restart_in_cooldown?(camera.name, cycle, now_ms) ->
+        cycle
+
+      true ->
+        maybe_restart_running_stale_archive(camera, config, cycle, latest_archive_unix_lookup)
+    end
+  end
+
+  defp maybe_restart_running_stale_archive(
+         %Camera{} = camera,
+         config,
+         cycle,
+         latest_archive_unix_lookup
+       ) do
+    runtime = Manager.runtime_status(camera)
+
+    cond do
       runtime.running != true ->
         cycle
 
       runtime.restarting == true ->
         cycle
 
-      archive_stale_restart_in_cooldown?(camera.name, cycle, now_ms) ->
-        cycle
+      true ->
+        maybe_restart_after_latest_archive_lookup(
+          camera,
+          config,
+          cycle,
+          runtime,
+          latest_archive_unix_lookup
+        )
+    end
+  end
 
+  defp maybe_restart_after_latest_archive_lookup(
+         %Camera{} = camera,
+         config,
+         cycle,
+         runtime,
+         latest_archive_unix_lookup
+       ) do
+    latest_unix = latest_archive_unix(camera.name, latest_archive_unix_lookup)
+
+    {threshold, jitter_seconds, cycle} =
+      archive_stale_restart_threshold(config, camera.name, latest_unix, cycle)
+
+    cond do
       not archive_stale_for_restart?(runtime, latest_unix, threshold) ->
         cycle
 
@@ -201,7 +235,7 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
 
         cycle
         |> Map.update!(:stale_restarts, &(&1 + 1))
-        |> put_archive_stale_restart_cooldown(camera.name, now_ms)
+        |> put_archive_stale_restart_cooldown(camera.name, System.monotonic_time(:millisecond))
     end
   end
 
@@ -343,7 +377,17 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
 
   defp hevc?(_summary), do: false
 
-  defp latest_archive_unix_lookup(_config), do: :segment_index
+  defp latest_archive_unix_lookup(%{archive_stale_restart_enabled: false}), do: %{}
+
+  defp latest_archive_unix_lookup(%{cameras: cameras}) when is_list(cameras) do
+    cameras
+    |> Enum.filter(&archive_stale_restart_applicable?/1)
+    |> Enum.filter(&RuntimeState.runtime_enabled?(&1.name, &1.enabled))
+    |> Enum.map(& &1.name)
+    |> ActualIndexState.latest_archive_unix_by_camera()
+  end
+
+  defp latest_archive_unix_lookup(_config), do: %{}
 
   defp archive_stale_restart_jitter(camera_name, %{jitter: jitter} = cycle) do
     case Map.fetch(jitter, camera_name) do
@@ -362,16 +406,15 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
 
   defp archive_stale_after_seconds(_segment_duration), do: 60
 
-  defp latest_archive_unix(camera_name) do
-    case SegmentIndex.latest_entry(camera_name) do
-      %{unix: unix} when is_integer(unix) -> unix
-      _entry -> nil
+  defp latest_archive_unix(camera_name, latest_archive_unix_lookup)
+       when is_binary(camera_name) and is_map(latest_archive_unix_lookup) do
+    case Map.get(latest_archive_unix_lookup, camera_name) do
+      unix when is_integer(unix) and unix > 0 -> unix
+      _other -> nil
     end
-  catch
-    :exit, _reason -> nil
   end
 
-  defp latest_archive_unix(camera_name, :segment_index), do: latest_archive_unix(camera_name)
+  defp latest_archive_unix(_camera_name, _latest_archive_unix_lookup), do: nil
 
   defp new_cycle(state) do
     %{
