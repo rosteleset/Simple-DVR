@@ -113,22 +113,8 @@ const HIDX_COVERAGE_BITMAP_BYTES: usize = HIDX_COVERAGE_SECONDS / 8;
 const HIDX_SUPERBLOCK_MAGIC: &[u8; 16] = b"SESAME_HIDX_SB1\0";
 const HIDX_SUPERBLOCK_BODY_BYTES: usize =
     16 + 2 + 2 + (8 * 11) + 4 + 2 + HIDX_COVERAGE_BITMAP_BYTES;
-const HIDX_FRAME_MAGIC: &[u8; 4] = b"HIDX";
 const HIDX_VERSION: u16 = 1;
-const HIDX_METADATA_RECORD: u16 = 1;
-const HIDX_SEGMENT_APPEND_RECORD: u16 = 2;
-const HIDX_METADATA_VERSION: u16 = 4;
-const HIDX_SEGMENT_VERSION: u16 = 1;
-const HIDX_FLAG_DURATION_EXACT: u32 = 0x01;
-const HIDX_FLAG_HAS_DURATION: u32 = 0x02;
-const HIDX_FLAG_HAS_INIT_BYTERANGE: u32 = 0x04;
-const HIDX_FLAG_HAS_SEGMENT_BYTERANGE: u32 = 0x08;
-const HIDX_FLAG_HAS_BASE_DECODE_TIME: u32 = 0x10;
-const HIDX_FLAG_HAS_INIT_SIGNATURE: u32 = 0x20;
-const HIDX_FLAG_HAS_FRAGMENT_COUNT: u32 = 0x40;
-const HIDX_HEADER_FLAG_HAS_DELETED_FILENAMES: u32 = 0x01;
 const HIDX_NIL_I64: i64 = -1;
-const HIDX_LAYOUT_ARCHIVE_FMP4: u16 = 1;
 const NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_ENV: &str =
     "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_WRITES";
 const NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_ENV: &str =
@@ -4167,9 +4153,6 @@ mod atoms {
         layout,
         length,
         mtime,
-        native_hour_index,
-        native_cidx_enqueued,
-        native_hidx_header,
         offset,
         payload,
         payload_bytes,
@@ -4273,32 +4256,9 @@ struct ArchiveTarget {
     hour_key: String,
     hidx_path: Option<String>,
     cidx_path: Option<String>,
-    native_cidx_materializer: bool,
     memory_avio: bool,
     preview_target: Option<ArchivePreviewTarget>,
     jpeg_preview_target: Option<ArchivePreviewTarget>,
-}
-
-#[derive(Clone)]
-struct HidxRange {
-    from: i64,
-    duration: i64,
-}
-
-#[derive(Clone)]
-struct HidxSummaryIndex {
-    camera: String,
-    hour_key: String,
-    generation: u64,
-    created_at_unix: i64,
-    updated_at_unix: i64,
-    live_count: u64,
-    from_unix_ms: Option<i64>,
-    to_unix_ms: Option<i64>,
-    bytes_total: u64,
-    ranges: Vec<HidxRange>,
-    native_cidx_enqueued: bool,
-    header: HidxHeader,
 }
 
 #[derive(rustler::NifMap)]
@@ -4344,23 +4304,14 @@ struct HidxPrefixTrimRequest {
     deleted_count: u64,
 }
 
-#[derive(Clone, Copy)]
-enum HidxWriteOpKind {
-    AppendRecord,
-    HeaderPatch,
-    PrefixTrimHeaderPatch,
-}
-
 #[derive(Clone)]
 struct HidxWriteOp {
     offset: u64,
     payload: Vec<u8>,
-    kind: HidxWriteOpKind,
 }
 
 #[derive(Clone)]
 struct HidxAppendIntent {
-    create_payload: Option<Vec<u8>>,
     writes: Vec<HidxWriteOp>,
     bytes: usize,
 }
@@ -10105,7 +10056,6 @@ fn nif_resolve_archive_target(
                 hour_key,
                 hidx_path: None,
                 cidx_path: None,
-                native_cidx_materializer: false,
                 memory_avio: false,
                 preview_target,
                 jpeg_preview_target: None,
@@ -10375,7 +10325,6 @@ fn archive_target_from_plan(
     } else {
         None
     };
-    let native_cidx_materializer = false;
     let cidx_path = if config.output_mode.writes_native_hidx() {
         Some(archive_target_cidx_path(
             &volume.root,
@@ -10410,7 +10359,6 @@ fn archive_target_from_plan(
         hour_key,
         hidx_path: hidx_path.map(path_to_string).transpose()?,
         cidx_path: cidx_path.map(path_to_string).transpose()?,
-        native_cidx_materializer,
         memory_avio: volume.memory_avio,
         preview_target,
         jpeg_preview_target,
@@ -10871,7 +10819,6 @@ fn notify_archive_segment_committed(
     unix_ms: u64,
     duration: f64,
     mp4_info: Option<&DirectArchiveMp4Info>,
-    native_hour_index: Option<&HidxSummaryIndex>,
     preview_generated: Option<&ArchivePreviewGenerated>,
     memory_payload: Option<Vec<u8>>,
 ) {
@@ -10886,7 +10833,6 @@ fn notify_archive_segment_committed(
     let relative = target.relative.clone();
     let hour_key = target.hour_key.clone();
     let mp4_info = mp4_info.cloned();
-    let native_hour_index = native_hour_index.cloned();
     let preview_target = target.preview_target.clone();
     let preview_generated = preview_generated.map(|generated| ArchivePreviewGenerated {
         target: generated.target.clone(),
@@ -10901,7 +10847,6 @@ fn notify_archive_segment_committed(
         let metadata = direct_archive_metadata_term(
             env,
             mp4_info.as_ref(),
-            native_hour_index.as_ref(),
             preview_target.as_ref(),
             preview_generated.as_ref(),
             memory_payload_ref.as_ref(),
@@ -10931,7 +10876,6 @@ fn segment_commit_archive_target(
     unix_ms: u64,
     duration: f64,
     mp4_info: Option<&DirectArchiveMp4Info>,
-    native_hour_index: Option<&HidxSummaryIndex>,
     preview_generated: Option<&ArchivePreviewGenerated>,
     memory_payload: Option<Vec<u8>>,
 ) -> bool {
@@ -10986,29 +10930,15 @@ fn segment_commit_archive_target(
         } else {
             "ingest".to_string()
         },
-        native_hour_index.map(|index| index.generation).unwrap_or(0),
-        native_hour_index.and_then(|index| actual_index_header_from_native(&index.header)),
+        0,
+        None,
         NATIVE_ACTUAL_HEAD_TTL_MS,
         NATIVE_ACTUAL_CIDX_TTL_MS,
-        native_hour_index.map(|index| index.live_count).unwrap_or(0),
-        native_hour_index
-            .and_then(|index| index.from_unix_ms)
-            .unwrap_or(-1),
-        native_hour_index
-            .and_then(|index| index.to_unix_ms)
-            .unwrap_or(-1),
-        native_hour_index
-            .map(|index| index.bytes_total)
-            .unwrap_or(0),
-        native_hour_index
-            .map(|index| {
-                index
-                    .ranges
-                    .iter()
-                    .map(|range| (range.from, range.duration.max(0)))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default(),
+        0,
+        -1,
+        -1,
+        0,
+        Vec::new(),
         !live_buffer_volume_id(&target.volume_id),
         String::new(),
         0,
@@ -11173,26 +11103,6 @@ fn actual_segment_byteranges(mp4_info: Option<&DirectArchiveMp4Info>) -> (i64, i
     (-1, -1, -1, -1)
 }
 
-fn actual_index_header_from_native(header: &HidxHeader) -> Option<actual_index_state::HidxHeader> {
-    actual_index_state::hidx_header_from_values(
-        header.slot,
-        header.generation,
-        header.committed_offset,
-        header.record_count,
-        header.live_count,
-        header.deleted_through_seq,
-        header.created_at_unix,
-        header.updated_at_unix,
-        header.from_unix_ms,
-        header.to_unix_ms,
-        header.latest_segment_unix_ms,
-        header.bytes_total,
-        header.flags,
-        header.layout,
-        &header.coverage_bitmap,
-    )
-}
-
 fn commit_archive_preview_to_pidx(preview_generated: Option<&ArchivePreviewGenerated>) {
     let Some(generated) = preview_generated else {
         return;
@@ -11352,7 +11262,6 @@ fn maybe_trigger_native_pidx_materializer() {
 fn direct_archive_metadata_term<'a>(
     env: Env<'a>,
     mp4_info: Option<&DirectArchiveMp4Info>,
-    native_hour_index: Option<&HidxSummaryIndex>,
     preview_target: Option<&ArchivePreviewTarget>,
     preview_generated: Option<&ArchivePreviewGenerated>,
     memory_payload_ref: Option<&LiveBufferPayloadHandle>,
@@ -11382,13 +11291,6 @@ fn direct_archive_metadata_term<'a>(
         if info.fragment_count > 0 {
             term = term.map_put(atoms::fragment_count(), info.fragment_count)?;
         }
-    }
-
-    if let Some(index) = native_hour_index {
-        term = term.map_put(
-            atoms::native_hour_index(),
-            hidx_summary_index_term(env, index)?,
-        )?;
     }
 
     if let Some(target) = preview_target {
@@ -11474,45 +11376,6 @@ fn byterange_term<'a>(env: Env<'a>, offset: u64, length: u64) -> NifResult<Term<
         .map_put(atoms::length(), length)
 }
 
-fn hidx_summary_index_term<'a>(env: Env<'a>, index: &HidxSummaryIndex) -> NifResult<Term<'a>> {
-    let ranges = index
-        .ranges
-        .iter()
-        .map(|range| {
-            Term::map_new(env)
-                .map_put(atoms::from(), range.from)?
-                .map_put(atoms::duration(), range.duration)
-        })
-        .collect::<NifResult<Vec<_>>>()?;
-
-    let folder_fingerprint = Term::map_new(env)
-        .map_put(atoms::file_count(), index.live_count)?
-        .map_put(atoms::samples(), Vec::<Term>::new())?;
-
-    let summary = Term::map_new(env)
-        .map_put(atoms::count(), index.live_count)?
-        .map_put(atoms::from_unix_ms(), index.from_unix_ms.unwrap_or(0))?
-        .map_put(atoms::to_unix_ms(), index.to_unix_ms.unwrap_or(0))?
-        .map_put(atoms::ranges(), ranges)?
-        .map_put(atoms::bytes(), index.bytes_total)?;
-
-    Term::map_new(env)
-        .map_put(atoms::version(), 1_u64)?
-        .map_put(atoms::camera(), index.camera.clone())?
-        .map_put(atoms::hour_key(), index.hour_key.clone())?
-        .map_put(atoms::layout(), atoms::archive_fmp4())?
-        .map_put(atoms::generation(), index.generation)?
-        .map_put(atoms::created_at_unix(), index.created_at_unix)?
-        .map_put(atoms::updated_at_unix(), index.updated_at_unix)?
-        .map_put(atoms::native_cidx_enqueued(), index.native_cidx_enqueued)?
-        .map_put(
-            atoms::native_hidx_header(),
-            hidx_header_tuple_term(env, &index.header)?,
-        )?
-        .map_put(atoms::folder_fingerprint(), folder_fingerprint)?
-        .map_put(atoms::summary(), summary)
-}
-
 fn hidx_header_tuple_term<'a>(env: Env<'a>, header: &HidxHeader) -> NifResult<Term<'a>> {
     let mut coverage = OwnedBinary::new(header.coverage_bitmap.len())
         .ok_or_else(|| Error::Term(Box::new("hidx_coverage_alloc_failed")))?;
@@ -11538,130 +11401,6 @@ fn hidx_header_tuple_term<'a>(env: Env<'a>, header: &HidxHeader) -> NifResult<Te
     ];
 
     Ok(tuple::make_tuple(env, &terms))
-}
-
-fn maybe_append_native_hidx(
-    config: &IngestConfig,
-    target: &ArchiveTarget,
-    unix_ms: u64,
-    duration: f64,
-    mp4_info: &DirectArchiveMp4Info,
-) -> Option<HidxSummaryIndex> {
-    if !config.output_mode.writes_native_hidx() {
-        return None;
-    }
-
-    if !direct_archive_native_hidx_enabled() {
-        return None;
-    }
-
-    let hidx_path = target.hidx_path.as_ref()?;
-    let filename = std::path::Path::new(&target.segment_path)
-        .file_name()
-        .and_then(|filename| filename.to_str())?;
-    let hour_path = Path::new(&target.segment_path)
-        .parent()
-        .and_then(|path| path.to_str())
-        .unwrap_or("");
-
-    match native_hidx_enqueue_append_segment(
-        hidx_path,
-        &target.volume_id,
-        &target.volume_root,
-        &config.camera_name,
-        &target.hour_key,
-        hour_path,
-        filename,
-        unix_ms,
-        duration,
-        mp4_info,
-    ) {
-        Ok(mut index) => {
-            index.native_cidx_enqueued = maybe_enqueue_native_cidx_from_hidx(target, &index);
-            Some(index)
-        }
-        Err(_reason) => {
-            NATIVE_HIDX_FALLBACKS.fetch_add(1, Ordering::Relaxed);
-            let _index_permit = NATIVE_IO_GATEWAY.acquire(
-                NativeIoGatewayClass::IndexWrite,
-                &target.volume_id,
-                64 * 1024,
-                ptr::null(),
-            );
-            match native_hidx_append_segment(
-                hidx_path,
-                &target.volume_id,
-                &target.volume_root,
-                &config.camera_name,
-                &target.hour_key,
-                hour_path,
-                filename,
-                unix_ms,
-                duration,
-                mp4_info,
-            ) {
-                Ok(mut index) => {
-                    index.native_cidx_enqueued =
-                        maybe_enqueue_native_cidx_from_hidx(target, &index);
-                    Some(index)
-                }
-                Err(_reason) => None,
-            }
-        }
-    }
-}
-
-fn maybe_enqueue_native_cidx_from_hidx(target: &ArchiveTarget, index: &HidxSummaryIndex) -> bool {
-    if !target.native_cidx_materializer || target.volume_root.is_empty() {
-        return false;
-    }
-
-    let Some(path) = target.cidx_path.as_ref() else {
-        return false;
-    };
-
-    let update = cidx_update_from_hidx(index);
-    let intent: CidxNativeIntent = (
-        (
-            path.clone(),
-            target.volume_id.clone(),
-            target.volume_root.clone(),
-            index.camera.clone(),
-            target.writer_id.clone(),
-        ),
-        (false, unix_now_milliseconds()),
-        Vec::new(),
-        vec![update],
-    );
-
-    cidx_intent_enqueue_owned(intent);
-    true
-}
-
-fn cidx_update_from_hidx(index: &HidxSummaryIndex) -> CidxNativeUpdate {
-    let ranges = index
-        .ranges
-        .iter()
-        .filter(|range| range.duration > 0)
-        .map(|range| (range.from as f64, range.duration as f64))
-        .collect::<Vec<_>>();
-    let count = u32::try_from(index.live_count).unwrap_or(u32::MAX);
-    let from_unix_ms = index.from_unix_ms.unwrap_or(CIDX_NIL_I64);
-    let to_unix_ms = index.to_unix_ms.unwrap_or(CIDX_NIL_I64);
-
-    (
-        index.hour_key.clone(),
-        (
-            index.generation,
-            from_unix_ms,
-            to_unix_ms,
-            to_unix_ms,
-            count,
-            index.bytes_total,
-            false,
-            ranges,
-        ),
-    )
 }
 
 fn hidx_intent_enqueue_owned(group: HidxIntentGroup) {
@@ -11823,21 +11562,6 @@ fn hidx_intent_flush_group_owned(group: HidxIntentGroup) -> HidxIntentFlushResul
         ptr::null(),
     );
 
-    if let Some(result) = hidx_try_apply_coalesced_intents_owned(&group.path, &group.intents) {
-        return match result {
-            Ok(flushed_intents) => HidxIntentFlushResult {
-                failed_group: None,
-                flushed_group: true,
-                flushed_intents,
-            },
-            Err(_reason) => HidxIntentFlushResult {
-                failed_group: Some(group),
-                flushed_group: false,
-                flushed_intents: 0,
-            },
-        };
-    }
-
     let mut flushed_intents = 0_u64;
     for (index, intent) in group.intents.iter().enumerate() {
         if hidx_apply_intent_owned(&group.path, intent).is_err() {
@@ -11859,271 +11583,36 @@ fn hidx_intent_flush_group_owned(group: HidxIntentGroup) -> HidxIntentFlushResul
     }
 }
 
-fn hidx_try_apply_coalesced_intents_owned(
-    path: &str,
-    intents: &[HidxAppendIntent],
-) -> Option<Result<u64, String>> {
-    if intents.len() <= 1 {
-        return None;
-    }
-
-    if intents
-        .first()
-        .and_then(|intent| intent.create_payload.as_ref())
-        .is_some()
-    {
-        return hidx_try_apply_coalesced_create_intents_owned(path, intents);
-    }
-
-    hidx_try_apply_coalesced_append_intents_owned(path, intents)
-}
-
-fn hidx_try_apply_coalesced_create_intents_owned(
-    path: &str,
-    intents: &[HidxAppendIntent],
-) -> Option<Result<u64, String>> {
-    let first_payload = intents.first()?.create_payload.as_ref()?;
-    if !intents[0].writes.is_empty() {
-        return None;
-    }
-
-    let mut payload = first_payload.clone();
-    let mut final_header_write: Option<&HidxWriteOp> = None;
-
-    for intent in intents.iter().skip(1) {
-        let (append_write, header_write) = hidx_append_intent_record_and_header(intent)?;
-        if append_write.offset != payload.len() as u64 {
-            return None;
-        }
-        payload.extend_from_slice(&append_write.payload);
-        final_header_write = Some(header_write);
-    }
-
-    if let Some(header_write) = final_header_write {
-        let offset = usize::try_from(header_write.offset).ok()?;
-        let end = offset.checked_add(header_write.payload.len())?;
-        if end > payload.len() {
-            return None;
-        }
-        payload[offset..end].copy_from_slice(&header_write.payload);
-    }
-
-    Some(hidx_apply_coalesced_create_owned(
-        path,
-        payload,
-        intents.len() as u64,
-    ))
-}
-
-fn hidx_try_apply_coalesced_append_intents_owned(
-    path: &str,
-    intents: &[HidxAppendIntent],
-) -> Option<Result<u64, String>> {
-    let mut append_offset: Option<u64> = None;
-    let mut append_payload = Vec::new();
-    let mut final_header_write: Option<&HidxWriteOp> = None;
-
-    for intent in intents {
-        let (append_write, header_write) = hidx_append_intent_record_and_header(intent)?;
-
-        match append_offset {
-            Some(offset) => {
-                let expected = offset.saturating_add(append_payload.len() as u64);
-                if append_write.offset != expected {
-                    return None;
-                }
-            }
-            None => append_offset = Some(append_write.offset),
-        }
-
-        append_payload.extend_from_slice(&append_write.payload);
-        final_header_write = Some(header_write);
-    }
-
-    let append_offset = append_offset?;
-    let final_header_write = final_header_write?;
-
-    Some(hidx_apply_coalesced_append_owned(
-        path,
-        append_offset,
-        append_payload,
-        final_header_write.offset,
-        final_header_write.payload.clone(),
-        intents.len() as u64,
-    ))
-}
-
-fn hidx_append_intent_record_and_header(
-    intent: &HidxAppendIntent,
-) -> Option<(&HidxWriteOp, &HidxWriteOp)> {
-    if intent.create_payload.is_some() || intent.writes.len() != 2 {
-        return None;
-    }
-
-    let append_write = &intent.writes[0];
-    let header_write = &intent.writes[1];
-
-    match (append_write.kind, header_write.kind) {
-        (HidxWriteOpKind::AppendRecord, HidxWriteOpKind::HeaderPatch) => {
-            Some((append_write, header_write))
-        }
-        _other => None,
-    }
-}
-
-fn hidx_apply_coalesced_create_owned(
-    path: &str,
-    payload: Vec<u8>,
-    flushed_intents: u64,
-) -> Result<u64, String> {
+fn hidx_apply_intent_owned(path: &str, intent: &HidxAppendIntent) -> Result<(), String> {
     let started = Instant::now();
-    let payload_len = payload.len();
 
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .and_then(|mut file| file.write_all(&payload))
-        .map_err(|e| format!("hidx_create_failed:{e}"))?;
-
-    let elapsed_ns = duration_to_ns(started.elapsed());
-    native_hidx_record_op(
-        &NATIVE_HIDX_CREATE_COUNT,
-        &NATIVE_HIDX_CREATE_BYTES,
-        &NATIVE_HIDX_CREATE_NS,
-        &NATIVE_HIDX_CREATE_MAX_NS,
-        payload_len,
-        elapsed_ns,
-    );
-    native_hidx_record_op(
-        &NATIVE_HIDX_COMMIT_COUNT,
-        &NATIVE_HIDX_COMMIT_BYTES,
-        &NATIVE_HIDX_COMMIT_NS,
-        &NATIVE_HIDX_COMMIT_MAX_NS,
-        payload_len,
-        elapsed_ns,
-    );
-
-    Ok(flushed_intents)
-}
-
-fn hidx_apply_coalesced_append_owned(
-    path: &str,
-    append_offset: u64,
-    append_payload: Vec<u8>,
-    header_offset: u64,
-    header_payload: Vec<u8>,
-    flushed_intents: u64,
-) -> Result<u64, String> {
-    let started = Instant::now();
     let mut file = fs::OpenOptions::new()
         .write(true)
         .open(path)
         .map_err(|e| format!("hidx_open_failed:{e}"))?;
 
-    let append_started = Instant::now();
-    raw_file_write_all_at(&mut file, append_offset, &append_payload)
-        .map_err(|e| format!("hidx_write_failed:{e}"))?;
-    native_hidx_record_op(
-        &NATIVE_HIDX_APPEND_RECORD_COUNT,
-        &NATIVE_HIDX_APPEND_RECORD_BYTES,
-        &NATIVE_HIDX_APPEND_RECORD_NS,
-        &NATIVE_HIDX_APPEND_RECORD_MAX_NS,
-        append_payload.len(),
-        duration_to_ns(append_started.elapsed()),
-    );
+    for write in &intent.writes {
+        let write_started = Instant::now();
+        raw_file_write_all_at(&mut file, write.offset, &write.payload)
+            .map_err(|e| format!("hidx_write_failed:{e}"))?;
+        let elapsed_ns = duration_to_ns(write_started.elapsed());
 
-    let header_started = Instant::now();
-    raw_file_write_all_at(&mut file, header_offset, &header_payload)
-        .map_err(|e| format!("hidx_write_failed:{e}"))?;
-    native_hidx_record_op(
-        &NATIVE_HIDX_HEADER_PATCH_COUNT,
-        &NATIVE_HIDX_HEADER_PATCH_BYTES,
-        &NATIVE_HIDX_HEADER_PATCH_NS,
-        &NATIVE_HIDX_HEADER_PATCH_MAX_NS,
-        header_payload.len(),
-        duration_to_ns(header_started.elapsed()),
-    );
-
-    native_hidx_record_op(
-        &NATIVE_HIDX_COMMIT_COUNT,
-        &NATIVE_HIDX_COMMIT_BYTES,
-        &NATIVE_HIDX_COMMIT_NS,
-        &NATIVE_HIDX_COMMIT_MAX_NS,
-        append_payload.len().saturating_add(header_payload.len()),
-        duration_to_ns(started.elapsed()),
-    );
-
-    Ok(flushed_intents)
-}
-
-fn hidx_apply_intent_owned(path: &str, intent: &HidxAppendIntent) -> Result<(), String> {
-    let started = Instant::now();
-
-    if let Some(payload) = intent.create_payload.as_ref() {
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .and_then(|mut file| file.write_all(payload))
-            .map_err(|e| format!("hidx_create_failed:{e}"))?;
         native_hidx_record_op(
-            &NATIVE_HIDX_CREATE_COUNT,
-            &NATIVE_HIDX_CREATE_BYTES,
-            &NATIVE_HIDX_CREATE_NS,
-            &NATIVE_HIDX_CREATE_MAX_NS,
-            payload.len(),
-            duration_to_ns(started.elapsed()),
+            &NATIVE_HIDX_HEADER_PATCH_COUNT,
+            &NATIVE_HIDX_HEADER_PATCH_BYTES,
+            &NATIVE_HIDX_HEADER_PATCH_NS,
+            &NATIVE_HIDX_HEADER_PATCH_MAX_NS,
+            write.payload.len(),
+            elapsed_ns,
         );
-    } else {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .open(path)
-            .map_err(|e| format!("hidx_open_failed:{e}"))?;
-
-        for write in &intent.writes {
-            let write_started = Instant::now();
-            raw_file_write_all_at(&mut file, write.offset, &write.payload)
-                .map_err(|e| format!("hidx_write_failed:{e}"))?;
-            match write.kind {
-                HidxWriteOpKind::AppendRecord => native_hidx_record_op(
-                    &NATIVE_HIDX_APPEND_RECORD_COUNT,
-                    &NATIVE_HIDX_APPEND_RECORD_BYTES,
-                    &NATIVE_HIDX_APPEND_RECORD_NS,
-                    &NATIVE_HIDX_APPEND_RECORD_MAX_NS,
-                    write.payload.len(),
-                    duration_to_ns(write_started.elapsed()),
-                ),
-                HidxWriteOpKind::HeaderPatch => native_hidx_record_op(
-                    &NATIVE_HIDX_HEADER_PATCH_COUNT,
-                    &NATIVE_HIDX_HEADER_PATCH_BYTES,
-                    &NATIVE_HIDX_HEADER_PATCH_NS,
-                    &NATIVE_HIDX_HEADER_PATCH_MAX_NS,
-                    write.payload.len(),
-                    duration_to_ns(write_started.elapsed()),
-                ),
-                HidxWriteOpKind::PrefixTrimHeaderPatch => {
-                    let elapsed_ns = duration_to_ns(write_started.elapsed());
-
-                    native_hidx_record_op(
-                        &NATIVE_HIDX_HEADER_PATCH_COUNT,
-                        &NATIVE_HIDX_HEADER_PATCH_BYTES,
-                        &NATIVE_HIDX_HEADER_PATCH_NS,
-                        &NATIVE_HIDX_HEADER_PATCH_MAX_NS,
-                        write.payload.len(),
-                        elapsed_ns,
-                    );
-                    native_hidx_record_op(
-                        &NATIVE_HIDX_PREFIX_TRIM_COUNT,
-                        &NATIVE_HIDX_PREFIX_TRIM_BYTES,
-                        &NATIVE_HIDX_PREFIX_TRIM_NS,
-                        &NATIVE_HIDX_PREFIX_TRIM_MAX_NS,
-                        write.payload.len(),
-                        elapsed_ns,
-                    );
-                }
-            }
-        }
+        native_hidx_record_op(
+            &NATIVE_HIDX_PREFIX_TRIM_COUNT,
+            &NATIVE_HIDX_PREFIX_TRIM_BYTES,
+            &NATIVE_HIDX_PREFIX_TRIM_NS,
+            &NATIVE_HIDX_PREFIX_TRIM_MAX_NS,
+            write.payload.len(),
+            elapsed_ns,
+        );
     }
 
     native_hidx_record_op(
@@ -12265,62 +11754,6 @@ impl HidxIntentFlushWork {
     }
 }
 
-fn native_hidx_enqueue_append_segment(
-    path: &str,
-    volume_id: &str,
-    volume_root: &str,
-    camera: &str,
-    hour_key: &str,
-    hour_path: &str,
-    filename: &str,
-    unix_ms: u64,
-    duration: f64,
-    mp4_info: &DirectArchiveMp4Info,
-) -> Result<HidxSummaryIndex, String> {
-    if path.contains('\0') || camera.contains('\0') || hour_key.contains('\0') {
-        return Err("hidx_invalid_nul".to_string());
-    }
-
-    let mut headers = HIDX_ACTUAL_HEADERS.lock().unwrap();
-    let previous = match headers.get(path).cloned() {
-        Some(header) => Some(header),
-        None => native_hidx_load_header(path)?,
-    };
-
-    let (header, intent) = match previous {
-        Some(previous) => native_hidx_build_append_intent(
-            &previous, hour_key, filename, unix_ms, duration, mp4_info,
-        )?,
-        None => native_hidx_build_create_intent(
-            camera, hour_key, filename, unix_ms, duration, mp4_info,
-        )?,
-    };
-
-    actual_index_state::write_cidx_recovery_hint(
-        volume_root,
-        volume_id,
-        camera,
-        hour_key,
-        hour_path,
-        path,
-        header.generation,
-        false,
-    )?;
-
-    headers.insert(path.to_string(), header.clone());
-    drop(headers);
-
-    let index = hidx_header_to_summary_index(header, camera, hour_key);
-    hidx_intent_enqueue_owned(HidxIntentGroup {
-        path: path.to_string(),
-        volume_id: volume_id.to_string(),
-        queued_ms: unix_now_milliseconds(),
-        intents: vec![intent],
-    });
-
-    Ok(index)
-}
-
 fn native_hidx_enqueue_prefix_trim(
     path: &str,
     volume_id: &str,
@@ -12381,12 +11814,10 @@ fn native_hidx_enqueue_prefix_trim(
 
     let superblock = hidx_encode_superblock(&header)?;
     let intent = HidxAppendIntent {
-        create_payload: None,
         bytes: superblock.len(),
         writes: vec![HidxWriteOp {
             offset: hidx_superblock_offset(header.slot),
             payload: superblock,
-            kind: HidxWriteOpKind::PrefixTrimHeaderPatch,
         }],
     };
 
@@ -12442,385 +11873,6 @@ fn native_hidx_load_header(path: &str) -> Result<Option<HidxHeader>, String> {
     let header =
         hidx_decode_header_pair(&header_body).ok_or_else(|| "hidx_invalid_header".to_string())?;
     Ok(Some(header))
-}
-
-fn native_hidx_build_append_intent(
-    previous_header: &HidxHeader,
-    hour_key: &str,
-    filename: &str,
-    unix_ms: u64,
-    duration: f64,
-    mp4_info: &DirectArchiveMp4Info,
-) -> Result<(HidxHeader, HidxAppendIntent), String> {
-    if (previous_header.flags & HIDX_HEADER_FLAG_HAS_DELETED_FILENAMES) != 0 {
-        return Err("hidx_deleted_filenames_present".to_string());
-    }
-
-    if previous_header.live_count > 0
-        && previous_header
-            .to_unix_ms
-            .map(|to_unix_ms| to_unix_ms >= unix_ms as i64)
-            .unwrap_or(true)
-    {
-        return Err("hidx_not_tail_append".to_string());
-    }
-
-    let segment_record = hidx_encode_segment_record(
-        hidx_segment_seq(previous_header.record_count + 1),
-        filename,
-        unix_ms,
-        duration,
-        mp4_info,
-    )?;
-    let committed_offset = previous_header
-        .committed_offset
-        .saturating_add(segment_record.len() as u64);
-    let header = hidx_fast_append_header(
-        previous_header,
-        hour_key,
-        unix_ms,
-        duration,
-        mp4_info,
-        committed_offset,
-    );
-    let superblock = hidx_encode_superblock(&header)?;
-    let bytes = segment_record.len() + superblock.len();
-    let intent = HidxAppendIntent {
-        create_payload: None,
-        writes: vec![
-            HidxWriteOp {
-                offset: previous_header.committed_offset,
-                payload: segment_record,
-                kind: HidxWriteOpKind::AppendRecord,
-            },
-            HidxWriteOp {
-                offset: hidx_superblock_offset(header.slot),
-                payload: superblock,
-                kind: HidxWriteOpKind::HeaderPatch,
-            },
-        ],
-        bytes,
-    };
-
-    Ok((header, intent))
-}
-
-fn native_hidx_build_create_intent(
-    camera: &str,
-    hour_key: &str,
-    filename: &str,
-    unix_ms: u64,
-    duration: f64,
-    mp4_info: &DirectArchiveMp4Info,
-) -> Result<(HidxHeader, HidxAppendIntent), String> {
-    let created_at_unix = (unix_ms / 1_000) as i64;
-    let metadata_record = hidx_encode_metadata_record(1, camera, hour_key, created_at_unix)?;
-    let segment_record = hidx_encode_segment_record(2, filename, unix_ms, duration, mp4_info)?;
-    let committed_offset =
-        HIDX_RECORDS_OFFSET + metadata_record.len() as u64 + segment_record.len() as u64;
-    let coverage_bitmap = hidx_coverage_bitmap(hour_key, unix_ms, duration)?;
-    let generation = hidx_generation_now();
-
-    let header = HidxHeader {
-        slot: 0,
-        generation,
-        committed_offset,
-        record_count: 2,
-        live_count: 1,
-        deleted_through_seq: 0,
-        created_at_unix,
-        updated_at_unix: created_at_unix,
-        from_unix_ms: Some(unix_ms as i64),
-        to_unix_ms: Some(unix_ms as i64),
-        latest_segment_unix_ms: Some(unix_ms as i64),
-        bytes_total: mp4_info.file_len,
-        flags: 0,
-        layout: HIDX_LAYOUT_ARCHIVE_FMP4,
-        coverage_bitmap,
-    };
-
-    let superblock = hidx_encode_superblock(&header)?;
-    let mut payload = Vec::with_capacity(committed_offset as usize);
-    payload.extend_from_slice(&superblock);
-    payload.resize(HIDX_SUPERBLOCK_SIZE * 2, 0);
-    payload.extend_from_slice(&metadata_record);
-    payload.extend_from_slice(&segment_record);
-    let bytes = payload.len();
-    let intent = HidxAppendIntent {
-        create_payload: Some(payload),
-        writes: Vec::new(),
-        bytes,
-    };
-
-    Ok((header, intent))
-}
-
-fn native_hidx_append_segment(
-    path: &str,
-    volume_id: &str,
-    volume_root: &str,
-    camera: &str,
-    hour_key: &str,
-    hour_path: &str,
-    filename: &str,
-    unix_ms: u64,
-    duration: f64,
-    mp4_info: &DirectArchiveMp4Info,
-) -> Result<HidxSummaryIndex, String> {
-    if path.contains('\0') || camera.contains('\0') || hour_key.contains('\0') {
-        return Err("hidx_invalid_nul".to_string());
-    }
-
-    actual_index_state::write_cidx_recovery_hint(
-        volume_root,
-        volume_id,
-        camera,
-        hour_key,
-        hour_path,
-        path,
-        0,
-        false,
-    )?;
-
-    let started = Instant::now();
-    let result = match fs::OpenOptions::new().read(true).write(true).open(path) {
-        Ok(mut file) => native_hidx_append_existing(
-            &mut file, camera, hour_key, filename, unix_ms, duration, mp4_info,
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => native_hidx_create(
-            path, camera, hour_key, filename, unix_ms, duration, mp4_info,
-        ),
-        Err(error) => Err(format!("hidx_open_failed:{error}")),
-    };
-
-    match result {
-        Ok((index, bytes)) => {
-            native_hidx_record_op(
-                &NATIVE_HIDX_COMMIT_COUNT,
-                &NATIVE_HIDX_COMMIT_BYTES,
-                &NATIVE_HIDX_COMMIT_NS,
-                &NATIVE_HIDX_COMMIT_MAX_NS,
-                bytes,
-                duration_to_ns(started.elapsed()),
-            );
-            Ok(index)
-        }
-
-        Err(reason) => {
-            NATIVE_HIDX_FAILURES.fetch_add(1, Ordering::Relaxed);
-            Err(reason)
-        }
-    }
-}
-
-fn native_hidx_append_existing(
-    file: &mut fs::File,
-    camera: &str,
-    hour_key: &str,
-    filename: &str,
-    unix_ms: u64,
-    duration: f64,
-    mp4_info: &DirectArchiveMp4Info,
-) -> Result<(HidxSummaryIndex, usize), String> {
-    let mut header_body = vec![0_u8; HIDX_RECORDS_OFFSET as usize];
-    raw_file_read_exact_at(file, 0, &mut header_body)
-        .map_err(|e| format!("hidx_read_header_failed:{e}"))?;
-    let previous_header =
-        hidx_decode_header_pair(&header_body).ok_or_else(|| "hidx_invalid_header".to_string())?;
-
-    if (previous_header.flags & HIDX_HEADER_FLAG_HAS_DELETED_FILENAMES) != 0 {
-        return Err("hidx_deleted_filenames_present".to_string());
-    }
-
-    if previous_header.live_count > 0
-        && previous_header
-            .to_unix_ms
-            .map(|to_unix_ms| to_unix_ms >= unix_ms as i64)
-            .unwrap_or(true)
-    {
-        return Err("hidx_not_tail_append".to_string());
-    }
-
-    let metadata = file
-        .metadata()
-        .map_err(|e| format!("hidx_stat_failed:{e}"))?;
-    if metadata.len() < previous_header.committed_offset {
-        return Err("hidx_short_file".to_string());
-    }
-
-    let segment_record = hidx_encode_segment_record(
-        hidx_segment_seq(previous_header.record_count + 1),
-        filename,
-        unix_ms,
-        duration,
-        mp4_info,
-    )?;
-    let committed_offset = previous_header
-        .committed_offset
-        .saturating_add(segment_record.len() as u64);
-
-    let header = hidx_fast_append_header(
-        &previous_header,
-        hour_key,
-        unix_ms,
-        duration,
-        mp4_info,
-        committed_offset,
-    );
-    let superblock = hidx_encode_superblock(&header)?;
-
-    let append_started = Instant::now();
-    raw_file_write_all_at(file, previous_header.committed_offset, &segment_record)
-        .map_err(|e| format!("hidx_append_record_failed:{e}"))?;
-    native_hidx_record_op(
-        &NATIVE_HIDX_APPEND_RECORD_COUNT,
-        &NATIVE_HIDX_APPEND_RECORD_BYTES,
-        &NATIVE_HIDX_APPEND_RECORD_NS,
-        &NATIVE_HIDX_APPEND_RECORD_MAX_NS,
-        segment_record.len(),
-        duration_to_ns(append_started.elapsed()),
-    );
-
-    let header_started = Instant::now();
-    raw_file_write_all_at(file, hidx_superblock_offset(header.slot), &superblock)
-        .map_err(|e| format!("hidx_patch_superblock_failed:{e}"))?;
-    native_hidx_record_op(
-        &NATIVE_HIDX_HEADER_PATCH_COUNT,
-        &NATIVE_HIDX_HEADER_PATCH_BYTES,
-        &NATIVE_HIDX_HEADER_PATCH_NS,
-        &NATIVE_HIDX_HEADER_PATCH_MAX_NS,
-        superblock.len(),
-        duration_to_ns(header_started.elapsed()),
-    );
-
-    Ok((
-        hidx_header_to_summary_index(header, camera, hour_key),
-        segment_record.len() + superblock.len(),
-    ))
-}
-
-fn native_hidx_create(
-    path: &str,
-    camera: &str,
-    hour_key: &str,
-    filename: &str,
-    unix_ms: u64,
-    duration: f64,
-    mp4_info: &DirectArchiveMp4Info,
-) -> Result<(HidxSummaryIndex, usize), String> {
-    let created_at_unix = (unix_ms / 1_000) as i64;
-    let metadata_record = hidx_encode_metadata_record(1, camera, hour_key, created_at_unix)?;
-    let segment_record = hidx_encode_segment_record(2, filename, unix_ms, duration, mp4_info)?;
-    let committed_offset =
-        HIDX_RECORDS_OFFSET + metadata_record.len() as u64 + segment_record.len() as u64;
-    let coverage_bitmap = hidx_coverage_bitmap(hour_key, unix_ms, duration)?;
-    let generation = hidx_generation_now();
-
-    let header = HidxHeader {
-        slot: 0,
-        generation,
-        committed_offset,
-        record_count: 2,
-        live_count: 1,
-        deleted_through_seq: 0,
-        created_at_unix,
-        updated_at_unix: created_at_unix,
-        from_unix_ms: Some(unix_ms as i64),
-        to_unix_ms: Some(unix_ms as i64),
-        latest_segment_unix_ms: Some(unix_ms as i64),
-        bytes_total: mp4_info.file_len,
-        flags: 0,
-        layout: HIDX_LAYOUT_ARCHIVE_FMP4,
-        coverage_bitmap,
-    };
-
-    let superblock = hidx_encode_superblock(&header)?;
-    let mut payload = Vec::with_capacity(committed_offset as usize);
-    payload.extend_from_slice(&superblock);
-    payload.resize(HIDX_SUPERBLOCK_SIZE * 2, 0);
-    payload.extend_from_slice(&metadata_record);
-    payload.extend_from_slice(&segment_record);
-    let payload_len = payload.len();
-
-    let create_started = Instant::now();
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .and_then(|mut file| file.write_all(&payload))
-        .map_err(|e| format!("hidx_create_failed:{e}"))?;
-    native_hidx_record_op(
-        &NATIVE_HIDX_CREATE_COUNT,
-        &NATIVE_HIDX_CREATE_BYTES,
-        &NATIVE_HIDX_CREATE_NS,
-        &NATIVE_HIDX_CREATE_MAX_NS,
-        payload_len,
-        duration_to_ns(create_started.elapsed()),
-    );
-
-    Ok((
-        hidx_header_to_summary_index(header, camera, hour_key),
-        payload_len,
-    ))
-}
-
-fn hidx_fast_append_header(
-    previous: &HidxHeader,
-    hour_key: &str,
-    unix_ms: u64,
-    duration: f64,
-    mp4_info: &DirectArchiveMp4Info,
-    committed_offset: u64,
-) -> HidxHeader {
-    let mut coverage_bitmap = previous.coverage_bitmap;
-    if let Ok(segment_bitmap) = hidx_coverage_bitmap(hour_key, unix_ms, duration) {
-        for (left, right) in coverage_bitmap.iter_mut().zip(segment_bitmap.iter()) {
-            *left |= *right;
-        }
-    }
-
-    let unix_ms_i64 = unix_ms as i64;
-    let now_unix = (unix_epoch_ms() / 1_000) as i64;
-
-    HidxHeader {
-        slot: hidx_next_slot(previous.slot),
-        generation: hidx_generation_now(),
-        committed_offset,
-        record_count: previous.record_count + 1,
-        live_count: previous.live_count + 1,
-        deleted_through_seq: previous.deleted_through_seq,
-        created_at_unix: previous.created_at_unix,
-        updated_at_unix: now_unix,
-        from_unix_ms: previous.from_unix_ms.or(Some(unix_ms_i64)),
-        to_unix_ms: Some(unix_ms_i64),
-        latest_segment_unix_ms: Some(unix_ms_i64),
-        bytes_total: previous.bytes_total.saturating_add(mp4_info.file_len),
-        flags: previous.flags,
-        layout: hidx_merge_layout(previous.layout, HIDX_LAYOUT_ARCHIVE_FMP4),
-        coverage_bitmap,
-    }
-}
-
-fn hidx_header_to_summary_index(
-    header: HidxHeader,
-    camera: &str,
-    hour_key: &str,
-) -> HidxSummaryIndex {
-    let ranges = hidx_ranges_from_coverage_bitmap(hour_key, &header.coverage_bitmap);
-    HidxSummaryIndex {
-        camera: camera.to_string(),
-        hour_key: hour_key.to_string(),
-        generation: header.generation,
-        created_at_unix: header.created_at_unix,
-        updated_at_unix: header.updated_at_unix,
-        live_count: header.live_count,
-        from_unix_ms: header.from_unix_ms,
-        to_unix_ms: header.to_unix_ms,
-        bytes_total: header.bytes_total,
-        ranges,
-        native_cidx_enqueued: false,
-        header,
-    }
 }
 
 fn hidx_decode_header_pair(body: &[u8]) -> Option<HidxHeader> {
@@ -12945,237 +11997,10 @@ fn hidx_encode_superblock(header: &HidxHeader) -> Result<Vec<u8>, String> {
     Ok(payload)
 }
 
-fn hidx_encode_metadata_record(
-    seq: u64,
-    camera: &str,
-    hour_key: &str,
-    created_at_unix: i64,
-) -> Result<Vec<u8>, String> {
-    let mut payload = Vec::new();
-    push_i64_be(&mut payload, created_at_unix);
-    push_u16_be(&mut payload, HIDX_LAYOUT_ARCHIVE_FMP4);
-    hidx_push_sized_binary(&mut payload, camera.as_bytes())?;
-    hidx_push_sized_binary(&mut payload, hour_key.as_bytes())?;
-    payload.push(0); // nil folder fingerprint
-    push_u32_be(&mut payload, 0); // deleted_filenames count
-    hidx_encode_frame(HIDX_METADATA_RECORD, HIDX_METADATA_VERSION, seq, &payload)
-}
-
-fn hidx_encode_segment_record(
-    seq: u64,
-    filename: &str,
-    unix_ms: u64,
-    duration: f64,
-    mp4_info: &DirectArchiveMp4Info,
-) -> Result<Vec<u8>, String> {
-    let mut flags = HIDX_FLAG_HAS_DURATION | HIDX_FLAG_DURATION_EXACT;
-    let mut init_offset = 0_u64;
-    let mut init_length = 0_u32;
-    let mut media_offset = 0_u64;
-    let mut media_length = 0_u32;
-
-    if let Some(moov_end) = mp4_info
-        .moov_end
-        .filter(|moov_end| *moov_end < mp4_info.file_len)
-    {
-        flags |= HIDX_FLAG_HAS_INIT_BYTERANGE | HIDX_FLAG_HAS_SEGMENT_BYTERANGE;
-        init_offset = 0;
-        init_length = moov_end.min(u32::MAX as u64) as u32;
-        media_offset = moov_end;
-        media_length = mp4_info
-            .file_len
-            .saturating_sub(moov_end)
-            .min(u32::MAX as u64) as u32;
-    }
-
-    if mp4_info.base_decode_time.is_some() {
-        flags |= HIDX_FLAG_HAS_BASE_DECODE_TIME;
-    }
-    if mp4_info
-        .init_signature
-        .as_ref()
-        .is_some_and(|value| !value.is_empty())
-    {
-        flags |= HIDX_FLAG_HAS_INIT_SIGNATURE;
-    }
-    if mp4_info.fragment_count > 0 {
-        flags |= HIDX_FLAG_HAS_FRAGMENT_COUNT;
-    }
-
-    let mut payload = Vec::new();
-    push_i64_be(&mut payload, unix_ms as i64);
-    push_i64_be(&mut payload, (unix_ms / 1_000) as i64);
-    push_i64_be(&mut payload, hidx_duration_us(duration));
-    push_u64_be(&mut payload, mp4_info.file_len);
-    push_u16_be(&mut payload, HIDX_LAYOUT_ARCHIVE_FMP4);
-    push_u32_be(&mut payload, flags);
-    push_u64_be(&mut payload, init_offset);
-    push_u32_be(&mut payload, init_length);
-    push_u64_be(&mut payload, media_offset);
-    push_u32_be(&mut payload, media_length);
-    push_u64_be(&mut payload, mp4_info.base_decode_time.unwrap_or(0));
-    push_u32_be(&mut payload, mp4_info.fragment_count);
-    hidx_push_sized_binary(&mut payload, filename.as_bytes())?;
-    hidx_push_sized_binary(
-        &mut payload,
-        mp4_info
-            .init_signature
-            .as_deref()
-            .unwrap_or_default()
-            .as_bytes(),
-    )?;
-
-    hidx_encode_frame(
-        HIDX_SEGMENT_APPEND_RECORD,
-        HIDX_SEGMENT_VERSION,
-        seq,
-        &payload,
-    )
-}
-
-fn hidx_encode_frame(
-    record_type: u16,
-    record_version: u16,
-    seq: u64,
-    payload: &[u8],
-) -> Result<Vec<u8>, String> {
-    if payload.len() > u32::MAX as usize {
-        return Err("hidx_frame_payload_too_large".to_string());
-    }
-
-    let mut frame = Vec::with_capacity(24 + payload.len());
-    frame.extend_from_slice(HIDX_FRAME_MAGIC);
-    push_u16_be(&mut frame, record_type);
-    push_u16_be(&mut frame, record_version);
-    push_u64_be(&mut frame, seq);
-    push_u32_be(&mut frame, payload.len() as u32);
-    push_u32_be(&mut frame, crc32fast::hash(payload));
-    frame.extend_from_slice(payload);
-    Ok(frame)
-}
-
-fn hidx_coverage_bitmap(
-    hour_key: &str,
-    unix_ms: u64,
-    duration: f64,
-) -> Result<[u8; HIDX_COVERAGE_BITMAP_BYTES], String> {
-    let hour_start_unix = hidx_hour_start_unix(hour_key)?;
-    let start_second = ((unix_ms as f64 / 1_000.0) - hour_start_unix as f64).floor() as i64;
-    let end_second = ((unix_ms as f64 / 1_000.0) + duration - hour_start_unix as f64).ceil() as i64;
-    let start_second = start_second.clamp(0, HIDX_COVERAGE_SECONDS as i64) as usize;
-    let end_second = end_second.clamp(0, HIDX_COVERAGE_SECONDS as i64) as usize;
-    let mut bitmap = [0_u8; HIDX_COVERAGE_BITMAP_BYTES];
-
-    if end_second > start_second {
-        for second in start_second..end_second {
-            hidx_set_coverage_bit(&mut bitmap, second);
-        }
-    }
-
-    Ok(bitmap)
-}
-
-fn hidx_ranges_from_coverage_bitmap(
-    hour_key: &str,
-    bitmap: &[u8; HIDX_COVERAGE_BITMAP_BYTES],
-) -> Vec<HidxRange> {
-    let Ok(hour_start_unix) = hidx_hour_start_unix(hour_key) else {
-        return Vec::new();
-    };
-    let mut ranges = Vec::new();
-    let mut current_start: Option<usize> = None;
-
-    for second in 0..HIDX_COVERAGE_SECONDS {
-        if hidx_coverage_bit_set(bitmap, second) {
-            current_start.get_or_insert(second);
-        } else if let Some(start) = current_start.take() {
-            ranges.push(HidxRange {
-                from: hour_start_unix + start as i64,
-                duration: (second - start) as i64,
-            });
-        }
-    }
-
-    if let Some(start) = current_start {
-        ranges.push(HidxRange {
-            from: hour_start_unix + start as i64,
-            duration: (HIDX_COVERAGE_SECONDS - start) as i64,
-        });
-    }
-
-    ranges
-}
-
-fn hidx_hour_start_unix(hour_key: &str) -> Result<i64, String> {
-    let parts = hour_key.split('/').collect::<Vec<_>>();
-    if parts.len() != 4 {
-        return Err("hidx_bad_hour_key".to_string());
-    }
-
-    let year = parts[0]
-        .parse::<i32>()
-        .map_err(|_| "hidx_bad_year".to_string())?;
-    let month = parts[1]
-        .parse::<u8>()
-        .map_err(|_| "hidx_bad_month".to_string())?;
-    let day = parts[2]
-        .parse::<u8>()
-        .map_err(|_| "hidx_bad_day".to_string())?;
-    let hour = parts[3]
-        .parse::<u8>()
-        .map_err(|_| "hidx_bad_hour".to_string())?;
-    let month = time::Month::try_from(month).map_err(|_| "hidx_bad_month".to_string())?;
-    let date = time::Date::from_calendar_date(year, month, day)
-        .map_err(|_| "hidx_bad_date".to_string())?;
-    let time = time::Time::from_hms(hour, 0, 0).map_err(|_| "hidx_bad_time".to_string())?;
-    Ok(time::PrimitiveDateTime::new(date, time)
-        .assume_utc()
-        .unix_timestamp())
-}
-
-fn hidx_set_coverage_bit(bitmap: &mut [u8; HIDX_COVERAGE_BITMAP_BYTES], second: usize) {
-    if second >= HIDX_COVERAGE_SECONDS {
-        return;
-    }
-    let byte_index = second / 8;
-    let bit = 7 - (second % 8);
-    bitmap[byte_index] |= 1_u8 << bit;
-}
-
-fn hidx_coverage_bit_set(bitmap: &[u8; HIDX_COVERAGE_BITMAP_BYTES], second: usize) -> bool {
-    if second >= HIDX_COVERAGE_SECONDS {
-        return false;
-    }
-    let byte_index = second / 8;
-    let bit = 7 - (second % 8);
-    (bitmap[byte_index] & (1_u8 << bit)) != 0
-}
-
-fn hidx_push_sized_binary(payload: &mut Vec<u8>, value: &[u8]) -> Result<(), String> {
-    if value.len() > u16::MAX as usize {
-        return Err("hidx_sized_binary_too_large".to_string());
-    }
-    push_u16_be(payload, value.len() as u16);
-    payload.extend_from_slice(value);
-    Ok(())
-}
-
-fn hidx_duration_us(duration: f64) -> i64 {
-    if duration.is_finite() && duration > 0.0 {
-        (duration * 1_000_000.0).round() as i64
-    } else {
-        0
-    }
-}
-
 fn hidx_generation_now() -> u64 {
     unix_epoch_ms()
         .saturating_mul(1_000_000)
         .saturating_add(HIDX_GENERATION_COUNTER.fetch_add(1, Ordering::Relaxed))
-}
-
-fn hidx_segment_seq(seq: u64) -> u64 {
-    seq.max(1)
 }
 
 fn hidx_next_slot(slot: u16) -> u16 {
@@ -13191,16 +12016,6 @@ fn hidx_superblock_offset(slot: u16) -> u64 {
         0
     } else {
         HIDX_SUPERBLOCK_SIZE as u64
-    }
-}
-
-fn hidx_merge_layout(left: u16, right: u16) -> u16 {
-    if left == 0 {
-        right
-    } else if right == 0 || left == right {
-        left
-    } else {
-        u16::MAX
     }
 }
 
@@ -15048,7 +13863,6 @@ fn write_static_image_segment(
         started_unix_ms,
         segment_duration.as_secs_f64().max(0.001),
         None,
-        None,
         preview_generated.as_ref(),
         None,
     );
@@ -15058,7 +13872,6 @@ fn write_static_image_segment(
             &target,
             started_unix_ms,
             segment_duration.as_secs_f64().max(0.001),
-            None,
             None,
             preview_generated.as_ref(),
             None,
@@ -17926,7 +16739,6 @@ fn close_direct_archive_segment(
         segment.output.take_mp4_metadata_capture()
     };
     let mp4_info;
-    let native_hour_index;
     let mut memory_payload = None;
 
     if segment.target.memory_avio {
@@ -17987,7 +16799,6 @@ fn close_direct_archive_segment(
             return Ok(());
         }
 
-        native_hour_index = None;
         memory_payload = Some(payload);
     } else {
         let _permit = direct_archive_close_gateway_permit(config, shared, &segment);
@@ -18092,21 +16903,6 @@ fn close_direct_archive_segment(
         add_elapsed_ns(&shared.stats.direct_rename_ns, rename_start);
         rename_result?;
         drop(_permit);
-
-        let duration = if segment.duration_seconds > 0.0 {
-            segment.duration_seconds
-        } else {
-            segment.opened_at.elapsed().as_secs_f64()
-        }
-        .max(0.001);
-
-        native_hour_index = maybe_append_native_hidx(
-            config,
-            &segment.target,
-            segment.started_unix_ms,
-            duration,
-            &mp4_info,
-        );
     }
     if !segment.target.memory_avio {
         advise_path_dontneed(&segment.target.segment_path);
@@ -18137,7 +16933,6 @@ fn close_direct_archive_segment(
             segment.started_unix_ms,
             duration,
             Some(&mp4_info),
-            native_hour_index.as_ref(),
             preview_generated.as_ref(),
             memory_payload.take(),
         )
@@ -18152,7 +16947,6 @@ fn close_direct_archive_segment(
             segment.started_unix_ms,
             duration,
             Some(&mp4_info),
-            native_hour_index.as_ref(),
             preview_generated.as_ref(),
             memory_payload.take(),
         );
