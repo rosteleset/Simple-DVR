@@ -671,15 +671,8 @@ defmodule SesameDvr.Storage.ActualIndexState do
         fragment_count(metadata),
         init_signature(metadata),
         to_string(Keyword.get(opts, :loaded_from, :ingest)),
-        native_hidx_generation(metadata),
-        native_hidx_header(metadata),
         hidx_actual_ttl_ms(opts),
         Keyword.get(opts, :cidx_actual_ttl_ms, cidx_actual_ttl_ms()),
-        native_hidx_summary_count(metadata),
-        native_hidx_summary_from_unix_ms(metadata),
-        native_hidx_summary_to_unix_ms(metadata),
-        native_hidx_summary_bytes(metadata),
-        native_hidx_summary_ranges(metadata),
         durable_indexed?(opts),
         payload_ref(metadata),
         payload_bytes(metadata),
@@ -1265,6 +1258,8 @@ defmodule SesameDvr.Storage.ActualIndexState do
     end
   end
 
+  defp normalize_hidx_snapshot(:unavailable), do: :unavailable
+  defp normalize_hidx_snapshot({:error, _reason} = error), do: error
   defp normalize_hidx_snapshot(_snapshot), do: :not_found
 
   defp normalize_candidates(candidates) when is_list(candidates) do
@@ -1614,57 +1609,6 @@ defmodule SesameDvr.Storage.ActualIndexState do
   end
 
   defp restore_ranges(_ranges), do: []
-
-  defp native_hidx_generation(%{} = metadata) do
-    metadata
-    |> map_value(:native_hour_index)
-    |> int_value(:generation)
-  end
-
-  defp native_hidx_generation(_metadata), do: 0
-
-  defp native_hidx_header(%{} = metadata) do
-    metadata
-    |> map_value(:native_hour_index)
-    |> map_get(:native_hidx_header)
-  end
-
-  defp native_hidx_header(_metadata), do: nil
-
-  defp native_hidx_summary(%{} = metadata) do
-    metadata
-    |> map_value(:native_hour_index)
-    |> map_value(:summary)
-  end
-
-  defp native_hidx_summary(_metadata), do: %{}
-
-  defp native_hidx_summary_count(metadata),
-    do: metadata |> native_hidx_summary() |> int_value(:count)
-
-  defp native_hidx_summary_from_unix_ms(metadata) do
-    metadata
-    |> native_hidx_summary()
-    |> map_get(:from_unix_ms)
-    |> nullable_restore_ms()
-  end
-
-  defp native_hidx_summary_to_unix_ms(metadata) do
-    metadata
-    |> native_hidx_summary()
-    |> map_get(:to_unix_ms)
-    |> nullable_restore_ms()
-  end
-
-  defp native_hidx_summary_bytes(metadata),
-    do: metadata |> native_hidx_summary() |> int_value(:bytes)
-
-  defp native_hidx_summary_ranges(metadata) do
-    metadata
-    |> native_hidx_summary()
-    |> map_get(:ranges, [])
-    |> restore_ranges()
-  end
 
   defp normalize_hour_index(%{} = index) do
     %{

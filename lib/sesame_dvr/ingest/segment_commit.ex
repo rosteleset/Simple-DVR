@@ -81,15 +81,8 @@ defmodule SesameDvr.Ingest.SegmentCommit do
       fragment_count(metadata),
       init_signature(metadata),
       loaded_from(volume.id),
-      native_hidx_generation(metadata),
-      native_hidx_header(metadata),
       0,
       0,
-      native_hidx_summary_count(metadata),
-      native_hidx_summary_from_unix_ms(metadata),
-      native_hidx_summary_to_unix_ms(metadata),
-      native_hidx_summary_bytes(metadata),
-      native_hidx_summary_ranges(metadata),
       not live_buffer_volume?(volume.id),
       payload_ref(metadata),
       payload_bytes(metadata),
@@ -251,78 +244,6 @@ defmodule SesameDvr.Ingest.SegmentCommit do
       _other -> ""
     end
   end
-
-  defp native_hidx_generation(metadata) do
-    metadata
-    |> map_get(:native_hour_index, %{})
-    |> map_get(:generation)
-    |> int_value(0)
-  end
-
-  defp native_hidx_header(metadata) do
-    metadata
-    |> map_get(:native_hour_index, %{})
-    |> map_get(:native_hidx_header)
-  end
-
-  defp native_hidx_summary_count(metadata) do
-    metadata
-    |> native_hidx_summary()
-    |> map_get(:count)
-    |> int_value(0)
-  end
-
-  defp native_hidx_summary_from_unix_ms(metadata) do
-    metadata
-    |> native_hidx_summary()
-    |> map_get(:from_unix_ms)
-    |> int_value(-1)
-  end
-
-  defp native_hidx_summary_to_unix_ms(metadata) do
-    metadata
-    |> native_hidx_summary()
-    |> map_get(:to_unix_ms)
-    |> int_value(-1)
-  end
-
-  defp native_hidx_summary_bytes(metadata) do
-    metadata
-    |> native_hidx_summary()
-    |> map_get(:bytes)
-    |> int_value(0)
-  end
-
-  defp native_hidx_summary_ranges(metadata) do
-    metadata
-    |> native_hidx_summary()
-    |> map_get(:ranges, [])
-    |> normalize_ranges()
-  end
-
-  defp native_hidx_summary(metadata) do
-    metadata
-    |> map_get(:native_hour_index, %{})
-    |> map_get(:summary, %{})
-  end
-
-  defp normalize_ranges(ranges) when is_list(ranges) do
-    Enum.flat_map(ranges, fn
-      {from, duration} when is_number(from) and is_number(duration) ->
-        [{int_value(from, 0), int_value(duration, 0)}]
-
-      %{from: from, duration: duration} when is_number(from) and is_number(duration) ->
-        [{int_value(from, 0), int_value(duration, 0)}]
-
-      %{"from" => from, "duration" => duration} when is_number(from) and is_number(duration) ->
-        [{int_value(from, 0), int_value(duration, 0)}]
-
-      _range ->
-        []
-    end)
-  end
-
-  defp normalize_ranges(_ranges), do: []
 
   defp native_direct_archive_cache_advised?(metadata) when is_map(metadata) do
     is_map(Map.get(metadata, :init_byterange)) and is_map(Map.get(metadata, :segment_byterange))

@@ -160,15 +160,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
         fragment_count \\ 0,
         init_signature \\ "",
         loaded_from \\ "ingest",
-        materialized_hidx_generation \\ 0,
-        materialized_hidx_header \\ nil,
         hidx_actual_ttl_ms \\ 0,
         cidx_actual_ttl_ms \\ 0,
-        materialized_summary_count \\ 0,
-        materialized_summary_from_unix_ms \\ 0,
-        materialized_summary_to_unix_ms \\ 0,
-        materialized_summary_bytes \\ 0,
-        materialized_summary_ranges \\ [],
         durable_indexed \\ true,
         payload_ref \\ "",
         payload_bytes \\ 0,
@@ -197,15 +190,15 @@ defmodule SesameDvr.Native.FFmpegIngest do
            normalize_int(fragment_count, 0),
            to_string(init_signature || ""),
            to_string(loaded_from || "ingest"),
-           normalize_int(materialized_hidx_generation, 0),
-           normalize_hidx_header_context(materialized_hidx_header),
+           0,
+           normalize_hidx_header_context(nil),
            normalize_int(hidx_actual_ttl_ms, 0),
            normalize_int(cidx_actual_ttl_ms, 0),
-           normalize_int(materialized_summary_count, 0),
-           normalize_int(materialized_summary_from_unix_ms, 0),
-           normalize_int(materialized_summary_to_unix_ms, 0),
-           normalize_int(materialized_summary_bytes, 0),
-           normalize_ranges(materialized_summary_ranges),
+           0,
+           0,
+           0,
+           0,
+           [],
            %{
              durable_indexed: durable_indexed == true,
              payload_ref: to_string(payload_ref || ""),
@@ -248,15 +241,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
         fragment_count \\ 0,
         init_signature \\ "",
         loaded_from \\ "ingest",
-        materialized_hidx_generation \\ 0,
-        materialized_hidx_header \\ nil,
         hidx_actual_ttl_ms \\ 0,
         cidx_actual_ttl_ms \\ 0,
-        materialized_summary_count \\ 0,
-        materialized_summary_from_unix_ms \\ 0,
-        materialized_summary_to_unix_ms \\ 0,
-        materialized_summary_bytes \\ 0,
-        materialized_summary_ranges \\ [],
         durable_indexed \\ true,
         payload_ref \\ "",
         payload_bytes \\ 0,
@@ -288,15 +274,15 @@ defmodule SesameDvr.Native.FFmpegIngest do
            normalize_int(fragment_count, 0),
            to_string(init_signature || ""),
            to_string(loaded_from || "ingest"),
-           normalize_int(materialized_hidx_generation, 0),
-           normalize_hidx_header_context(materialized_hidx_header),
+           0,
+           normalize_hidx_header_context(nil),
            normalize_int(hidx_actual_ttl_ms, 0),
            normalize_int(cidx_actual_ttl_ms, 0),
-           normalize_int(materialized_summary_count, 0),
-           normalize_int(materialized_summary_from_unix_ms, 0),
-           normalize_int(materialized_summary_to_unix_ms, 0),
-           normalize_int(materialized_summary_bytes, 0),
-           normalize_ranges(materialized_summary_ranges),
+           0,
+           0,
+           0,
+           0,
+           [],
            durable_indexed == true,
            to_string(payload_ref || ""),
            normalize_int(payload_bytes, 0),
@@ -2534,24 +2520,6 @@ defmodule SesameDvr.Native.FFmpegIngest do
   end
 
   defp normalize_int(_value, default), do: default
-
-  defp normalize_ranges(ranges) when is_list(ranges) do
-    Enum.flat_map(ranges, fn
-      {from, duration} when is_number(from) and is_number(duration) ->
-        [{normalize_int(from, 0), normalize_int(duration, 0)}]
-
-      %{from: from, duration: duration} when is_number(from) and is_number(duration) ->
-        [{normalize_int(from, 0), normalize_int(duration, 0)}]
-
-      %{"from" => from, "duration" => duration} when is_number(from) and is_number(duration) ->
-        [{normalize_int(from, 0), normalize_int(duration, 0)}]
-
-      _range ->
-        []
-    end)
-  end
-
-  defp normalize_ranges(_ranges), do: []
 
   defp normalize_hidx_header_context(nil), do: "none"
   defp normalize_hidx_header_context(header), do: header

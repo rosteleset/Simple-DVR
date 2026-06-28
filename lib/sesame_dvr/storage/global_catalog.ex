@@ -3,6 +3,7 @@ defmodule SesameDvr.Storage.GlobalCatalog do
 
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.DVR.StorageLayout
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.RawFileIO
@@ -13,6 +14,7 @@ defmodule SesameDvr.Storage.GlobalCatalog do
   @cache_table :sesame_dvr_global_catalog_cache
   @cache_max_size 64
   @catalog_rebuild_concurrency_env "SESAME_DVR_CATALOG_REBUILD_CONCURRENCY"
+  @hidx_actual_catalog_rebuild_ttl_ms 5 * 60 * 1_000
 
   def path(%Volume{root: root}) when is_binary(root) do
     Path.join([root, @dir, @filename])
@@ -721,7 +723,7 @@ defmodule SesameDvr.Storage.GlobalCatalog do
           opts
           |> Keyword.put_new(:hour_index_writer_id, HourIndex.writer_id_for_volume(volume))
 
-        case HourIndex.ensure(camera, hour_key, hour_path, hour_opts) do
+        case load_catalog_hour_index(volume, camera, hour_key, hour_path, hour_opts) do
           {:ok, index} ->
             placement = hour_placement(volume, hour_path, index)
             segment_count = get_in(placement, [:summary, :count]) || 0
@@ -744,6 +746,40 @@ defmodule SesameDvr.Storage.GlobalCatalog do
       Map.new(hours, fn {hour_key, placements} -> {hour_key, Enum.reverse(placements)} end)
 
     {hours, counts}
+  end
+
+  defp load_catalog_hour_index(%Volume{} = volume, camera, hour_key, hour_path, opts) do
+    if actual_index_hour_read_enabled?(opts) do
+      opts = Keyword.put_new(opts, :hidx_actual_ttl_ms, @hidx_actual_catalog_rebuild_ttl_ms)
+
+      case ActualIndexState.hidx_hour_snapshot(volume, camera, hour_key, hour_path, opts) do
+        {:ok, %{hour_index: index}} when is_map(index) ->
+          {:ok, index}
+
+        :unavailable ->
+          legacy_catalog_hour_index(camera, hour_key, hour_path, opts)
+
+        _other ->
+          {:error, :actual_hour_index_missing}
+      end
+    else
+      legacy_catalog_hour_index(camera, hour_key, hour_path, opts)
+    end
+  end
+
+  defp actual_index_hour_read_enabled?(opts) do
+    not Keyword.get(opts, :actual_index_internal?, false) and
+      Keyword.get(opts, :read_from_actual_index?, true) != false
+  end
+
+  defp legacy_catalog_hour_index(camera, hour_key, hour_path, opts) do
+    opts =
+      opts
+      |> Keyword.put(:actual_index_internal?, true)
+      |> Keyword.put(:legacy_hour_index_read?, true)
+      |> Keyword.put(:legacy_hour_index_write?, true)
+
+    HourIndex.ensure(camera, hour_key, hour_path, opts)
   end
 
   defp update_parallel_progress(

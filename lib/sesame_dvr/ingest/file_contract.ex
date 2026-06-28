@@ -355,12 +355,10 @@ defmodule SesameDvr.Ingest.FileContract do
       |> Keyword.put_new(:validate_loaded_placements, false)
       |> Keyword.put_new(:validate_loaded_segments, false)
 
-    mark_actual_segments_committed(registrations)
+    actual_mark_result = mark_actual_segments_committed(registrations)
 
     with {:ok, hour_index} <-
-           native_or_actual_hour_index(target, registrations, index_opts) do
-      index_opts = maybe_put_native_cidx_already_enqueued(index_opts, hour_index)
-
+           actual_or_legacy_hour_index(target, registrations, index_opts, actual_mark_result) do
       {:ok, %{target: target, hour_index: catalog_hour_index(hour_index), opts: index_opts}}
     else
       {:error, _reason} = error -> error
@@ -368,15 +366,20 @@ defmodule SesameDvr.Ingest.FileContract do
     end
   end
 
-  defp native_or_actual_hour_index(target, registrations, index_opts) do
-    case native_hour_index_for_registrations(registrations, target) do
-      {:ok, hour_index} ->
-        HourIndex.invalidate_writer_cache(target.hour_path, index_opts)
-        ack_native_hidx_materialized(target, hour_index)
-        {:ok, hour_index}
+  defp actual_or_legacy_hour_index(target, registrations, index_opts, actual_mark_result) do
+    case actual_hour_index_from_state(target) do
+      {:ok, _hour_index} = ok ->
+        ok
 
-      :fallback ->
-        actual_hour_index_from_state(target)
+      {:error, :native_actual_hour_index_missing} = error ->
+        if actual_mark_result == :unavailable do
+          legacy_hour_index_fallback(target, registrations, index_opts)
+        else
+          error
+        end
+
+      {:error, _reason} = error ->
+        error
     end
   end
 
@@ -403,147 +406,63 @@ defmodule SesameDvr.Ingest.FileContract do
   defp actual_hour_index_from_state(_target), do: {:error, :native_actual_hour_index_missing}
 
   defp mark_actual_segments_committed(registrations) when is_list(registrations) do
-    Enum.each(registrations, fn
-      %{target: %{volume: %Volume{} = volume} = target, segment_metadata: metadata} ->
-        metadata =
-          metadata
-          |> Map.put_new(:unix_ms, Map.get(target, :unix_ms))
-          |> Map.put_new(:duration, Map.get(target, :duration))
+    results =
+      Enum.map(registrations, fn
+        %{target: %{volume: %Volume{} = volume} = target, segment_metadata: metadata} ->
+          metadata =
+            metadata
+            |> Map.put_new(:unix_ms, Map.get(target, :unix_ms))
+            |> Map.put_new(:duration, Map.get(target, :duration))
 
-        ActualIndexState.segment_committed(
-          volume,
-          target.camera,
-          target.hour_key,
-          target.hour_path,
-          target.segment_path,
-          metadata,
-          loaded_from: :ingest
-        )
+          ActualIndexState.segment_committed(
+            volume,
+            target.camera,
+            target.hour_key,
+            target.hour_path,
+            target.segment_path,
+            metadata,
+            loaded_from: :ingest
+          )
 
-      _other ->
+        _other ->
+          :ok
+      end)
+
+    cond do
+      Enum.any?(results, &match?({:error, _reason}, &1)) ->
+        Enum.find(results, &match?({:error, _reason}, &1))
+
+      Enum.any?(results, &(&1 == :ok)) ->
         :ok
-    end)
-  end
 
-  defp native_hour_index_for_registrations(registrations, target) do
-    native_indexes =
-      registrations
-      |> Enum.map(&get_in(&1, [:segment_metadata, :native_hour_index]))
-      |> Enum.filter(&is_map/1)
-      |> Enum.map(&normalize_native_hour_index/1)
-      |> Enum.filter(&valid_native_hour_index?(&1, target))
+      Enum.any?(results, &(&1 == :unavailable)) ->
+        :unavailable
 
-    if length(native_indexes) == length(registrations) and native_indexes != [] do
-      {:ok, Enum.max_by(native_indexes, &Map.get(&1, :generation, 0))}
-    else
-      :fallback
+      true ->
+        :ok
     end
   end
 
-  defp normalize_native_hour_index(index) when is_map(index) do
-    summary =
-      index
-      |> map_get(:summary, %{})
-      |> normalize_native_summary()
-
-    %{
-      version: map_get(index, :version, 1),
-      camera: map_get(index, :camera),
-      hour_key: map_get(index, :hour_key),
-      layout: normalize_native_layout(map_get(index, :layout)),
-      generation: map_get(index, :generation),
-      created_at_unix: map_get(index, :created_at_unix),
-      updated_at_unix: map_get(index, :updated_at_unix),
-      native_hidx_header: map_get(index, :native_hidx_header),
-      native_cidx_enqueued?: map_get(index, :native_cidx_enqueued) == true,
-      folder_fingerprint: normalize_native_fingerprint(map_get(index, :folder_fingerprint, %{})),
-      summary: summary
-    }
-  end
-
-  defp maybe_put_native_cidx_already_enqueued(opts, %{native_cidx_enqueued?: true}),
-    do: Keyword.put(opts, :native_cidx_already_enqueued, true)
-
-  defp maybe_put_native_cidx_already_enqueued(opts, _hour_index), do: opts
-
-  defp ack_native_hidx_materialized(
-         %{volume: %Volume{} = volume, camera: camera, hour_key: hour_key},
-         %{generation: generation} = hour_index
+  defp legacy_hour_index_fallback(
+         %{camera: camera, hour_key: hour_key, hour_path: hour_path},
+         registrations,
+         index_opts
        )
-       when is_binary(camera) and is_binary(hour_key) and is_integer(generation) and
-              generation > 0 do
-    ActualIndexState.hidx_ack_materialized(
-      volume.id,
-      camera,
-      hour_key,
-      generation,
-      Map.get(hour_index, :native_hidx_header)
-    )
+       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) do
+    segment_attrs =
+      Enum.map(registrations, fn %{segment_metadata: metadata} -> metadata end)
 
-    :ok
+    opts =
+      index_opts
+      |> Keyword.put(:actual_index_internal?, true)
+      |> Keyword.put(:legacy_hour_index_write?, true)
+      |> Keyword.put(:legacy_hour_index_read?, true)
+
+    HourIndex.upsert_segments(camera, hour_key, hour_path, segment_attrs, opts)
   end
 
-  defp ack_native_hidx_materialized(_target, _hour_index), do: :ok
-
-  defp normalize_native_summary(summary) when is_map(summary) do
-    %{
-      count: map_get(summary, :count, 0),
-      from_unix_ms: map_get(summary, :from_unix_ms),
-      to_unix_ms: map_get(summary, :to_unix_ms),
-      ranges:
-        summary
-        |> map_get(:ranges, [])
-        |> normalize_native_ranges(),
-      bytes: map_get(summary, :bytes, 0)
-    }
-  end
-
-  defp normalize_native_summary(_summary),
-    do: %{count: 0, from_unix_ms: nil, to_unix_ms: nil, ranges: [], bytes: 0}
-
-  defp normalize_native_ranges(ranges) when is_list(ranges) do
-    Enum.flat_map(ranges, fn
-      %{from: from, duration: duration}
-      when is_integer(from) and is_number(duration) and duration > 0 ->
-        [%{from: from, duration: duration}]
-
-      %{"from" => from, "duration" => duration}
-      when is_integer(from) and is_number(duration) and duration > 0 ->
-        [%{from: from, duration: duration}]
-
-      _other ->
-        []
-    end)
-  end
-
-  defp normalize_native_ranges(_ranges), do: []
-
-  defp normalize_native_fingerprint(fingerprint) when is_map(fingerprint) do
-    %{
-      mtime: map_get(fingerprint, :mtime),
-      size: map_get(fingerprint, :size),
-      file_count: map_get(fingerprint, :file_count, 0),
-      samples: map_get(fingerprint, :samples, [])
-    }
-  end
-
-  defp normalize_native_fingerprint(_fingerprint),
-    do: %{mtime: nil, size: nil, file_count: 0, samples: []}
-
-  defp normalize_native_layout(:archive_fmp4), do: :archive_fmp4
-  defp normalize_native_layout("archive_fmp4"), do: :archive_fmp4
-  defp normalize_native_layout(_layout), do: nil
-
-  defp valid_native_hour_index?(hour_index, target) do
-    hour_index.camera == target.camera and
-      hour_index.hour_key == target.hour_key and
-      is_integer(hour_index.generation) and
-      is_map(hour_index.summary)
-  end
-
-  defp map_get(map, key, default \\ nil) when is_map(map) and is_atom(key) do
-    Map.get(map, key, Map.get(map, Atom.to_string(key), default))
-  end
+  defp legacy_hour_index_fallback(_target, _registrations, _index_opts),
+    do: {:error, :native_actual_hour_index_missing}
 
   defp catalog_hour_index(hour_index) when is_map(hour_index) do
     # The durable hour index keeps the full segment list on disk. The hierarchy

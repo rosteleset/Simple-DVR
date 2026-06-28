@@ -22,8 +22,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.ActualIndexState
-  alias SesameDvr.Storage.HourIndex
-  alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.PreviewActualIndex
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
@@ -669,7 +667,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       debug: %{writer: "archive_fmp4_direct"}
     }
     |> Map.merge(normalize_mp4_metadata(metadata))
-    |> maybe_put_native_hour_index(metadata)
     |> maybe_put_preview_target_metadata(metadata)
     |> maybe_put_preview_generated_metadata(metadata)
   end
@@ -681,7 +678,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       debug: %{writer: "archive_fmp4_direct"}
     }
     |> Map.merge(normalize_mp4_metadata(metadata))
-    |> maybe_put_native_hour_index(metadata)
     |> maybe_put_preview_target_metadata(metadata)
     |> maybe_put_preview_generated_metadata(metadata)
   end
@@ -708,16 +704,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   end
 
   defp normalize_mp4_metadata(_metadata), do: %{}
-
-  defp maybe_put_native_hour_index(segment_metadata, %{native_hour_index: %{} = hour_index}) do
-    Map.put(segment_metadata, :native_hour_index, hour_index)
-  end
-
-  defp maybe_put_native_hour_index(segment_metadata, %{"native_hour_index" => %{} = hour_index}) do
-    Map.put(segment_metadata, :native_hour_index, hour_index)
-  end
-
-  defp maybe_put_native_hour_index(segment_metadata, _metadata), do: segment_metadata
 
   defp maybe_put_preview_target_metadata(segment_metadata, %{preview_target: %{} = target}) do
     put_preview_target_metadata(segment_metadata, target)
@@ -1065,42 +1051,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       :ok
   end
 
-  defp register_archive_segment_for_camera(config, _camera, target, segment_metadata) do
-    case native_hour_index_from_segment_metadata(segment_metadata, target) do
-      {:ok, hour_index} ->
-        register_native_hour_index_segment(config, target, segment_metadata, hour_index)
-
-      :error ->
-        mark_actual_segment_committed(target, segment_metadata)
-    end
-  end
-
-  defp register_native_hour_index_segment(config, target, segment_metadata, hour_index) do
-    mark_actual_native_segment_committed(target, segment_metadata, hour_index)
-
-    index_opts =
-      [segment_duration: config.segment_duration, segment_metadata: segment_metadata]
-      |> Keyword.put_new(:assume_index_dir_exists, true)
-      |> Keyword.put_new(:cache_loaded_index, true)
-      |> Keyword.put_new(:compression_level, 0)
-      |> Keyword.put_new(:clear_reader_cache, false)
-      |> Keyword.put_new(:fast_summary_append, true)
-      |> Keyword.put_new(:fingerprint_dir_stat, false)
-      |> Keyword.put_new(:fingerprint_samples, false)
-      |> Keyword.put_new(:hour_index_writer_id, HourIndex.writer_id_for_volume(target.volume))
-      |> Keyword.put_new(:io_lane, :archive_index_hour)
-      |> Keyword.put_new(:io_volume, target.volume)
-      |> Keyword.put_new(:load_writer_only, true)
-      |> Keyword.put_new(:validate_loaded_placements, false)
-      |> Keyword.put_new(:validate_loaded_segments, false)
-      |> Keyword.put_new(:camera, target.camera)
-      |> Keyword.put_new(:hour_key, target.hour_key)
-      |> Keyword.put_new(:volume_root, target.volume.root)
-      |> maybe_put_native_cidx_already_enqueued(hour_index)
-
-    HourIndex.invalidate_writer_cache(target.hour_path, index_opts)
-    HourIndexCache.put_latest(target.volume_id, target.hour_path, hour_index, index_opts)
-    :ok
+  defp register_archive_segment_for_camera(_config, _camera, target, segment_metadata) do
+    mark_actual_segment_committed(target, segment_metadata)
   end
 
   defp mark_actual_segment_committed(target, segment_metadata) do
@@ -1124,143 +1076,9 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     |> actual_mark_result()
   end
 
-  defp mark_actual_native_segment_committed(target, segment_metadata, hour_index) do
-    metadata =
-      segment_metadata
-      |> Map.put(:unix_ms, target.unix_ms)
-      |> Map.put(:relative, target.relative)
-      |> Map.put(:volume_id, target.volume_id)
-      |> Map.put(:layout, target.layout)
-      |> Map.put_new(:bytes, metadata_bytes(segment_metadata))
-
-    ActualIndexState.segment_committed(
-      target.volume,
-      target.camera,
-      target.hour_key,
-      target.hour_path,
-      target.segment_path,
-      metadata,
-      loaded_from: :ingest
-    )
-    |> actual_mark_result()
-
-    ack_native_hidx_materialized(target, hour_index)
-  end
-
   defp actual_mark_result(result) when result in [:ok, :unavailable], do: :ok
   defp actual_mark_result({:error, _reason} = error), do: error
   defp actual_mark_result(_other), do: :ok
-
-  defp ack_native_hidx_materialized(
-         %{volume: %Volume{} = volume, camera: camera, hour_key: hour_key},
-         %{generation: generation} = hour_index
-       )
-       when is_binary(camera) and is_binary(hour_key) and is_integer(generation) and
-              generation > 0 do
-    ActualIndexState.hidx_ack_materialized(
-      volume.id,
-      camera,
-      hour_key,
-      generation,
-      Map.get(hour_index, :native_hidx_header)
-    )
-
-    :ok
-  end
-
-  defp ack_native_hidx_materialized(_target, _hour_index), do: :ok
-
-  defp native_hour_index_from_segment_metadata(%{native_hour_index: %{} = hour_index}, target),
-    do: normalize_native_hour_index(hour_index, target)
-
-  defp native_hour_index_from_segment_metadata(
-         %{"native_hour_index" => %{} = hour_index},
-         target
-       ),
-       do: normalize_native_hour_index(hour_index, target)
-
-  defp native_hour_index_from_segment_metadata(_metadata, _target), do: :error
-
-  defp normalize_native_hour_index(index, target) when is_map(index) do
-    hour_index = %{
-      version: map_get(index, :version, 1),
-      camera: map_get(index, :camera),
-      hour_key: map_get(index, :hour_key),
-      layout: normalize_native_layout(map_get(index, :layout)),
-      generation: map_get(index, :generation),
-      created_at_unix: map_get(index, :created_at_unix),
-      updated_at_unix: map_get(index, :updated_at_unix),
-      native_cidx_enqueued?: map_get(index, :native_cidx_enqueued) == true,
-      native_hidx_header: map_get(index, :native_hidx_header),
-      folder_fingerprint: normalize_native_fingerprint(map_get(index, :folder_fingerprint, %{})),
-      summary: normalize_native_summary(map_get(index, :summary, %{}))
-    }
-
-    if valid_native_hour_index?(hour_index, target), do: {:ok, hour_index}, else: :error
-  end
-
-  defp valid_native_hour_index?(hour_index, target) do
-    hour_index.camera == target.camera and
-      hour_index.hour_key == target.hour_key and
-      is_integer(hour_index.generation) and
-      hour_index.generation > 0 and
-      is_map(hour_index.summary)
-  end
-
-  defp maybe_put_native_cidx_already_enqueued(opts, %{native_cidx_enqueued?: true}),
-    do: Keyword.put(opts, :native_cidx_already_enqueued, true)
-
-  defp maybe_put_native_cidx_already_enqueued(opts, _hour_index), do: opts
-
-  defp normalize_native_summary(summary) when is_map(summary) do
-    %{
-      count: map_get(summary, :count, 0),
-      from_unix_ms: map_get(summary, :from_unix_ms),
-      to_unix_ms: map_get(summary, :to_unix_ms),
-      ranges: normalize_native_ranges(map_get(summary, :ranges, [])),
-      bytes: map_get(summary, :bytes, 0)
-    }
-  end
-
-  defp normalize_native_summary(_summary),
-    do: %{count: 0, from_unix_ms: nil, to_unix_ms: nil, ranges: [], bytes: 0}
-
-  defp normalize_native_ranges(ranges) when is_list(ranges) do
-    Enum.flat_map(ranges, fn
-      %{from: from, duration: duration}
-      when is_integer(from) and is_number(duration) and duration > 0 ->
-        [%{from: from, duration: duration}]
-
-      %{"from" => from, "duration" => duration}
-      when is_integer(from) and is_number(duration) and duration > 0 ->
-        [%{from: from, duration: duration}]
-
-      _other ->
-        []
-    end)
-  end
-
-  defp normalize_native_ranges(_ranges), do: []
-
-  defp normalize_native_fingerprint(fingerprint) when is_map(fingerprint) do
-    %{
-      mtime: map_get(fingerprint, :mtime),
-      size: map_get(fingerprint, :size),
-      file_count: map_get(fingerprint, :file_count, 0),
-      samples: map_get(fingerprint, :samples, [])
-    }
-  end
-
-  defp normalize_native_fingerprint(_fingerprint),
-    do: %{mtime: nil, size: nil, file_count: 0, samples: []}
-
-  defp normalize_native_layout(:archive_fmp4), do: :archive_fmp4
-  defp normalize_native_layout("archive_fmp4"), do: :archive_fmp4
-  defp normalize_native_layout(_layout), do: nil
-
-  defp map_get(map, key, default \\ nil) when is_map(map) and is_atom(key) do
-    Map.get(map, key, Map.get(map, Atom.to_string(key), default))
-  end
 
   defp live_buffer_catalog_bypass?(%Camera{archive_enabled: false} = camera) do
     not Camera.static_image?(camera)
