@@ -2515,6 +2515,7 @@
         ["State", previewSchedulerStateText(previewScheduler)],
         ["Totals", previewSchedulerTotalsText(previewScheduler.totals || {})],
         ["JPEG queue", previewJpegQueueText(previewScheduler.jpegQueue || {})],
+        ["Native preview queue", previewNativeQueueText(previewScheduler.nativePreviewQueue || {})],
         ["PIDX actual", previewPidxActualText(previewScheduler.pidxActual || {})]
       ],
       cardOptions
@@ -4350,6 +4351,25 @@
       `max ${formatMs(queue.maxMs)}`,
       `max pending ${formatCount(queue.maxPending)}`,
       queue.lastError ? `last error ${queue.lastError}` : null
+    ].filter(Boolean).join(" · ");
+  }
+
+  function previewNativeQueueText(queue) {
+    if (!queue || queue.status === "unavailable") return "unavailable";
+    if (queue.status === "error") return `error ${queue.reason || ""}`.trim();
+    if (queue.status === "unexpected") return `unexpected ${queue.raw || ""}`.trim();
+    return [
+      `pending ${formatCount(queue.pending)}`,
+      queue.oldestQueuedMs ? `oldest ${formatMs(queue.oldestQueuedMs)}` : null,
+      `enqueued ${formatCount(queue.enqueued)}`,
+      queue.coalesced ? `coalesced ${formatCount(queue.coalesced)}` : null,
+      `flushed ${formatCount(queue.flushed)}`,
+      `jpg ${formatCount(queue.generatedJpg)}`,
+      queue.generatedMp4 ? `mp4 ${formatCount(queue.generatedMp4)}` : null,
+      `indexed ${formatCount(queue.indexedHour)}h/${formatCount(queue.indexedCamera)}c`,
+      queue.failed ? `failed ${formatCount(queue.failed)}` : null,
+      queue.failedJpg ? `jpg failed ${formatCount(queue.failedJpg)}` : null,
+      queue.failedIndex ? `index failed ${formatCount(queue.failedIndex)}` : null
     ].filter(Boolean).join(" · ");
   }
 
