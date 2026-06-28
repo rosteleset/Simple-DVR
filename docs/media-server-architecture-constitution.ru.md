@@ -631,7 +631,10 @@ pause, delete queue pause, preview planner pause и т.п.
 file пока физически существует, но уже принят `DeleteQueue`. Если task не
 принят лимитами очереди, Actual не получает ложный queued/pending state.
 
-При старте удаления Actual может получить `delete_active`.
+При старте удаления archive Actual может получить `delete_active`. PIDX preview
+в normal path не имеет отдельных `delete_queued`, `delete_active` и
+`delete_failed` состояний: preview entry либо `present`, либо `delete_pending`,
+либо уже удален из PIDX Actual после подтвержденного physical rm.
 
 После успешного physical delete Actual получает `delete_done`:
 
