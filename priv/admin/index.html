@@ -897,7 +897,7 @@
                       <h3>Disk IO operations</h3>
                     </div>
                     <div class="chart-values">
-                      <span class="chart-value is-catalog-flush-camera"><strong id="history-disk-io-index-ops-current">-</strong><small>index ops/s</small></span>
+                      <span class="chart-value is-catalog-flush-camera"><strong id="history-disk-io-index-ops-current">-</strong><small>archive files</small></span>
                       <span class="chart-value is-disk-delete"><strong id="history-disk-io-delete-files-ops-current">-</strong><small>delete files</small></span>
                       <span class="chart-value is-retention-logical"><strong id="history-disk-io-delete-dirs-ops-current">-</strong><small>delete dirs</small></span>
                     </div>
@@ -905,81 +905,10 @@
                   <canvas id="disk-io-ops-history-chart" class="history-chart" height="170"></canvas>
                   <div class="chart-legend">
                     <span class="legend-item is-disk-write">archive files</span>
-                    <span class="legend-item is-catalog-flush-write">hour index</span>
-                    <span class="legend-item is-catalog-flush-camera">camera index</span>
-                    <span class="legend-item is-catalog-flush-volume">volume index</span>
-                    <span class="legend-item is-write-target-wait">retention index</span>
                     <span class="legend-item is-disk-delete">delete files</span>
                     <span class="legend-item is-retention-logical">delete dirs</span>
                   </div>
                   <div class="chart-note" id="history-disk-io-ops-note">-</div>
-                </div>
-
-                <div class="chart-card">
-                  <div class="chart-card-head">
-                    <div class="chart-title">
-                      <span class="chart-icon is-write-queue">⇢</span>
-                      <h3>Disk IO index run time</h3>
-                    </div>
-                    <div class="chart-values">
-                      <span class="chart-value is-catalog-flush-camera"><strong id="history-disk-io-index-run-current">-</strong><small>index run</small></span>
-                      <span class="chart-value is-catalog-flush-write"><strong id="history-disk-io-index-avg-current">-</strong><small>avg op</small></span>
-                    </div>
-                  </div>
-                  <canvas id="disk-io-index-run-history-chart" class="history-chart" height="170"></canvas>
-                  <div class="chart-legend">
-                    <span class="legend-item is-catalog-flush-write">hour index</span>
-                    <span class="legend-item is-catalog-flush-camera">camera index</span>
-                    <span class="legend-item is-catalog-flush-camera">camera mat</span>
-                    <span class="legend-item is-catalog-flush-volume">volume index</span>
-                    <span class="legend-item is-catalog-flush-volume">volume mat</span>
-                    <span class="legend-item is-write-target-wait">retention index</span>
-                  </div>
-                  <div class="chart-note" id="history-disk-io-index-run-note">-</div>
-                </div>
-
-                <div class="chart-card">
-                  <div class="chart-card-head">
-                    <div class="chart-title">
-                      <span class="chart-icon is-write-queue">H</span>
-                      <h3>HourIndex hidx</h3>
-                    </div>
-                    <div class="chart-values">
-                      <span class="chart-value is-catalog-flush-write"><strong id="history-hour-index-hidx-append-current">-</strong><small>append</small></span>
-                      <span class="chart-value is-catalog-flush-camera"><strong id="history-hour-index-hidx-patch-current">-</strong><small>patch</small></span>
-                      <span class="chart-value is-disk-delete"><strong id="history-hour-index-hidx-rewrite-current">-</strong><small>rewrite</small></span>
-                    </div>
-                  </div>
-                  <canvas id="hour-index-hidx-history-chart" class="history-chart" height="170"></canvas>
-                  <div class="chart-legend">
-                    <span class="legend-item is-catalog-flush-write">append</span>
-                    <span class="legend-item is-catalog-flush-camera">header patch</span>
-                    <span class="legend-item is-disk-delete">rewrite</span>
-                    <span class="legend-item is-retention-logical">fallback rewrite</span>
-                  </div>
-                  <div class="chart-note" id="history-hour-index-hidx-note">-</div>
-                </div>
-
-                <div class="chart-card">
-                  <div class="chart-card-head">
-                    <div class="chart-title">
-                      <span class="chart-icon is-write-queue">C</span>
-                      <h3>CameraIndex cidx</h3>
-                    </div>
-                    <div class="chart-values">
-                      <span class="chart-value is-catalog-flush-camera"><strong id="history-camera-index-cidx-patch-current">-</strong><small>written</small></span>
-                      <span class="chart-value is-disk-delete"><strong id="history-camera-index-cidx-rewrite-current">-</strong><small>rewrite</small></span>
-                      <span class="chart-value is-catalog-flush-write"><strong id="history-camera-index-cidx-load-current">-</strong><small>load</small></span>
-                    </div>
-                  </div>
-                  <canvas id="camera-index-cidx-history-chart" class="history-chart" height="170"></canvas>
-                  <div class="chart-legend">
-                    <span class="legend-item is-catalog-flush-camera">patch</span>
-                    <span class="legend-item is-disk-delete">rewrite</span>
-                    <span class="legend-item is-catalog-flush-write">load</span>
-                    <span class="legend-item is-retention-logical">fallback rewrite</span>
-                  </div>
-                  <div class="chart-note" id="history-camera-index-cidx-note">-</div>
                 </div>
 
                 <div class="chart-card">
@@ -1030,21 +959,21 @@
                   <div class="chart-card-head">
                     <div class="chart-title">
                       <span class="chart-icon is-write-queue">⇥</span>
-                      <h3>Очередь записи</h3>
+                      <h3>Ingest direct write</h3>
                     </div>
                     <div class="chart-values">
-                      <span class="chart-value is-write-target-wait"><strong id="history-write-queue-target-wait-current">-</strong><small>Target wait</small></span>
-                      <span class="chart-value is-write-target-mailbox"><strong id="history-write-queue-target-mailbox-current">-</strong><small>Target mailbox</small></span>
-                      <span class="chart-value is-write-commit-pending"><strong id="history-write-queue-commit-pending-current">-</strong><small>Commit</small></span>
+                      <span class="chart-value is-write-target-wait"><strong id="history-write-queue-target-wait-current">-</strong><small>write</small></span>
+                      <span class="chart-value is-write-target-mailbox"><strong id="history-write-queue-target-mailbox-current">-</strong><small>gateway wait</small></span>
+                      <span class="chart-value is-write-commit-pending"><strong id="history-write-queue-commit-pending-current">-</strong><small>real writes</small></span>
                     </div>
                   </div>
                   <canvas id="write-queue-history-chart" class="history-chart" height="170"></canvas>
                   <div class="chart-legend">
-                    <span class="legend-item is-write-target-wait">Target wait avg</span>
-                    <span class="legend-item is-write-target-mailbox">Target mailbox</span>
-                    <span class="legend-item is-write-commit-pending">Commit pending</span>
-                    <span class="legend-item is-write-index-pending">Index pending</span>
-                    <span class="legend-item is-write-timeouts">Timeouts/s</span>
+                    <span class="legend-item is-write-target-wait">write ms/s</span>
+                    <span class="legend-item is-write-target-mailbox">file ms/s</span>
+                    <span class="legend-item is-write-index-pending">gateway wait</span>
+                    <span class="legend-item is-write-commit-pending">real writes/s</span>
+                    <span class="legend-item is-write-timeouts">slow calls/s</span>
                   </div>
                   <div class="chart-note" id="history-write-queue-note">-</div>
                 </div>
@@ -1053,20 +982,21 @@
                   <div class="chart-card-head">
                     <div class="chart-title">
                       <span class="chart-icon is-write-queue">⇢</span>
-                      <h3>Durable index flush lag</h3>
+                      <h3>Actual index materialization</h3>
                     </div>
                     <div class="chart-values">
-                      <span class="chart-value is-materialization-total"><strong id="history-index-materialization-total-current">-</strong><small>disk lag</small></span>
-                      <span class="chart-value is-materialization-hour"><strong id="history-index-materialization-hour-current">-</strong><small>Hour flush</small></span>
-                      <span class="chart-value is-materialization-camera"><strong id="history-index-materialization-camera-current">-</strong><small>CIDX flush</small></span>
-                      <span class="chart-value is-materialization-volume"><strong id="history-index-materialization-volume-current">-</strong><small>Volume flush</small></span>
+                      <span class="chart-value is-materialization-total"><strong id="history-index-materialization-total-current">-</strong><small>lag</small></span>
+                      <span class="chart-value is-materialization-hour"><strong id="history-index-materialization-hour-current">-</strong><small>HIDX write</small></span>
+                      <span class="chart-value is-materialization-camera"><strong id="history-index-materialization-camera-current">-</strong><small>CIDX write</small></span>
+                      <span class="chart-value is-materialization-volume"><strong id="history-index-materialization-volume-current">-</strong><small>pending</small></span>
                     </div>
                   </div>
                   <canvas id="index-materialization-lag-history-chart" class="history-chart" height="170"></canvas>
                   <div class="chart-legend">
-                    <span class="legend-item is-materialization-hour">HourIndex disk flush</span>
-                    <span class="legend-item is-materialization-camera">CameraIndex disk flush</span>
-                    <span class="legend-item is-materialization-volume">VolumeIndex disk flush</span>
+                    <span class="legend-item is-materialization-hour">HIDX writes/s</span>
+                    <span class="legend-item is-materialization-camera">CIDX writes/s</span>
+                    <span class="legend-item is-materialization-volume">pending hours</span>
+                    <span class="legend-item is-materialization-total">disk lag</span>
                   </div>
                   <div class="chart-note" id="history-index-materialization-lag-note">-</div>
                 </div>

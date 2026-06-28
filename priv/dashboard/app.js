@@ -881,13 +881,10 @@
       { element: () => els.diskFlowHistoryChart, groups: ["disk_flow"] },
       { element: () => els.diskIoThroughputHistoryChart, groups: ["disk_io"] },
       { element: () => els.diskIoOpsHistoryChart, groups: ["disk_io"] },
-      { element: () => els.diskIoIndexRunHistoryChart, groups: ["disk_io"] },
       { element: () => els.kernelIoHistoryChart, groups: ["kernel_io"] },
-      { element: () => els.hourIndexHidxHistoryChart, groups: ["index_formats"] },
-      { element: () => els.cameraIndexCidxHistoryChart, groups: ["index_formats"] },
       { element: () => els.diskIoPressureHistoryChart, groups: ["disk_io"] },
       { element: () => els.retentionBacklogHistoryChart, groups: ["delete_queue"] },
-      { element: () => els.writeQueueHistoryChart, groups: ["write_queue"] },
+      { element: () => els.writeQueueHistoryChart, groups: ["ingest"] },
       { element: () => els.indexMaterializationLagHistoryChart, groups: ["materialization_lag"] },
       { element: () => els.historyIngestPipelineChart, groups: ["ingest"] },
       { element: () => els.historyIngestDirectChart, groups: ["ingest"] },
@@ -2171,7 +2168,7 @@
     setText(els.historyDiskIoArchiveWriteCurrent, formatRate(diskIoArchiveWriteRate(latest)));
     setText(els.historyDiskIoPhysicalDeleteCurrent, formatRate(diskIoPhysicalDeleteRate(latest)));
     setText(els.historyDiskIoAccountedDeleteCurrent, formatRate(diskIoAccountedDeleteRate(latest)));
-    setText(els.historyDiskIoIndexOpsCurrent, formatOpsRate(historyDiskIoIndexOpsRate(latest)));
+    setText(els.historyDiskIoIndexOpsCurrent, formatOpsRate(latest.diskIoArchiveWriteFilesPerSecond));
     setText(els.historyDiskIoDeleteFilesOpsCurrent, formatOpsRate(latest.diskIoDeleteFilesPerSecond));
     setText(els.historyDiskIoDeleteDirsOpsCurrent, formatOpsRate(latest.diskIoDeleteDirsPerSecond));
     setText(els.historyDiskIoIndexRunCurrent, formatMsPerSecond(historyDiskIoIndexRunMsRate(latest)));
@@ -2203,13 +2200,16 @@
     setText(els.historyDeleteQueuePendingCurrent, formatCount(latest.deleteQueuePendingTasks));
     setText(els.historyDeleteQueueActiveCurrent, formatCount(latest.deleteQueueActiveTasks));
     setText(els.historyDeleteQueueWorkersCurrent, formatCount(latest.deleteQueueActiveWorkers));
-    setText(els.historyWriteQueueTargetWaitCurrent, formatMs(latest.writeQueueTargetAvgWaitMs));
-    setText(els.historyWriteQueueTargetMailboxCurrent, formatCount(latest.writeQueueTargetMailboxPending));
-    setText(els.historyWriteQueueCommitPendingCurrent, formatCount(latest.writeQueueCommitPending));
+    setText(els.historyWriteQueueTargetWaitCurrent, formatMsPerSecond(latest.ingestAvgDirectOutputWriteMsPerSecond));
+    setText(
+      els.historyWriteQueueTargetMailboxCurrent,
+      formatMsPerSecond(latest.ingestAvgDirectOutputWriteGatewayWaitMsPerSecond)
+    );
+    setText(els.historyWriteQueueCommitPendingCurrent, formatOpsRate(latest.ingestDirectFileWriteCallsPerSecond));
     setText(els.historyIndexMaterializationTotalCurrent, formatMaterializationLag(latest.indexMaterializationLagTotalMs));
-    setText(els.historyIndexMaterializationHourCurrent, formatMaterializationLag(latest.indexMaterializationLagHourMs));
-    setText(els.historyIndexMaterializationCameraCurrent, formatMaterializationLag(latest.indexMaterializationLagCameraMs));
-    setText(els.historyIndexMaterializationVolumeCurrent, formatMaterializationLag(latest.indexMaterializationLagVolumeMs));
+    setText(els.historyIndexMaterializationHourCurrent, formatOpsRate(latest.actualHidxMaterializerWritesPerSecond));
+    setText(els.historyIndexMaterializationCameraCurrent, formatOpsRate(latest.actualCidxMaterializerWritesPerSecond));
+    setText(els.historyIndexMaterializationVolumeCurrent, formatCount(historyActualIndexMaterializationPending(latest)));
     setText(els.historyIngestPipelineProcessCurrent, formatMsPerSecond(latest.ingestAvgPacketProcessMsPerSecond));
     setText(els.historyIngestPipelineWriteCurrent, formatMsPerSecond(latest.ingestAvgWritePacketMsPerSecond));
     setText(els.historyIngestPipelineBrokerCurrent, formatMsPerSecond(latest.ingestAvgArchiveTargetWaitMsPerSecond));
@@ -2308,23 +2308,11 @@
       unit: "ops/s",
       series: historyDiskIoOpsSeries()
     });
-    drawTimeChart(els.diskIoIndexRunHistoryChart, samples, {
-      unit: "ms/s",
-      series: historyDiskIoIndexRunSeries()
-    });
     drawTimeChart(els.kernelIoHistoryChart, samples, {
       unit: "MB / ms",
       series: historyKernelIoSeries(),
       tooltipSeries: historyKernelIoTooltipSeries(),
       tooltipSort: "desc"
-    });
-    drawTimeChart(els.hourIndexHidxHistoryChart, samples, {
-      unit: "ops/s",
-      series: historyHourIndexHidxSeries()
-    });
-    drawTimeChart(els.cameraIndexCidxHistoryChart, samples, {
-      unit: "ops/s",
-      series: historyCameraIndexCidxSeries()
     });
     drawTimeChart(els.diskIoPressureHistoryChart, samples, {
       unit: "tasks",
@@ -2341,17 +2329,28 @@
       ]
     });
     drawTimeChart(els.writeQueueHistoryChart, samples, {
-      unit: "ms / tasks",
+      unit: "ms/s / ops/s",
       series: [
-        { key: "writeQueueTargetAvgWaitMs", label: "Target wait avg", color: "#b96500", format: formatMs },
-        { key: "writeQueueTargetMailboxPending", label: "Target mailbox", color: "#5b84ff", format: formatCount },
-        { key: "writeQueueCommitPending", label: "Commit pending", color: "#2aa876", format: formatCount },
-        { key: "writeQueueTargetTimeoutsPerSecond", label: "Timeouts/s", color: "#d6534a", format: formatNumber, dash: [5, 4] }
+        { key: "ingestAvgDirectOutputWriteMsPerSecond", label: "write ms/s", color: "#b96500", format: formatMsPerSecond },
+        { key: "ingestAvgDirectOutputWriteFileMsPerSecond", label: "file ms/s", color: "#5b84ff", format: formatMsPerSecond },
+        {
+          key: "ingestAvgDirectOutputWriteGatewayWaitMsPerSecond",
+          label: "gateway wait",
+          color: "#7c5cff",
+          format: formatMsPerSecond
+        },
+        { key: "ingestDirectFileWriteCallsPerSecond", label: "real writes/s", color: "#2aa876", format: formatOpsRate },
+        {
+          key: "ingestAvgDirectOutputWriteSlowCallsPerSecond",
+          label: "slow calls/s",
+          color: "#d6534a",
+          format: formatOpsRate,
+          dash: [5, 4]
+        }
       ]
     });
     drawTimeChart(els.indexMaterializationLagHistoryChart, samples, {
-      unit: "ms",
-      stackedArea: true,
+      unit: "ops / tasks / ms",
       series: historyIndexMaterializationLagSeries(),
       overlays: historyIndexMaterializationLagOverlays()
     });
@@ -2543,8 +2542,6 @@
         ["Camera materializer", retentionCameraMaterializerText(cameraMaterializer)],
         ["Camera materializer flush", retentionIndexFlushText(cameraMaterializer)],
         ["Camera materializer phases", retentionCameraMaterializerPhaseText(cameraMaterializer)],
-        ["HourIndex hidx", hourIndexHidxText(hourIndexHidx)],
-        ["CameraIndex cidx", cameraIndexCidxText(cameraIndexCidx)],
         ["Volume materializer", retentionVolumeMaterializerText(volumeMaterializer)],
         ["Volume materializer flush", retentionIndexFlushText(volumeMaterializer)],
         ["Volume materializer phases", retentionVolumeMaterializerPhaseText(volumeMaterializer)]
@@ -6193,25 +6190,30 @@
   function historyIndexMaterializationLagSeries() {
     return [
       {
-        key: "indexMaterializationLagHourMs",
-        label: "HourIndex disk flush",
+        key: "actualHidxMaterializerWritesPerSecond",
+        label: "HIDX writes/s",
         color: "#5b84ff",
-        fillColor: "rgba(91, 132, 255, 0.48)",
-        format: formatMaterializationLag
+        format: formatOpsRate
       },
       {
-        key: "indexMaterializationLagCameraMs",
-        label: "CameraIndex disk flush",
+        key: "actualCidxMaterializerWritesPerSecond",
+        label: "CIDX writes/s",
         color: "#2aa876",
-        fillColor: "rgba(42, 168, 118, 0.46)",
-        format: formatMaterializationLag
+        format: formatOpsRate
       },
       {
-        key: "indexMaterializationLagVolumeMs",
-        label: "VolumeIndex disk flush",
+        key: "actualHidxMaterializerPendingDirtyHours",
+        label: "HIDX pending",
         color: "#7c5cff",
-        fillColor: "rgba(124, 92, 255, 0.42)",
-        format: formatMaterializationLag
+        format: formatCount,
+        dash: [4, 3]
+      },
+      {
+        key: "actualCidxMaterializerPendingHours",
+        label: "CIDX pending",
+        color: "#7c5cff",
+        format: formatCount,
+        dash: [2, 4]
       }
     ];
   }
@@ -6269,42 +6271,6 @@
         key: "diskIoArchiveWriteFilesPerSecond",
         label: "archive files",
         color: "#5b84ff",
-        format: formatOpsRate
-      },
-      {
-        key: "diskIoIndexHourOpsPerSecond",
-        label: "hour index",
-        color: "#4f7cff",
-        format: formatOpsRate
-      },
-      {
-        key: "diskIoCatalogCameraOpsPerSecond",
-        label: "camera index",
-        color: "#2aa876",
-        format: formatOpsRate
-      },
-      {
-        key: "diskIoCatalogVolumeOpsPerSecond",
-        label: "volume index",
-        color: "#7c5cff",
-        format: formatOpsRate
-      },
-      {
-        key: "diskIoRetentionOpsPerSecond",
-        label: "retention index",
-        color: "#b96500",
-        format: formatOpsRate
-      },
-      {
-        key: "diskIoCameraIndexMaterializerOpsPerSecond",
-        label: "camera mat writes",
-        color: "#1f9d7a",
-        format: formatOpsRate
-      },
-      {
-        key: "diskIoVolumeIndexMaterializerOpsPerSecond",
-        label: "volume mat writes",
-        color: "#8e61d9",
         format: formatOpsRate
       },
       {
@@ -6819,15 +6785,34 @@
     if (!row) return "-";
 
     const total = numberOrNull(row.indexMaterializationLagTotalMs);
+    const hidxWrites = numberOrNull(row.actualHidxMaterializerWritesPerSecond);
+    const cidxWrites = numberOrNull(row.actualCidxMaterializerWritesPerSecond);
+    const hidxPending = numberOrNull(row.actualHidxMaterializerPendingDirtyHours);
+    const cidxPending = numberOrNull(row.actualCidxMaterializerPendingHours);
+    const cidxPendingCameras = numberOrNull(row.actualCidxMaterializerPendingCameras);
     const parts = [
       total != null ? `durable disk lag ${formatMaterializationLag(total)}` : null,
-      `HourIndex disk flush ${formatMaterializationLag(row.indexMaterializationLagHourMs)}`,
-      `CameraIndex disk flush ${formatMaterializationLag(row.indexMaterializationLagCameraMs)}`,
+      `HIDX writes ${formatOpsRate(hidxWrites)}`,
+      `CIDX writes ${formatOpsRate(cidxWrites)}`,
+      `HIDX pending ${formatCount(hidxPending)}`,
+      `CIDX pending ${formatCount(cidxPending)}`,
+      cidxPendingCameras != null ? `CIDX cameras ${formatCount(cidxPendingCameras)}` : null,
+      `HIDX last ${formatCount(row.actualHidxMaterializerLastWritten)} in ${formatMs(row.actualHidxMaterializerLastDurationMs)}`,
+      `CIDX last ${formatCount(row.actualCidxMaterializerLastWritten)} in ${formatMs(row.actualCidxMaterializerLastDurationMs)}`,
       `VolumeIndex disk flush ${formatMaterializationLag(row.indexMaterializationLagVolumeMs)}`,
       "memory cache can be fresher than disk"
     ].filter(Boolean);
 
     return parts.length > 0 ? parts.join(" · ") : "-";
+  }
+
+  function historyActualIndexMaterializationPending(row) {
+    const values = [
+      numberOrNull(row && row.actualHidxMaterializerPendingDirtyHours),
+      numberOrNull(row && row.actualCidxMaterializerPendingHours)
+    ].filter((value) => value != null);
+    if (values.length === 0) return null;
+    return values.reduce((sum, value) => sum + value, 0);
   }
 
   function historySeriesNote(row, series) {
@@ -7309,12 +7294,12 @@
     if (!row) return "-";
 
     return [
-      `target req/s ${formatNumber(row.writeQueueTargetRequestsPerSecond)}`,
-      `target local/s ${formatNumber(row.writeQueueTargetLocalRequestsPerSecond)}`,
-      `target wait ${formatMs(row.writeQueueTargetAvgWaitMs)} avg / ${formatMs(row.writeQueueTargetMaxWaitMs)} max`,
-      `target mailbox ${formatCount(row.writeQueueTargetMailboxPending)} / ${formatCount(row.writeQueueTargetMaxMailboxPending)} max`,
-      `commit ${formatCount(row.writeQueueCommitPending)} pending`,
-      `timeouts/s ${formatNumber(row.writeQueueTargetTimeoutsPerSecond)}`
+      `write ${formatMsPerSecond(row.ingestAvgDirectOutputWriteMsPerSecond)}`,
+      `self ${formatMsPerSecond(row.ingestAvgDirectOutputWriteSelfMsPerSecond)}`,
+      `file ${formatMsPerSecond(row.ingestAvgDirectOutputWriteFileMsPerSecond)}`,
+      `gateway ${formatMsPerSecond(row.ingestAvgDirectOutputWriteGatewayWaitMsPerSecond)}`,
+      `real writes ${formatOpsRate(row.ingestDirectFileWriteCallsPerSecond)}`,
+      `slow calls ${formatOpsRate(row.ingestAvgDirectOutputWriteSlowCallsPerSecond)}`
     ].join(" · ");
   }
 

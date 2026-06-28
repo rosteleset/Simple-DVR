@@ -107,6 +107,11 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "diskIoCatalogCameraOpsPerSecond",
                  "diskIoCatalogCameraRunMsPerSecond",
                  "diskIoCatalogCameraRunMsTotal",
+                 "diskIoCameraIndexMaterializerAvgRunMs",
+                 "diskIoCameraIndexMaterializerCompleted",
+                 "diskIoCameraIndexMaterializerOpsPerSecond",
+                 "diskIoCameraIndexMaterializerRunMsPerSecond",
+                 "diskIoCameraIndexMaterializerRunMsTotal",
                  "diskIoCatalogVolumeAvgRunMs",
                  "diskIoCatalogVolumeCompleted",
                  "diskIoCatalogVolumeOpsPerSecond",
@@ -191,6 +196,25 @@ defmodule SesameDvr.SystemMetricsHistory do
                  "indexMaterializationLagHourMs",
                  "indexMaterializationLagTotalMs",
                  "indexMaterializationLagVolumeMs",
+                 "actualHidxMaterializerAcks",
+                 "actualHidxMaterializerAcksPerSecond",
+                 "actualHidxMaterializerFailures",
+                 "actualHidxMaterializerFailuresPerSecond",
+                 "actualHidxMaterializerLastDurationMs",
+                 "actualHidxMaterializerLastWritten",
+                 "actualHidxMaterializerPendingDirtyHours",
+                 "actualHidxMaterializerWrites",
+                 "actualHidxMaterializerWritesPerSecond",
+                 "actualCidxMaterializerAcks",
+                 "actualCidxMaterializerAcksPerSecond",
+                 "actualCidxMaterializerFailures",
+                 "actualCidxMaterializerFailuresPerSecond",
+                 "actualCidxMaterializerLastDurationMs",
+                 "actualCidxMaterializerLastWritten",
+                 "actualCidxMaterializerPendingCameras",
+                 "actualCidxMaterializerPendingHours",
+                 "actualCidxMaterializerWrites",
+                 "actualCidxMaterializerWritesPerSecond",
                  "cameraIndexCidxFallbackRewriteCount",
                  "cameraIndexCidxFallbackRewriteOpsPerSecond",
                  "cameraIndexCidxLoadAvgMs",
@@ -528,10 +552,11 @@ defmodule SesameDvr.SystemMetricsHistory do
     native_hour_index_hidx = map_value(hour_index_hidx, :native)
     native_hour_index_hidx_queue = map_value(native_hour_index_hidx, :intentQueue)
     camera_index_cidx = map_value(snapshot, :cameraIndexCidx)
-    cache = map_value(snapshot, :cache)
+    cache = map_value(snapshot, :caches) || map_value(snapshot, :cache)
     actual_index_state = map_value(cache, :actualIndexState)
     actual_hidx_materializer = map_value(actual_index_state, :hidxMaterializer)
     actual_cidx_materializer = map_value(actual_index_state, :cidxMaterializer)
+    actual_cidx_materializer_runtime = map_value(actual_cidx_materializer, :runtime)
     write_queue = map_value(snapshot, :writeQueue)
     write_target_broker = map_value(write_queue, :targetBroker)
     write_commit_queue = map_value(write_queue, :commitQueue)
@@ -1487,6 +1512,29 @@ defmodule SesameDvr.SystemMetricsHistory do
           :diskIoRetentionRunMsTotal,
           :diskIoRetentionCompleted
         ),
+      diskIoCameraIndexMaterializerOpsPerSecond:
+        disk_io_lane_number(disk_io, "camera_index_materializer", :opsPerSecond),
+      diskIoCameraIndexMaterializerRunMsTotal:
+        disk_io_lane_integer(disk_io, "camera_index_materializer", :runMsTotal),
+      diskIoCameraIndexMaterializerCompleted:
+        disk_io_lane_integer(disk_io, "camera_index_materializer", :completed),
+      diskIoCameraIndexMaterializerRunMsPerSecond:
+        disk_io_lane_counter_rate(
+          disk_io,
+          "camera_index_materializer",
+          :runMsTotal,
+          previous_sample,
+          :diskIoCameraIndexMaterializerRunMsTotal,
+          unix_ms
+        ),
+      diskIoCameraIndexMaterializerAvgRunMs:
+        disk_io_lane_avg_run_ms(
+          disk_io,
+          "camera_index_materializer",
+          previous_sample,
+          :diskIoCameraIndexMaterializerRunMsTotal,
+          :diskIoCameraIndexMaterializerCompleted
+        ),
       diskIoVolumeIndexMaterializerOpsPerSecond:
         disk_io_lane_number(disk_io, "volume_index_materializer", :opsPerSecond),
       diskIoVolumeIndexMaterializerRunMsTotal:
@@ -1900,6 +1948,70 @@ defmodule SesameDvr.SystemMetricsHistory do
           map_value(actual_cidx_materializer, :lagMs),
           map_value(volume_index_materializer, :oldestPendingAgeMs)
         ]),
+      actualHidxMaterializerPendingDirtyHours:
+        integer_value(map_value(actual_hidx_materializer, :pendingDirtyHours)),
+      actualHidxMaterializerAcks: integer_value(map_value(actual_hidx_materializer, :acks)),
+      actualHidxMaterializerAcksPerSecond:
+        sample_counter_rate(
+          integer_value(map_value(actual_hidx_materializer, :acks)),
+          previous_sample,
+          :actualHidxMaterializerAcks,
+          unix_ms
+        ),
+      actualHidxMaterializerWrites: integer_value(map_value(actual_hidx_materializer, :writes)),
+      actualHidxMaterializerWritesPerSecond:
+        sample_counter_rate(
+          integer_value(map_value(actual_hidx_materializer, :writes)),
+          previous_sample,
+          :actualHidxMaterializerWrites,
+          unix_ms
+        ),
+      actualHidxMaterializerFailures:
+        integer_value(map_value(actual_hidx_materializer, :failures)),
+      actualHidxMaterializerFailuresPerSecond:
+        sample_counter_rate(
+          integer_value(map_value(actual_hidx_materializer, :failures)),
+          previous_sample,
+          :actualHidxMaterializerFailures,
+          unix_ms
+        ),
+      actualHidxMaterializerLastDurationMs:
+        integer_value(map_value(actual_hidx_materializer, :lastDurationMs)),
+      actualHidxMaterializerLastWritten:
+        integer_value(map_value(actual_hidx_materializer, :lastWritten)),
+      actualCidxMaterializerPendingCameras:
+        integer_value(map_value(actual_cidx_materializer, :pendingCameras)),
+      actualCidxMaterializerPendingHours:
+        integer_value(map_value(actual_cidx_materializer, :pendingHours)),
+      actualCidxMaterializerAcks: integer_value(map_value(actual_cidx_materializer, :acks)),
+      actualCidxMaterializerAcksPerSecond:
+        sample_counter_rate(
+          integer_value(map_value(actual_cidx_materializer, :acks)),
+          previous_sample,
+          :actualCidxMaterializerAcks,
+          unix_ms
+        ),
+      actualCidxMaterializerWrites: integer_value(map_value(actual_cidx_materializer, :writes)),
+      actualCidxMaterializerWritesPerSecond:
+        sample_counter_rate(
+          integer_value(map_value(actual_cidx_materializer, :writes)),
+          previous_sample,
+          :actualCidxMaterializerWrites,
+          unix_ms
+        ),
+      actualCidxMaterializerFailures:
+        integer_value(map_value(actual_cidx_materializer, :failures)),
+      actualCidxMaterializerFailuresPerSecond:
+        sample_counter_rate(
+          integer_value(map_value(actual_cidx_materializer, :failures)),
+          previous_sample,
+          :actualCidxMaterializerFailures,
+          unix_ms
+        ),
+      actualCidxMaterializerLastDurationMs:
+        integer_value(map_value(actual_cidx_materializer_runtime, :lastDurationMs)),
+      actualCidxMaterializerLastWritten:
+        integer_value(map_value(actual_cidx_materializer_runtime, :lastWritten)),
       storageTotalAvailableBytes: storage_pressure.total_available_bytes,
       storageTotalBytes: storage_pressure.total_bytes,
       storageMaxVolumeUsedPercent: storage_pressure.max_used_percent,
@@ -2785,7 +2897,11 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp history_group_keys("materialization_lag") do
-    history_keys_with_prefixes(["indexMaterializationLag"])
+    history_keys_with_prefixes([
+      "indexMaterializationLag",
+      "actualHidxMaterializer",
+      "actualCidxMaterializer"
+    ])
   end
 
   defp history_group_keys("ingest") do
@@ -3202,6 +3318,30 @@ defmodule SesameDvr.SystemMetricsHistory do
         deleteQueuePendingTasks: nil,
         deleteQueueQueuedTasks: nil,
         deleteQueueRetries: nil,
+        diskIoCameraIndexMaterializerAvgRunMs: nil,
+        diskIoCameraIndexMaterializerCompleted: nil,
+        diskIoCameraIndexMaterializerOpsPerSecond: nil,
+        diskIoCameraIndexMaterializerRunMsPerSecond: nil,
+        diskIoCameraIndexMaterializerRunMsTotal: nil,
+        actualHidxMaterializerAcks: nil,
+        actualHidxMaterializerAcksPerSecond: nil,
+        actualHidxMaterializerFailures: nil,
+        actualHidxMaterializerFailuresPerSecond: nil,
+        actualHidxMaterializerLastDurationMs: nil,
+        actualHidxMaterializerLastWritten: nil,
+        actualHidxMaterializerPendingDirtyHours: nil,
+        actualHidxMaterializerWrites: nil,
+        actualHidxMaterializerWritesPerSecond: nil,
+        actualCidxMaterializerAcks: nil,
+        actualCidxMaterializerAcksPerSecond: nil,
+        actualCidxMaterializerFailures: nil,
+        actualCidxMaterializerFailuresPerSecond: nil,
+        actualCidxMaterializerLastDurationMs: nil,
+        actualCidxMaterializerLastWritten: nil,
+        actualCidxMaterializerPendingCameras: nil,
+        actualCidxMaterializerPendingHours: nil,
+        actualCidxMaterializerWrites: nil,
+        actualCidxMaterializerWritesPerSecond: nil,
         writeQueueCommitFailures: nil,
         writeQueueCommitMailboxPending: nil,
         writeQueueCommitPending: nil,
