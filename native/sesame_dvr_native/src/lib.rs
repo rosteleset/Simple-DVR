@@ -7364,6 +7364,12 @@ fn nif_actual_index_cidx_ack_delta_with_header(
     )
 }
 
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_actual_index_cidx_recovery_hint_rotate(volume_root: String) -> NifResult<Vec<String>> {
+    actual_index_state::rotate_cidx_recovery_hint(&volume_root)
+        .map_err(|reason| Error::Term(Box::new(reason)))
+}
+
 #[rustler::nif]
 fn nif_actual_index_hidx_ack_materialized(
     volume_id: String,

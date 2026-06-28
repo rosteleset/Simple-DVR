@@ -581,6 +581,17 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> false
   end
 
+  def actual_index_cidx_recovery_hint_rotate(volume_root) do
+    case nif_actual_index_cidx_recovery_hint_rotate(to_string(volume_root || "")) do
+      files when is_list(files) -> Enum.filter(files, &is_binary/1)
+      _other -> []
+    end
+  rescue
+    _error -> []
+  catch
+    :exit, _reason -> []
+  end
+
   def actual_index_hidx_ack_materialized(
         volume_id,
         camera,
@@ -2816,6 +2827,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _cidx_disk_mirror_ttl_ms
        ),
        do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_cidx_recovery_hint_rotate(_volume_root),
+    do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_actual_index_hidx_ack_materialized(
          _volume_id,

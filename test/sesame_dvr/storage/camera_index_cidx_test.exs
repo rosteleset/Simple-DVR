@@ -124,7 +124,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     refute Map.has_key?(latest, missing_camera)
   end
 
-  test "native hidx dirty journal deleted record recovers from absent HIDX, not journal delta" do
+  test "cidx recovery hint deleted record recovers from absent HIDX, not journal delta" do
     root = tmp_dir()
     on_exit(fn -> File.rm_rf(root) end)
 
@@ -136,7 +136,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     hidx_path = Path.join(hour_path, ".hour_index.test.hidx")
     journal_generation = 9_000_000_000
 
-    write_native_hidx_dirty_record!(
+    write_cidx_recovery_hint!(
       root,
       :deleted,
       journal_generation,
@@ -172,11 +172,11 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     assert entry.hidx_status == "hidx_materialized"
 
     refute File.exists?(
-             Path.join([root, ".sesame-dvr", "camera-index-dirty", "native-hidx-test.log"])
+             Path.join([root, ".sesame-dvr", "camera-index-dirty", "cidx-hint-test.log"])
            )
   end
 
-  test "native hidx dirty journal present record reloads summary from HIDX file" do
+  test "cidx recovery hint present record reloads summary from HIDX file" do
     root = tmp_dir()
     on_exit(fn -> File.rm_rf(root) end)
 
@@ -250,8 +250,33 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     assert get_in(entry, [:hour_index, :summary, :bytes]) == actual_bytes
 
     refute File.exists?(
-             Path.join([root, ".sesame-dvr", "camera-index-dirty", "term-hidx-test.log"])
+             Path.join([root, ".sesame-dvr", "camera-index-dirty", "cidx-term-test.log"])
            )
+  end
+
+  test "cidx recovery hint slice cleanup enqueues fixed files" do
+    root = tmp_dir()
+    on_exit(fn -> File.rm_rf(root) end)
+
+    fixed_path = Path.join([root, ".sesame-dvr", "camera-index-dirty", "cidx-hint-fixed.log"])
+    File.mkdir_p!(Path.dirname(fixed_path))
+    File.write!(fixed_path, "fixed")
+
+    test_pid = self()
+
+    assert :ok =
+             CameraIndexDirtyJournal.finish_materialization_slice(
+               %{files: [fixed_path]},
+               delete_queue_fun: fn tasks ->
+                 send(test_pid, {:hint_delete_tasks, tasks})
+                 :ok
+               end
+             )
+
+    assert_receive {:hint_delete_tasks, [task]}
+    assert task.path == fixed_path
+    assert task.type == :file
+    assert task.source == :cidx_recovery_hint_cleanup
   end
 
   test "materializer writes full actual cidx summary without hidx fallback read" do
@@ -375,7 +400,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     Path.join(System.tmp_dir!(), "camera_index_cidx_test_#{System.unique_integer([:positive])}")
   end
 
-  defp write_native_hidx_dirty_record!(
+  defp write_cidx_recovery_hint!(
          root,
          state,
          generation,
@@ -383,7 +408,8 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
          camera,
          hour_key,
          hour_path,
-         hidx_path
+         hidx_path,
+         filename \\ "cidx-hint-test.log"
        ) do
     dir = Path.join([root, ".sesame-dvr", "camera-index-dirty"])
     File.mkdir_p!(dir)
@@ -406,10 +432,9 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
 
     payload = IO.iodata_to_binary(payload)
 
-    File.write!(
-      Path.join(dir, "native-hidx-test.log"),
-      <<byte_size(payload)::32, payload::binary>>
-    )
+    path = Path.join(dir, filename)
+    File.write!(path, <<byte_size(payload)::32, payload::binary>>)
+    path
   end
 
   defp write_term_dirty_record!(root, fields) when is_map(fields) do
@@ -419,7 +444,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     payload = :erlang.term_to_binary({:put, fields})
 
     File.write!(
-      Path.join(dir, "term-hidx-test.log"),
+      Path.join(dir, "cidx-term-test.log"),
       <<byte_size(payload)::32, payload::binary>>
     )
   end

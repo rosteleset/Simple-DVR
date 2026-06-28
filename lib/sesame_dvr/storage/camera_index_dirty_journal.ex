@@ -8,6 +8,8 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
   require Logger
 
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Native.FFmpegIngest
+  alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.CameraIndexCidx
@@ -18,7 +20,8 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
   @dir ".sesame-dvr/camera-index-dirty"
   @call_timeout_ms 5_000
   @default_flush_interval_ms 500
-  @native_hidx_materialized_version 3
+  @cidx_recovery_hint_version 3
+  @cidx_recovery_hint_cleanup_source :cidx_recovery_hint_cleanup
   @compact_put_version 2
   @compact_put_version_v1 1
   @nil_int -1
@@ -98,7 +101,7 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
       started_ms = monotonic_ms()
 
       Logger.info(
-        "camera index dirty journal recovery starting volumes=#{length(volumes)} native_cidx_materializer=#{native_cidx_materializer_enabled?(opts)}"
+        "camera index recovery hint replay starting volumes=#{length(volumes)} native_cidx_materializer=#{native_cidx_materializer_enabled?(opts)}"
       )
 
       Enum.reduce(volumes, replay_empty_stats(), fn volume, stats ->
@@ -106,7 +109,7 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
       end)
       |> tap(fn stats ->
         Logger.info(
-          "camera index dirty journal recovery completed volumes=#{length(volumes)} pending_cameras=#{stats.pendingCameras} pending_hours=#{stats.pendingHours} elapsed_ms=#{elapsed_ms(started_ms)}"
+          "camera index recovery hint replay completed volumes=#{length(volumes)} pending_cameras=#{stats.pendingCameras} pending_hours=#{stats.pendingHours} elapsed_ms=#{elapsed_ms(started_ms)}"
         )
       end)
     else
@@ -131,6 +134,25 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
   end
 
   def replay_volume(_volume, _opts), do: replay_empty_stats()
+
+  def rotate_materialization_slice(volumes, opts \\ [])
+
+  def rotate_materialization_slice(volumes, opts) when is_list(volumes) do
+    volumes
+    |> Enum.flat_map(&rotate_hint_slice_files(&1, opts))
+    |> Enum.uniq()
+    |> cycle_from_files(opts)
+  end
+
+  def rotate_materialization_slice(_volumes, _opts), do: empty_cycle()
+
+  def finish_materialization_slice(slice, opts \\ [])
+
+  def finish_materialization_slice(%{files: files}, opts) when is_list(files) do
+    enqueue_hint_delete_tasks(files, opts)
+  end
+
+  def finish_materialization_slice(_slice, _opts), do: :ok
 
   def compact_volume(volume, opts \\ [])
 
@@ -471,14 +493,14 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
     file_count = length(files)
 
     Logger.info(
-      "camera index dirty journal recovery volume started volume_id=#{volume.id} root=#{volume.root} files=#{file_count}"
+      "camera index recovery hint replay volume started volume_id=#{volume.id} root=#{volume.root} files=#{file_count}"
     )
 
     read_started_ms = monotonic_ms()
     records = records_from_files(files, opts)
 
     Logger.info(
-      "camera index dirty journal recovery volume read volume_id=#{volume.id} files=#{file_count} records=#{length(records)} elapsed_ms=#{elapsed_ms(read_started_ms)}"
+      "camera index recovery hint replay volume read volume_id=#{volume.id} files=#{file_count} records=#{length(records)} elapsed_ms=#{elapsed_ms(read_started_ms)}"
     )
 
     reduce_started_ms = monotonic_ms()
@@ -486,14 +508,14 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
     expected_pending_hours = pending_hour_count(pending)
 
     Logger.info(
-      "camera index dirty journal recovery volume reduced volume_id=#{volume.id} pending_cameras=#{map_size(pending)} pending_hours=#{expected_pending_hours} elapsed_ms=#{elapsed_ms(reduce_started_ms)}"
+      "camera index recovery hint replay volume reduced volume_id=#{volume.id} pending_cameras=#{map_size(pending)} pending_hours=#{expected_pending_hours} elapsed_ms=#{elapsed_ms(reduce_started_ms)}"
     )
 
     restore_started_ms = monotonic_ms()
     stats = restore_pending_entries(pending, volume, opts)
 
     Logger.info(
-      "camera index dirty journal recovery volume restored volume_id=#{volume.id} pending_cameras=#{stats.pendingCameras} pending_hours=#{stats.pendingHours} expected_pending_hours=#{expected_pending_hours} elapsed_ms=#{elapsed_ms(restore_started_ms)}"
+      "camera index recovery hint replay volume restored volume_id=#{volume.id} pending_cameras=#{stats.pendingCameras} pending_hours=#{stats.pendingHours} expected_pending_hours=#{expected_pending_hours} elapsed_ms=#{elapsed_ms(restore_started_ms)}"
     )
 
     if stats.pendingHours >= expected_pending_hours do
@@ -501,16 +523,16 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
       finish_cycle_direct(files, opts)
 
       Logger.info(
-        "camera index dirty journal recovery volume cleaned volume_id=#{volume.id} files=#{file_count} elapsed_ms=#{elapsed_ms(cleanup_started_ms)}"
+        "camera index recovery hint replay volume cleaned volume_id=#{volume.id} files=#{file_count} elapsed_ms=#{elapsed_ms(cleanup_started_ms)}"
       )
     else
       Logger.warning(
-        "camera index dirty journal recovery volume kept journal volume_id=#{volume.id} restored_pending_hours=#{stats.pendingHours} expected_pending_hours=#{expected_pending_hours}"
+        "camera index recovery hint replay volume kept hints volume_id=#{volume.id} restored_pending_hours=#{stats.pendingHours} expected_pending_hours=#{expected_pending_hours}"
       )
     end
 
     Logger.info(
-      "camera index dirty journal recovery volume completed volume_id=#{volume.id} elapsed_ms=#{elapsed_ms(started_ms)}"
+      "camera index recovery hint replay volume completed volume_id=#{volume.id} elapsed_ms=#{elapsed_ms(started_ms)}"
     )
 
     stats
@@ -626,6 +648,43 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
     end
   end
 
+  defp rotate_hint_slice_files(%Volume{} = volume, opts) do
+    cycle_files_for_volume(volume, opts) ++ rotate_native_hint_files(volume)
+  end
+
+  defp rotate_hint_slice_files(_volume, _opts), do: []
+
+  defp rotate_native_hint_files(%Volume{root: root}) when is_binary(root) do
+    FFmpegIngest.actual_index_cidx_recovery_hint_rotate(root)
+  end
+
+  defp rotate_native_hint_files(_volume), do: []
+
+  defp enqueue_hint_delete_tasks([], _opts), do: :ok
+
+  defp enqueue_hint_delete_tasks(paths, opts) when is_list(paths) do
+    tasks =
+      Enum.map(paths, fn path ->
+        %{
+          type: :file,
+          path: path,
+          bytes: 0,
+          metric: @cidx_recovery_hint_cleanup_source,
+          source: @cidx_recovery_hint_cleanup_source
+        }
+      end)
+
+    case Keyword.get(opts, :delete_queue_fun) do
+      fun when is_function(fun, 1) ->
+        fun.(tasks)
+
+      _other ->
+        DeleteQueue.enqueue_many_async(tasks, bypass_queue_limits?: true)
+    end
+  catch
+    _kind, _reason -> :ok
+  end
+
   defp read_records(path, _opts) do
     case RawFileIO.read_optional(path) do
       {:ok, binary} when is_binary(binary) -> decode_frames(binary, [])
@@ -644,7 +703,7 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
   defp decode_frames(_tail, acc), do: Enum.reverse(acc)
 
   defp decode_payload(<<
-         @native_hidx_materialized_version,
+         @cidx_recovery_hint_version,
          state_byte,
          generation::unsigned-64,
          queued_ms::signed-64,

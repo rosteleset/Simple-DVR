@@ -344,7 +344,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
            ) do
         %{pendingCameras: cameras, pendingHours: hours} when cameras > 0 or hours > 0 ->
           Logger.info(
-            "camera index dirty journal recovery restored pending_cameras=#{cameras} pending_hours=#{hours}"
+            "camera index recovery hint replay restored pending_cameras=#{cameras} pending_hours=#{hours}"
           )
 
           :ok
@@ -357,12 +357,12 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     end
   rescue
     error ->
-      Logger.warning("camera index dirty journal recovery failed reason=#{inspect(error)}")
+      Logger.warning("camera index recovery hint replay failed reason=#{inspect(error)}")
       :ok
   catch
     kind, reason ->
       Logger.warning(
-        "camera index dirty journal recovery failed kind=#{inspect(kind)} reason=#{inspect(reason)}"
+        "camera index recovery hint replay failed kind=#{inspect(kind)} reason=#{inspect(reason)}"
       )
 
       :ok
@@ -566,11 +566,23 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   end
 
   defp materialize_beam_slice(state, started_ms, lag_ms) do
+    config = Store.get()
+
+    hint_slice =
+      CameraIndexDirtyJournal.rotate_materialization_slice(Config.storage_volumes(config))
+
     pending_keys =
       CameraIndexActualStateCache.pending_keys(order: :oldest, materializable_only?: true)
 
+    slice_limit =
+      if Map.get(hint_slice, :files, []) == [] do
+        state.max_cameras_per_slice
+      else
+        max(state.max_cameras_per_slice, length(pending_keys))
+      end
+
     {batch, remaining, cursor_window} =
-      materializer_slice(pending_keys, state.max_cameras_per_slice)
+      materializer_slice(pending_keys, slice_limit)
 
     age_stats =
       CameraIndexActualStateCache.pending_key_age_stats(batch, materializable_only?: true)
@@ -580,6 +592,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
     # changing worker fairness.
     case apply_delta_keys(batch, state, interleaved?: true) do
       {:ok, stats, state} ->
+        :ok = maybe_finish_hint_slice(hint_slice, batch)
+
         {:ok,
          state
          |> record_flush_stats(stats, elapsed_ms(started_ms), lag_ms)
@@ -604,6 +618,13 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
          )}
     end
   end
+
+  defp maybe_finish_hint_slice(%{records: records} = hint_slice, batch)
+       when records == 0 or batch != [] do
+    CameraIndexDirtyJournal.finish_materialization_slice(hint_slice)
+  end
+
+  defp maybe_finish_hint_slice(_hint_slice, _batch), do: :ok
 
   defp apply_delta_keys(keys, state, opts) when is_list(keys) do
     config = Store.get()
