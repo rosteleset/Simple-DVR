@@ -2,6 +2,7 @@ use once_cell::sync::Lazy;
 use rustler::{Binary, Encoder, Env, LocalPid, NifResult, Term};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -44,8 +45,8 @@ const TTL_INFINITY_MS: i64 = 0;
 const TTL_PRESERVE_MS: i64 = -1;
 const TTL_INFINITY_STATS_MS: i64 = -1;
 const ACTUAL_INDEX_PRUNE_INTERVAL_MS: i64 = 30_000;
-const HIDX_DIRTY_JOURNAL_DIR: &str = ".sesame-dvr/camera-index-dirty";
-const HIDX_DIRTY_JOURNAL_VERSION: u8 = 3;
+const CIDX_RECOVERY_HINT_DIR: &str = ".sesame-dvr/camera-index-dirty";
+const CIDX_RECOVERY_HINT_VERSION: u8 = 3;
 
 mod atoms {
     rustler::atoms! {
@@ -713,9 +714,11 @@ struct ActualIndexRepairReport {
 
 static STATE: Lazy<Mutex<ActualIndexState>> = Lazy::new(|| Mutex::new(ActualIndexState::default()));
 static GENERATION: AtomicU64 = AtomicU64::new(1);
-static HIDX_DIRTY_JOURNAL_COUNTER: AtomicU64 = AtomicU64::new(1);
-static HIDX_DIRTY_JOURNAL_KEYS: Lazy<Mutex<HashSet<String>>> =
+static CIDX_RECOVERY_HINT_COUNTER: AtomicU64 = AtomicU64::new(1);
+static CIDX_RECOVERY_HINT_KEYS: Lazy<Mutex<HashSet<String>>> =
     Lazy::new(|| Mutex::new(HashSet::new()));
+static CIDX_RECOVERY_HINT_ACTIVE_PATHS: Lazy<Mutex<HashMap<String, PathBuf>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
 static HIDX_MATERIALIZER_SCHEDULER: Lazy<HidxMaterializerScheduler> =
     Lazy::new(HidxMaterializerScheduler::new);
 
@@ -750,7 +753,7 @@ fn remove_hidx_actual_and_mirror(state: &mut ActualIndexState, key: &HourKey) {
     state.hidx_disk_mirror.remove(key);
 }
 
-pub fn write_hidx_dirty_journal(
+pub fn write_cidx_recovery_hint(
     volume_root: &str,
     volume_id: &str,
     camera: &str,
@@ -767,13 +770,13 @@ pub fn write_hidx_dirty_journal(
     let state_byte = if deleted { 2_u8 } else { 1_u8 };
     let dedup_key = format!("{volume_root}\0{volume_id}\0{camera}\0{hour_key}\0{state_byte}");
     {
-        let mut keys = HIDX_DIRTY_JOURNAL_KEYS.lock().unwrap();
+        let mut keys = CIDX_RECOVERY_HINT_KEYS.lock().unwrap();
         if !keys.insert(dedup_key.clone()) {
             return Ok(());
         }
     }
 
-    if let Err(reason) = write_hidx_dirty_journal_file(
+    if let Err(reason) = write_cidx_recovery_hint_file(
         volume_root,
         volume_id,
         camera,
@@ -783,14 +786,14 @@ pub fn write_hidx_dirty_journal(
         generation,
         state_byte,
     ) {
-        HIDX_DIRTY_JOURNAL_KEYS.lock().unwrap().remove(&dedup_key);
+        CIDX_RECOVERY_HINT_KEYS.lock().unwrap().remove(&dedup_key);
         return Err(reason);
     }
 
     Ok(())
 }
 
-pub fn write_retention_hour_deleted_dirty_journal(
+pub fn write_retention_hour_deleted_cidx_recovery_hint(
     task: &RetentionDeleteTaskTerm,
 ) -> Result<(), String> {
     if task.kind != "hour" {
@@ -837,7 +840,7 @@ pub fn write_retention_hour_deleted_dirty_journal(
         )
     };
 
-    write_hidx_dirty_journal(
+    write_cidx_recovery_hint(
         &volume_root,
         &task.volume_id,
         &task.camera,
@@ -849,7 +852,32 @@ pub fn write_retention_hour_deleted_dirty_journal(
     )
 }
 
-fn write_hidx_dirty_journal_file(
+pub fn rotate_cidx_recovery_hint(volume_root: &str) -> Result<Vec<String>, String> {
+    if volume_root.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let dir = Path::new(volume_root).join(CIDX_RECOVERY_HINT_DIR);
+    fs::create_dir_all(&dir).map_err(|error| format!("cidx_recovery_hint_mkdir_failed:{error}"))?;
+
+    let next_path = new_cidx_recovery_hint_path(volume_root);
+    let previous_path = {
+        let mut active_paths = CIDX_RECOVERY_HINT_ACTIVE_PATHS.lock().unwrap();
+        active_paths.insert(volume_root.to_string(), next_path)
+    };
+
+    let Some(path) = previous_path else {
+        return Ok(Vec::new());
+    };
+
+    if hint_file_has_bytes(&path) {
+        Ok(vec![path.to_string_lossy().to_string()])
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+fn write_cidx_recovery_hint_file(
     volume_root: &str,
     volume_id: &str,
     camera: &str,
@@ -868,14 +896,14 @@ fn write_hidx_dirty_journal_file(
         hidx_path,
     ];
     let mut payload = Vec::new();
-    payload.push(HIDX_DIRTY_JOURNAL_VERSION);
+    payload.push(CIDX_RECOVERY_HINT_VERSION);
     payload.push(state_byte);
     payload.extend_from_slice(&generation.to_be_bytes());
     payload.extend_from_slice(&now_ms().to_be_bytes());
 
     for value in strings {
         let len = u16::try_from(value.as_bytes().len())
-            .map_err(|_| "hidx_dirty_journal_string_too_large".to_string())?;
+            .map_err(|_| "cidx_recovery_hint_string_too_large".to_string())?;
         payload.extend_from_slice(&len.to_be_bytes());
     }
     for value in strings {
@@ -883,16 +911,42 @@ fn write_hidx_dirty_journal_file(
     }
 
     let payload_len = u32::try_from(payload.len())
-        .map_err(|_| "hidx_dirty_journal_payload_too_large".to_string())?;
+        .map_err(|_| "cidx_recovery_hint_payload_too_large".to_string())?;
     let mut frame = Vec::with_capacity(payload.len().saturating_add(4));
     frame.extend_from_slice(&payload_len.to_be_bytes());
     frame.extend_from_slice(&payload);
 
-    let dir = Path::new(volume_root).join(HIDX_DIRTY_JOURNAL_DIR);
-    fs::create_dir_all(&dir).map_err(|error| format!("hidx_dirty_journal_mkdir_failed:{error}"))?;
-    let counter = HIDX_DIRTY_JOURNAL_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let path = dir.join(format!("native-hidx-{}-{}.log", now_ms(), counter));
-    fs::write(path, frame).map_err(|error| format!("hidx_dirty_journal_write_failed:{error}"))
+    let dir = Path::new(volume_root).join(CIDX_RECOVERY_HINT_DIR);
+    fs::create_dir_all(&dir).map_err(|error| format!("cidx_recovery_hint_mkdir_failed:{error}"))?;
+
+    let mut active_paths = CIDX_RECOVERY_HINT_ACTIVE_PATHS.lock().unwrap();
+    let path = active_paths
+        .entry(volume_root.to_string())
+        .or_insert_with(|| new_cidx_recovery_hint_path(volume_root))
+        .clone();
+
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|error| format!("cidx_recovery_hint_open_failed:{error}"))?;
+
+    file.write_all(&frame)
+        .map_err(|error| format!("cidx_recovery_hint_write_failed:{error}"))
+}
+
+fn new_cidx_recovery_hint_path(volume_root: &str) -> PathBuf {
+    let counter = CIDX_RECOVERY_HINT_COUNTER.fetch_add(1, Ordering::Relaxed);
+    Path::new(volume_root)
+        .join(CIDX_RECOVERY_HINT_DIR)
+        .join(format!("cidx-hint-{}-{}.log", now_ms(), counter))
+}
+
+fn hint_file_has_bytes(path: &Path) -> bool {
+    match fs::metadata(path) {
+        Ok(metadata) => metadata.len() > 0,
+        Err(_) => false,
+    }
 }
 
 fn summary_retention_indexable(summary: &HourSummary) -> bool {
@@ -3416,7 +3470,7 @@ pub fn hidx_ack_materialized(
         )
     };
     let disk_header = disk_header.or(previous_header);
-    if write_hidx_dirty_journal(
+    if write_cidx_recovery_hint(
         &journal_volume_root,
         &volume_id,
         &camera,
@@ -3550,7 +3604,7 @@ fn hidx_materialize_pending(
     for plan in jobs {
         match plan {
             HidxMaterializePlan::PrefixTrim(job) => {
-                let journal = write_hidx_dirty_journal(
+                let journal = write_cidx_recovery_hint(
                     &job.volume_root,
                     &job.volume_id,
                     &job.camera,
@@ -3590,7 +3644,7 @@ fn hidx_materialize_pending(
                 }
             }
             HidxMaterializePlan::FullRewrite(job) => {
-                let journal = write_hidx_dirty_journal(
+                let journal = write_cidx_recovery_hint(
                     &job.volume_root,
                     &job.volume_id,
                     &job.camera,
