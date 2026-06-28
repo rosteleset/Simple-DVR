@@ -2353,7 +2353,9 @@ defmodule SesameDvr.SystemMetrics do
         stopping? = Map.get(status, :stopping) == true
 
         archive_writing? =
-          archive_enabled? and running? and DiskFlowMetrics.archive_writing?(name, stale_ms)
+          archive_enabled? and running? and
+            (DiskFlowMetrics.archive_writing?(name, stale_ms) or
+               recent_archive_ingest_activity?(status, now_ms))
 
         live_buffer_active? =
           not archive_enabled? and running? and recent_live_ingest_activity?(status, now_ms)
@@ -2424,8 +2426,28 @@ defmodule SesameDvr.SystemMetrics do
 
   defp recent_live_ingest_activity?(_runtime, _now_ms), do: false
 
+  defp recent_archive_ingest_activity?(runtime, now_ms) when is_map(runtime) do
+    stats = Map.get(runtime, :ingest_stats) || Map.get(runtime, "ingest_stats") || %{}
+
+    recent_live_ingest_activity?(runtime, now_ms) and archive_output_mode?(stats) and
+      not stat_truthy?(stats, :archiveWritesSuppressed) and archive_write_observed?(stats)
+  end
+
+  defp recent_archive_ingest_activity?(_runtime, _now_ms), do: false
+
   defp ingest_processed_packets?(stats) do
     Enum.any?([:packetsTotal, :bytesIn, :writePacketNs], &(stat_int(stats, &1) > 0))
+  end
+
+  defp archive_output_mode?(stats) do
+    stat_string(stats, :outputMode) in ["archive_fmp4_direct"]
+  end
+
+  defp archive_write_observed?(stats) do
+    Enum.any?(
+      [:directOutputWriteBytes, :directFileWriteBytes, :archiveCommitEvents, :directSegmentOpens],
+      &(stat_int(stats, &1) > 0)
+    )
   end
 
   defp stat_int(stats, key) when is_map(stats) and is_atom(key) do
@@ -2437,6 +2459,26 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   defp stat_int(_stats, _key), do: 0
+
+  defp stat_string(stats, key) when is_map(stats) and is_atom(key) do
+    case Map.get(stats, key) || Map.get(stats, Atom.to_string(key)) do
+      value when is_binary(value) -> value
+      value when is_atom(value) -> Atom.to_string(value)
+      _other -> nil
+    end
+  end
+
+  defp stat_string(_stats, _key), do: nil
+
+  defp stat_truthy?(stats, key) when is_map(stats) and is_atom(key) do
+    case Map.get(stats, key) || Map.get(stats, Atom.to_string(key)) do
+      true -> true
+      value when value in [1, "1", "true", "TRUE", "yes", "YES", "on", "ON"] -> true
+      _other -> false
+    end
+  end
+
+  defp stat_truthy?(_stats, _key), do: false
 
   defp erlang_memory_snapshot do
     :erlang.memory()

@@ -48,6 +48,29 @@ defmodule SesameDvr.DiskFlowMetrics do
     record_archive_commit(camera_name)
   end
 
+  def record_archive_segment_commit(camera_name, path, metadata, segment_unix_ms \\ nil)
+
+  def record_archive_segment_commit(camera_name, path, metadata, segment_unix_ms)
+      when is_binary(camera_name) and is_binary(path) and is_map(metadata) do
+    case metadata_file_size(metadata) do
+      size when is_integer(size) and size > 0 ->
+        record_archive_bytes(camera_name, size, segment_unix_ms)
+
+      _other ->
+        record_archive_segment(camera_name, path, segment_unix_ms)
+    end
+  end
+
+  def record_archive_segment_commit(camera_name, path, _metadata, segment_unix_ms)
+      when is_binary(camera_name) and is_binary(path) do
+    record_archive_segment(camera_name, path, segment_unix_ms)
+  end
+
+  def record_archive_segment_commit(camera_name, _path, _metadata, _segment_unix_ms)
+      when is_binary(camera_name) do
+    record_archive_commit(camera_name)
+  end
+
   def record_archive_commit(camera_name) when is_binary(camera_name) do
     true =
       :ets.insert(

@@ -1673,7 +1673,11 @@ defmodule SesameDvr.Web.SystemControllerTest do
         lastPacketUnixMs: now_ms,
         packetsTotal: 10,
         bytesIn: 1024,
-        writePacketNs: 1
+        writePacketNs: 1,
+        outputMode: "archive_fmp4_direct",
+        directOutputWriteBytes: 1024,
+        directFileWriteBytes: 1024,
+        archiveCommitEvents: 1
       }
     })
 
@@ -1688,7 +1692,6 @@ defmodule SesameDvr.Web.SystemControllerTest do
       }
     })
 
-    DiskFlowMetrics.record_archive_bytes(archive_camera.name, 1024, now_ms)
     DiskFlowMetrics.record_archive_bytes(live_buffer_camera.name, 1024, now_ms)
 
     snapshot =

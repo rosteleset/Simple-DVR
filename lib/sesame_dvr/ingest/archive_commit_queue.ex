@@ -188,6 +188,8 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
 
     {context, state} = config_context(state)
 
+    DiskFlowMetrics.record_archive_segment_commit(camera_name, segment_path, metadata, unix_ms)
+
     case ArchiveTargetBroker.register_committed_segment(
            context,
            camera_name,
@@ -201,7 +203,6 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
            state.live_buffer_segments
          ) do
       {:ok, live_buffer_segments} ->
-        DiskFlowMetrics.record_archive_segment_metadata(camera_name, metadata, unix_ms)
         maybe_enqueue_cache_drop(segment_path, metadata)
 
         trace_archive_commit_registered(segment_path, camera_name, volume_id, hour_key, relative)

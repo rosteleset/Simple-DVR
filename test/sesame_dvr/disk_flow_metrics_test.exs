@@ -79,6 +79,20 @@ defmodule SesameDvr.DiskFlowMetricsTest do
              DiskFlowMetrics.archive_stream_counters()
   end
 
+  test "records committed segment metrics before catalog registration result" do
+    DiskFlowMetrics.record_archive_segment_commit(
+      "cam1",
+      "/tmp/nonexistent-segment.fmp4",
+      %{size: 2_048},
+      1_000
+    )
+
+    assert %{writtenBytes: 2_048, archiveWrittenBytes: 2_048, archiveSegments: 1} =
+             DiskFlowMetrics.counters()
+
+    assert DiskFlowMetrics.archive_writing?("cam1", 60_000)
+  end
+
   test "records per-stream input retry counters" do
     DiskFlowMetrics.record_input_retry("cam1")
     DiskFlowMetrics.record_input_retry("cam1")

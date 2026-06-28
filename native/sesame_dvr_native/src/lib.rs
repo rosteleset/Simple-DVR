@@ -10155,6 +10155,8 @@ fn direct_archive_metadata_term<'a>(
     let mut term = Term::map_new(env);
 
     if let Some(info) = mp4_info {
+        term = term.map_put(atoms::size(), info.file_len)?;
+
         if let Some(moov_end) = info.moov_end.filter(|moov_end| *moov_end < info.file_len) {
             term = term
                 .map_put(atoms::init_byterange(), byterange_term(env, 0, moov_end)?)?
