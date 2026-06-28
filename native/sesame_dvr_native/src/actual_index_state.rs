@@ -750,6 +750,151 @@ fn remove_hidx_actual_and_mirror(state: &mut ActualIndexState, key: &HourKey) {
     state.hidx_disk_mirror.remove(key);
 }
 
+pub fn write_hidx_dirty_journal(
+    volume_root: &str,
+    volume_id: &str,
+    camera: &str,
+    hour_key: &str,
+    hour_path: &str,
+    hidx_path: &str,
+    generation: u64,
+    deleted: bool,
+) -> Result<(), String> {
+    if volume_root.is_empty() || volume_id.is_empty() || camera.is_empty() || hour_key.is_empty() {
+        return Ok(());
+    }
+
+    let state_byte = if deleted { 2_u8 } else { 1_u8 };
+    let dedup_key = format!("{volume_root}\0{volume_id}\0{camera}\0{hour_key}\0{state_byte}");
+    {
+        let mut keys = HIDX_DIRTY_JOURNAL_KEYS.lock().unwrap();
+        if !keys.insert(dedup_key.clone()) {
+            return Ok(());
+        }
+    }
+
+    if let Err(reason) = write_hidx_dirty_journal_file(
+        volume_root,
+        volume_id,
+        camera,
+        hour_key,
+        hour_path,
+        hidx_path,
+        generation,
+        state_byte,
+    ) {
+        HIDX_DIRTY_JOURNAL_KEYS.lock().unwrap().remove(&dedup_key);
+        return Err(reason);
+    }
+
+    Ok(())
+}
+
+pub fn write_retention_hour_deleted_dirty_journal(
+    task: &RetentionDeleteTaskTerm,
+) -> Result<(), String> {
+    if task.kind != "hour" {
+        return Ok(());
+    }
+    if task.volume_id.is_empty() || task.camera.is_empty() || task.hour_key.is_empty() {
+        return Ok(());
+    }
+
+    let key = HourKey {
+        volume_id: task.volume_id.clone(),
+        camera: task.camera.clone(),
+        hour_key: task.hour_key.clone(),
+    };
+    let camera_key = CameraKey {
+        volume_id: task.volume_id.clone(),
+        camera: task.camera.clone(),
+    };
+
+    let (volume_root, hour_path, hidx_path, generation) = {
+        let state = STATE.lock().unwrap();
+        let hour = state.hours.get(&key);
+        let summary = state
+            .cameras
+            .get(&camera_key)
+            .and_then(|camera_state| camera_state.hours.get(&task.hour_key));
+
+        (
+            hour.map(|hour| hour.volume_root.clone())
+                .or_else(|| {
+                    state
+                        .cameras
+                        .get(&camera_key)
+                        .map(|camera_state| camera_state.volume_root.clone())
+                })
+                .unwrap_or_default(),
+            hour.map(|hour| hour.hour_path.clone())
+                .or_else(|| summary.map(|summary| summary.hour_path.clone()))
+                .unwrap_or_else(|| task.path.clone()),
+            hour.map(|hour| hour.hidx_path.clone()).unwrap_or_default(),
+            hour.map(|hour| hour.generation)
+                .or_else(|| summary.map(|summary| summary.generation))
+                .unwrap_or(0),
+        )
+    };
+
+    write_hidx_dirty_journal(
+        &volume_root,
+        &task.volume_id,
+        &task.camera,
+        &task.hour_key,
+        &hour_path,
+        &hidx_path,
+        generation,
+        true,
+    )
+}
+
+fn write_hidx_dirty_journal_file(
+    volume_root: &str,
+    volume_id: &str,
+    camera: &str,
+    hour_key: &str,
+    hour_path: &str,
+    hidx_path: &str,
+    generation: u64,
+    state_byte: u8,
+) -> Result<(), String> {
+    let strings = [
+        volume_id,
+        volume_root,
+        camera,
+        hour_key,
+        hour_path,
+        hidx_path,
+    ];
+    let mut payload = Vec::new();
+    payload.push(HIDX_DIRTY_JOURNAL_VERSION);
+    payload.push(state_byte);
+    payload.extend_from_slice(&generation.to_be_bytes());
+    payload.extend_from_slice(&now_ms().to_be_bytes());
+
+    for value in strings {
+        let len = u16::try_from(value.as_bytes().len())
+            .map_err(|_| "hidx_dirty_journal_string_too_large".to_string())?;
+        payload.extend_from_slice(&len.to_be_bytes());
+    }
+    for value in strings {
+        payload.extend_from_slice(value.as_bytes());
+    }
+
+    let payload_len = u32::try_from(payload.len())
+        .map_err(|_| "hidx_dirty_journal_payload_too_large".to_string())?;
+    let mut frame = Vec::with_capacity(payload.len().saturating_add(4));
+    frame.extend_from_slice(&payload_len.to_be_bytes());
+    frame.extend_from_slice(&payload);
+
+    let dir = Path::new(volume_root).join(HIDX_DIRTY_JOURNAL_DIR);
+    fs::create_dir_all(&dir).map_err(|error| format!("hidx_dirty_journal_mkdir_failed:{error}"))?;
+    let counter = HIDX_DIRTY_JOURNAL_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!("native-hidx-{}-{}.log", now_ms(), counter));
+    fs::write(path, frame).map_err(|error| format!("hidx_dirty_journal_write_failed:{error}"))
+}
+
 fn summary_retention_indexable(summary: &HourSummary) -> bool {
     summary.count > 0
 }
@@ -3246,18 +3391,45 @@ pub fn hidx_ack_materialized(
         hour_key: hour_key.clone(),
     };
     let now = now_ms();
-    let mut state = STATE.lock().unwrap();
-    let previous_header = state
-        .hidx_disk_mirror
-        .get(&key)
-        .map(|mirror| mirror.header.clone())
-        .or_else(|| {
-            state
-                .hours
-                .get(&key)
-                .and_then(|hour| hour.disk_header.clone())
-        });
+    let (journal_volume_root, journal_hour_path, journal_hidx_path, previous_header) = {
+        let state = STATE.lock().unwrap();
+        let previous_header = state
+            .hidx_disk_mirror
+            .get(&key)
+            .map(|mirror| mirror.header.clone())
+            .or_else(|| {
+                state
+                    .hours
+                    .get(&key)
+                    .and_then(|hour| hour.disk_header.clone())
+            });
+        let Some(hour) = state.hours.get(&key) else {
+            return false;
+        };
+        (
+            hour.volume_root.clone(),
+            hour.hour_path.clone(),
+            hour.hidx_path.clone(),
+            previous_header,
+        )
+    };
     let disk_header = disk_header.or(previous_header);
+    if write_hidx_dirty_journal(
+        &journal_volume_root,
+        &volume_id,
+        &camera,
+        &hour_key,
+        &journal_hour_path,
+        &journal_hidx_path,
+        generation,
+        false,
+    )
+    .is_err()
+    {
+        return false;
+    }
+
+    let mut state = STATE.lock().unwrap();
     let Some((volume_root, summary, mirror_after_ack)) = state.hours.get_mut(&key).map(|hour| {
         hour.disk_generation = hour.disk_generation.max(generation);
         if let Some(header) = disk_header.clone() {
@@ -3375,50 +3547,86 @@ fn hidx_materialize_pending(
 
     for plan in jobs {
         match plan {
-            HidxMaterializePlan::PrefixTrim(job) => match materialize_hidx_prefix_trim(&job) {
-                Ok(header) => {
-                    result.written = result.written.saturating_add(1);
-                    mark_hidx_materialized_job(
-                        job,
-                        header,
-                        hidx_disk_mirror_ttl_ms,
-                        cidx_actual_ttl_ms,
-                    );
-                }
-                Err(reason) => {
-                    result.failed = result.failed.saturating_add(1);
-                    if result.errors.len() < 16 {
-                        result
-                            .errors
-                            .push(format!("{}:{}:{}", job.camera, job.hour_key, reason));
+            HidxMaterializePlan::PrefixTrim(job) => {
+                let journal = write_hidx_dirty_journal(
+                    &job.volume_root,
+                    &job.volume_id,
+                    &job.camera,
+                    &job.hour_key,
+                    &job.hour_path,
+                    &job.hidx_path,
+                    job.generation,
+                    job.live_count == 0,
+                );
+
+                let materialized = match journal {
+                    Ok(()) => materialize_hidx_prefix_trim(&job),
+                    Err(reason) => Err(reason),
+                };
+
+                match materialized {
+                    Ok(header) => {
+                        result.written = result.written.saturating_add(1);
+                        mark_hidx_materialized_job(
+                            job,
+                            header,
+                            hidx_disk_mirror_ttl_ms,
+                            cidx_actual_ttl_ms,
+                        );
                     }
-                    let mut state = STATE.lock().unwrap();
-                    state.hidx_materializer_failures =
-                        state.hidx_materializer_failures.saturating_add(1);
-                }
-            },
-            HidxMaterializePlan::FullRewrite(job) => match materialize_hidx_full_rewrite(&job) {
-                Ok(header) => {
-                    result.written = result.written.saturating_add(1);
-                    mark_hidx_full_materialized_job(
-                        job,
-                        header,
-                        hidx_disk_mirror_ttl_ms,
-                        cidx_actual_ttl_ms,
-                    );
-                }
-                Err(reason) => {
-                    result.failed = result.failed.saturating_add(1);
-                    if result.errors.len() < 16 {
-                        result
-                            .errors
-                            .push(format!("{}:{}:{}", job.camera, job.hour_key, reason));
+                    Err(reason) => {
+                        result.failed = result.failed.saturating_add(1);
+                        if result.errors.len() < 16 {
+                            result
+                                .errors
+                                .push(format!("{}:{}:{}", job.camera, job.hour_key, reason));
+                        }
+                        let mut state = STATE.lock().unwrap();
+                        state.hidx_materializer_failures =
+                            state.hidx_materializer_failures.saturating_add(1);
                     }
-                    let mut state = STATE.lock().unwrap();
-                    state.hidx_materializer_failures =
-                        state.hidx_materializer_failures.saturating_add(1);
                 }
-            },
+            }
+            HidxMaterializePlan::FullRewrite(job) => {
+                let journal = write_hidx_dirty_journal(
+                    &job.volume_root,
+                    &job.volume_id,
+                    &job.camera,
+                    &job.hour_key,
+                    &job.hour_path,
+                    &job.hidx_path,
+                    job.generation,
+                    false,
+                );
+
+                let materialized = match journal {
+                    Ok(()) => materialize_hidx_full_rewrite(&job),
+                    Err(reason) => Err(reason),
+                };
+
+                match materialized {
+                    Ok(header) => {
+                        result.written = result.written.saturating_add(1);
+                        mark_hidx_full_materialized_job(
+                            job,
+                            header,
+                            hidx_disk_mirror_ttl_ms,
+                            cidx_actual_ttl_ms,
+                        );
+                    }
+                    Err(reason) => {
+                        result.failed = result.failed.saturating_add(1);
+                        if result.errors.len() < 16 {
+                            result
+                                .errors
+                                .push(format!("{}:{}:{}", job.camera, job.hour_key, reason));
+                        }
+                        let mut state = STATE.lock().unwrap();
+                        state.hidx_materializer_failures =
+                            state.hidx_materializer_failures.saturating_add(1);
+                    }
+                }
+            }
         }
     }
     result
@@ -8195,8 +8403,13 @@ mod tests {
                 hour_key: hour_key.to_string(),
             },
             volume_id: "test-volume".to_string(),
+            volume_root: std::env::temp_dir().to_string_lossy().to_string(),
             camera: "cam1".to_string(),
             hour_key: hour_key.to_string(),
+            hour_path: path
+                .parent()
+                .map(|parent| parent.to_string_lossy().to_string())
+                .unwrap_or_default(),
             hidx_path: path.to_string_lossy().to_string(),
             generation: 43,
             disk_header: previous,

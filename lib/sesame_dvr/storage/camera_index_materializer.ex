@@ -14,6 +14,7 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexActualStateCache
   alias SesameDvr.Storage.CameraIndexCidx
+  alias SesameDvr.Storage.CameraIndexDirtyJournal
   alias SesameDvr.Storage.CameraIndexDurableStateCache
   alias SesameDvr.Storage.HourIndex
 
@@ -210,6 +211,8 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       last_cursor: nil
     }
 
+    recover_dirty_journal_once(opts)
+
     {:ok, state |> write_cached_stats() |> schedule_materialize(0)}
   end
 
@@ -324,6 +327,45 @@ defmodule SesameDvr.Storage.CameraIndexMaterializer do
       :unknown ->
         {:noreply, state}
     end
+  end
+
+  defp recover_dirty_journal_once(opts) do
+    if option_bool(
+         opts,
+         :recover_dirty_journal_on_start,
+         RuntimeEnv.app_env_bool(:camera_index_dirty_journal_replay_on_start, true)
+       ) do
+      volumes = Store.get() |> Config.storage_volumes()
+
+      case CameraIndexDirtyJournal.replay_volumes(
+             volumes,
+             native_cidx_materializer: true,
+             camera_index_dirty_journal: true
+           ) do
+        %{pendingCameras: cameras, pendingHours: hours} when cameras > 0 or hours > 0 ->
+          Logger.info(
+            "camera index dirty journal recovery restored pending_cameras=#{cameras} pending_hours=#{hours}"
+          )
+
+          :ok
+
+        _empty ->
+          :ok
+      end
+    else
+      :ok
+    end
+  rescue
+    error ->
+      Logger.warning("camera index dirty journal recovery failed reason=#{inspect(error)}")
+      :ok
+  catch
+    kind, reason ->
+      Logger.warning(
+        "camera index dirty journal recovery failed kind=#{inspect(kind)} reason=#{inspect(reason)}"
+      )
+
+      :ok
   end
 
   defp public_stats(state) do

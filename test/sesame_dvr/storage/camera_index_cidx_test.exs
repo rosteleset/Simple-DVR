@@ -5,6 +5,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
   alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexCidx
+  alias SesameDvr.Storage.CameraIndexDirtyJournal
   alias SesameDvr.Storage.CameraIndexIntentFlusher
   alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.HourIndex
@@ -121,6 +122,52 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     assert latest[camera] == div(new_ms, 1_000)
     refute Map.has_key?(latest, live_buffer_only_camera)
     refute Map.has_key?(latest, missing_camera)
+  end
+
+  test "native hidx dirty journal deleted record replays into actual cidx" do
+    root = tmp_dir()
+    on_exit(fn -> File.rm_rf(root) end)
+
+    unique = System.unique_integer([:positive])
+    volume = %Volume{id: "dvr-native-dirty-#{unique}", root: root}
+    camera = "cam-native-dirty-#{unique}"
+    hour_key = "2026/06/26/15"
+    hour_path = Path.join([root, "segments", camera | String.split(hour_key, "/")])
+    hidx_path = Path.join(hour_path, ".hour_index.test.hidx")
+    generation = 42
+
+    write_native_hidx_dirty_record!(
+      root,
+      :deleted,
+      generation,
+      volume.id,
+      camera,
+      hour_key,
+      hour_path,
+      hidx_path
+    )
+
+    assert %{pendingCameras: 1, pendingHours: 1} =
+             CameraIndexDirtyJournal.replay_volume(volume,
+               native_cidx_materializer: true,
+               camera_index_dirty_journal: true
+             )
+
+    assert [
+             %{
+               volume_id: volume_id,
+               camera: ^camera,
+               generation: ^generation,
+               entries: [entry]
+             }
+           ] = ActualIndexState.cidx_deltas([{volume.id, camera}])
+
+    assert volume_id == volume.id
+    assert entry.state == :deleted
+    assert entry.hour_key == hour_key
+    assert entry.hour_path == hour_path
+    assert entry.generation == generation
+    assert entry.hidx_status == "hidx_materialized"
   end
 
   test "materializer writes full actual cidx summary without hidx fallback read" do
@@ -242,5 +289,42 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
 
   defp tmp_dir do
     Path.join(System.tmp_dir!(), "camera_index_cidx_test_#{System.unique_integer([:positive])}")
+  end
+
+  defp write_native_hidx_dirty_record!(
+         root,
+         state,
+         generation,
+         volume_id,
+         camera,
+         hour_key,
+         hour_path,
+         hidx_path
+       ) do
+    dir = Path.join([root, ".sesame-dvr", "camera-index-dirty"])
+    File.mkdir_p!(dir)
+
+    state_byte =
+      case state do
+        :present -> 1
+        :deleted -> 2
+      end
+
+    strings = [volume_id, root, camera, hour_key, hour_path, hidx_path]
+    sizes = Enum.map(strings, &byte_size/1)
+    queued_ms = System.system_time(:millisecond)
+
+    payload = [
+      <<3, state_byte, generation::unsigned-64, queued_ms::signed-64>>,
+      Enum.map(sizes, &<<&1::16>>),
+      strings
+    ]
+
+    payload = IO.iodata_to_binary(payload)
+
+    File.write!(
+      Path.join(dir, "native-hidx-test.log"),
+      <<byte_size(payload)::32, payload::binary>>
+    )
   end
 end

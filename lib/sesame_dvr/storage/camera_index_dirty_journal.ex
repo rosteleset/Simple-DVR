@@ -16,6 +16,7 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
   @dir ".sesame-dvr/camera-index-dirty"
   @call_timeout_ms 5_000
   @default_flush_interval_ms 500
+  @native_hidx_materialized_version 3
   @compact_put_version 2
   @compact_put_version_v1 1
   @nil_int -1
@@ -591,6 +592,46 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
   defp decode_frames(_tail, acc), do: Enum.reverse(acc)
 
   defp decode_payload(<<
+         @native_hidx_materialized_version,
+         state_byte,
+         generation::unsigned-64,
+         queued_ms::signed-64,
+         volume_id_size::16,
+         volume_root_size::16,
+         camera_size::16,
+         hour_key_size::16,
+         hour_path_size::16,
+         hidx_path_size::16,
+         strings::binary
+       >>) do
+    with {:ok, state} <- compact_state(state_byte),
+         {:ok, volume_id, strings} <- take_string(strings, volume_id_size),
+         {:ok, volume_root, strings} <- take_string(strings, volume_root_size),
+         {:ok, camera, strings} <- take_string(strings, camera_size),
+         {:ok, hour_key, strings} <- take_string(strings, hour_key_size),
+         {:ok, hour_path, strings} <- take_string(strings, hour_path_size),
+         {:ok, hidx_path, <<>>} <- take_string(strings, hidx_path_size) do
+      {:put,
+       %{
+         state: state,
+         volume_id: volume_id,
+         volume_root: volume_root,
+         camera: camera,
+         hour_key: hour_key,
+         hour_path: hour_path,
+         hidx_path: hidx_path,
+         generation: generation,
+         hour_generation: generation,
+         hour_index: nil,
+         skip_volume_index?: false,
+         queued_ms: queued_ms
+       }}
+    else
+      _invalid -> nil
+    end
+  end
+
+  defp decode_payload(<<
          @compact_put_version,
          state_byte,
          flags,
@@ -808,6 +849,36 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
       |> Map.put(:hour_index, Map.drop(hour_index, [:segments]))
       |> Map.put(:hour_generation, Map.get(hour_index, :generation))
     ]
+  end
+
+  defp restore_entry(
+         %{state: :present, camera: camera, hour_key: hour_key, hour_path: hour_path} = entry,
+         %Volume{} = volume,
+         opts
+       )
+       when is_binary(camera) and is_binary(hour_key) and is_binary(hour_path) do
+    snapshot_opts =
+      opts
+      |> Keyword.put(:persist_cidx_journal?, false)
+      |> Keyword.put_new(:hidx_path, Map.get(entry, :hidx_path, ""))
+
+    case ActualIndexState.hidx_hour_snapshot(volume, camera, hour_key, hour_path, snapshot_opts) do
+      {:ok,
+       %{hour_index: %{} = hour_index, generation: generation, hour_path: snapshot_hour_path}} ->
+        [
+          entry
+          |> Map.put(:hour_path, snapshot_hour_path)
+          |> Map.put(:generation, max(Map.get(entry, :generation, 0), generation))
+          |> Map.put(:hour_generation, Map.get(hour_index, :generation))
+          |> Map.put(:hour_index, Map.drop(hour_index, [:segments]))
+        ]
+
+      {:deleted, _deleted} ->
+        [Map.put(entry, :state, :deleted)]
+
+      _not_found_or_error ->
+        []
+    end
   end
 
   defp restore_entry(_entry, _volume, _opts), do: []

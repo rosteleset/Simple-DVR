@@ -7502,6 +7502,13 @@ fn nif_actual_index_retention_delete_batch<'a>(
             continue;
         }
 
+        if task.kind == "hour"
+            && actual_index_state::write_retention_hour_deleted_dirty_journal(&task).is_err()
+        {
+            failures.push((task.path.clone(), atoms::eio()));
+            continue;
+        }
+
         match raw_file_rm_path(&task.path, task.recursive) {
             Ok(()) => successful.push(task),
             Err(error) => failures.push((task.path.clone(), raw_file_error_atom(&error))),
@@ -10294,12 +10301,18 @@ fn maybe_append_native_hidx(
     let filename = std::path::Path::new(&target.segment_path)
         .file_name()
         .and_then(|filename| filename.to_str())?;
+    let hour_path = Path::new(&target.segment_path)
+        .parent()
+        .and_then(|path| path.to_str())
+        .unwrap_or("");
 
     match native_hidx_enqueue_append_segment(
         hidx_path,
         &target.volume_id,
+        &target.volume_root,
         &config.camera_name,
         &target.hour_key,
+        hour_path,
         filename,
         unix_ms,
         duration,
@@ -10319,8 +10332,11 @@ fn maybe_append_native_hidx(
             );
             match native_hidx_append_segment(
                 hidx_path,
+                &target.volume_id,
+                &target.volume_root,
                 &config.camera_name,
                 &target.hour_key,
+                hour_path,
                 filename,
                 unix_ms,
                 duration,
@@ -10994,8 +11010,10 @@ impl HidxIntentFlushWork {
 fn native_hidx_enqueue_append_segment(
     path: &str,
     volume_id: &str,
+    volume_root: &str,
     camera: &str,
     hour_key: &str,
+    hour_path: &str,
     filename: &str,
     unix_ms: u64,
     duration: f64,
@@ -11019,6 +11037,17 @@ fn native_hidx_enqueue_append_segment(
             camera, hour_key, filename, unix_ms, duration, mp4_info,
         )?,
     };
+
+    actual_index_state::write_hidx_dirty_journal(
+        volume_root,
+        volume_id,
+        camera,
+        hour_key,
+        hour_path,
+        path,
+        header.generation,
+        false,
+    )?;
 
     headers.insert(path.to_string(), header.clone());
     drop(headers);
@@ -11270,8 +11299,11 @@ fn native_hidx_build_create_intent(
 
 fn native_hidx_append_segment(
     path: &str,
+    volume_id: &str,
+    volume_root: &str,
     camera: &str,
     hour_key: &str,
+    hour_path: &str,
     filename: &str,
     unix_ms: u64,
     duration: f64,
@@ -11280,6 +11312,17 @@ fn native_hidx_append_segment(
     if path.contains('\0') || camera.contains('\0') || hour_key.contains('\0') {
         return Err("hidx_invalid_nul".to_string());
     }
+
+    actual_index_state::write_hidx_dirty_journal(
+        volume_root,
+        volume_id,
+        camera,
+        hour_key,
+        hour_path,
+        path,
+        0,
+        false,
+    )?;
 
     let started = Instant::now();
     let result = match fs::OpenOptions::new().read(true).write(true).open(path) {

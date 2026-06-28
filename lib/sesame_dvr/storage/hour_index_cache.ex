@@ -6,7 +6,6 @@ defmodule SesameDvr.Storage.HourIndexCache do
   alias SesameDvr.Debug.TraceRegistry
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.CameraIndexCidx
-  alias SesameDvr.Storage.CameraIndexDirtyJournal
   alias SesameDvr.Storage.IndexNaming
 
   @table :sesame_dvr_storage_hour_index_cache
@@ -349,8 +348,6 @@ defmodule SesameDvr.Storage.HourIndexCache do
 
       case :ets.lookup(table, key) do
         [{^key, delta, inserted_at_ms}] ->
-          maybe_ack_dirty_journal(public_delta(volume_id, camera, delta, true), opts)
-
           applied_generation = max(delta_applied_generation(delta), generation)
           entries = pending_entries_after_ack(delta_entries(delta), applied_generation)
 
@@ -983,7 +980,6 @@ defmodule SesameDvr.Storage.HourIndexCache do
     case delta_for_entry(table, key, hour_key, entry, now_ms, ttl_ms) do
       {:ok, delta} ->
         entry = Map.get(delta_entries(delta), hour_key)
-        maybe_put_dirty_journal(entry, opts)
 
         delta =
           case maybe_enqueue_native_cidx_intent(entry, opts) do
@@ -1223,7 +1219,7 @@ defmodule SesameDvr.Storage.HourIndexCache do
     :ets.tab2list(table)
   end
 
-  defp public_delta(volume_id, camera, delta, include_applied?, opts \\ []) do
+  defp public_delta(volume_id, camera, delta, include_applied?, opts) do
     entries =
       delta
       |> pending_delta_entries(include_applied?)
@@ -1323,26 +1319,6 @@ defmodule SesameDvr.Storage.HourIndexCache do
   end
 
   defp normalize_restore_entry(_entry), do: []
-
-  defp maybe_put_dirty_journal(entry, opts) when is_map(entry) do
-    if Keyword.get(opts, :camera_index_dirty_journal, true) do
-      CameraIndexDirtyJournal.put_entry(entry, opts)
-    end
-
-    :ok
-  end
-
-  defp maybe_put_dirty_journal(_entry, _opts), do: :ok
-
-  defp maybe_ack_dirty_journal(delta, opts) when is_map(delta) do
-    if Keyword.get(opts, :camera_index_dirty_journal, true) do
-      CameraIndexDirtyJournal.ack_delta(delta, opts)
-    end
-
-    :ok
-  end
-
-  defp maybe_ack_dirty_journal(_delta, _opts), do: :ok
 
   defp delta_expired?(_now_ms, _inserted_at_ms, ttl_ms) when ttl_ms <= 0, do: true
   defp delta_expired?(now_ms, inserted_at_ms, ttl_ms), do: now_ms - inserted_at_ms > ttl_ms
