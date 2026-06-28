@@ -1605,7 +1605,7 @@ defmodule SesameDvr.Retention.Cleaner do
     task_entries
     |> accepted_delete_queue_task_entries(reply)
     |> Enum.group_by(&retention_delete_log_group/1)
-    |> Enum.each(fn {{camera, volume_id}, entries} ->
+    |> Enum.each(fn {camera, entries} ->
       summary = retention_delete_log_summary(entries)
 
       Logger.info(
@@ -1613,11 +1613,13 @@ defmodule SesameDvr.Retention.Cleaner do
           [
             "retention planner queued delete work",
             log_field(:camera, camera),
-            log_field(:volume_id, volume_id),
+            log_field(:volumes, summary.volumes),
+            log_field(:volume_ids, summary.volume_ids_log),
             log_field(:tasks, summary.tasks),
             log_field(:files, summary.files),
             log_field(:dirs, summary.dirs),
             log_field(:hours, summary.hours),
+            log_field(:volume_hours, summary.volume_hours),
             log_field(:bytes, summary.bytes),
             log_field(:bytes_human, format_log_bytes(summary.bytes)),
             log_field(:unknown_bytes, summary.unknown_bytes),
@@ -1637,11 +1639,13 @@ defmodule SesameDvr.Retention.Cleaner do
         end,
         event: "retention_planner_delete_queued",
         camera: camera,
-        volume_id: volume_id,
+        volumes: summary.volumes,
+        volume_ids: summary.volume_ids,
         tasks: summary.tasks,
         files: summary.files,
         dirs: summary.dirs,
         hours: summary.hours,
+        volume_hours: summary.volume_hours,
         bytes: summary.bytes,
         unknown_bytes: summary.unknown_bytes,
         period_from: summary.period_from,
@@ -1686,11 +1690,8 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp accepted_delete_queue_task_entries(_task_entries, _reply), do: []
 
-  defp retention_delete_log_group(%{task: task, camera: camera, volume_id: volume_id}) do
-    {
-      task_string(task, :camera) || camera || "unknown",
-      task_string(task, :volume_id) || task_string(task, :volumeId) || volume_id || "unknown"
-    }
+  defp retention_delete_log_group(%{task: task, camera: camera}) do
+    task_string(task, :camera) || camera || "unknown"
   end
 
   defp retention_delete_log_summary(entries) do
@@ -1699,6 +1700,8 @@ defmodule SesameDvr.Retention.Cleaner do
       files: 0,
       dirs: 0,
       hours: MapSet.new(),
+      volume_hours: MapSet.new(),
+      volumes: MapSet.new(),
       bytes: 0,
       unknown_bytes: 0,
       period_from_ms: nil,
@@ -1708,11 +1711,20 @@ defmodule SesameDvr.Retention.Cleaner do
     entries
     |> Enum.reduce(initial, &put_retention_delete_log_entry/2)
     |> then(fn summary ->
+      volume_ids =
+        summary.volumes
+        |> MapSet.to_list()
+        |> Enum.sort()
+
       %{
         tasks: summary.tasks,
         files: summary.files,
         dirs: summary.dirs,
         hours: MapSet.size(summary.hours),
+        volume_hours: MapSet.size(summary.volume_hours),
+        volumes: length(volume_ids),
+        volume_ids: volume_ids,
+        volume_ids_log: Enum.join(volume_ids, ","),
         bytes: summary.bytes,
         unknown_bytes: summary.unknown_bytes,
         period_from: log_iso8601_ms(summary.period_from_ms),
@@ -1721,16 +1733,29 @@ defmodule SesameDvr.Retention.Cleaner do
     end)
   end
 
-  defp put_retention_delete_log_entry(%{task: task}, summary) do
+  defp put_retention_delete_log_entry(%{task: task} = entry, summary) do
+    volume_id = retention_delete_log_entry_volume_id(entry)
     {period_from_ms, period_to_ms} = task_hour_period_bounds(task)
 
     summary
     |> Map.update!(:tasks, &(&1 + 1))
+    |> put_retention_delete_log_entry_volume(volume_id)
     |> put_retention_delete_log_entry_type(task)
     |> put_retention_delete_log_entry_bytes(task)
-    |> put_retention_delete_log_entry_hour(task)
+    |> put_retention_delete_log_entry_hour(task, volume_id)
     |> put_retention_delete_log_period(period_from_ms, period_to_ms)
   end
+
+  defp retention_delete_log_entry_volume_id(%{task: task, volume_id: volume_id}) do
+    task_string(task, :volume_id) || task_string(task, :volumeId) || volume_id || "unknown"
+  end
+
+  defp put_retention_delete_log_entry_volume(summary, volume_id)
+       when is_binary(volume_id) and volume_id != "" do
+    Map.update!(summary, :volumes, &MapSet.put(&1, volume_id))
+  end
+
+  defp put_retention_delete_log_entry_volume(summary, _volume_id), do: summary
 
   defp put_retention_delete_log_entry_type(summary, task) do
     case task_atom(task, :type) do
@@ -1757,15 +1782,24 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp put_retention_delete_log_entry_hour(summary, task) do
+  defp put_retention_delete_log_entry_hour(summary, task, volume_id) do
     case task_string(task, :hour_key) || task_string(task, :hourKey) do
       hour_key when is_binary(hour_key) and hour_key != "" ->
-        Map.update!(summary, :hours, &MapSet.put(&1, hour_key))
+        summary
+        |> Map.update!(:hours, &MapSet.put(&1, hour_key))
+        |> put_retention_delete_log_entry_volume_hour(volume_id, hour_key)
 
       _other ->
         summary
     end
   end
+
+  defp put_retention_delete_log_entry_volume_hour(summary, volume_id, hour_key)
+       when is_binary(volume_id) and volume_id != "" do
+    Map.update!(summary, :volume_hours, &MapSet.put(&1, {volume_id, hour_key}))
+  end
+
+  defp put_retention_delete_log_entry_volume_hour(summary, _volume_id, _hour_key), do: summary
 
   defp put_retention_delete_log_period(summary, from_ms, to_ms)
        when is_integer(from_ms) and is_integer(to_ms) do
