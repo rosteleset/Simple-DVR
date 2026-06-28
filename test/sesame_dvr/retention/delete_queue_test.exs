@@ -2133,6 +2133,32 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     end
   end
 
+  test "light stats reads cached snapshot without calling queue process" do
+    name = Module.concat(DeleteQueue, "Test#{System.unique_integer([:positive])}")
+
+    pid =
+      start_supervised!({DeleteQueue, name: name, drain_interval_ms: 60_000, max_workers: 1})
+
+    assert %{pending: 0, pathDeleteBlockState: %{sampled: false}} = DeleteQueue.light_stats(name)
+
+    assert :ok =
+             GenServer.call(
+               pid,
+               {:enqueue_many, [%{type: :file, path: "/tmp/light-stats.fmp4"}], []},
+               5_000
+             )
+
+    assert %{pending: 1, queuedFileDeletes: 1, stale: false} = DeleteQueue.light_stats(name)
+
+    :sys.suspend(pid)
+
+    try do
+      assert %{pending: 1, queuedFileDeletes: 1, stale: false} = DeleteQueue.light_stats(name)
+    after
+      :sys.resume(pid)
+    end
+  end
+
   test "failed deletes are retried later instead of spinning immediately" do
     parent = self()
 

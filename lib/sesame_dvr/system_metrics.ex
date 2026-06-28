@@ -1506,7 +1506,7 @@ defmodule SesameDvr.SystemMetrics do
   defp retention_light_snapshot do
     %{
       status: "disabled",
-      deleteQueue: RetentionDeleteQueue.stats(@retention_queue_snapshot_timeout_ms)
+      deleteQueue: RetentionDeleteQueue.light_stats()
     }
     |> json_safe()
   rescue

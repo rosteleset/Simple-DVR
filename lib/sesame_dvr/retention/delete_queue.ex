@@ -137,6 +137,31 @@ defmodule SesameDvr.Retention.DeleteQueue do
     :exit, _reason -> cached_or_unavailable_stats(name, :timeout, true)
   end
 
+  def light_stats(name \\ __MODULE__) when is_atom(name) do
+    cache_key = stats_cache_key(name)
+
+    case get_cached_stats(cache_key) do
+      %{} = stats ->
+        if is_pid(Process.whereis(name)) do
+          stats
+        else
+          stats
+          |> Map.put(:running, false)
+          |> Map.put(:stale, true)
+          |> Map.put(:error, :not_running)
+        end
+
+      nil ->
+        running? = is_pid(Process.whereis(name))
+
+        cached_or_unavailable_stats(
+          name,
+          if(running?, do: :cache_miss, else: :not_running),
+          running?
+        )
+    end
+  end
+
   def update_runtime(updates, timeout \\ 2_000) when is_map(updates) do
     case pid() do
       nil -> {:error, :not_running}
@@ -336,39 +361,49 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
     state = restore_delete_pending_journal(state, opts)
 
-    put_cached_stats(state)
+    put_cached_light_stats(state)
 
     {:ok, state}
   end
 
   @impl true
   def handle_cast({:enqueue, task}, state) do
-    {:noreply, state |> prune_completed_cache() |> enqueue_task(task) |> schedule_drain()}
+    state = state |> prune_completed_cache() |> enqueue_task(task) |> schedule_drain()
+    put_cached_light_stats(state)
+    {:noreply, state}
   end
 
   def handle_cast({:enqueue, task, opts}, state) do
-    {:noreply, state |> prune_completed_cache() |> enqueue_task(task, opts) |> schedule_drain()}
+    state = state |> prune_completed_cache() |> enqueue_task(task, opts) |> schedule_drain()
+    put_cached_light_stats(state)
+    {:noreply, state}
   end
 
   @impl true
   def handle_cast({:enqueue_many, tasks}, state) when is_list(tasks) do
     {state, _report} = enqueue_many_tasks(state, tasks)
-    {:noreply, schedule_drain(state)}
+    state = schedule_drain(state)
+    put_cached_light_stats(state)
+    {:noreply, state}
   end
 
   def handle_cast({:enqueue_many, tasks, opts}, state) when is_list(tasks) do
     {state, _report} = enqueue_many_tasks(state, tasks, opts)
-    {:noreply, schedule_drain(state)}
+    state = schedule_drain(state)
+    put_cached_light_stats(state)
+    {:noreply, state}
   end
 
   @impl true
   def handle_call({:enqueue_many, tasks}, _from, state) when is_list(tasks) do
     {state, report} = enqueue_many_tasks(state, tasks)
+    put_cached_light_stats(state)
     {:reply, enqueue_many_reply(report), state}
   end
 
   def handle_call({:enqueue_many, tasks, opts}, _from, state) when is_list(tasks) do
     {state, report} = enqueue_many_tasks(state, tasks, opts)
+    put_cached_light_stats(state)
     {:reply, enqueue_many_reply(report, opts), state}
   end
 
@@ -382,13 +417,17 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
       cond do
         map_size(state.tasks) == 0 and map_size(state.inflight) == 0 ->
+          put_cached_light_stats(state)
           {:reply, :ok, state}
 
         true ->
+          put_cached_light_stats(state)
           {:noreply, %{state | flush_waiters: [from | state.flush_waiters]}}
       end
     else
-      {:reply, :ok, cancel_timer(state)}
+      state = cancel_timer(state)
+      put_cached_light_stats(state)
+      {:reply, :ok, state}
     end
   end
 
@@ -420,7 +459,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
       end)
       |> apply_runtime_enabled()
 
-    put_cached_stats(state)
+    put_cached_light_stats(state)
     {:reply, :ok, state}
   end
 
@@ -951,6 +990,115 @@ defmodule SesameDvr.Retention.DeleteQueue do
     }
   end
 
+  defp light_stats_snapshot(state) do
+    queued_dirs = queued_dir_count(state)
+    queued_files = queued_file_count(state)
+    queued = queued_dirs + queued_files
+    active_workers = map_size(state.inflight)
+    active_tasks = inflight_task_count(state)
+    active_dirs = inflight_dir_task_count(state)
+    active_files = max(active_tasks - active_dirs, 0)
+    pending = queued + active_tasks
+    pending_by_source = light_pending_by_source(pending)
+
+    %{
+      running: true,
+      stale: false,
+      enabled: state.enabled,
+      pending: pending,
+      plannerDeleteBacklogPending: pending,
+      pendingBySource: pending_by_source,
+      queuedBySource: light_pending_by_source(queued),
+      activeBySource: light_pending_by_source(active_tasks),
+      pendingFileDeletes: queued_files + active_files,
+      pendingDirDeletes: queued_dirs + active_dirs,
+      drainIntervalMs: state.drain_interval_ms,
+      fastDrainPending: state.fast_drain_pending,
+      fastDrainIntervalMs: state.fast_drain_interval_ms,
+      maxQueuedFiles: state.max_queued_files,
+      maxQueuedDirs: state.max_queued_dirs,
+      maxOpsPerDrain: state.max_ops_per_drain,
+      maxDirsPerDrain: state.max_dirs_per_drain,
+      maxDrainMs: state.max_drain_ms,
+      maxWorkers: state.max_workers,
+      maxWorkersSource: Atom.to_string(state.max_workers_source),
+      maxTasksPerWorker: state.max_tasks_per_worker,
+      maxDirsPerWorker: state.max_dirs_per_worker,
+      maxActiveDeleteTasks: state.max_active_tasks,
+      effectiveMaxOpsPerDrain: effective_max_ops_per_drain(state),
+      maxActiveDirDeletes: state.max_active_dirs,
+      maxActiveDirDeletesPerVolume: state.max_active_dirs_per_volume,
+      effectiveMaxDirsPerDrain: effective_max_dirs_per_drain(state),
+      volumeRefreshIntervalMs: state.volume_refresh_interval_ms,
+      activeDeletes: active_workers,
+      activeDeleteTasks: active_tasks,
+      activeFileDeletes: active_files,
+      activeDirDeletes: active_dirs,
+      activeVolumeCount: light_active_volume_count(state),
+      queuedVolumeCount: map_size(state.volume_queues),
+      pendingVolumeCount: light_pending_volume_count(state),
+      volumeQueues: [],
+      volumeQueuesLimit: @stats_volume_queue_limit,
+      volumeQueuesTruncated: 0,
+      queuedDeletes: queued,
+      queuedFileDeletes: queued_files,
+      queuedDirDeletes: queued_dirs,
+      enqueuedFiles: state.enqueued_files,
+      enqueuedDirs: state.enqueued_dirs,
+      enqueuedBytes: state.enqueued_bytes,
+      rejectedFiles: state.rejected_files,
+      rejectedDirs: state.rejected_dirs,
+      deletedFiles: state.deleted_files,
+      deletedDirs: state.deleted_dirs,
+      deletedBytesUnknownDirs: state.deleted_bytes_unknown_dirs,
+      deletedHours: state.deleted_hours,
+      deletedBytes: state.deleted_bytes,
+      missingFiles: state.missing_files,
+      missingDirs: state.missing_dirs,
+      skippedCompleted: state.skipped_completed,
+      skippedCoveredFiles: state.skipped_covered_files,
+      pathDeleteBlockSkips: state.path_delete_block_skips,
+      pathDeleteBlockState: light_path_delete_block_state(),
+      deletePendingJournal:
+        Map.drop(state.delete_pending_journal_replay, [:tasks, :completedTasks]),
+      completedCacheSize: map_size(state.completed_keys),
+      completedCacheTtlMs: state.completed_cache_ttl_ms,
+      completedCacheMax: state.completed_cache_max,
+      retries: state.retries,
+      failures: state.failures,
+      cachedAtUnixMs: System.system_time(:millisecond)
+    }
+  end
+
+  defp light_pending_by_source(0), do: %{}
+  defp light_pending_by_source(count), do: %{"retention" => count}
+
+  defp light_active_volume_count(%{inflight: inflight}) when map_size(inflight) == 0, do: 0
+  defp light_active_volume_count(state), do: state |> inflight_volume_keys() |> MapSet.size()
+
+  defp light_pending_volume_count(%{volume_queues: volume_queues, inflight: inflight})
+       when map_size(inflight) == 0,
+       do: map_size(volume_queues)
+
+  defp light_pending_volume_count(state), do: pending_volume_count(state)
+
+  defp light_path_delete_block_state do
+    %{
+      running: true,
+      sampled: false,
+      entries: 0,
+      hourEntries: 0,
+      cameraEntries: 0,
+      deleteQueued: 0,
+      deleteActive: 0,
+      deleted: 0,
+      deleteFailed: 0,
+      deleteQueuedFiles: 0,
+      deleteActiveFiles: 0,
+      oldestChangeAgeMs: nil
+    }
+  end
+
   defp volume_queue_stats(state) do
     queued_counts = queued_task_counts_by_volume(state)
     inflight_counts = inflight_task_counts_by_volume(state)
@@ -1230,8 +1378,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
   defp volume_key_to_string(value) when is_binary(value), do: value
   defp volume_key_to_string(value), do: inspect(value)
 
-  defp put_cached_stats(%{stats_cache_key: _cache_key} = state) do
-    put_cached_stats(state, stats_snapshot(state))
+  defp put_cached_light_stats(%{stats_cache_key: _cache_key} = state) do
+    put_cached_stats(state, light_stats_snapshot(state))
   end
 
   defp put_cached_stats(%{stats_cache_key: cache_key}, stats) do
@@ -1318,7 +1466,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   @impl true
   def handle_info(:drain, %{enabled: false} = state) do
-    {:noreply, %{state | timer_ref: nil, timer_mode: nil, drain_budget: nil}, :hibernate}
+    state = %{state | timer_ref: nil, timer_mode: nil, drain_budget: nil}
+    put_cached_light_stats(state)
+    {:noreply, state, :hibernate}
   end
 
   def handle_info(:drain, state) do
@@ -1328,6 +1478,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
       |> Map.merge(%{timer_ref: nil, timer_mode: nil, drain_budget: new_drain_budget(state)})
       |> dispatch_workers()
 
+    put_cached_light_stats(state)
     {:noreply, state, :hibernate}
   end
 
@@ -1347,6 +1498,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
           |> after_worker_action(action)
       end
 
+    put_cached_light_stats(state)
     {:noreply, state}
   end
 
@@ -1375,6 +1527,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
           |> after_worker_action(:retry_later)
       end
 
+    put_cached_light_stats(state)
     {:noreply, state}
   end
 
