@@ -4099,7 +4099,6 @@ struct ArchivePreviewTargetPlan {
     duration: f64,
     settings_hash: String,
     min_interval_ms: u64,
-    #[allow(dead_code)]
     jpeg_width: u32,
 }
 
@@ -4112,7 +4111,6 @@ struct ArchivePreviewTarget {
     duration: f64,
     settings_hash: String,
     min_interval_ms: u64,
-    #[allow(dead_code)]
     jpeg_width: u32,
 }
 
@@ -4136,7 +4134,6 @@ struct ArchiveTarget {
     native_cidx_materializer: bool,
     memory_avio: bool,
     preview_target: Option<ArchivePreviewTarget>,
-    #[allow(dead_code)]
     jpeg_preview_target: Option<ArchivePreviewTarget>,
 }
 
