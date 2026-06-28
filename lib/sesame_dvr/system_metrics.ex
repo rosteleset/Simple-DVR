@@ -1068,8 +1068,22 @@ defmodule SesameDvr.SystemMetrics do
   defp preview_scheduler_snapshot do
     PreviewScheduler.stats()
     |> Map.put(:jpegQueue, PreviewJPEGGeneratorQueue.stats())
+    |> Map.put(:nativePreviewQueue, native_preview_queue_stats())
     |> Map.put(:pidxActual, PreviewActualIndex.stats())
     |> json_safe()
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
+  defp native_preview_queue_stats do
+    case FFmpegIngest.preview_intent_stats() do
+      {:ok, stats} when is_map(stats) -> stats
+      {:error, reason} -> %{status: "error", reason: inspect(reason)}
+      :unavailable -> %{status: "unavailable"}
+      other -> %{status: "unexpected", reason: inspect(other)}
+    end
   rescue
     _error -> %{status: "unavailable"}
   catch

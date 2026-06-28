@@ -1272,7 +1272,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   def preview_intent_stats do
     case nif_preview_intent_stats() do
-      {:ok, stats} -> {:ok, stats}
+      {:ok, stats} -> {:ok, decode_preview_intent_stats(stats)}
       {:error, reason} -> {:error, reason}
       other -> {:error, {:unexpected_result, other}}
     end
@@ -2494,6 +2494,33 @@ defmodule SesameDvr.Native.FFmpegIngest do
   end
 
   defp normalize_string_list(_values), do: []
+
+  defp decode_preview_intent_stats({
+         {pending_jobs, oldest_queued_ms},
+         {enqueue_calls, enqueued_jobs, coalesced_jobs},
+         {flush_calls, flushed_jobs, generated_jpg, generated_mp4, indexed_hour, indexed_camera},
+         {failed_jobs, failed_jpg, failed_mp4, failed_index}
+       }) do
+    %{
+      pending: normalize_int(pending_jobs, 0),
+      oldestQueuedMs: normalize_int(oldest_queued_ms, 0),
+      enqueueCalls: normalize_int(enqueue_calls, 0),
+      enqueued: normalize_int(enqueued_jobs, 0),
+      coalesced: normalize_int(coalesced_jobs, 0),
+      flushCalls: normalize_int(flush_calls, 0),
+      flushed: normalize_int(flushed_jobs, 0),
+      generatedJpg: normalize_int(generated_jpg, 0),
+      generatedMp4: normalize_int(generated_mp4, 0),
+      indexedHour: normalize_int(indexed_hour, 0),
+      indexedCamera: normalize_int(indexed_camera, 0),
+      failed: normalize_int(failed_jobs, 0),
+      failedJpg: normalize_int(failed_jpg, 0),
+      failedMp4: normalize_int(failed_mp4, 0),
+      failedIndex: normalize_int(failed_index, 0)
+    }
+  end
+
+  defp decode_preview_intent_stats(other), do: %{status: "unexpected", raw: inspect(other)}
 
   defp normalize_int(value, _default) when is_integer(value), do: value
 
