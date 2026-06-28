@@ -70,7 +70,7 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert result.file_count == 2
     assert result.legacy_file == true
 
-    assert {:noreply, loaded_state} =
+    assert {:noreply, loaded_state, :hibernate} =
              SystemMetricsHistory.handle_info({ref, {:ok, result}}, state)
 
     assert loaded_state.history_load_status == "ready"

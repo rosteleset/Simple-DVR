@@ -24,6 +24,7 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
   @archive_stale_restart_jitter_seconds 120
   @archive_stale_restart_cooldown_ms 5 * 60_000
   @archive_stale_live_input_grace_seconds 30 * 60
+  @archive_stale_check_interval_ms 60_000
   @heap_shrink_threshold_bytes 32 * 1024 * 1024
 
   def start_link(_opts) do
@@ -39,18 +40,27 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
      state
      |> Map.put_new(:started_at_ms, System.monotonic_time(:millisecond))
      |> Map.put_new(:archive_stale_restart_jitter, %{})
-     |> Map.put_new(:archive_stale_restart_cooldown, %{})}
+     |> Map.put_new(:archive_stale_restart_cooldown, %{})
+     |> Map.put_new(:archive_stale_checked_at_ms, nil)
+     |> Map.put_new(:latest_archive_unix_lookup, %{})}
   end
 
   @impl true
   def handle_info(:reconcile, state) do
     config = Store.get()
     license = LicenseGuard.require_valid()
-    latest_archive_unix_lookup = latest_archive_unix_lookup(config)
+
+    {latest_archive_unix_lookup, archive_stale_check_due?, state} =
+      archive_stale_check_context(config, state)
 
     cycle =
-      Enum.reduce(config.cameras, new_cycle(state), fn camera, acc ->
-        reconcile_camera(camera, config, acc, license, latest_archive_unix_lookup)
+      state
+      |> new_cycle()
+      |> Map.put(:archive_stale_check_due?, archive_stale_check_due?)
+      |> then(fn cycle ->
+        Enum.reduce(config.cameras, cycle, fn camera, acc ->
+          reconcile_camera(camera, config, acc, license, latest_archive_unix_lookup)
+        end)
       end)
 
     schedule_reconcile(@interval_ms)
@@ -178,6 +188,9 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
         cycle
 
       archive_stale_restart_in_cooldown?(camera.name, cycle, now_ms) ->
+        cycle
+
+      not Map.get(cycle, :archive_stale_check_due?, true) ->
         cycle
 
       true ->
@@ -376,6 +389,35 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
   end
 
   defp hevc?(_summary), do: false
+
+  defp archive_stale_check_context(%{archive_stale_restart_enabled: false}, state) do
+    {%{}, false,
+     state
+     |> Map.put(:archive_stale_checked_at_ms, nil)
+     |> Map.put(:latest_archive_unix_lookup, %{})}
+  end
+
+  defp archive_stale_check_context(config, state) do
+    now_ms = System.monotonic_time(:millisecond)
+    last_checked_at_ms = Map.get(state, :archive_stale_checked_at_ms)
+
+    if stale_check_due?(last_checked_at_ms, now_ms) do
+      lookup = latest_archive_unix_lookup(config)
+
+      {lookup, true,
+       state
+       |> Map.put(:archive_stale_checked_at_ms, now_ms)
+       |> Map.put(:latest_archive_unix_lookup, lookup)}
+    else
+      {Map.get(state, :latest_archive_unix_lookup, %{}), false, state}
+    end
+  end
+
+  defp stale_check_due?(last_checked_at_ms, now_ms) when is_integer(last_checked_at_ms) do
+    now_ms - last_checked_at_ms >= @archive_stale_check_interval_ms
+  end
+
+  defp stale_check_due?(_last_checked_at_ms, _now_ms), do: true
 
   defp latest_archive_unix_lookup(%{archive_stale_restart_enabled: false}), do: %{}
 

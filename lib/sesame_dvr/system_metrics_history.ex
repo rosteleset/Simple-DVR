@@ -20,6 +20,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   @history_chunk_file_suffix ".jsonl"
   @history_storage_mode "daily_jsonl"
   @default_history_json_max_points 2_400
+  @published_snapshot_max_samples 1_024
   @min_history_json_max_points 100
   @max_history_json_max_points 20_000
   @snapshot_table :sesame_dvr_system_metrics_history_snapshot
@@ -2035,7 +2036,7 @@ defmodule SesameDvr.SystemMetricsHistory do
       |> finish_history_load(load_result)
       |> publish_and_return()
 
-    {:noreply, state}
+    {:noreply, state, :hibernate}
   end
 
   def handle_info({ref, {:error, reason}}, %{history_load_ref: ref} = state) do
@@ -2046,7 +2047,7 @@ defmodule SesameDvr.SystemMetricsHistory do
       |> fail_history_load(reason)
       |> publish_and_return()
 
-    {:noreply, state}
+    {:noreply, state, :hibernate}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{history_load_ref: ref} = state) do
@@ -2055,11 +2056,11 @@ defmodule SesameDvr.SystemMetricsHistory do
       |> fail_history_load(reason)
       |> publish_and_return()
 
-    {:noreply, state}
+    {:noreply, state, :hibernate}
   end
 
   def handle_info(:sample, state) do
-    {:noreply, state |> record_sample() |> schedule_sample()}
+    {:noreply, state |> record_sample() |> schedule_sample(), :hibernate}
   end
 
   defp schedule_sample(state, delay_ms \\ nil) do
@@ -2183,15 +2184,28 @@ defmodule SesameDvr.SystemMetricsHistory do
     mark_history_snapshot_stale(snapshot, reason)
   end
 
-  defp history_response_snapshot(state) do
+  defp history_response_snapshot(state, opts \\ []) do
+    samples =
+      if Keyword.get(opts, :published, false) do
+        published_snapshot_samples(state.samples)
+      else
+        state.samples
+      end
+
     %{
       path: state.path,
       interval_ms: state.interval_ms,
       retention_ms: state.retention_ms,
       historyStorage: history_storage_status(state),
-      samples: state.samples
+      samples: samples
     }
   end
+
+  defp published_snapshot_samples(samples) when is_list(samples) do
+    Enum.take(samples, @published_snapshot_max_samples)
+  end
+
+  defp published_snapshot_samples(_samples), do: []
 
   defp history_storage_status(%{} = state) do
     %{
@@ -2214,7 +2228,11 @@ defmodule SesameDvr.SystemMetricsHistory do
         :ok
 
       _tid ->
-        :ets.insert(@snapshot_table, {@snapshot_key, history_response_snapshot(state)})
+        :ets.insert(
+          @snapshot_table,
+          {@snapshot_key, history_response_snapshot(state, published: true)}
+        )
+
         :ok
     end
   rescue
