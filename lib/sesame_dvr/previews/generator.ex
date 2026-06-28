@@ -239,7 +239,25 @@ defmodule SesameDvr.Previews.Generator do
             :ok
           end
 
-        unless live_buffer_preview? do
+        if live_buffer_preview? do
+          maybe_replace_live_buffer_preview(
+            config,
+            camera_name,
+            entry,
+            :jpg,
+            jpg_path,
+            jpg_result
+          )
+
+          maybe_replace_live_buffer_preview(
+            config,
+            camera_name,
+            entry,
+            :mp4,
+            mp4_path,
+            mp4_result
+          )
+        else
           maybe_index_preview(config, camera_name, entry, :jpg, jpg_path, jpg_result)
           maybe_index_preview(config, camera_name, entry, :mp4, mp4_path, mp4_result)
         end
@@ -483,6 +501,42 @@ defmodule SesameDvr.Previews.Generator do
 
   defp maybe_index_preview(_config, _camera_name, _entry, _format, _preview_path, _result),
     do: :ok
+
+  defp maybe_replace_live_buffer_preview(config, camera_name, entry, format, preview_path, :ok)
+       when is_binary(preview_path) and format in [:mp4, :jpg] do
+    if RawFileIO.regular?(preview_path, source: :preview_generator_replace_regular_check) do
+      PreviewActualIndex.replace_latest_preview(config, camera_name, entry, format, preview_path,
+        assume_index_dir_exists: true,
+        settings_hash: preview_settings_hash(config, format)
+      )
+    end
+
+    :ok
+  rescue
+    error ->
+      Logger.debug(
+        "live-buffer preview #{format} index replace failed for #{camera_name}: #{Exception.message(error)}"
+      )
+
+      :ok
+  catch
+    kind, reason ->
+      Logger.debug(
+        "live-buffer preview #{format} index replace failed for #{camera_name}: #{inspect({kind, reason})}"
+      )
+
+      :ok
+  end
+
+  defp maybe_replace_live_buffer_preview(
+         _config,
+         _camera_name,
+         _entry,
+         _format,
+         _preview_path,
+         _result
+       ),
+       do: :ok
 
   defp preview_settings_hash(%Config{} = config, :mp4) do
     :erlang.phash2({:mp4, config.preview_duration})

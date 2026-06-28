@@ -204,6 +204,12 @@ impl Default for PidxMaterializeResult {
     }
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum PreviewUpsertMode {
+    Append,
+    ReplaceLatest,
+}
+
 static STATE: Lazy<Mutex<PidxState>> = Lazy::new(|| Mutex::new(PidxState::default()));
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 
@@ -223,6 +229,79 @@ pub fn upsert_preview<'a>(
     settings_hash: String,
     actual_ttl_ms: i64,
     disk_mirror_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    upsert_preview_with_mode(
+        env,
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+        hour_key,
+        preview_path,
+        unix_ms,
+        format,
+        source_segment_unix_ms,
+        source_segment_path,
+        settings_hash,
+        actual_ttl_ms,
+        disk_mirror_ttl_ms,
+        PreviewUpsertMode::Append,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn replace_latest_preview<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    volume_root: String,
+    writer_id: String,
+    camera: String,
+    hour_key: String,
+    preview_path: String,
+    unix_ms: i64,
+    format: String,
+    source_segment_unix_ms: i64,
+    source_segment_path: String,
+    settings_hash: String,
+    actual_ttl_ms: i64,
+    disk_mirror_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    upsert_preview_with_mode(
+        env,
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+        hour_key,
+        preview_path,
+        unix_ms,
+        format,
+        source_segment_unix_ms,
+        source_segment_path,
+        settings_hash,
+        actual_ttl_ms,
+        disk_mirror_ttl_ms,
+        PreviewUpsertMode::ReplaceLatest,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn upsert_preview_with_mode<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    volume_root: String,
+    writer_id: String,
+    camera: String,
+    hour_key: String,
+    preview_path: String,
+    unix_ms: i64,
+    format: String,
+    source_segment_unix_ms: i64,
+    source_segment_path: String,
+    settings_hash: String,
+    actual_ttl_ms: i64,
+    disk_mirror_ttl_ms: i64,
+    mode: PreviewUpsertMode,
 ) -> NifResult<Term<'a>> {
     let now = now_ms();
     let format = normalize_format(&format);
@@ -288,28 +367,69 @@ pub fn upsert_preview<'a>(
     ensure_camera_mirror_before_mutation(&mut state, &camera_key, now, disk_mirror_ttl_ms);
 
     let generation = next_generation();
+    let (replaced_previews, mut affected_hour_keys) = if mode == PreviewUpsertMode::ReplaceLatest {
+        replace_existing_format_previews(
+            env,
+            &mut state,
+            &camera_key,
+            &volume_id,
+            &volume_root,
+            &writer_id,
+            &camera,
+            &format,
+            now,
+            actual_ttl_ms,
+            disk_mirror_ttl_ms,
+            generation,
+        )
+    } else {
+        (0, HashSet::new())
+    };
+
     if let Some(hour) = state.hours.get_mut(&hour_key_struct) {
         hour.volume_root = volume_root.clone();
         hour.preview_dir = preview_dir_rel.clone();
         hour.hour_pidx_path = hour_pidx_path;
-        hour.previews.insert((unix_ms, format), entry);
+        hour.previews.insert((unix_ms, format.clone()), entry);
         hour.generation = generation;
         hour.dirty = true;
         hour.disk_synced = false;
         hour.deleted = false;
         hour.updated_ms = now;
         hour.expires_at_ms = expires_at(now, actual_ttl_ms);
+        affected_hour_keys.insert(hour_key.clone());
     }
 
-    let summary = state
-        .hours
-        .get(&hour_key_struct)
-        .map(hour_summary)
-        .unwrap_or_else(|| empty_hour_summary(&hour_key, &preview_dir_rel, &writer_id));
+    let camera_updates = affected_hour_keys
+        .iter()
+        .map(|affected_hour_key| {
+            let key = HourKey {
+                volume_id: volume_id.clone(),
+                camera: camera.clone(),
+                hour_key: affected_hour_key.clone(),
+            };
+            (
+                affected_hour_key.clone(),
+                state.hours.get(&key).map(hour_summary),
+            )
+        })
+        .collect::<Vec<_>>();
 
     if let Some(camera_state) = state.cameras.get_mut(&camera_key) {
-        camera_state.hours.insert(hour_key.clone(), summary);
-        camera_state.deleted_hours.remove(&hour_key);
+        for (affected_hour_key, summary) in camera_updates {
+            match summary {
+                Some(summary) if summary.counts_mp4 + summary.counts_jpg > 0 => {
+                    camera_state
+                        .hours
+                        .insert(affected_hour_key.clone(), summary);
+                    camera_state.deleted_hours.remove(&affected_hour_key);
+                }
+                _other => {
+                    camera_state.hours.remove(&affected_hour_key);
+                    camera_state.deleted_hours.insert(affected_hour_key);
+                }
+            }
+        }
         camera_state.generation = generation;
         camera_state.dirty = true;
         camera_state.disk_synced = false;
@@ -321,7 +441,137 @@ pub fn upsert_preview<'a>(
     Ok(Term::map_new(env)
         .map_put("status", "ok")?
         .map_put("generation", generation)?
+        .map_put("replacedPreviews", replaced_previews)?
         .map_put("dirty", true)?)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn replace_existing_format_previews(
+    env: Env<'_>,
+    state: &mut PidxState,
+    camera_key: &CameraKey,
+    volume_id: &str,
+    volume_root: &str,
+    writer_id: &str,
+    camera: &str,
+    format: &str,
+    now: i64,
+    actual_ttl_ms: i64,
+    disk_mirror_ttl_ms: i64,
+    generation: u64,
+) -> (u64, HashSet<String>) {
+    let summaries = state
+        .cameras
+        .get(camera_key)
+        .map(|camera_state| camera_state.hours.values().cloned().collect::<Vec<_>>())
+        .unwrap_or_default();
+    let mut replaced = 0_u64;
+    let mut affected = HashSet::new();
+
+    for summary in summaries {
+        if summary.hour_key.is_empty() || !summary_has_format(&summary, format) {
+            continue;
+        }
+
+        let preview_dir_abs =
+            absolute_preview_dir(volume_root, camera, &summary.hour_key, &summary.preview_dir);
+        let preview_dir_rel = relative_to_root(volume_root, &preview_dir_abs);
+        let hour_pidx_path =
+            preview_hour_pidx_path_from_summary(&preview_dir_abs, &summary, writer_id);
+        let hour_key_struct = HourKey {
+            volume_id: volume_id.to_string(),
+            camera: camera.to_string(),
+            hour_key: summary.hour_key.clone(),
+        };
+
+        ensure_hour_loaded(
+            env,
+            state,
+            &hour_key_struct,
+            volume_id,
+            volume_root,
+            writer_id,
+            camera,
+            &summary.hour_key,
+            &preview_dir_rel,
+            &hour_pidx_path,
+            now,
+            actual_ttl_ms,
+            disk_mirror_ttl_ms,
+        );
+        ensure_hour_mirror_before_mutation(state, &hour_key_struct, now, disk_mirror_ttl_ms);
+
+        if let Some(hour) = state.hours.get_mut(&hour_key_struct) {
+            let before = hour.previews.len();
+            hour.previews.retain(|_key, entry| entry.format != format);
+            let removed = before.saturating_sub(hour.previews.len()) as u64;
+
+            if removed > 0 {
+                hour.generation = generation;
+                hour.dirty = true;
+                hour.disk_synced = false;
+                hour.deleted = false;
+                hour.updated_ms = now;
+                hour.expires_at_ms = expires_at(now, actual_ttl_ms);
+                replaced = replaced.saturating_add(removed);
+                affected.insert(summary.hour_key);
+            }
+        }
+    }
+
+    (replaced, affected)
+}
+
+fn summary_has_format(summary: &PreviewHourSummary, format: &str) -> bool {
+    if format == "mp4" {
+        summary.counts_mp4 > 0 || summary.latest_mp4.is_some()
+    } else {
+        summary.counts_jpg > 0 || summary.latest_jpg.is_some()
+    }
+}
+
+fn absolute_preview_dir(
+    volume_root: &str,
+    camera: &str,
+    hour_key: &str,
+    preview_dir: &str,
+) -> String {
+    if !preview_dir.is_empty() {
+        let path = Path::new(preview_dir);
+        if path.is_absolute() {
+            return path.to_string_lossy().to_string();
+        }
+
+        return Path::new(volume_root)
+            .join(path)
+            .to_string_lossy()
+            .to_string();
+    }
+
+    Path::new(volume_root)
+        .join("segments")
+        .join(camera)
+        .join(hour_key)
+        .join(".previews")
+        .to_string_lossy()
+        .to_string()
+}
+
+fn preview_hour_pidx_path_from_summary(
+    preview_dir_abs: &str,
+    summary: &PreviewHourSummary,
+    writer_id: &str,
+) -> String {
+    let filename = if summary.index_file.is_empty() {
+        preview_hour_filename(writer_id)
+    } else {
+        summary.index_file.clone()
+    };
+
+    Path::new(preview_dir_abs)
+        .join(filename)
+        .to_string_lossy()
+        .to_string()
 }
 
 pub fn retention_cleanup<'a>(
@@ -1864,21 +2114,6 @@ fn hour_summary(hour: &PidxHourState) -> PreviewHourSummary {
 
 fn preview_entry_present(entry: &PreviewEntry) -> bool {
     matches!(entry.status.as_str(), "ready" | "present")
-}
-
-fn empty_hour_summary(hour_key: &str, preview_dir: &str, writer_id: &str) -> PreviewHourSummary {
-    PreviewHourSummary {
-        hour_key: hour_key.to_string(),
-        preview_dir: preview_dir.to_string(),
-        index_file: preview_hour_filename(writer_id),
-        counts_mp4: 0,
-        counts_jpg: 0,
-        from_unix_ms: None,
-        to_unix_ms: None,
-        latest_mp4: None,
-        latest_jpg: None,
-        generation: 0,
-    }
 }
 
 struct CameraTotals {

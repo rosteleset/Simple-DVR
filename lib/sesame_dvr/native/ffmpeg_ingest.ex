@@ -701,6 +701,45 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> %{status: "unavailable"}
   end
 
+  def actual_index_pidx_replace_latest_preview(
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+        hour_key,
+        preview_path,
+        unix_ms,
+        format,
+        source_segment_unix_ms \\ -1,
+        source_segment_path \\ "",
+        settings_hash \\ "",
+        pidx_actual_ttl_ms \\ 0,
+        pidx_disk_mirror_ttl_ms \\ 0
+      ) do
+    case nif_actual_index_pidx_replace_latest_preview(
+           to_string(volume_id || ""),
+           to_string(volume_root || ""),
+           to_string(writer_id || ""),
+           to_string(camera || ""),
+           to_string(hour_key || ""),
+           to_string(preview_path || ""),
+           normalize_int(unix_ms, 0),
+           to_string(format || "jpg"),
+           normalize_int(source_segment_unix_ms, -1),
+           to_string(source_segment_path || ""),
+           to_string(settings_hash || ""),
+           normalize_int(pidx_actual_ttl_ms, 0),
+           normalize_int(pidx_disk_mirror_ttl_ms, 0)
+         ) do
+      %{} = result -> result
+      other -> %{status: "unavailable", reason: inspect(other)}
+    end
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
   def actual_index_pidx_retention_cleanup(
         volume_id,
         volume_root,
@@ -2753,6 +2792,23 @@ defmodule SesameDvr.Native.FFmpegIngest do
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_actual_index_pidx_upsert_preview(
+         _volume_id,
+         _volume_root,
+         _writer_id,
+         _camera,
+         _hour_key,
+         _preview_path,
+         _unix_ms,
+         _format,
+         _source_segment_unix_ms,
+         _source_segment_path,
+         _settings_hash,
+         _pidx_actual_ttl_ms,
+         _pidx_disk_mirror_ttl_ms
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_pidx_replace_latest_preview(
          _volume_id,
          _volume_root,
          _writer_id,

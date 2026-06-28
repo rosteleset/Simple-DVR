@@ -12,6 +12,7 @@ defmodule SesameDvr.Previews.GeneratorTest do
   alias SesameDvr.Previews.Generator
   alias SesameDvr.Previews.MemoryCache
   alias SesameDvr.Storage.CatalogAudit
+  alias SesameDvr.Storage.PreviewActualIndex
 
   test "builds stable preview keys per minute" do
     assert Generator.preview_key(%{
@@ -142,10 +143,63 @@ defmodule SesameDvr.Previews.GeneratorTest do
     assert tmp_path_2 != tmp_path_1
     assert File.read!(preview_path) == "live-preview"
 
-    assert File.exists?(Path.join(Path.dirname(segment_path), ".previews"))
+    preview_dir = Path.join(Path.dirname(segment_path), ".previews")
+    assert File.exists?(preview_dir)
 
-    assert Path.wildcard(Path.join([live_volume.root, "segments", camera.name, "**/*.pidx"])) ==
-             []
+    assert {:ok, ^preview_path} =
+             PreviewActualIndex.latest_preview_path(config, camera.name, :mp4,
+               include_live_buffer: true
+             )
+
+    assert {:ok, previews} =
+             PreviewActualIndex.hour_previews(
+               live_volume,
+               camera.name,
+               entry.hour_key,
+               preview_dir
+             )
+
+    assert length(previews) == 1
+
+    newer_unix_ms = unix_ms + 4_000
+
+    newer_segment_path =
+      write_archive_fmp4_segment(live_volume.root, camera.name, "2026/05/09/12", newer_unix_ms)
+
+    newer_entry = %{
+      entry
+      | relative: "2026/05/09/12/#{newer_unix_ms}.fmp4",
+        full_path: newer_segment_path,
+        unix: div(newer_unix_ms, 1_000),
+        unix_ms: newer_unix_ms
+    }
+
+    newer_preview_path = Generator.preview_path(config, camera.name, newer_entry, :mp4)
+
+    assert :ok = Generator.generate(camera.name, newer_entry, :mp4)
+    assert_receive {:preview_export, ^newer_segment_path, tmp_path_3, _duration}
+    assert String.starts_with?(tmp_path_3, newer_preview_path <> ".")
+    assert File.read!(newer_preview_path) == "live-preview"
+
+    assert {:ok, ^newer_preview_path} =
+             PreviewActualIndex.latest_preview_path(config, camera.name, :mp4,
+               include_live_buffer: true
+             )
+
+    assert {:ok, previews} =
+             PreviewActualIndex.hour_previews(
+               live_volume,
+               camera.name,
+               entry.hour_key,
+               preview_dir
+             )
+
+    assert length(previews) == 1
+    _ = PreviewActualIndex.flush()
+
+    assert Path.wildcard(Path.join([live_volume.root, "segments", camera.name, "**/*.pidx"]),
+             match_dot: true
+           ) != []
   end
 
   test "stores memory live-buffer preview only in memory cache" do

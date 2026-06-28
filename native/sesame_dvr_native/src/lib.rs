@@ -7436,6 +7436,41 @@ fn nif_actual_index_pidx_upsert_preview<'a>(
 }
 
 #[rustler::nif(schedule = "DirtyIo")]
+fn nif_actual_index_pidx_replace_latest_preview<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    volume_root: String,
+    writer_id: String,
+    camera: String,
+    hour_key: String,
+    preview_path: String,
+    unix_ms: i64,
+    format: String,
+    source_segment_unix_ms: i64,
+    source_segment_path: String,
+    settings_hash: String,
+    pidx_actual_ttl_ms: i64,
+    pidx_disk_mirror_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    pidx_actual::replace_latest_preview(
+        env,
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+        hour_key,
+        preview_path,
+        unix_ms,
+        format,
+        source_segment_unix_ms,
+        source_segment_path,
+        settings_hash,
+        pidx_actual_ttl_ms,
+        pidx_disk_mirror_ttl_ms,
+    )
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
 fn nif_actual_index_pidx_retention_cleanup<'a>(
     env: Env<'a>,
     volume_id: String,

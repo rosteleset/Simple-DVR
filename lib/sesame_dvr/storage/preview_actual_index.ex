@@ -7,6 +7,7 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
@@ -28,12 +29,29 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
   def upsert_preview(%Config{} = config, camera_name, entry, format, preview_path, opts \\ [])
       when is_binary(camera_name) and is_map(entry) and format in [:mp4, :jpg] and
              is_binary(preview_path) do
+    put_preview(config, camera_name, entry, format, preview_path, opts, :upsert)
+  end
+
+  def replace_latest_preview(
+        %Config{} = config,
+        camera_name,
+        entry,
+        format,
+        preview_path,
+        opts \\ []
+      )
+      when is_binary(camera_name) and is_map(entry) and format in [:mp4, :jpg] and
+             is_binary(preview_path) do
+    put_preview(config, camera_name, entry, format, preview_path, opts, :replace_latest)
+  end
+
+  defp put_preview(config, camera_name, entry, format, preview_path, opts, mode) do
     with volume_id when is_binary(volume_id) <- Map.get(entry, :volume_id),
-         %Volume{} = volume <- Config.storage_volume(config, volume_id),
+         %Volume{} = volume <- ArchiveStorage.volume(config, volume_id),
          hour_key when is_binary(hour_key) <- Map.get(entry, :hour_key),
          unix_ms when is_integer(unix_ms) <- entry_unix_ms(entry) do
       result =
-        FFmpegIngest.actual_index_pidx_upsert_preview(
+        pidx_preview_put_fun(mode).(
           volume.id,
           volume.root,
           writer_id(volume, opts),
@@ -55,6 +73,11 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
       _other -> {:error, :invalid_preview_entry}
     end
   end
+
+  defp pidx_preview_put_fun(:replace_latest),
+    do: &FFmpegIngest.actual_index_pidx_replace_latest_preview/13
+
+  defp pidx_preview_put_fun(_mode), do: &FFmpegIngest.actual_index_pidx_upsert_preview/13
 
   def preview_generated(
         volume_id,
@@ -216,13 +239,12 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
 
   def latest_preview_path(config, camera_name, format, opts \\ [])
 
-  def latest_preview_path(%Config{storage: %Config.Storage{}} = config, camera_name, format, opts)
+  def latest_preview_path(%Config{} = config, camera_name, format, opts)
       when is_binary(camera_name) do
     format = normalize_format(format)
 
     config
-    |> Config.storage_volumes()
-    |> enabled_storage_volumes()
+    |> preview_lookup_volumes(opts)
     |> Enum.flat_map(fn volume ->
       case camera_snapshot(volume, camera_name, opts) do
         {:ok, index} -> latest_candidate_from_camera_index(volume, index, format)
@@ -242,7 +264,7 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
   def nearest_preview_path(config, camera_name, unix, format, opts \\ [])
 
   def nearest_preview_path(
-        %Config{storage: %Config.Storage{}} = config,
+        %Config{} = config,
         camera_name,
         unix,
         format,
@@ -254,8 +276,7 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     window_ms = Keyword.get(opts, :window_seconds, 10 * 60) * 1_000
 
     config
-    |> Config.storage_volumes()
-    |> enabled_storage_volumes()
+    |> preview_lookup_volumes(opts)
     |> Enum.flat_map(fn volume ->
       case camera_snapshot(volume, camera_name, opts) do
         {:ok, index} ->
@@ -709,6 +730,21 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
   end
 
   defp enabled_storage_volumes(_volumes), do: []
+
+  defp preview_lookup_volumes(%Config{} = config, opts) do
+    volumes =
+      config
+      |> Config.storage_volumes()
+      |> enabled_storage_volumes()
+
+    if Keyword.get(opts, :include_live_buffer, false) do
+      volumes
+      |> Enum.flat_map(fn volume -> [volume, LiveBuffer.disk_volume(volume)] end)
+      |> Enum.uniq_by(& &1.id)
+    else
+      volumes
+    end
+  end
 
   defp latest_candidate_from_camera_index(%Volume{} = volume, %{} = index, format)
        when format in [:mp4, :jpg] do
