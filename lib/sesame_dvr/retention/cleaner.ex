@@ -1,6 +1,8 @@
 defmodule SesameDvr.Retention.Cleaner do
   @moduledoc false
 
+  require Logger
+
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.OnvifDevice
@@ -1499,7 +1501,8 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp flush_storage_volume_placement_delete_queue_tasks(placement_results) do
-    tasks = placement_results_delete_queue_tasks(placement_results)
+    task_entries = placement_results_delete_queue_task_entries(placement_results)
+    tasks = Enum.map(task_entries, & &1.task)
 
     if tasks == [] do
       placement_results
@@ -1509,17 +1512,21 @@ defmodule SesameDvr.Retention.Cleaner do
       enqueue_ms = elapsed_ms(started_at)
       enqueue_report = delete_queue_enqueue_report(reply, enqueue_ms, length(tasks))
 
+      log_retention_planner_delete_queued(task_entries, reply, enqueue_report)
+
       placement_results
       |> apply_storage_volume_delete_queue_reply(reply)
       |> attach_delete_queue_enqueue_report(enqueue_report)
     end
   end
 
-  defp placement_results_delete_queue_tasks(placement_results) do
+  defp placement_results_delete_queue_task_entries(placement_results) do
     Enum.flat_map(placement_results, fn
-      {:cleanup_result, _volume, _camera_name, _report, %{delete_queue_tasks: tasks}}
+      {:cleanup_result, volume, camera_name, _report, %{delete_queue_tasks: tasks}}
       when is_list(tasks) ->
-        Enum.reverse(tasks)
+        Enum.map(Enum.reverse(tasks), fn task ->
+          %{task: task, volume_id: volume_id(volume), camera: camera_name}
+        end)
 
       _other ->
         []
@@ -1593,6 +1600,275 @@ defmodule SesameDvr.Retention.Cleaner do
   end
 
   defp apply_storage_volume_delete_queue_reply(placement_results, _reply), do: placement_results
+
+  defp log_retention_planner_delete_queued(task_entries, reply, enqueue_report) do
+    task_entries
+    |> accepted_delete_queue_task_entries(reply)
+    |> Enum.group_by(&retention_delete_log_group/1)
+    |> Enum.each(fn {{camera, volume_id}, entries} ->
+      summary = retention_delete_log_summary(entries)
+
+      Logger.info(
+        fn ->
+          [
+            "retention planner queued delete work",
+            log_field(:camera, camera),
+            log_field(:volume_id, volume_id),
+            log_field(:tasks, summary.tasks),
+            log_field(:files, summary.files),
+            log_field(:dirs, summary.dirs),
+            log_field(:hours, summary.hours),
+            log_field(:bytes, summary.bytes),
+            log_field(:bytes_human, format_log_bytes(summary.bytes)),
+            log_field(:unknown_bytes, summary.unknown_bytes),
+            log_field(:period_from, summary.period_from),
+            log_field(:period_to, summary.period_to),
+            log_field(:enqueue_ms, Map.get(enqueue_report, :delete_queue_enqueue_ms, 0)),
+            log_field(
+              :enqueue_server_ms,
+              Map.get(enqueue_report, :delete_queue_enqueue_server_ms, 0)
+            ),
+            log_field(
+              :actual_mark_ms,
+              Map.get(enqueue_report, :delete_queue_actual_mark_queued_ms, 0)
+            ),
+            log_field(:journal_ms, Map.get(enqueue_report, :delete_queue_pending_journal_ms, 0))
+          ]
+        end,
+        event: "retention_planner_delete_queued",
+        camera: camera,
+        volume_id: volume_id,
+        tasks: summary.tasks,
+        files: summary.files,
+        dirs: summary.dirs,
+        hours: summary.hours,
+        bytes: summary.bytes,
+        unknown_bytes: summary.unknown_bytes,
+        period_from: summary.period_from,
+        period_to: summary.period_to,
+        enqueue_ms: Map.get(enqueue_report, :delete_queue_enqueue_ms, 0),
+        enqueue_server_ms: Map.get(enqueue_report, :delete_queue_enqueue_server_ms, 0),
+        actual_mark_ms: Map.get(enqueue_report, :delete_queue_actual_mark_queued_ms, 0),
+        journal_ms: Map.get(enqueue_report, :delete_queue_pending_journal_ms, 0)
+      )
+    end)
+  end
+
+  defp accepted_delete_queue_task_entries(task_entries, :ok), do: task_entries
+  defp accepted_delete_queue_task_entries(task_entries, {:ok, _report}), do: task_entries
+
+  defp accepted_delete_queue_task_entries(task_entries, {:limited, report}) when is_map(report) do
+    rejected_by_key =
+      report
+      |> Map.get(:rejected, [])
+      |> Enum.group_by(&delete_queue_task_reject_key/1)
+
+    {accepted, _rejected_by_key} =
+      Enum.map_reduce(task_entries, rejected_by_key, fn %{task: task} = entry, rejected_by_key ->
+        key = delete_queue_task_reject_key(task)
+
+        case Map.get(rejected_by_key, key, []) do
+          [_rejected | rest] ->
+            rejected_by_key =
+              if rest == [],
+                do: Map.delete(rejected_by_key, key),
+                else: Map.put(rejected_by_key, key, rest)
+
+            {nil, rejected_by_key}
+
+          [] ->
+            {entry, rejected_by_key}
+        end
+      end)
+
+    Enum.reject(accepted, &is_nil/1)
+  end
+
+  defp accepted_delete_queue_task_entries(_task_entries, _reply), do: []
+
+  defp retention_delete_log_group(%{task: task, camera: camera, volume_id: volume_id}) do
+    {
+      task_string(task, :camera) || camera || "unknown",
+      task_string(task, :volume_id) || task_string(task, :volumeId) || volume_id || "unknown"
+    }
+  end
+
+  defp retention_delete_log_summary(entries) do
+    initial = %{
+      tasks: 0,
+      files: 0,
+      dirs: 0,
+      hours: MapSet.new(),
+      bytes: 0,
+      unknown_bytes: 0,
+      period_from_ms: nil,
+      period_to_ms: nil
+    }
+
+    entries
+    |> Enum.reduce(initial, &put_retention_delete_log_entry/2)
+    |> then(fn summary ->
+      %{
+        tasks: summary.tasks,
+        files: summary.files,
+        dirs: summary.dirs,
+        hours: MapSet.size(summary.hours),
+        bytes: summary.bytes,
+        unknown_bytes: summary.unknown_bytes,
+        period_from: log_iso8601_ms(summary.period_from_ms),
+        period_to: log_iso8601_ms(summary.period_to_ms)
+      }
+    end)
+  end
+
+  defp put_retention_delete_log_entry(%{task: task}, summary) do
+    {period_from_ms, period_to_ms} = task_hour_period_bounds(task)
+
+    summary
+    |> Map.update!(:tasks, &(&1 + 1))
+    |> put_retention_delete_log_entry_type(task)
+    |> put_retention_delete_log_entry_bytes(task)
+    |> put_retention_delete_log_entry_hour(task)
+    |> put_retention_delete_log_period(period_from_ms, period_to_ms)
+  end
+
+  defp put_retention_delete_log_entry_type(summary, task) do
+    case task_atom(task, :type) do
+      :file ->
+        Map.update!(summary, :files, &(&1 + 1))
+
+      type when type in [:dir, :empty_dir, :indexed_dir] ->
+        summary
+        |> Map.update!(:dirs, &(&1 + 1))
+        |> Map.update!(:files, &(&1 + task_positive_int(task, :files_estimate, 0)))
+
+      _other ->
+        summary
+    end
+  end
+
+  defp put_retention_delete_log_entry_bytes(summary, task) do
+    case task_bytes(task) do
+      bytes when is_integer(bytes) and bytes > 0 ->
+        Map.update!(summary, :bytes, &(&1 + bytes))
+
+      _unknown ->
+        Map.update!(summary, :unknown_bytes, &(&1 + 1))
+    end
+  end
+
+  defp put_retention_delete_log_entry_hour(summary, task) do
+    case task_string(task, :hour_key) || task_string(task, :hourKey) do
+      hour_key when is_binary(hour_key) and hour_key != "" ->
+        Map.update!(summary, :hours, &MapSet.put(&1, hour_key))
+
+      _other ->
+        summary
+    end
+  end
+
+  defp put_retention_delete_log_period(summary, from_ms, to_ms)
+       when is_integer(from_ms) and is_integer(to_ms) do
+    summary
+    |> Map.update!(:period_from_ms, fn
+      nil -> from_ms
+      current -> min(current, from_ms)
+    end)
+    |> Map.update!(:period_to_ms, fn
+      nil -> to_ms
+      current -> max(current, to_ms)
+    end)
+  end
+
+  defp put_retention_delete_log_period(summary, _from_ms, _to_ms), do: summary
+
+  defp task_hour_period_bounds(task) do
+    with hour_key when is_binary(hour_key) and hour_key != "" <-
+           task_string(task, :hour_key) || task_string(task, :hourKey),
+         {:ok, from_ms} <- hour_key_start_ms(hour_key) do
+      {from_ms, from_ms + @hour_ms - 1}
+    else
+      _other -> {nil, nil}
+    end
+  end
+
+  defp hour_key_start_ms(hour_key) when is_binary(hour_key) do
+    with [year, month, day, hour] <- String.split(hour_key, "/", trim: true),
+         {year, ""} <- Integer.parse(year),
+         {month, ""} <- Integer.parse(month),
+         {day, ""} <- Integer.parse(day),
+         {hour, ""} <- Integer.parse(hour),
+         {:ok, date} <- Date.new(year, month, day),
+         {:ok, time} <- Time.new(hour, 0, 0),
+         {:ok, datetime} <- DateTime.new(date, time, "Etc/UTC") do
+      {:ok, DateTime.to_unix(datetime, :millisecond)}
+    else
+      _other -> :error
+    end
+  end
+
+  defp hour_key_start_ms(_hour_key), do: :error
+
+  defp task_string(task, key) when is_map(task) do
+    value = Map.get(task, key) || Map.get(task, Atom.to_string(key))
+
+    if is_binary(value) and value != "", do: value, else: nil
+  end
+
+  defp task_string(_task, _key), do: nil
+
+  defp task_atom(task, key) when is_map(task) do
+    case Map.get(task, key) || Map.get(task, Atom.to_string(key)) do
+      value when is_atom(value) -> value
+      value when is_binary(value) -> String.to_existing_atom(value)
+      _other -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  defp task_atom(_task, _key), do: nil
+
+  defp task_positive_int(task, key, default) when is_map(task) do
+    case Map.get(task, key) || Map.get(task, Atom.to_string(key)) do
+      value when is_integer(value) and value > 0 -> value
+      _other -> default
+    end
+  end
+
+  defp task_positive_int(_task, _key, default), do: default
+
+  defp task_bytes(task), do: Map.get(task, :bytes, Map.get(task, "bytes", :unknown))
+
+  defp log_iso8601_ms(ms) when is_integer(ms) do
+    case DateTime.from_unix(ms, :millisecond) do
+      {:ok, datetime} -> DateTime.to_iso8601(datetime)
+      _other -> nil
+    end
+  end
+
+  defp log_iso8601_ms(_ms), do: nil
+
+  defp log_field(_key, nil), do: []
+  defp log_field(key, value), do: [" ", Atom.to_string(key), "=", log_format_value(value)]
+
+  defp log_format_value(value) when is_binary(value), do: value
+  defp log_format_value(value) when is_atom(value), do: Atom.to_string(value)
+  defp log_format_value(value), do: to_string(value)
+
+  defp format_log_bytes(bytes) when is_integer(bytes) and bytes >= 1024 * 1024 * 1024 do
+    "#{Float.round(bytes / 1024 / 1024 / 1024, 1)}GiB"
+  end
+
+  defp format_log_bytes(bytes) when is_integer(bytes) and bytes >= 1024 * 1024 do
+    "#{Float.round(bytes / 1024 / 1024, 1)}MiB"
+  end
+
+  defp format_log_bytes(bytes) when is_integer(bytes) and bytes >= 1024 do
+    "#{Float.round(bytes / 1024, 1)}KiB"
+  end
+
+  defp format_log_bytes(bytes) when is_integer(bytes), do: "#{bytes}B"
 
   defp delete_queue_enqueue_report(reply, enqueue_ms, task_count) do
     reply_report =
