@@ -29,10 +29,10 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ActiveWrites
   alias SesameDvr.Storage.ArchiveStorage
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CatalogJobStore
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.VolumeIndex
-  alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Streams.BulkJobStore
 
   @event_archive_retention_feature "event_archive_retention"
@@ -1499,36 +1499,16 @@ defmodule SesameDvr.Streams do
     end
   end
 
-  defp catalog_latest_archive_entries(%Config{storage: %Config.Storage{}} = config, cameras) do
-    camera_names =
-      cameras
-      |> Enum.map(& &1.name)
-      |> MapSet.new()
+  defp catalog_latest_archive_entries(%Config{storage: %Config.Storage{}}, cameras) do
+    cameras
+    |> Enum.map(& &1.name)
+    |> ActualIndexState.latest_archive_unix_by_camera()
+    |> Enum.reduce(%{}, fn
+      {name, unix}, acc when is_binary(name) and is_integer(unix) and unix >= 0 ->
+        Map.put(acc, name, %{unix: unix, unix_ms: unix * 1_000})
 
-    snapshot = VolumeManager.snapshot(include_catalog_counts: false)
-    online_ids = online_volume_ids(snapshot)
-
-    config
-    |> Config.storage_volumes()
-    |> Enum.filter(&storage_volume_available?(&1, online_ids))
-    |> Enum.flat_map(fn volume ->
-      case VolumeIndex.load(volume) do
-        {:ok, %{cameras: volume_cameras}} when is_map(volume_cameras) ->
-          volume_cameras
-          |> Enum.filter(fn {name, _summary} -> MapSet.member?(camera_names, name) end)
-          |> Enum.flat_map(fn {name, summary} ->
-            case volume_latest_summary_entry(volume, summary) do
-              nil -> []
-              entry -> [{name, entry}]
-            end
-          end)
-
-        _other ->
-          []
-      end
-    end)
-    |> Enum.reduce(%{}, fn {name, entry}, acc ->
-      Map.update(acc, name, entry, &newer_latest_entry(&1, entry))
+      _other, acc ->
+        acc
     end)
   rescue
     _error -> %{}
@@ -1537,30 +1517,6 @@ defmodule SesameDvr.Streams do
   end
 
   defp catalog_latest_archive_entries(_config, _cameras), do: %{}
-
-  defp storage_volume_available?(volume, online_ids) do
-    volume.enabled != false and (is_nil(online_ids) or MapSet.member?(online_ids, volume.id))
-  end
-
-  defp online_volume_ids(%{volumes: volumes}) when is_list(volumes) do
-    volumes
-    |> Enum.filter(&Map.get(&1, :online))
-    |> MapSet.new(& &1.id)
-  end
-
-  defp online_volume_ids(_snapshot), do: nil
-
-  defp volume_latest_summary_entry(volume, summary) when is_map(summary) do
-    case Map.get(summary, :latest_segment_unix_ms) do
-      unix_ms when is_integer(unix_ms) and unix_ms >= 0 ->
-        %{unix_ms: unix_ms, unix: div(unix_ms, 1_000), volume_id: volume.id}
-
-      _other ->
-        nil
-    end
-  end
-
-  defp volume_latest_summary_entry(_volume, _summary), do: nil
 
   defp latest_archive_entry(%Config{storage: %Config.Storage{}} = config, camera_name) do
     Map.get(catalog_latest_archive_entries(config, [%Camera{name: camera_name}]), camera_name)
@@ -1574,24 +1530,8 @@ defmodule SesameDvr.Streams do
     :exit, _reason -> nil
   end
 
-  defp newer_latest_entry(left, right) do
-    left = normalize_latest_entry(left)
-    right = normalize_latest_entry(right)
-
-    cond do
-      is_nil(left) -> right
-      is_nil(right) -> left
-      latest_entry_sort_key(right) > latest_entry_sort_key(left) -> right
-      true -> left
-    end
-  end
-
   defp normalize_latest_entry(%{} = entry), do: entry
   defp normalize_latest_entry(_entry), do: nil
-
-  defp latest_entry_sort_key(%{unix_ms: unix_ms}) when is_integer(unix_ms), do: unix_ms
-  defp latest_entry_sort_key(%{unix: unix}) when is_integer(unix), do: unix * 1_000
-  defp latest_entry_sort_key(_entry), do: -1
 
   defp latest_entry_unix(%{unix: unix}) when is_integer(unix), do: unix
   defp latest_entry_unix(_entry), do: nil

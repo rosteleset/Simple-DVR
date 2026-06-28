@@ -20,6 +20,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   @history_chunk_file_suffix ".jsonl"
   @history_storage_mode "daily_jsonl"
   @default_history_json_max_points 2_400
+  @max_in_memory_samples @default_history_json_max_points
   @published_snapshot_max_samples 1_024
   @min_history_json_max_points 100
   @max_history_json_max_points 20_000
@@ -2087,6 +2088,7 @@ defmodule SesameDvr.SystemMetricsHistory do
     samples =
       state.samples
       |> merge_history_samples(Map.get(result, :samples, []), state.retention_ms)
+      |> compact_in_memory_samples()
 
     legacy_file? = Map.get(result, :legacy_file, false)
 
@@ -2292,7 +2294,10 @@ defmodule SesameDvr.SystemMetricsHistory do
         previous_ingest_native_thread_cpu_sample: Map.get(state, :ingest_native_thread_cpu_sample)
       )
 
-    samples = trim_samples([sample | state.samples], state.retention_ms)
+    samples =
+      [sample | state.samples]
+      |> trim_samples(state.retention_ms)
+      |> compact_in_memory_samples()
 
     state =
       state
@@ -2382,7 +2387,11 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp rewrite_file(state) do
-    samples = Enum.reverse(state.samples)
+    samples =
+      state.path
+      |> load_samples(state.retention_ms)
+      |> merge_history_samples(state.samples, state.retention_ms)
+      |> Enum.reverse()
 
     with :ok <- rewrite_history_chunks(state.path, samples),
          :ok <- cleanup_history_files(state.path, state.retention_ms) do
@@ -3294,6 +3303,15 @@ defmodule SesameDvr.SystemMetricsHistory do
     cutoff_ms = DateTime.utc_now() |> DateTime.to_unix(:millisecond) |> Kernel.-(retention_ms)
     Enum.filter(samples, &(map_value(&1, :unixMs) >= cutoff_ms))
   end
+
+  defp compact_in_memory_samples(samples) when is_list(samples) do
+    samples
+    |> Enum.sort_by(&(map_value(&1, :unixMs) || 0))
+    |> downsample_samples(@max_in_memory_samples)
+    |> Enum.sort_by(&(map_value(&1, :unixMs) || 0), :desc)
+  end
+
+  defp compact_in_memory_samples(_samples), do: []
 
   defp normalize_range(value) when is_binary(value) do
     id = if Map.has_key?(@ranges, value), do: value, else: @default_range
