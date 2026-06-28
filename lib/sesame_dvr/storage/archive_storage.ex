@@ -59,6 +59,7 @@ defmodule SesameDvr.Storage.ArchiveStorage do
       opts
       |> Keyword.delete(:writable_roots)
       |> Keyword.put(:include_catalog_counts, false)
+      |> Keyword.put(:active_writes, false)
 
     status = VolumeStatus.snapshot(config, status_opts)
     online_ids = status.volumes |> Enum.filter(& &1.online) |> MapSet.new(& &1.id)
