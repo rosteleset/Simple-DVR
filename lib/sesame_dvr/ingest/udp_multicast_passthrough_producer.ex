@@ -7,7 +7,7 @@ defmodule SesameDvr.Ingest.UdpMulticastPassthroughProducer do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
-  alias SesameDvr.Ingest.ArchiveCommitQueue
+  alias SesameDvr.Ingest.ArchiveSegmentCommit
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.LogRedactor
@@ -126,6 +126,7 @@ defmodule SesameDvr.Ingest.UdpMulticastPassthroughProducer do
         config: config,
         camera: camera,
         source: source,
+        segment_commit: ArchiveSegmentCommit.new(config),
         started_at_unix: start_unix,
         segment_duration: duration,
         tmp_dir: tmp_dir,
@@ -334,14 +335,19 @@ defmodule SesameDvr.Ingest.UdpMulticastPassthroughProducer do
            FileContract.hls_passthrough_segment_target(state.config, state.camera, unix_ms),
          metadata <- hls_segment_metadata(target, body, duration, path),
          :ok <- maybe_write_hls_segment(target, body),
-         :ok <-
-           ArchiveCommitQueue.enqueue(
-             {:sesame_dvr_archive_segment_committed, state.camera.name, target.volume_id,
-              target.segment_path, target.relative, target.hour_key, unix_ms, duration, metadata}
+         {:ok, segment_commit} <-
+           ArchiveSegmentCommit.register(
+             state.segment_commit,
+             state.camera,
+             target,
+             metadata,
+             unix_ms,
+             Map.get(metadata, :duration, @default_segment_duration)
            ) do
       write_ns = System.monotonic_time(:nanosecond) - started_ns
 
       state
+      |> Map.put(:segment_commit, segment_commit)
       |> update_stats(byte_size(body), unix_ms, write_ns)
       |> clear_error()
     else

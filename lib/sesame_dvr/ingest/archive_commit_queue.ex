@@ -10,6 +10,7 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.FallbackJournal
   alias SesameDvr.Ingest.ArchiveCacheDropQueue
+  alias SesameDvr.Ingest.ArchiveSegmentCommit
   alias SesameDvr.Ingest.ArchiveTargetBroker
 
   @default_config_cache_ttl_ms 1_000
@@ -244,11 +245,7 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
   end
 
   @doc false
-  def cache_drop_required?(metadata) when is_map(metadata) do
-    not native_direct_archive_cache_advised?(metadata)
-  end
-
-  def cache_drop_required?(_metadata), do: true
+  def cache_drop_required?(metadata), do: ArchiveSegmentCommit.cache_drop_required?(metadata)
 
   defp maybe_enqueue_cache_drop(segment_path, metadata) do
     if cache_drop_required?(metadata) do
@@ -256,14 +253,6 @@ defmodule SesameDvr.Ingest.ArchiveCommitQueue do
     else
       :ok
     end
-  end
-
-  defp native_direct_archive_cache_advised?(metadata) when is_map(metadata) do
-    # Native direct archive patches the completed tmp MP4, calls
-    # POSIX_FADV_DONTNEED on that same inode, and only then renames it into
-    # place. Re-opening the final path from BEAM to advise it again doubles the
-    # file metadata work at segment rate without improving page-cache pressure.
-    is_map(Map.get(metadata, :init_byterange)) and is_map(Map.get(metadata, :segment_byterange))
   end
 
   defp initial_state(opts) do

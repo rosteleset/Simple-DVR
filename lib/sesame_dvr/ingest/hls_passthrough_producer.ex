@@ -7,7 +7,7 @@ defmodule SesameDvr.Ingest.HlsPassthroughProducer do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
-  alias SesameDvr.Ingest.ArchiveCommitQueue
+  alias SesameDvr.Ingest.ArchiveSegmentCommit
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.LogRedactor
@@ -125,6 +125,7 @@ defmodule SesameDvr.Ingest.HlsPassthroughProducer do
       camera: camera,
       source: source,
       fallback_source: fallback_source,
+      segment_commit: ArchiveSegmentCommit.new(config),
       started_at_unix: start_unix,
       seen: MapSet.new(),
       seen_order: :queue.new(),
@@ -263,13 +264,17 @@ defmodule SesameDvr.Ingest.HlsPassthroughProducer do
            FileContract.hls_passthrough_segment_target(state.config, state.camera, unix_ms),
          metadata <- hls_segment_metadata(target, body, duration, uri),
          :ok <- maybe_write_hls_segment(target, body),
-         :ok <-
-           ArchiveCommitQueue.enqueue(
-             {:sesame_dvr_archive_segment_committed, state.camera.name, target.volume_id,
-              target.segment_path, target.relative, target.hour_key, unix_ms,
-              duration || @default_segment_duration, metadata}
+         {:ok, segment_commit} <-
+           ArchiveSegmentCommit.register(
+             state.segment_commit,
+             state.camera,
+             target,
+             metadata,
+             unix_ms,
+             Map.get(metadata, :duration, @default_segment_duration)
            ) do
       state
+      |> Map.put(:segment_commit, segment_commit)
       |> update_stats(byte_size(body), unix_ms)
       |> clear_error()
     else

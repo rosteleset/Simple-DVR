@@ -13,7 +13,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.DiskIoScheduler
   alias SesameDvr.DVR.SegmentIndex
-  alias SesameDvr.Ingest.ArchiveCommitQueue
+  alias SesameDvr.Ingest.ArchiveCacheDropQueue
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Native.FFmpegIngest
@@ -163,14 +163,18 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       )
       when is_binary(camera_name) and is_binary(volume_id) and is_binary(segment_path) and
              is_binary(relative) and is_binary(hour_key) and is_integer(unix_ms) do
-    state = drain_archive_target_requests(state)
-
-    ArchiveCommitQueue.enqueue(
-      {:sesame_dvr_archive_segment_committed, camera_name, volume_id, segment_path, relative,
-       hour_key, unix_ms, duration}
-    )
-
-    {:noreply, state}
+    {:noreply,
+     process_committed_segment_event(
+       camera_name,
+       volume_id,
+       segment_path,
+       relative,
+       hour_key,
+       unix_ms,
+       duration,
+       %{},
+       state
+     )}
   end
 
   def handle_info(
@@ -180,14 +184,18 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       )
       when is_binary(camera_name) and is_binary(volume_id) and is_binary(segment_path) and
              is_binary(relative) and is_binary(hour_key) and is_integer(unix_ms) do
-    state = drain_archive_target_requests(state)
-
-    ArchiveCommitQueue.enqueue(
-      {:sesame_dvr_archive_segment_committed, camera_name, volume_id, segment_path, relative,
-       hour_key, unix_ms, duration, metadata}
-    )
-
-    {:noreply, state}
+    {:noreply,
+     process_committed_segment_event(
+       camera_name,
+       volume_id,
+       segment_path,
+       relative,
+       hour_key,
+       unix_ms,
+       duration,
+       metadata,
+       state
+     )}
   end
 
   def handle_info(:persist_volume_cursors, state) do
@@ -396,6 +404,47 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end
   end
 
+  defp process_committed_segment_event(
+         camera_name,
+         volume_id,
+         segment_path,
+         relative,
+         hour_key,
+         unix_ms,
+         duration,
+         metadata,
+         state
+       ) do
+    state = drain_archive_target_requests(state)
+    {context, state} = config_context(state)
+
+    DiskFlowMetrics.record_archive_segment_commit(camera_name, segment_path, metadata, unix_ms)
+
+    case register_committed_segment(
+           context,
+           camera_name,
+           volume_id,
+           segment_path,
+           relative,
+           hour_key,
+           unix_ms,
+           duration,
+           metadata,
+           %{}
+         ) do
+      {:ok, _live_buffer_segments} ->
+        maybe_enqueue_cache_drop(segment_path, metadata)
+        state
+
+      {:error, reason} ->
+        Logger.warning(
+          "Archive target broker failed to register committed segment camera=#{camera_name} path=#{segment_path} reason=#{inspect(reason)}"
+        )
+
+        state
+    end
+  end
+
   @doc false
   def register_committed_segment(
         context,
@@ -472,6 +521,26 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     kind, reason -> {:error, {kind, reason}}
   end
 
+  defp maybe_enqueue_cache_drop(segment_path, metadata) when is_binary(segment_path) do
+    if cache_drop_required?(metadata) do
+      ArchiveCacheDropQueue.enqueue(segment_path)
+    else
+      :ok
+    end
+  end
+
+  defp maybe_enqueue_cache_drop(_segment_path, _metadata), do: :ok
+
+  defp cache_drop_required?(metadata) when is_map(metadata) do
+    not native_direct_archive_cache_advised?(metadata)
+  end
+
+  defp cache_drop_required?(_metadata), do: true
+
+  defp native_direct_archive_cache_advised?(metadata) when is_map(metadata) do
+    is_map(Map.get(metadata, :init_byterange)) and is_map(Map.get(metadata, :segment_byterange))
+  end
+
   defp register_committed_segment_for_camera(
          %{config: config} = context,
          %Camera{} = camera,
@@ -482,23 +551,38 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
          live_buffer_segments
        ) do
     if live_buffer_catalog_bypass?(camera) do
-      :ok = register_live_buffer_segment_for_camera(camera, target, segment_metadata)
-      DiskIoScheduler.record(:archive_write, volume, archive_write_metrics(segment_metadata))
+      with :ok <-
+             register_live_buffer_segment_for_camera(camera, target, segment_metadata)
+             |> actual_mark_result() do
+        DiskIoScheduler.record(:archive_write, volume, archive_write_metrics(segment_metadata))
 
-      maybe_notify_segment_index(
-        context,
-        camera.name,
-        target.segment_path,
-        segment_index_metadata
-      )
+        maybe_notify_segment_index(
+          context,
+          camera.name,
+          target.segment_path,
+          segment_index_metadata
+        )
 
-      maybe_register_or_generate_preview(config, camera, segment_index_metadata, segment_metadata)
-      maybe_generate_timelapse(config, camera, segment_index_metadata)
+        maybe_register_or_generate_preview(
+          config,
+          camera,
+          segment_index_metadata,
+          segment_metadata
+        )
 
-      limit = live_buffer_segment_limit(config, camera) || live_buffer_limit(config)
+        maybe_generate_timelapse(config, camera, segment_index_metadata)
 
-      {:ok,
-       prune_live_buffer_ring(camera.name, target, segment_metadata, limit, live_buffer_segments)}
+        limit = live_buffer_segment_limit(config, camera) || live_buffer_limit(config)
+
+        {:ok,
+         prune_live_buffer_ring(
+           camera.name,
+           target,
+           segment_metadata,
+           limit,
+           live_buffer_segments
+         )}
+      end
     else
       with :ok <- register_archive_segment_for_camera(config, camera, target, segment_metadata) do
         DiskIoScheduler.record(:archive_write, volume, archive_write_metrics(segment_metadata))
@@ -561,6 +645,12 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
              |> Map.delete(:payload)
              |> Map.put(:payload_ref, payload_ref)
              |> Map.put(:payload_bytes, payload_bytes)}
+
+          :unavailable ->
+            {:ok, metadata}
+
+          {:error, :unavailable} ->
+            {:ok, metadata}
 
           other ->
             {:error, {:live_buffer_payload_put_failed, other}}
@@ -975,64 +1065,63 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       :ok
   end
 
-  defp register_archive_segment_for_camera(config, camera, target, segment_metadata) do
-    opts = [segment_duration: config.segment_duration, segment_metadata: segment_metadata]
+  defp register_archive_segment_for_camera(config, _camera, target, segment_metadata) do
+    case native_hour_index_from_segment_metadata(segment_metadata, target) do
+      {:ok, hour_index} ->
+        register_native_hour_index_segment(config, target, segment_metadata, hour_index)
 
-    cond do
-      live_buffer_segment_limit(config, camera) ->
-        opts =
-          Keyword.merge(opts,
-            clear_reader_cache: true,
-            compression_level: 0,
-            skip_volume_index: true
-          )
-
-        FileContract.register_archive_segments(
-          [{target, opts}],
-          opts
-        )
-
-      native_hour_index_segment?(segment_metadata) ->
-        register_native_hour_index_segment(config, target, segment_metadata, opts)
-
-      true ->
-        FileContract.register_archive_segments([{target, opts}], opts)
+      :error ->
+        mark_actual_segment_committed(target, segment_metadata)
     end
   end
 
-  defp register_native_hour_index_segment(config, target, segment_metadata, opts) do
-    case native_hour_index_from_segment_metadata(segment_metadata, target) do
-      {:ok, hour_index} ->
-        mark_actual_native_segment_committed(target, segment_metadata, hour_index)
+  defp register_native_hour_index_segment(config, target, segment_metadata, hour_index) do
+    mark_actual_native_segment_committed(target, segment_metadata, hour_index)
 
-        index_opts =
-          opts
-          |> Keyword.put_new(:assume_index_dir_exists, true)
-          |> Keyword.put_new(:cache_loaded_index, true)
-          |> Keyword.put_new(:compression_level, 0)
-          |> Keyword.put_new(:clear_reader_cache, false)
-          |> Keyword.put_new(:fast_summary_append, true)
-          |> Keyword.put_new(:fingerprint_dir_stat, false)
-          |> Keyword.put_new(:fingerprint_samples, false)
-          |> Keyword.put_new(:hour_index_writer_id, HourIndex.writer_id_for_volume(target.volume))
-          |> Keyword.put_new(:io_lane, :archive_index_hour)
-          |> Keyword.put_new(:io_volume, target.volume)
-          |> Keyword.put_new(:load_writer_only, true)
-          |> Keyword.put(:segment_duration, config.segment_duration)
-          |> Keyword.put_new(:validate_loaded_placements, false)
-          |> Keyword.put_new(:validate_loaded_segments, false)
-          |> Keyword.put_new(:camera, target.camera)
-          |> Keyword.put_new(:hour_key, target.hour_key)
-          |> Keyword.put_new(:volume_root, target.volume.root)
-          |> maybe_put_native_cidx_already_enqueued(hour_index)
+    index_opts =
+      [segment_duration: config.segment_duration, segment_metadata: segment_metadata]
+      |> Keyword.put_new(:assume_index_dir_exists, true)
+      |> Keyword.put_new(:cache_loaded_index, true)
+      |> Keyword.put_new(:compression_level, 0)
+      |> Keyword.put_new(:clear_reader_cache, false)
+      |> Keyword.put_new(:fast_summary_append, true)
+      |> Keyword.put_new(:fingerprint_dir_stat, false)
+      |> Keyword.put_new(:fingerprint_samples, false)
+      |> Keyword.put_new(:hour_index_writer_id, HourIndex.writer_id_for_volume(target.volume))
+      |> Keyword.put_new(:io_lane, :archive_index_hour)
+      |> Keyword.put_new(:io_volume, target.volume)
+      |> Keyword.put_new(:load_writer_only, true)
+      |> Keyword.put_new(:validate_loaded_placements, false)
+      |> Keyword.put_new(:validate_loaded_segments, false)
+      |> Keyword.put_new(:camera, target.camera)
+      |> Keyword.put_new(:hour_key, target.hour_key)
+      |> Keyword.put_new(:volume_root, target.volume.root)
+      |> maybe_put_native_cidx_already_enqueued(hour_index)
 
-        HourIndex.invalidate_writer_cache(target.hour_path, index_opts)
-        HourIndexCache.put_latest(target.volume_id, target.hour_path, hour_index, index_opts)
-        :ok
+    HourIndex.invalidate_writer_cache(target.hour_path, index_opts)
+    HourIndexCache.put_latest(target.volume_id, target.hour_path, hour_index, index_opts)
+    :ok
+  end
 
-      :error ->
-        FileContract.register_archive_segments([{target, opts}], opts)
-    end
+  defp mark_actual_segment_committed(target, segment_metadata) do
+    metadata =
+      segment_metadata
+      |> Map.put(:unix_ms, target.unix_ms)
+      |> Map.put(:relative, target.relative)
+      |> Map.put(:volume_id, target.volume_id)
+      |> Map.put(:layout, target.layout)
+      |> Map.put_new(:bytes, metadata_bytes(segment_metadata))
+
+    ActualIndexState.segment_committed(
+      target.volume,
+      target.camera,
+      target.hour_key,
+      target.hour_path,
+      target.segment_path,
+      metadata,
+      loaded_from: :ingest
+    )
+    |> actual_mark_result()
   end
 
   defp mark_actual_native_segment_committed(target, segment_metadata, hour_index) do
@@ -1053,9 +1142,14 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       metadata,
       loaded_from: :ingest
     )
+    |> actual_mark_result()
 
     ack_native_hidx_materialized(target, hour_index)
   end
+
+  defp actual_mark_result(result) when result in [:ok, :unavailable], do: :ok
+  defp actual_mark_result({:error, _reason} = error), do: error
+  defp actual_mark_result(_other), do: :ok
 
   defp ack_native_hidx_materialized(
          %{volume: %Volume{} = volume, camera: camera, hour_key: hour_key},
@@ -1167,14 +1261,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   defp map_get(map, key, default \\ nil) when is_map(map) and is_atom(key) do
     Map.get(map, key, Map.get(map, Atom.to_string(key), default))
   end
-
-  defp native_hour_index_segment?(%{native_hour_index: hour_index}) when is_map(hour_index),
-    do: true
-
-  defp native_hour_index_segment?(%{"native_hour_index" => hour_index}) when is_map(hour_index),
-    do: true
-
-  defp native_hour_index_segment?(_metadata), do: false
 
   defp live_buffer_catalog_bypass?(%Camera{archive_enabled: false} = camera) do
     not Camera.static_image?(camera)
@@ -1853,16 +1939,15 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     end
   end
 
+  defp fetch_volume(%{config: %Config{} = config}, volume_id),
+    do: fetch_archive_storage_volume(config, volume_id)
+
   defp fetch_archive_storage_volume(%Config{} = config, volume_id) do
     case ArchiveStorage.volume(config, volume_id) do
       %Volume{} = volume -> {:ok, volume}
       nil -> :error
     end
   end
-
-  defp maybe_notify_segment_index(%{config: %Config{} = config}, _camera_name, _path, _metadata)
-       when not is_nil(config.storage),
-       do: :ok
 
   defp maybe_notify_segment_index(
          %{segment_index_pids_by_name: pids_by_name},
@@ -1882,6 +1967,10 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
         SegmentIndex.segment_created(camera_name, path, metadata)
     end
   end
+
+  defp maybe_notify_segment_index(%{config: %Config{} = config}, _camera_name, _path, _metadata)
+       when not is_nil(config.storage),
+       do: :ok
 
   defp maybe_notify_segment_index(_context, camera_name, path, metadata) do
     SegmentIndex.segment_created(camera_name, path, metadata)
@@ -1913,7 +2002,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   defp build_target_context(%Config{} = config) do
     %{
       config: config,
-      cameras_by_name: Map.new(config.cameras, &{&1.name, &1})
+      cameras_by_name: Map.new(config.cameras, &{&1.name, &1}),
+      volumes_by_id: volumes_by_id(config)
     }
   end
 
