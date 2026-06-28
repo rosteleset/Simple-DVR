@@ -176,6 +176,84 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
            )
   end
 
+  test "native hidx dirty journal present record reloads summary from HIDX file" do
+    root = tmp_dir()
+    on_exit(fn -> File.rm_rf(root) end)
+
+    unique = System.unique_integer([:positive])
+    volume = %Volume{id: "dvr-native-dirty-present-#{unique}", root: root}
+    camera = "cam-native-dirty-present-#{unique}"
+    hour_key = "2026/06/26/16"
+    hour_path = Path.join([root, "segments", camera | String.split(hour_key, "/")])
+    writer_id = HourIndex.writer_id_for_volume(volume)
+    File.mkdir_p!(hour_path)
+
+    segment_ms = [
+      DateTime.to_unix(~U[2026-06-26 16:00:00Z], :millisecond),
+      DateTime.to_unix(~U[2026-06-26 16:01:00Z], :millisecond)
+    ]
+
+    Enum.with_index(segment_ms, 3)
+    |> Enum.each(fn {unix_ms, bytes} ->
+      File.write!(Path.join(hour_path, "#{unix_ms}.fmp4"), String.duplicate("x", bytes))
+    end)
+
+    assert {:ok, hidx_hour_index} =
+             HourIndex.ensure(camera, hour_key, hour_path,
+               hour_index_writer_id: writer_id,
+               actual_index_internal?: true,
+               compression_level: 0
+             )
+
+    actual_bytes = get_in(hidx_hour_index, [:summary, :bytes])
+    journal_generation = 9_000_000_000
+
+    write_term_dirty_record!(root, %{
+      state: :present,
+      volume_id: volume.id,
+      volume_root: root,
+      camera: camera,
+      hour_key: hour_key,
+      hour_path: hour_path,
+      generation: journal_generation,
+      hour_index: %{
+        generation: journal_generation,
+        summary: %{count: 999, bytes: 999_999},
+        segments: []
+      }
+    })
+
+    assert %{pendingCameras: 1, pendingHours: 1} =
+             CameraIndexDirtyJournal.replay_volume(volume,
+               native_cidx_materializer: true,
+               camera_index_dirty_journal: true
+             )
+
+    assert [
+             %{
+               volume_id: volume_id,
+               camera: ^camera,
+               generation: actual_generation,
+               entries: [entry]
+             }
+           ] = ActualIndexState.cidx_deltas([{volume.id, camera}])
+
+    assert volume_id == volume.id
+    assert is_integer(actual_generation)
+    refute actual_generation == journal_generation
+    assert entry.state == :present
+    assert entry.generation == actual_generation
+    assert entry.hour_key == hour_key
+    assert entry.hour_path == hour_path
+    assert entry.hidx_status == "hidx_materialized"
+    assert get_in(entry, [:hour_index, :summary, :count]) == 2
+    assert get_in(entry, [:hour_index, :summary, :bytes]) == actual_bytes
+
+    refute File.exists?(
+             Path.join([root, ".sesame-dvr", "camera-index-dirty", "term-hidx-test.log"])
+           )
+  end
+
   test "materializer writes full actual cidx summary without hidx fallback read" do
     root = tmp_dir()
     on_exit(fn -> File.rm_rf(root) end)
@@ -330,6 +408,18 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
 
     File.write!(
       Path.join(dir, "native-hidx-test.log"),
+      <<byte_size(payload)::32, payload::binary>>
+    )
+  end
+
+  defp write_term_dirty_record!(root, fields) when is_map(fields) do
+    dir = Path.join([root, ".sesame-dvr", "camera-index-dirty"])
+    File.mkdir_p!(dir)
+
+    payload = :erlang.term_to_binary({:put, fields})
+
+    File.write!(
+      Path.join(dir, "term-hidx-test.log"),
       <<byte_size(payload)::32, payload::binary>>
     )
   end

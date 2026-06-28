@@ -899,7 +899,7 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
     snapshot_opts =
       opts
       |> Keyword.put(:persist_cidx_journal?, false)
-      |> Keyword.put_new(:hidx_path, Map.get(entry, :hidx_path, ""))
+      |> maybe_put_hidx_path(Map.get(entry, :hidx_path))
 
     case ActualIndexState.hidx_hour_snapshot(volume, camera, hour_key, hour_path, snapshot_opts) do
       {:ok,
@@ -932,7 +932,7 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
       opts
       |> Keyword.put(:persist_cidx_journal?, false)
       |> Keyword.put(:hidx_absent_as_deleted?, true)
-      |> Keyword.put_new(:hidx_path, Map.get(entry, :hidx_path, ""))
+      |> maybe_put_hidx_path(Map.get(entry, :hidx_path))
 
     case ActualIndexState.hidx_hour_snapshot(volume, camera, hour_key, hour_path, snapshot_opts) do
       {:ok, %{hour_index: %{} = _hour_index}} -> true
@@ -942,6 +942,11 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
   end
 
   defp restore_hidx_pointer(_entry, _volume, _opts), do: false
+
+  defp maybe_put_hidx_path(opts, path) when is_binary(path) and path != "",
+    do: Keyword.put_new(opts, :hidx_path, path)
+
+  defp maybe_put_hidx_path(opts, _path), do: opts
 
   defp put_restore_writer_id(entry, %Volume{} = volume) when is_map(entry) do
     Map.put_new(entry, :writer_id, HourIndex.writer_id_for_volume(volume))
