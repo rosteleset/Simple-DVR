@@ -2369,6 +2369,53 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     :ok = GenServer.stop(pid)
   end
 
+  test "indexed enqueue_many reports fast actual batch mark without journal work" do
+    root = Path.join(System.tmp_dir!(), "sesame_delete_queue_indexed_report_#{unique_id()}")
+    on_exit(fn -> File.rm_rf(root) end)
+    put_storage_volumes(root, [{"volume-a", true}])
+
+    volume_root = Path.join(root, "volume-a")
+
+    tasks =
+      for segment <- 1..2 do
+        file = Path.join(volume_root, "segments/cam-a/2026/06/08/04/segment-#{segment}.fmp4")
+
+        %{
+          type: :file,
+          path: file,
+          bytes: 7,
+          volume_id: "volume-a",
+          camera: "cam-a",
+          hour_key: "2026/06/08/04",
+          segment_id: Path.basename(file),
+          actual_index_delete_task_id: "indexed-report-#{segment}"
+        }
+      end
+
+    name = Module.concat(DeleteQueue, "IndexedReport#{unique_id()}")
+    {:ok, pid} = DeleteQueue.start_link(name: name, drain_interval_ms: 60_000)
+
+    assert {:ok,
+            %{
+              accepted: 2,
+              acceptedFiles: 2,
+              actualMarkDeleteQueuedCount: 2,
+              pendingJournalFlushCount: 0
+            }} = GenServer.call(pid, {:enqueue_many, tasks, [report?: true]}, 5_000)
+
+    assert %{
+             pending: 2,
+             pathDeleteBlockState: %{entries: 0, deleteQueued: 0}
+           } = GenServer.call(pid, :stats, 5_000)
+
+    assert %{recoveredTasks: 0, recoveredCompletedTasks: 0} =
+             DeletePendingJournal.replay_volume_roots([{"volume-a", volume_root}],
+               compact?: false
+             )
+
+    :ok = GenServer.stop(pid)
+  end
+
   test "live buffer deletes bypass PathDeleteBlockState overlay and pending journal" do
     root = Path.join(System.tmp_dir!(), "sesame_delete_queue_live_buffer_#{unique_id()}")
     on_exit(fn -> File.rm_rf(root) end)

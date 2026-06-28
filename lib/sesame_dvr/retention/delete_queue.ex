@@ -432,6 +432,14 @@ defmodule SesameDvr.Retention.DeleteQueue do
       |> pending_journal_enqueue_opts()
       |> Keyword.put(:defer_actual_index_mark?, true)
 
+    if indexed_retention_enqueue_many?(tasks) do
+      enqueue_many_indexed_retention_tasks(state, tasks, enqueue_opts, server_started_us)
+    else
+      enqueue_many_generic_tasks(state, tasks, opts, enqueue_opts, server_started_us)
+    end
+  end
+
+  defp enqueue_many_generic_tasks(state, tasks, opts, enqueue_opts, server_started_us) do
     reduce_started_us = monotonic_us()
 
     {state, report, pending_journal_entries, actual_index_mark_entries} =
@@ -482,6 +490,53 @@ defmodule SesameDvr.Retention.DeleteQueue do
     {schedule_drain(state), report}
   end
 
+  defp enqueue_many_indexed_retention_tasks(state, tasks, enqueue_opts, server_started_us) do
+    reduce_started_us = monotonic_us()
+
+    {state, report, actual_index_mark_entries} =
+      state
+      |> prune_completed_cache()
+      |> then(fn state ->
+        Enum.reduce(tasks, {state, empty_enqueue_report(), []}, fn task,
+                                                                   {state, report,
+                                                                    actual_index_mark_entries} ->
+          task = normalize_task(task)
+
+          {state, result, actual_index_mark_entry} =
+            enqueue_indexed_retention_task_result(state, task, enqueue_opts)
+
+          {
+            state,
+            put_enqueue_report_result(report, result, task),
+            collect_actual_index_mark_entry(
+              {:accepted, %{actual_index_mark: actual_index_mark_entry}},
+              actual_index_mark_entries
+            )
+          }
+        end)
+      end)
+
+    reduce_us = elapsed_us(reduce_started_us)
+
+    {actual_index_mark_result, actual_index_mark_us} =
+      timed_us(fn -> flush_actual_index_mark_entries(actual_index_mark_entries) end)
+
+    :ok = actual_index_mark_result
+
+    report =
+      report
+      |> Map.update!(:enqueueTaskReduceUs, &(&1 + reduce_us))
+      |> Map.update!(:actualMarkDeleteQueuedUs, &(&1 + actual_index_mark_us))
+      |> Map.update!(
+        :actualMarkDeleteQueuedCount,
+        &(&1 + length(actual_index_mark_entries))
+      )
+      |> Map.put(:enqueueServerUs, elapsed_us(server_started_us))
+      |> finalize_enqueue_report_timings()
+
+    {schedule_drain(state), report}
+  end
+
   defp pending_journal_enqueue_opts(opts) when is_list(opts) do
     if pending_journal_batch?(opts) do
       opts
@@ -498,6 +553,85 @@ defmodule SesameDvr.Retention.DeleteQueue do
     do: Keyword.get(opts, :journal?, true)
 
   defp pending_journal_batch?(_opts), do: true
+
+  defp indexed_retention_enqueue_many?([]), do: false
+
+  defp indexed_retention_enqueue_many?(tasks) when is_list(tasks) do
+    Enum.all?(tasks, &indexed_retention_delete_task?/1)
+  end
+
+  defp indexed_retention_delete_task?(%{type: type, path: path} = task)
+       when type in [:file, :dir, :indexed_dir] and is_binary(path) do
+    not pidx_actual_delete_task?(task) and not ephemeral_delete_task?(task) and
+      actual_index_delete_task(task) != :ignore
+  end
+
+  defp indexed_retention_delete_task?(_task), do: false
+
+  defp enqueue_indexed_retention_task_result(state, %{type: type, path: path} = task, opts)
+       when type in [:file, :dir, :indexed_dir] and is_binary(path) do
+    key = task_key(type, path)
+    task = Map.put(task, :path, elem(key, 1))
+    count_metrics? = Keyword.get(opts, :count_metrics?, true)
+    actual_index_mark = actual_index_delete_task(task)
+
+    cond do
+      completed_key?(state, key) ->
+        {Map.update!(state, :skipped_completed, &(&1 + 1)), :accepted, nil}
+
+      Map.has_key?(state.tasks, key) ->
+        existing = Map.fetch!(state.tasks, key)
+        merged = merge_task(existing, task)
+        metrics_delta = merged_task_metrics_delta(existing, merged)
+        tasks = Map.put(state.tasks, key, merged)
+
+        state =
+          if count_metrics? do
+            apply_enqueue_metrics(%{state | tasks: tasks}, type, metrics_delta)
+          else
+            %{state | tasks: tasks}
+          end
+
+        trace_delete_queue_enqueued(type, task, key)
+        {state, :accepted, nil}
+
+      enforce_queue_limits?(opts) and queued_type_limit_exhausted?(state, type) ->
+        {increment_rejected_task(state, type), :rejected, nil}
+
+      true ->
+        state =
+          if count_metrics? do
+            apply_enqueue_metrics(
+              %{state | tasks: Map.put(state.tasks, key, task)},
+              type,
+              task_bytes(task)
+            )
+          else
+            %{state | tasks: Map.put(state.tasks, key, task)}
+          end
+
+        {state, actual_index_mark_entry} =
+          if MapSet.member?(state.queued_keys, key) do
+            {state, nil}
+          else
+            volume_key = volume_key(task, state)
+
+            state =
+              %{
+                state
+                | queued_keys: MapSet.put(state.queued_keys, key),
+                  task_volumes: Map.put(state.task_volumes, key, volume_key)
+              }
+              |> increment_queued_task_counts(key, volume_key)
+              |> enqueue_volume_task(volume_key, key, :back)
+
+            {state, actual_index_mark_entry(actual_index_mark)}
+          end
+
+        trace_delete_queue_enqueued(type, task, key)
+        {state, :accepted, actual_index_mark_entry}
+    end
+  end
 
   defp collect_pending_journal_entry(
          {:accepted, {:pending_journal, task, volume_key, _timings}},
