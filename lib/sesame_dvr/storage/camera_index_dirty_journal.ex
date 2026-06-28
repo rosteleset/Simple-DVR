@@ -5,6 +5,8 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
   import Bitwise, only: [band: 2]
 
+  require Logger
+
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.RuntimeEnv
@@ -93,8 +95,19 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
 
   def replay_volumes(volumes, opts \\ []) when is_list(volumes) do
     if enabled?(opts) do
+      started_ms = monotonic_ms()
+
+      Logger.info(
+        "camera index dirty journal recovery starting volumes=#{length(volumes)} native_cidx_materializer=#{native_cidx_materializer_enabled?(opts)}"
+      )
+
       Enum.reduce(volumes, replay_empty_stats(), fn volume, stats ->
         merge_replay_stats(stats, replay_volume(volume, opts))
+      end)
+      |> tap(fn stats ->
+        Logger.info(
+          "camera index dirty journal recovery completed volumes=#{length(volumes)} pending_cameras=#{stats.pendingCameras} pending_hours=#{stats.pendingHours} elapsed_ms=#{elapsed_ms(started_ms)}"
+        )
       end)
     else
       replay_empty_stats()
@@ -453,14 +466,52 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
   end
 
   defp replay_volume_direct(%Volume{} = volume, opts) do
+    started_ms = monotonic_ms()
     files = cycle_files_for_volume(volume, opts)
-    pending = files |> records_from_files(opts) |> reduce_records()
+    file_count = length(files)
+
+    Logger.info(
+      "camera index dirty journal recovery volume started volume_id=#{volume.id} root=#{volume.root} files=#{file_count}"
+    )
+
+    read_started_ms = monotonic_ms()
+    records = records_from_files(files, opts)
+
+    Logger.info(
+      "camera index dirty journal recovery volume read volume_id=#{volume.id} files=#{file_count} records=#{length(records)} elapsed_ms=#{elapsed_ms(read_started_ms)}"
+    )
+
+    reduce_started_ms = monotonic_ms()
+    pending = reduce_records(records)
     expected_pending_hours = pending_hour_count(pending)
+
+    Logger.info(
+      "camera index dirty journal recovery volume reduced volume_id=#{volume.id} pending_cameras=#{map_size(pending)} pending_hours=#{expected_pending_hours} elapsed_ms=#{elapsed_ms(reduce_started_ms)}"
+    )
+
+    restore_started_ms = monotonic_ms()
     stats = restore_pending_entries(pending, volume, opts)
 
+    Logger.info(
+      "camera index dirty journal recovery volume restored volume_id=#{volume.id} pending_cameras=#{stats.pendingCameras} pending_hours=#{stats.pendingHours} expected_pending_hours=#{expected_pending_hours} elapsed_ms=#{elapsed_ms(restore_started_ms)}"
+    )
+
     if stats.pendingHours >= expected_pending_hours do
+      cleanup_started_ms = monotonic_ms()
       finish_cycle_direct(files, opts)
+
+      Logger.info(
+        "camera index dirty journal recovery volume cleaned volume_id=#{volume.id} files=#{file_count} elapsed_ms=#{elapsed_ms(cleanup_started_ms)}"
+      )
+    else
+      Logger.warning(
+        "camera index dirty journal recovery volume kept journal volume_id=#{volume.id} restored_pending_hours=#{stats.pendingHours} expected_pending_hours=#{expected_pending_hours}"
+      )
     end
+
+    Logger.info(
+      "camera index dirty journal recovery volume completed volume_id=#{volume.id} elapsed_ms=#{elapsed_ms(started_ms)}"
+    )
 
     stats
   end
@@ -1015,6 +1066,10 @@ defmodule SesameDvr.Storage.CameraIndexDirtyJournal do
       RuntimeEnv.app_env_bool(:native_cidx_materializer_enabled, false)
     end)
   end
+
+  defp monotonic_ms, do: System.monotonic_time(:millisecond)
+
+  defp elapsed_ms(started_ms), do: max(monotonic_ms() - started_ms, 0)
 
   defp dirty_put_record(%{} = entry) do
     case dirty_put_record_fields(entry) do
