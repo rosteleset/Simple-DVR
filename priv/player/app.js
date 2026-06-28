@@ -2784,14 +2784,43 @@
     });
     if (!view) return;
 
-    const loaded = mergeSimpleSpans(loadedSpans);
-    const unknown = timelineMissingSpans(view, loaded);
-    for (const segment of unknown) appendUnknown(segment.from, segment.to, span);
+    const availableSpans = timelineAvailableSpansForView(view);
+    const outsideSpans = timelineMissingSpans(view, availableSpans);
+    for (const segment of outsideSpans) appendOutsideTimeline(segment.from, segment.to, span);
 
-    for (const loadedSpan of loaded) {
-      const ranges = clipVisibleRangesToSpan(visibleRanges, loadedSpan.from, loadedSpan.to);
-      appendGaps(ranges, span, loadedSpan.from, loadedSpan.to);
+    const loaded = mergeSimpleSpans(loadedSpans);
+
+    for (const availableSpan of availableSpans) {
+      const loadedInsideAvailable = clipSpansToSpan(loaded, availableSpan.from, availableSpan.to);
+      const unknown = timelineMissingSpans(availableSpan, loadedInsideAvailable);
+      for (const segment of unknown) appendUnknown(segment.from, segment.to, span);
+
+      for (const loadedSpan of loadedInsideAvailable) {
+        const ranges = clipVisibleRangesToSpan(visibleRanges, loadedSpan.from, loadedSpan.to);
+        appendGaps(ranges, span, loadedSpan.from, loadedSpan.to);
+      }
     }
+  }
+
+  function timelineAvailableSpansForView(view) {
+    const start = Number.isFinite(state.recordingStart) ? state.recordingStart : state.ranges[0]?.from;
+    const end = Number.isFinite(state.recordingEnd) ? state.recordingEnd : rangeListEnd(state.ranges);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+      return [{ from: view.from, to: view.to }];
+    }
+
+    const from = Math.max(view.from, start);
+    const to = Math.min(view.to, end);
+    return to > from ? [{ from, to }] : [];
+  }
+
+  function clipSpansToSpan(spans, from, to) {
+    return mergeSimpleSpans(
+      spans.map((span) => ({
+        from: Math.max(from, span.from),
+        to: Math.min(to, span.to)
+      }))
+    );
   }
 
   function timelineMissingSpans(view, coverage) {
@@ -2830,6 +2859,10 @@
 
   function appendUnknown(start, end, span) {
     appendBar("unknown-bar", start, end, span, "; информация об архиве ещё загружается");
+  }
+
+  function appendOutsideTimeline(start, end, span) {
+    appendBar("outside-timeline-bar", start, end, span, "; вне доступного timeline потока");
   }
 
   function appendGap(start, end, span) {

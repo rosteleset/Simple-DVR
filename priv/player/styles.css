@@ -574,6 +574,7 @@ video {
 .gap-bar,
 .future-bar,
 .unknown-bar,
+.outside-timeline-bar,
 .motion-event-bar {
   position: absolute;
   border-radius: 0;
@@ -582,7 +583,8 @@ video {
 .range-bar,
 .gap-bar,
 .future-bar,
-.unknown-bar {
+.unknown-bar,
+.outside-timeline-bar {
   top: 38px;
   height: 10px;
 }
@@ -607,6 +609,10 @@ video {
 
 .unknown-bar {
   background: rgba(139, 149, 163, 0.48);
+}
+
+.outside-timeline-bar {
+  background: rgba(0, 0, 0, 0.72);
 }
 
 .motion-event-bar {
