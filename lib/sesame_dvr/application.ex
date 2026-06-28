@@ -96,6 +96,7 @@ defmodule SesameDvr.Application do
       {SesameDvr.Archive.StorageMap, []},
       {SesameDvr.Storage.CatalogRepairQueue, []},
       {Task.Supervisor, name: SesameDvr.PreviewTaskSupervisor},
+      {SesameDvr.Previews.JPEGGeneratorQueue, []},
       {Task.Supervisor, name: SesameDvr.FFprobeTaskSupervisor}
     ]
     |> Enum.reject(&is_nil/1)

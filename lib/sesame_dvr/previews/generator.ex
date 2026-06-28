@@ -13,6 +13,7 @@ defmodule SesameDvr.Previews.Generator do
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Native.FFmpegIngest
+  alias SesameDvr.Previews.JPEGGeneratorQueue
   alias SesameDvr.Previews.MemoryCache
   alias SesameDvr.Previews.NativeQueue
   alias SesameDvr.Profiling
@@ -20,6 +21,8 @@ defmodule SesameDvr.Previews.Generator do
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.PreviewActualIndex
   alias SesameDvr.Storage.RawFileIO
+
+  @commit_attempt_table :sesame_dvr_preview_commit_attempts
 
   @jpeg_preview_widths %{
     "240p" => 240,
@@ -48,6 +51,24 @@ defmodule SesameDvr.Previews.Generator do
     Profiling.span("previews.generator.enqueue", %{camera: camera_name}, fn ->
       do_generate_async(camera_name, entry)
     end)
+  end
+
+  def generate_for_committed_segment(
+        camera_name,
+        %{relative: _relative, full_path: _full_path} = entry
+      )
+      when is_binary(camera_name) do
+    config = Store.get()
+
+    with true <- config.preview_enabled != false,
+         %Camera{} = camera <- camera_by_name(config, camera_name),
+         latest_key when is_binary(latest_key) <- preview_key(camera, entry),
+         true <- preview_commit_due?(camera_name, latest_key, config.preview_min_interval_ms) do
+      maybe_enqueue_committed_jpeg(config, camera_name, entry)
+      maybe_start_committed_mp4_task(config, camera_name, entry)
+    else
+      _other -> :ok
+    end
   end
 
   def generate(camera_name, %{relative: _relative, full_path: _full_path} = entry, format)
@@ -110,6 +131,25 @@ defmodule SesameDvr.Previews.Generator do
     end
   end
 
+  def mp4_target_for_segment_target(%Config{} = config, %Camera{} = camera, target)
+      when is_map(target) do
+    with true <- config.preview_enabled != false,
+         true <- config.preview_mp4_cache_enabled,
+         false <- Camera.static_image?(camera),
+         entry <- segment_target_entry(target),
+         mode <- preview_target_mode(camera, entry),
+         target <- mp4_target_for_mode(config, camera, entry, mode) do
+      Map.merge(target, %{
+        format: :mp4,
+        duration: config.preview_duration,
+        settings_hash: preview_settings_hash(config, :mp4),
+        min_interval_ms: max(normalize_min_interval_ms(config.preview_min_interval_ms), 0)
+      })
+    else
+      _other -> nil
+    end
+  end
+
   defp do_generate(camera_name) do
     case SegmentIndex.latest_entry(camera_name) do
       nil ->
@@ -124,11 +164,21 @@ defmodule SesameDvr.Previews.Generator do
     do_generate(camera_name, entry, [:jpg, :mp4])
   end
 
-  defp do_generate_async(camera_name, %{relative: relative, full_path: full_path} = entry) do
+  defp do_generate_async(
+         camera_name,
+         %{relative: relative, full_path: full_path} = entry,
+         formats \\ [:jpg, :mp4]
+       ) do
     config = Store.get()
 
     if StorageLayout.self_initializing?(relative) do
-      enqueue_self_initializing_previews(config, camera_name, full_path, entry)
+      enqueue_self_initializing_previews(
+        config,
+        camera_name,
+        full_path,
+        entry,
+        MapSet.new(formats)
+      )
     else
       :ok
     end
@@ -142,6 +192,162 @@ defmodule SesameDvr.Previews.Generator do
     else
       :ok
     end
+  end
+
+  defp preview_commit_due?(camera_name, latest_key, min_interval_ms) do
+    now_ms = System.monotonic_time(:millisecond)
+    min_interval_ms = max(normalize_min_interval_ms(min_interval_ms), 0)
+    table = ensure_commit_attempt_table()
+
+    due? =
+      case :ets.lookup(table, camera_name) do
+        [{^camera_name, ^latest_key, _last_attempted_at_ms}] ->
+          false
+
+        [{^camera_name, _last_key, last_attempted_at_ms}]
+        when is_integer(last_attempted_at_ms) and min_interval_ms > 0 ->
+          now_ms - last_attempted_at_ms >= min_interval_ms
+
+        _other ->
+          true
+      end
+
+    if due? do
+      :ets.insert(table, {camera_name, latest_key, now_ms})
+    end
+
+    due?
+  end
+
+  defp normalize_min_interval_ms(value) when is_integer(value), do: value
+  defp normalize_min_interval_ms(_value), do: 0
+
+  defp maybe_enqueue_committed_jpeg(%Config{preview_jpeg_enabled: true}, camera_name, entry) do
+    case JPEGGeneratorQueue.enqueue(camera_name, entry) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.debug("jpeg preview enqueue failed for #{camera_name}: #{inspect(reason)}")
+        :ok
+
+      _other ->
+        :ok
+    end
+  end
+
+  defp maybe_enqueue_committed_jpeg(_config, _camera_name, _entry), do: :ok
+
+  defp maybe_start_committed_mp4_task(
+         %Config{preview_mp4_cache_enabled: true},
+         camera_name,
+         entry
+       ) do
+    start_committed_preview_task(camera_name, entry, [:mp4])
+  end
+
+  defp maybe_start_committed_mp4_task(_config, _camera_name, _entry), do: :ok
+
+  defp start_committed_preview_task(camera_name, entry, formats) do
+    case Task.Supervisor.start_child(SesameDvr.PreviewTaskSupervisor, fn ->
+           Process.flag(:priority, :low)
+
+           Profiling.span("previews.generator.commit_enqueue", %{camera: camera_name}, fn ->
+             do_generate_async(camera_name, entry, formats)
+           end)
+         end) do
+      {:ok, _pid} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.debug(
+          "failed to start committed preview task for #{camera_name}: #{inspect(reason)}"
+        )
+
+        :ok
+    end
+  catch
+    :exit, reason ->
+      Logger.debug(
+        "failed to schedule committed preview task for #{camera_name}: #{inspect(reason)}"
+      )
+
+      :ok
+  end
+
+  defp ensure_commit_attempt_table do
+    case :ets.whereis(@commit_attempt_table) do
+      :undefined ->
+        try do
+          :ets.new(@commit_attempt_table, [
+            :named_table,
+            :public,
+            :set,
+            read_concurrency: true,
+            write_concurrency: true
+          ])
+        rescue
+          ArgumentError ->
+            case :ets.whereis(@commit_attempt_table) do
+              :undefined -> ensure_commit_attempt_table()
+              table -> table
+            end
+        end
+
+      table ->
+        table
+    end
+  end
+
+  defp segment_target_entry(target) when is_map(target) do
+    %{
+      relative: Map.get(target, :relative),
+      full_path: Map.get(target, :segment_path),
+      hour_key: Map.get(target, :hour_key),
+      unix: unix_from_target(target),
+      unix_ms: Map.get(target, :unix_ms),
+      layout: Map.get(target, :layout, :archive_fmp4),
+      volume_id: Map.get(target, :volume_id)
+    }
+  end
+
+  defp unix_from_target(%{unix_ms: unix_ms}) when is_integer(unix_ms), do: div(unix_ms, 1_000)
+  defp unix_from_target(%{unix: unix}) when is_integer(unix), do: unix
+  defp unix_from_target(_target), do: nil
+
+  defp preview_target_mode(%Camera{archive_enabled: false}, %{volume_id: volume_id})
+       when is_binary(volume_id) do
+    if volume_id == LiveBuffer.memory_volume_id(),
+      do: :memory_live_buffer,
+      else: :disk_live_buffer
+  end
+
+  defp preview_target_mode(_camera, _entry), do: :archive
+
+  defp mp4_target_for_mode(_config, _camera, _entry, :memory_live_buffer) do
+    %{
+      mode: :memory_live_buffer,
+      path: "",
+      tmp_path: ""
+    }
+  end
+
+  defp mp4_target_for_mode(config, camera, entry, mode)
+       when mode in [:archive, :disk_live_buffer] do
+    with preview_path when is_binary(preview_path) <-
+           preview_path(config, camera.name, entry, :mp4) do
+      %{
+        mode: mode,
+        path: preview_path,
+        tmp_path: preview_tmp_path(preview_path)
+      }
+    end
+  end
+
+  defp mp4_target_for_mode(_config, _camera, _entry, _mode), do: nil
+
+  defp preview_tmp_path(preview_path) when is_binary(preview_path) do
+    "#{preview_path}.#{System.unique_integer([:positive, :monotonic])}.tmp"
   end
 
   defp preview_key_from_unix(unix) do
@@ -267,7 +473,7 @@ defmodule SesameDvr.Previews.Generator do
     end
   end
 
-  defp enqueue_self_initializing_previews(config, camera_name, segment_path, entry) do
+  defp enqueue_self_initializing_previews(config, camera_name, segment_path, entry, formats) do
     cond do
       memory_live_buffer_preview_entry?(entry) ->
         generate_memory_live_buffer_previews(
@@ -275,7 +481,7 @@ defmodule SesameDvr.Previews.Generator do
           camera_name,
           segment_path,
           entry,
-          MapSet.new([:jpg, :mp4])
+          formats
         )
 
       live_buffer_preview_entry?(config, camera_name, entry) ->
@@ -284,11 +490,11 @@ defmodule SesameDvr.Previews.Generator do
           camera_name,
           segment_path,
           entry,
-          MapSet.new([:jpg, :mp4])
+          formats
         )
 
       true ->
-        case native_preview_intent(config, camera_name, segment_path, entry) do
+        case native_preview_intent(config, camera_name, segment_path, entry, formats) do
           {:ok, intent} ->
             case NativeQueue.enqueue(intent) do
               :ok ->
@@ -300,7 +506,7 @@ defmodule SesameDvr.Previews.Generator do
                   camera_name,
                   segment_path,
                   entry,
-                  MapSet.new([:jpg, :mp4])
+                  formats
                 )
 
               {:error, _reason} ->
@@ -309,7 +515,7 @@ defmodule SesameDvr.Previews.Generator do
                   camera_name,
                   segment_path,
                   entry,
-                  MapSet.new([:jpg, :mp4])
+                  formats
                 )
             end
 
@@ -319,18 +525,18 @@ defmodule SesameDvr.Previews.Generator do
     end
   end
 
-  defp native_preview_intent(config, camera_name, segment_path, entry) do
+  defp native_preview_intent(config, camera_name, segment_path, entry, formats) do
     with volume_id when is_binary(volume_id) <- Map.get(entry, :volume_id),
          %Volume{} = volume <- Config.storage_volume(config, volume_id),
          hour_key when is_binary(hour_key) <- Map.get(entry, :hour_key),
          unix_ms when is_integer(unix_ms) <- entry_unix_ms(entry) do
       mp4_path =
-        if config.preview_mp4_cache_enabled do
+        if MapSet.member?(formats, :mp4) and config.preview_mp4_cache_enabled do
           preview_path(config, camera_name, entry, :mp4)
         end
 
       jpg_path =
-        if config.preview_jpeg_enabled do
+        if MapSet.member?(formats, :jpg) and config.preview_jpeg_enabled do
           preview_path(config, camera_name, entry, :jpg)
         end
 

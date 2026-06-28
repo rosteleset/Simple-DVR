@@ -274,6 +274,61 @@ Playback, preview controllers, timeline/status consumers должны читат
 Критично: свежие сегменты головы доступны из actual state до того, как `.cidx`
 успел обновиться.
 
+## Целевой flow preview записи головы
+
+Preview должен быть частью ingest/actual-index lifecycle, а не отдельным
+поздним scan-only pipeline-ом.
+
+1. Для камер с включенным MP4 preview `ArchiveTargetBroker` при выдаче места
+   записи проверяет preview freshness policy:
+   - `preview_mp4_cache_enabled`;
+   - `preview_duration`;
+   - минимальную частоту генерации / `preview_min_interval_ms`;
+   - settings hash текущего preview policy;
+   - наличие более свежего preview в PIDX Actual.
+2. Если MP4 preview нужен, target plan для native ingest содержит не только
+   segment target, но и preview target:
+   - `preview_path`;
+   - `preview_tmp_path`;
+   - `preview_duration`;
+   - `preview_settings_hash`;
+   - `preview_mode` (`archive`, `disk_live_buffer`, `memory_live_buffer`).
+3. Для обычного archive native ingest пишет MP4 preview сразу в финальную
+   `.previews` папку часа через temp+rename. Копию после создания делать нельзя,
+   если native может сразу получить правильный final target path.
+4. Для disk live-buffer native ingest пишет live preview в
+   `<volume>/live-buffer/segments/<camera>/<hour>/.previews/...` через
+   temp+rename. Это именно тот path, который потом должен читать read-path.
+5. Для memory live-buffer native ingest не пишет файл, а сохраняет preview
+   payload в native/memory preview store с тем же freshness contract, что и
+   live-buffer segment payload.
+6. После успешного segment commit native actual-state engine получает один
+   fact, который включает:
+   - `segment_committed` для HIDX Actual;
+   - camera/hour summary update для CIDX Actual;
+   - `preview_generated` для PIDX Actual, если MP4 preview был создан.
+7. PIDX Actual сразу делает preview видимым для read-path. `.pidx`
+   materialization может отставать и коалесцировать изменения, но read-path не
+   должен ждать `.pidx`.
+8. Ошибка preview generation не должна откатывать segment commit. Она
+   записывается в diagnostics, а PIDX Actual не получает ложный
+   `preview_generated`.
+9. JPEG preview не должен блокировать ingest hot path. После успешного MP4
+   preview/segment commit PIDX/Preview Actual кладет задачу в отдельную
+   `JPEGGenerator` queue. JPEG queue читает свежий MP4 preview или source
+   segment/payload и после успешной генерации уведомляет PIDX Actual
+   `preview_generated(..., format=jpg)`.
+
+Критично: life-preview запрос всегда должен отдавать самый свежий доступный
+preview. Для disk live-buffer read-path/PIDX lookup должен читать preview state
+из `live-buffer-disk:<base-volume>` volumes, а не из обычных archive volumes.
+Для memory live-buffer read-path сначала проверяет memory preview store и только
+потом PIDX Actual.
+
+Критично: внешние модули не должны знать о `.pidx`, disk mirror или generation
+diff. Они могут только сообщать факты (`segment_committed`,
+`preview_generated`) и читать PIDX Actual snapshot/nearest/latest.
+
 ## Целевой flow удаления хвоста
 
 1. Retention planner смотрит `ActualHourState`, а не `.cidx`.
@@ -612,6 +667,15 @@ fallback. Repair - отдельный явный режим. Глобальны�
 ### Phase 7.5. Preview PIDX Actual
 
 - Ввести PIDX Actual как owner preview placement state.
+- `ArchiveTargetBroker` должен выдавать native ingest preview target для MP4
+  preview, когда freshness policy требует новый preview.
+- Native ingest должен писать MP4 preview в final read-path location через
+  temp+rename для archive/disk live-buffer или в memory preview store для
+  memory live-buffer.
+- `segment_committed` fact должен расшириться preview частью:
+  `preview_generated(..., format=mp4)`, если MP4 preview был успешно создан.
+- JPEG generation выносится в отдельную `JPEGGenerator` queue, которая не
+  блокирует ingest commit и после успеха уведомляет PIDX Actual.
 - Retention planner переводится с sync `.pidx` refresh на enqueue facts в PIDX
   Actual/materializer.
 - PIDX materializer коалесцирует changed/deleted hours и только он читает/пишет
@@ -795,3 +859,8 @@ fallback. Repair - отдельный явный режим. Глобальны�
   `HIDX disk mirror cache`, `CIDX actual cache`, `CIDX disk mirror cache`.
 - Dashboard показывает actual vs disk materialized lag по hidx/cidx и legacy
   direct-read/direct-write counters.
+- MP4 preview для archive/disk live-buffer создается native ingest path-ом сразу
+  в final `.previews` location через temp+rename, без последующей копии.
+- Life-preview read-path всегда берет самый свежий preview из memory store или
+  PIDX Actual, включая `live-buffer-disk:*` volumes для disk live-buffer камер.
+- JPEG preview создается отдельной очередью и не блокирует segment commit.

@@ -17,11 +17,15 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Native.FFmpegIngest
+  alias SesameDvr.Previews.Generator, as: PreviewGenerator
+  alias SesameDvr.Previews.JPEGGeneratorQueue, as: PreviewJPEGGeneratorQueue
+  alias SesameDvr.Previews.MemoryCache, as: PreviewMemoryCache
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
+  alias SesameDvr.Storage.PreviewActualIndex
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
   alias SesameDvr.Timelapse.Metrics, as: TimelapseMetrics
@@ -240,9 +244,9 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
       case archive_segment_target(config, camera, unix_ms, state) do
         {{:ok, target}, state} ->
           target = maybe_benchmark_archive_target(target, output_mode)
+          target = maybe_put_preview_target(target, config, camera)
 
-          {{:ok, Map.take(target, [:volume_id, :tmp_path, :segment_path, :relative, :hour_key])},
-           state}
+          {{:ok, archive_target_response(target)}, state}
 
         {{:error, _reason} = error, state} ->
           {error, state}
@@ -286,7 +290,10 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   defp archive_target(%{config: config} = context, camera_name, unix_ms) do
     with {:ok, camera} <- fetch_camera(context, camera_name),
          {:ok, target} <- FileContract.archive_segment_target(config, camera, unix_ms) do
-      {:ok, Map.take(target, [:volume_id, :tmp_path, :segment_path, :relative, :hour_key])}
+      {:ok,
+       target
+       |> maybe_put_preview_target(config, camera)
+       |> archive_target_response()}
     else
       {:error, _reason} = error -> error
       :error -> {:error, :camera_not_found}
@@ -298,6 +305,18 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   catch
     kind, reason ->
       {:error, {kind, reason}}
+  end
+
+  defp archive_target_response(target) when is_map(target) do
+    Map.take(target, [:volume_id, :tmp_path, :segment_path, :relative, :hour_key, :preview_target])
+  end
+
+  defp maybe_put_preview_target(target, %Config{} = config, %Camera{} = camera)
+       when is_map(target) do
+    case PreviewGenerator.mp4_target_for_segment_target(config, camera, target) do
+      %{} = preview_target -> Map.put(target, :preview_target, preview_target)
+      _other -> target
+    end
   end
 
   defp archive_segment_target(config, camera, unix_ms, state) do
@@ -474,6 +493,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
         segment_index_metadata
       )
 
+      maybe_register_or_generate_preview(config, camera, segment_index_metadata, segment_metadata)
       maybe_generate_timelapse(config, camera, segment_index_metadata)
 
       limit = live_buffer_segment_limit(config, camera) || live_buffer_limit(config)
@@ -489,6 +509,13 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
           camera.name,
           target.segment_path,
           segment_index_metadata
+        )
+
+        maybe_register_or_generate_preview(
+          config,
+          camera,
+          segment_index_metadata,
+          segment_metadata
         )
 
         maybe_generate_timelapse(config, camera, segment_index_metadata)
@@ -554,6 +581,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     }
     |> Map.merge(normalize_mp4_metadata(metadata))
     |> maybe_put_native_hour_index(metadata)
+    |> maybe_put_preview_target_metadata(metadata)
+    |> maybe_put_preview_generated_metadata(metadata)
   end
 
   defp segment_metadata(_duration, metadata) do
@@ -564,6 +593,8 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
     }
     |> Map.merge(normalize_mp4_metadata(metadata))
     |> maybe_put_native_hour_index(metadata)
+    |> maybe_put_preview_target_metadata(metadata)
+    |> maybe_put_preview_generated_metadata(metadata)
   end
 
   defp segment_layout(%{layout: :hls_passthrough}), do: :hls_passthrough
@@ -598,6 +629,90 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   end
 
   defp maybe_put_native_hour_index(segment_metadata, _metadata), do: segment_metadata
+
+  defp maybe_put_preview_target_metadata(segment_metadata, %{preview_target: %{} = target}) do
+    put_preview_target_metadata(segment_metadata, target)
+  end
+
+  defp maybe_put_preview_target_metadata(segment_metadata, %{"previewTarget" => %{} = target}) do
+    put_preview_target_metadata(segment_metadata, target)
+  end
+
+  defp maybe_put_preview_target_metadata(segment_metadata, %{"preview_target" => %{} = target}) do
+    put_preview_target_metadata(segment_metadata, target)
+  end
+
+  defp maybe_put_preview_target_metadata(segment_metadata, _metadata), do: segment_metadata
+
+  defp maybe_put_preview_generated_metadata(segment_metadata, %{
+         preview_generated: %{} = generated
+       }) do
+    put_preview_generated_metadata(segment_metadata, generated)
+  end
+
+  defp maybe_put_preview_generated_metadata(
+         segment_metadata,
+         %{"previewGenerated" => %{} = generated}
+       ) do
+    put_preview_generated_metadata(segment_metadata, generated)
+  end
+
+  defp maybe_put_preview_generated_metadata(
+         segment_metadata,
+         %{"preview_generated" => %{} = generated}
+       ) do
+    put_preview_generated_metadata(segment_metadata, generated)
+  end
+
+  defp maybe_put_preview_generated_metadata(segment_metadata, _metadata), do: segment_metadata
+
+  defp put_preview_generated_metadata(segment_metadata, generated) do
+    preview_generated = %{
+      target: preview_target_value(generated, :target),
+      mode: preview_target_value(generated, :mode),
+      format: preview_target_value(generated, :format),
+      payload: preview_target_value(generated, :payload),
+      volume_id: preview_target_value(generated, :volume_id),
+      volume_root: preview_target_value(generated, :volume_root),
+      writer_id: preview_target_value(generated, :writer_id),
+      camera: preview_target_value(generated, :camera),
+      hour_key: preview_target_value(generated, :hour_key),
+      preview_path: preview_target_value(generated, :preview_path),
+      unix_ms: preview_target_value(generated, :unix_ms),
+      source_segment_path: preview_target_value(generated, :source_segment_path),
+      settings_hash: preview_target_value(generated, :settings_hash),
+      size: preview_target_value(generated, :size),
+      mtime: preview_target_value(generated, :mtime)
+    }
+
+    Map.put(segment_metadata, :preview_generated, preview_generated)
+  end
+
+  defp put_preview_target_metadata(segment_metadata, target) do
+    preview_target = %{
+      mode: preview_target_value(target, :mode),
+      format: preview_target_value(target, :format),
+      path: preview_target_value(target, :path),
+      tmp_path: preview_target_value(target, :tmp_path),
+      duration: preview_target_value(target, :duration),
+      settings_hash: preview_target_value(target, :settings_hash),
+      min_interval_ms: preview_target_value(target, :min_interval_ms)
+    }
+
+    Map.put(segment_metadata, :preview_target, preview_target)
+  end
+
+  defp preview_target_value(target, key) when is_map(target) do
+    camel_key =
+      key
+      |> Atom.to_string()
+      |> Macro.camelize()
+      |> then(fn <<first::binary-size(1), rest::binary>> -> String.downcase(first) <> rest end)
+
+    Map.get(target, key) ||
+      Map.get(target, Atom.to_string(key)) ||
+      Map.get(target, camel_key)
+  end
 
   defp maybe_put_byterange_metadata(metadata, key, %{offset: offset, length: length})
        when is_integer(offset) and offset >= 0 and is_integer(length) and length > 0 do
@@ -659,6 +774,213 @@ defmodule SesameDvr.Ingest.ArchiveTargetBroker do
   catch
     :exit, reason ->
       Logger.debug("failed to schedule timelapse task for #{camera.name}: #{inspect(reason)}")
+      :ok
+  end
+
+  defp maybe_register_or_generate_preview(config, camera, entry, segment_metadata) do
+    case maybe_register_native_generated_preview(config, camera, entry, segment_metadata) do
+      :registered -> maybe_enqueue_jpeg_preview(config, camera, entry)
+      _other -> maybe_generate_preview(camera, entry)
+    end
+  end
+
+  defp maybe_register_native_generated_preview(
+         %Config{} = config,
+         %Camera{} = camera,
+         entry,
+         %{preview_generated: %{} = generated} = segment_metadata
+       ) do
+    target = preview_target_value(generated, :target) || %{}
+
+    mode =
+      normalize_preview_mode(
+        preview_target_value(generated, :mode) || preview_target_value(target, :mode)
+      )
+
+    format =
+      normalize_preview_format(
+        preview_target_value(generated, :format) || preview_target_value(target, :format)
+      )
+
+    cond do
+      mode == :memory_live_buffer and format in [:mp4, :jpg] and
+          is_binary(preview_target_value(generated, :payload)) ->
+        PreviewMemoryCache.put_latest(
+          camera.name,
+          format,
+          preview_target_value(generated, :payload),
+          memory_preview_attrs(entry, segment_metadata)
+        )
+
+        :registered
+
+      mode == :disk_live_buffer and format in [:mp4, :jpg] ->
+        case register_native_live_buffer_preview(config, camera, entry, generated, target, format) do
+          :ok -> :registered
+          _other -> :fallback
+        end
+
+      format in [:mp4, :jpg] ->
+        case register_native_archive_preview(camera, generated, target, format) do
+          :ok -> :registered
+          _other -> :fallback
+        end
+
+      true ->
+        :fallback
+    end
+  rescue
+    error ->
+      Logger.debug(
+        "native preview registration failed for #{camera.name}: #{Exception.message(error)}"
+      )
+
+      :fallback
+  catch
+    kind, reason ->
+      Logger.debug(
+        "native preview registration failed for #{camera.name}: #{inspect({kind, reason})}"
+      )
+
+      :fallback
+  end
+
+  defp maybe_register_native_generated_preview(_config, _camera, _entry, _segment_metadata),
+    do: :fallback
+
+  defp register_native_live_buffer_preview(config, camera, entry, generated, target, format) do
+    preview_path = preview_path_from_generated(generated, target)
+
+    if is_binary(preview_path) and preview_path != "" do
+      PreviewActualIndex.replace_latest_preview(config, camera.name, entry, format, preview_path,
+        assume_index_dir_exists: true,
+        settings_hash:
+          preview_target_value(generated, :settings_hash) ||
+            preview_target_value(target, :settings_hash) || ""
+      )
+    else
+      :fallback
+    end
+  end
+
+  defp register_native_archive_preview(camera, generated, target, format) do
+    preview_path = preview_path_from_generated(generated, target)
+    unix_ms = preview_target_value(generated, :unix_ms)
+    hour_key = preview_target_value(generated, :hour_key)
+    volume_id = preview_target_value(generated, :volume_id)
+    volume_root = preview_target_value(generated, :volume_root)
+
+    if is_binary(preview_path) and preview_path != "" and is_integer(unix_ms) and
+         is_binary(hour_key) and is_binary(volume_id) and is_binary(volume_root) do
+      PreviewActualIndex.preview_generated(
+        volume_id,
+        volume_root,
+        preview_target_value(generated, :writer_id) || "",
+        preview_target_value(generated, :camera) || camera.name,
+        hour_key,
+        preview_path,
+        unix_ms,
+        format,
+        preview_target_value(generated, :source_segment_path) || "",
+        preview_target_value(generated, :settings_hash) ||
+          preview_target_value(target, :settings_hash) || ""
+      )
+    else
+      :fallback
+    end
+  end
+
+  defp preview_path_from_generated(generated, target) do
+    preview_target_value(generated, :preview_path) ||
+      preview_target_value(generated, :path) ||
+      preview_target_value(target, :path)
+  end
+
+  defp memory_preview_attrs(entry, segment_metadata) do
+    %{
+      source_path: Map.get(entry, :full_path),
+      relative: Map.get(entry, :relative),
+      payload_ref: Map.get(segment_metadata, :payload_ref),
+      unix: Map.get(entry, :unix),
+      unix_ms: Map.get(entry, :unix_ms),
+      hour_key: Map.get(entry, :hour_key)
+    }
+  end
+
+  defp normalize_preview_mode(value) when is_atom(value), do: value
+
+  defp normalize_preview_mode(value) when is_binary(value) do
+    value
+    |> String.trim()
+    |> String.replace("-", "_")
+    |> case do
+      "archive" -> :archive
+      "disk_live_buffer" -> :disk_live_buffer
+      "memory_live_buffer" -> :memory_live_buffer
+      _other -> nil
+    end
+  end
+
+  defp normalize_preview_mode(_value), do: nil
+
+  defp normalize_preview_format(value) when value in [:mp4, :jpg], do: value
+
+  defp normalize_preview_format(value) when is_binary(value) do
+    case String.downcase(String.trim(value)) do
+      "mp4" -> :mp4
+      "jpg" -> :jpg
+      "jpeg" -> :jpg
+      _other -> nil
+    end
+  end
+
+  defp normalize_preview_format(_value), do: nil
+
+  defp maybe_enqueue_jpeg_preview(%Config{preview_enabled: false}, _camera, _entry), do: :ok
+
+  defp maybe_enqueue_jpeg_preview(
+         %Config{preview_jpeg_enabled: true},
+         %Camera{} = camera,
+         segment_index_metadata
+       ) do
+    case PreviewJPEGGeneratorQueue.enqueue(camera.name, segment_index_metadata) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.debug("failed to enqueue jpeg preview for #{camera.name}: #{inspect(reason)}")
+        :ok
+
+      _other ->
+        :ok
+    end
+  catch
+    :exit, reason ->
+      Logger.debug("failed to enqueue jpeg preview for #{camera.name}: #{inspect(reason)}")
+      :ok
+
+    kind, reason ->
+      Logger.debug(
+        "failed to enqueue jpeg preview for #{camera.name}: #{inspect({kind, reason})}"
+      )
+
+      :ok
+  end
+
+  defp maybe_enqueue_jpeg_preview(_config, _camera, _entry), do: :ok
+
+  defp maybe_generate_preview(%Camera{} = camera, segment_index_metadata) do
+    PreviewGenerator.generate_for_committed_segment(camera.name, segment_index_metadata)
+  catch
+    :exit, reason ->
+      Logger.debug("failed to schedule preview task for #{camera.name}: #{inspect(reason)}")
+      :ok
+
+    kind, reason ->
+      Logger.debug(
+        "failed to schedule preview task for #{camera.name}: #{inspect({kind, reason})}"
+      )
+
       :ok
   end
 

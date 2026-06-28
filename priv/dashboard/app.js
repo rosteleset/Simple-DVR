@@ -2515,6 +2515,7 @@
         ["State", previewSchedulerStateText(previewScheduler)],
         ["Totals", previewSchedulerTotalsText(previewScheduler.totals || {})],
         ["Native queue", previewNativeQueueText(previewScheduler.nativeQueue || {})],
+        ["JPEG queue", previewJpegQueueText(previewScheduler.jpegQueue || {})],
         ["PIDX actual", previewPidxActualText(previewScheduler.pidxActual || {})]
       ],
       cardOptions
@@ -4352,6 +4353,24 @@
       `flushes ${formatCount(flusher.flushes)}`,
       `last ${formatMs(flusher.lastFlushMs)}`,
       `max ${formatMs(flusher.maxFlushMs)}`
+    ].filter(Boolean).join(" · ");
+  }
+
+  function previewJpegQueueText(queue) {
+    if (!queue || queue.status === "unavailable") return "unavailable";
+    if (queue.status === "error") return `error ${queue.reason || ""}`.trim();
+    return [
+      `pending ${formatCount(queue.pending)}`,
+      `active ${formatCount(queue.active)} / ${formatCount(queue.maxWorkers)}`,
+      `accepted ${formatCount(queue.accepted)}`,
+      queue.rejected ? `rejected ${formatCount(queue.rejected)}` : null,
+      `completed ${formatCount(queue.completed)}`,
+      queue.failed ? `failed ${formatCount(queue.failed)}` : null,
+      queue.unavailable ? `unavailable ${formatCount(queue.unavailable)}` : null,
+      `last ${formatMs(queue.lastMs)}`,
+      `max ${formatMs(queue.maxMs)}`,
+      `max pending ${formatCount(queue.maxPending)}`,
+      queue.lastError ? `last error ${queue.lastError}` : null
     ].filter(Boolean).join(" · ");
   }
 

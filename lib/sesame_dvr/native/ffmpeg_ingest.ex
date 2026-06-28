@@ -1861,6 +1861,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
       Map.get(target, :segment_path) || "",
       Map.get(target, :relative) || "",
       Map.get(target, :hour_key) || "",
+      preview_target_json(Map.get(target, :preview_target) || Map.get(target, "previewTarget")),
       ""
     )
   rescue
@@ -1870,11 +1871,68 @@ defmodule SesameDvr.Native.FFmpegIngest do
   end
 
   def resolve_archive_target(request_id, {:error, reason}) when is_integer(request_id) do
-    nif_resolve_archive_target(request_id, false, "", "", "", "", "", inspect(reason))
+    nif_resolve_archive_target(request_id, false, "", "", "", "", "", "", inspect(reason))
   rescue
     _error -> :unavailable
   catch
     :exit, _reason -> :unavailable
+  end
+
+  defp preview_target_json(%{} = target) do
+    Jason.encode!(%{
+      "mode" => preview_target_string(target, :mode),
+      "format" => preview_target_string(target, :format),
+      "path" => preview_target_string(target, :path),
+      "tmpPath" => preview_target_string(target, :tmp_path),
+      "settingsHash" => preview_target_string(target, :settings_hash),
+      "duration" => preview_target_number(target, :duration, 0.0),
+      "minIntervalMs" => normalize_int(preview_target_value(target, :min_interval_ms), 0)
+    })
+  rescue
+    _error -> ""
+  end
+
+  defp preview_target_json(_target), do: ""
+
+  defp preview_target_string(target, key) do
+    case preview_target_value(target, key) do
+      value when is_atom(value) -> Atom.to_string(value)
+      value when is_binary(value) -> value
+      value when is_integer(value) -> Integer.to_string(value)
+      value when is_float(value) -> Float.to_string(value)
+      _other -> ""
+    end
+  end
+
+  defp preview_target_number(target, key, default) do
+    case preview_target_value(target, key) do
+      value when is_integer(value) ->
+        value * 1.0
+
+      value when is_float(value) and value == value ->
+        value
+
+      value when is_binary(value) ->
+        case Float.parse(String.trim(value)) do
+          {parsed, ""} -> parsed
+          _other -> default
+        end
+
+      _other ->
+        default
+    end
+  end
+
+  defp preview_target_value(target, key) do
+    camel_key =
+      key
+      |> Atom.to_string()
+      |> Macro.camelize()
+      |> then(fn <<first::binary-size(1), rest::binary>> -> String.downcase(first) <> rest end)
+
+    Map.get(target, key) ||
+      Map.get(target, Atom.to_string(key)) ||
+      Map.get(target, camel_key)
   end
 
   def export_mp4(input_url, output_path) when is_binary(input_url) and is_binary(output_path) do
@@ -3106,6 +3164,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _segment_path,
          _relative,
          _hour_key,
+         _preview_target_json,
          _reason
        ),
        do: :erlang.nif_error(:nif_not_loaded)

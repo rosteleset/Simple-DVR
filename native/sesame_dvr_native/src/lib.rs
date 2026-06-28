@@ -3984,6 +3984,7 @@ struct IngestConfig {
 struct ArchiveTargetPlan {
     mode: ArchiveTargetPlanMode,
     volumes: Vec<ArchiveTargetPlanVolume>,
+    preview: Option<ArchivePreviewTargetPlan>,
     cursor: Arc<AtomicUsize>,
 }
 
@@ -4002,6 +4003,32 @@ struct ArchiveTargetPlanVolume {
 }
 
 #[derive(Clone)]
+struct ArchivePreviewTargetPlan {
+    mode: String,
+    format: String,
+    duration: f64,
+    settings_hash: String,
+    min_interval_ms: u64,
+}
+
+#[derive(Clone)]
+struct ArchivePreviewTarget {
+    mode: String,
+    format: String,
+    path: String,
+    tmp_path: String,
+    duration: f64,
+    settings_hash: String,
+    min_interval_ms: u64,
+}
+
+struct ArchivePreviewGenerated {
+    target: ArchivePreviewTarget,
+    fact: Option<PreviewGeneratedFact>,
+    payload: Option<Vec<u8>>,
+}
+
+#[derive(Clone)]
 struct ArchiveTarget {
     volume_id: String,
     volume_root: String,
@@ -4014,6 +4041,7 @@ struct ArchiveTarget {
     cidx_path: Option<String>,
     native_cidx_materializer: bool,
     memory_avio: bool,
+    preview_target: Option<ArchivePreviewTarget>,
 }
 
 #[derive(Clone)]
@@ -7164,7 +7192,7 @@ fn nif_actual_index_retention_delete_batch<'a>(
         }
 
         if task.kind == "hour"
-            && actual_index_state::write_retention_hour_deleted_dirty_journal(&task).is_err()
+            && actual_index_state::write_retention_hour_deleted_cidx_recovery_hint(&task).is_err()
         {
             failures.push((task.path.clone(), atoms::eio()));
             continue;
@@ -9650,6 +9678,7 @@ fn nif_resolve_archive_target(
     segment_path: String,
     relative: String,
     hour_key: String,
+    preview_target_json: String,
     reason: String,
 ) -> Atom {
     let sender = ARCHIVE_TARGET_REQUESTS
@@ -9658,6 +9687,15 @@ fn nif_resolve_archive_target(
         .and_then(|mut requests| requests.remove(&request_id));
 
     if let Some(sender) = sender {
+        let preview_target = if ok {
+            match archive_preview_target_from_json(&preview_target_json) {
+                Ok(preview_target) => preview_target,
+                Err(_reason) => None,
+            }
+        } else {
+            None
+        };
+
         let result = if ok {
             Ok(ArchiveTarget {
                 volume_id,
@@ -9671,6 +9709,7 @@ fn nif_resolve_archive_target(
                 cidx_path: None,
                 native_cidx_materializer: false,
                 memory_avio: false,
+                preview_target,
             })
         } else {
             Err(reason)
@@ -9755,12 +9794,126 @@ fn archive_target_plan_from_json(raw: &str) -> Result<Option<ArchiveTargetPlan>,
         .get("initialCursor")
         .and_then(|cursor| cursor.as_u64())
         .unwrap_or(0) as usize;
+    let preview = archive_preview_target_plan_from_value(value.get("preview"))?;
 
     Ok(Some(ArchiveTargetPlan {
         mode,
         volumes,
+        preview,
         cursor: Arc::new(AtomicUsize::new(initial_cursor)),
     }))
+}
+
+fn archive_preview_target_plan_from_value(
+    value: Option<&serde_json::Value>,
+) -> Result<Option<ArchivePreviewTargetPlan>, String> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let Some(_object) = value.as_object() else {
+        return Ok(None);
+    };
+
+    let mode = archive_json_string(value, &["mode"])
+        .map(str::trim)
+        .filter(|mode| !mode.is_empty())
+        .ok_or_else(|| "preview_missing_mode".to_string())?;
+    if !matches!(mode, "archive" | "disk_live_buffer" | "memory_live_buffer") {
+        return Err(format!("preview_unsupported_mode:{mode}"));
+    }
+
+    let format = archive_json_string(value, &["format"])
+        .map(str::trim)
+        .filter(|format| !format.is_empty())
+        .unwrap_or("mp4");
+    if format != "mp4" {
+        return Err(format!("preview_unsupported_format:{format}"));
+    }
+
+    let settings_hash = archive_json_string(value, &["settingsHash", "settings_hash"])
+        .map(str::trim)
+        .unwrap_or("");
+    let duration = archive_json_f64(value, &["duration"], 0.0);
+    let min_interval_ms = archive_json_u64(value, &["minIntervalMs", "min_interval_ms"], 0);
+
+    if mode.contains('\0') || format.contains('\0') || settings_hash.contains('\0') {
+        return Err("preview_invalid_nul".to_string());
+    }
+
+    Ok(Some(ArchivePreviewTargetPlan {
+        mode: mode.to_string(),
+        format: format.to_string(),
+        duration,
+        settings_hash: settings_hash.to_string(),
+        min_interval_ms,
+    }))
+}
+
+fn archive_preview_target_from_json(raw: &str) -> Result<Option<ArchivePreviewTarget>, String> {
+    let raw = raw.trim();
+
+    if raw.is_empty() {
+        return Ok(None);
+    }
+
+    let value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("preview_json_decode_failed:{e}"))?;
+    let Some(_object) = value.as_object() else {
+        return Ok(None);
+    };
+
+    let Some(plan) = archive_preview_target_plan_from_value(Some(&value))? else {
+        return Ok(None);
+    };
+
+    let path = archive_json_string(&value, &["path"])
+        .map(str::trim)
+        .unwrap_or("");
+    let tmp_path = archive_json_string(&value, &["tmpPath", "tmp_path"])
+        .map(str::trim)
+        .unwrap_or("");
+
+    if path.contains('\0') || tmp_path.contains('\0') {
+        return Err("preview_target_invalid_nul".to_string());
+    }
+
+    Ok(Some(ArchivePreviewTarget {
+        mode: plan.mode,
+        format: plan.format,
+        path: path.to_string(),
+        tmp_path: tmp_path.to_string(),
+        duration: plan.duration,
+        settings_hash: plan.settings_hash,
+        min_interval_ms: plan.min_interval_ms,
+    }))
+}
+
+fn archive_json_string<'a>(value: &'a serde_json::Value, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|key| value.get(*key).and_then(|field| field.as_str()))
+}
+
+fn archive_json_f64(value: &serde_json::Value, keys: &[&str], default: f64) -> f64 {
+    keys.iter()
+        .find_map(|key| value.get(*key))
+        .and_then(|field| {
+            field
+                .as_f64()
+                .or_else(|| field.as_i64().map(|value| value as f64))
+        })
+        .filter(|value| value.is_finite())
+        .unwrap_or(default)
+}
+
+fn archive_json_u64(value: &serde_json::Value, keys: &[&str], default: u64) -> u64 {
+    keys.iter()
+        .find_map(|key| value.get(*key))
+        .and_then(|field| {
+            field
+                .as_u64()
+                .or_else(|| field.as_i64().map(|value| value.max(0) as u64))
+        })
+        .unwrap_or(default)
 }
 
 fn select_archive_target(
@@ -9820,6 +9973,12 @@ fn archive_target_from_plan(
     } else {
         None
     };
+    let preview_target = archive_preview_target_from_plan(
+        &hour_path,
+        plan.preview.as_ref(),
+        unix_ms,
+        request_index,
+    )?;
     let mut tmp_path = hour_path;
     tmp_path.push(tmp_filename);
 
@@ -9835,7 +9994,215 @@ fn archive_target_from_plan(
         cidx_path: cidx_path.map(path_to_string).transpose()?,
         native_cidx_materializer,
         memory_avio: volume.memory_avio,
+        preview_target,
     })
+}
+
+fn archive_preview_target_from_plan(
+    hour_path: &Path,
+    plan: Option<&ArchivePreviewTargetPlan>,
+    unix_ms: u64,
+    request_index: u64,
+) -> Result<Option<ArchivePreviewTarget>, String> {
+    let Some(plan) = plan else {
+        return Ok(None);
+    };
+
+    if plan.mode == "memory_live_buffer" {
+        return Ok(Some(ArchivePreviewTarget {
+            mode: plan.mode.clone(),
+            format: plan.format.clone(),
+            path: String::new(),
+            tmp_path: String::new(),
+            duration: plan.duration,
+            settings_hash: plan.settings_hash.clone(),
+            min_interval_ms: plan.min_interval_ms,
+        }));
+    }
+
+    let filename = format!("{unix_ms}_preview.{}", plan.format);
+    let mut preview_path = hour_path.to_path_buf();
+    preview_path.push(".previews");
+    preview_path.push(filename);
+
+    let preview_path = path_to_string(preview_path)?;
+    let tmp_path = format!("{preview_path}.native-preview-{request_index}.tmp");
+
+    Ok(Some(ArchivePreviewTarget {
+        mode: plan.mode.clone(),
+        format: plan.format.clone(),
+        path: preview_path,
+        tmp_path,
+        duration: plan.duration,
+        settings_hash: plan.settings_hash.clone(),
+        min_interval_ms: plan.min_interval_ms,
+    }))
+}
+
+fn maybe_generate_archive_preview(
+    config: &IngestConfig,
+    target: &ArchiveTarget,
+    unix_ms: u64,
+    source_segment_path: &str,
+    memory_payload: Option<&[u8]>,
+) -> Option<ArchivePreviewGenerated> {
+    match generate_archive_preview(config, target, unix_ms, source_segment_path, memory_payload) {
+        Ok(generated) => generated,
+        Err(_reason) => None,
+    }
+}
+
+fn generate_archive_preview(
+    config: &IngestConfig,
+    target: &ArchiveTarget,
+    unix_ms: u64,
+    source_segment_path: &str,
+    memory_payload: Option<&[u8]>,
+) -> Result<Option<ArchivePreviewGenerated>, String> {
+    let Some(preview) = target.preview_target.as_ref() else {
+        return Ok(None);
+    };
+
+    if preview.format != "mp4" {
+        return Ok(None);
+    }
+
+    if preview.mode == "memory_live_buffer" {
+        return generate_archive_memory_preview(preview, source_segment_path, memory_payload);
+    }
+
+    if preview.path.is_empty() {
+        return Ok(None);
+    }
+
+    generate_archive_file_preview(config, target, preview, unix_ms, source_segment_path)
+}
+
+fn generate_archive_memory_preview(
+    preview: &ArchivePreviewTarget,
+    source_segment_path: &str,
+    memory_payload: Option<&[u8]>,
+) -> Result<Option<ArchivePreviewGenerated>, String> {
+    let Some(memory_payload) = memory_payload else {
+        return Ok(None);
+    };
+
+    license_guard::require_any(&["mp4_export", "archive"]).map_err(|error| {
+        format!(
+            "preview_mp4_license_failed:{}",
+            license_guard::error_string(error)
+        )
+    })?;
+    let timestamp_plan = license_guard::mp4_export_timestamp_plan(source_segment_path)
+        .map_err(|error| {
+            format!(
+                "preview_mp4_timestamp_plan_failed:{}",
+                license_guard::error_string(error)
+            )
+        })?
+        .unwrap_or_default();
+
+    let payload = export_mp4_preview_from_memory_payload(
+        source_segment_path,
+        memory_payload.to_vec(),
+        &timestamp_plan,
+        preview_max_duration(preview),
+    )?;
+
+    Ok(Some(ArchivePreviewGenerated {
+        target: preview.clone(),
+        fact: None,
+        payload: Some(payload),
+    }))
+}
+
+fn generate_archive_file_preview(
+    config: &IngestConfig,
+    target: &ArchiveTarget,
+    preview: &ArchivePreviewTarget,
+    unix_ms: u64,
+    source_segment_path: &str,
+) -> Result<Option<ArchivePreviewGenerated>, String> {
+    let tmp_path = if preview.tmp_path.is_empty() {
+        preview_tmp_path(&preview.path)
+    } else {
+        preview.tmp_path.clone()
+    };
+
+    if let Some(parent) = Path::new(&tmp_path).parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("preview_parent_mkdir_failed:{e}"))?;
+        }
+    }
+
+    license_guard::require_any(&["mp4_export", "archive"]).map_err(|error| {
+        format!(
+            "preview_mp4_license_failed:{}",
+            license_guard::error_string(error)
+        )
+    })?;
+    let timestamp_plan = license_guard::mp4_export_timestamp_plan(source_segment_path)
+        .map_err(|error| {
+            format!(
+                "preview_mp4_timestamp_plan_failed:{}",
+                license_guard::error_string(error)
+            )
+        })?
+        .unwrap_or_default();
+
+    if let Err(reason) = export_mp4(
+        source_segment_path,
+        &tmp_path,
+        &timestamp_plan,
+        preview_max_duration(preview),
+        true,
+        false,
+        None,
+    ) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("preview_generate_failed:mp4:{reason}"));
+    }
+
+    if let Some(parent) = Path::new(&preview.path).parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("preview_parent_mkdir_failed:{e}"))?;
+        }
+    }
+
+    fs::rename(&tmp_path, &preview.path).map_err(|error| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("preview_rename_failed:mp4:{error}")
+    })?;
+
+    let metadata =
+        fs::metadata(&preview.path).map_err(|e| format!("preview_stat_failed:mp4:{e}"))?;
+
+    Ok(Some(ArchivePreviewGenerated {
+        target: preview.clone(),
+        fact: Some(PreviewGeneratedFact {
+            volume_id: target.volume_id.clone(),
+            volume_root: target.volume_root.clone(),
+            writer_id: target.writer_id.clone(),
+            camera: config.camera_name.clone(),
+            hour_key: target.hour_key.clone(),
+            preview_path: preview.path.clone(),
+            unix_ms: unix_ms as i64,
+            format: preview.format.clone(),
+            source_segment_path: source_segment_path.to_string(),
+            settings_hash: preview.settings_hash.clone(),
+            size: metadata.len(),
+            mtime: metadata_modified_unix_seconds(&metadata),
+        }),
+        payload: None,
+    }))
+}
+
+fn preview_max_duration(preview: &ArchivePreviewTarget) -> Option<f64> {
+    if preview.duration.is_finite() && preview.duration > 0.0 {
+        Some(preview.duration)
+    } else {
+        None
+    }
 }
 
 fn archive_target_hidx_path(
@@ -10044,6 +10411,7 @@ fn notify_archive_segment_committed(
     duration: f64,
     mp4_info: Option<&DirectArchiveMp4Info>,
     native_hour_index: Option<&HidxSummaryIndex>,
+    preview_generated: Option<&ArchivePreviewGenerated>,
     memory_payload: Option<Vec<u8>>,
 ) {
     let Some(pid) = config.commit_event_pid.or(config.target_request_pid) else {
@@ -10058,6 +10426,12 @@ fn notify_archive_segment_committed(
     let hour_key = target.hour_key.clone();
     let mp4_info = mp4_info.cloned();
     let native_hour_index = native_hour_index.cloned();
+    let preview_target = target.preview_target.clone();
+    let preview_generated = preview_generated.map(|generated| ArchivePreviewGenerated {
+        target: generated.target.clone(),
+        fact: generated.fact.clone(),
+        payload: generated.payload.clone(),
+    });
     let memory_payload_ref = memory_payload
         .filter(|payload| !payload.is_empty())
         .and_then(live_buffer_payload_store_put);
@@ -10067,6 +10441,8 @@ fn notify_archive_segment_committed(
             env,
             mp4_info.as_ref(),
             native_hour_index.as_ref(),
+            preview_target.as_ref(),
+            preview_generated.as_ref(),
             memory_payload_ref.as_ref(),
         )
         .unwrap_or_else(|_| Term::map_new(env));
@@ -10092,6 +10468,8 @@ fn direct_archive_metadata_term<'a>(
     env: Env<'a>,
     mp4_info: Option<&DirectArchiveMp4Info>,
     native_hour_index: Option<&HidxSummaryIndex>,
+    preview_target: Option<&ArchivePreviewTarget>,
+    preview_generated: Option<&ArchivePreviewGenerated>,
     memory_payload_ref: Option<&LiveBufferPayloadHandle>,
 ) -> NifResult<Term<'a>> {
     let mut term = Term::map_new(env);
@@ -10128,6 +10506,17 @@ fn direct_archive_metadata_term<'a>(
         )?;
     }
 
+    if let Some(target) = preview_target {
+        term = term.map_put("previewTarget", archive_preview_target_term(env, target)?)?;
+    }
+
+    if let Some(generated) = preview_generated {
+        term = term.map_put(
+            "previewGenerated",
+            archive_preview_generated_term(env, generated)?,
+        )?;
+    }
+
     if let Some(payload_ref) = memory_payload_ref {
         term = term
             .map_put(atoms::payload_ref(), payload_ref.id.clone())?
@@ -10135,6 +10524,62 @@ fn direct_archive_metadata_term<'a>(
     }
 
     Ok(term)
+}
+
+fn archive_preview_target_term<'a>(
+    env: Env<'a>,
+    target: &ArchivePreviewTarget,
+) -> NifResult<Term<'a>> {
+    Term::map_new(env)
+        .map_put("mode", target.mode.clone())?
+        .map_put("format", target.format.clone())?
+        .map_put("path", target.path.clone())?
+        .map_put("tmpPath", target.tmp_path.clone())?
+        .map_put("duration", target.duration)?
+        .map_put("settingsHash", target.settings_hash.clone())?
+        .map_put("minIntervalMs", target.min_interval_ms)
+}
+
+fn archive_preview_generated_term<'a>(
+    env: Env<'a>,
+    generated: &ArchivePreviewGenerated,
+) -> NifResult<Term<'a>> {
+    let mut term = Term::map_new(env).map_put(
+        "target",
+        archive_preview_target_term(env, &generated.target)?,
+    )?;
+
+    if let Some(fact) = &generated.fact {
+        term = term
+            .map_put("volumeId", fact.volume_id.clone())?
+            .map_put("volumeRoot", fact.volume_root.clone())?
+            .map_put("writerId", fact.writer_id.clone())?
+            .map_put("camera", fact.camera.clone())?
+            .map_put("hourKey", fact.hour_key.clone())?
+            .map_put("previewPath", fact.preview_path.clone())?
+            .map_put("unixMs", fact.unix_ms)?
+            .map_put("format", fact.format.clone())?
+            .map_put("sourceSegmentPath", fact.source_segment_path.clone())?
+            .map_put("settingsHash", fact.settings_hash.clone())?
+            .map_put("size", fact.size)?
+            .map_put("mtime", fact.mtime)?;
+    }
+
+    if let Some(payload) = &generated.payload {
+        term = term.map_put(
+            "payload",
+            binary_term(env, payload, "preview_payload_alloc_failed")?,
+        )?;
+    }
+
+    Ok(term)
+}
+
+fn binary_term<'a>(env: Env<'a>, payload: &[u8], alloc_error: &'static str) -> NifResult<Term<'a>> {
+    let mut binary =
+        OwnedBinary::new(payload.len()).ok_or_else(|| Error::Term(Box::new(alloc_error)))?;
+    binary.as_mut_slice().copy_from_slice(payload);
+    Ok(binary.release(env).encode(env))
 }
 
 fn byterange_term<'a>(env: Env<'a>, offset: u64, length: u64) -> NifResult<Term<'a>> {
@@ -10965,7 +11410,7 @@ fn native_hidx_enqueue_append_segment(
         )?,
     };
 
-    actual_index_state::write_hidx_dirty_journal(
+    actual_index_state::write_cidx_recovery_hint(
         volume_root,
         volume_id,
         camera,
@@ -11240,7 +11685,7 @@ fn native_hidx_append_segment(
         return Err("hidx_invalid_nul".to_string());
     }
 
-    actual_index_state::write_hidx_dirty_journal(
+    actual_index_state::write_cidx_recovery_hint(
         volume_root,
         volume_id,
         camera,
@@ -13698,6 +14143,14 @@ fn write_static_image_segment(
     add_elapsed_ns(&shared.stats.direct_rename_ns, rename_start);
     rename_result?;
 
+    let preview_generated = maybe_generate_archive_preview(
+        config,
+        &target,
+        started_unix_ms,
+        &target.segment_path,
+        None,
+    );
+
     let commit_start = Instant::now();
     shared
         .stats
@@ -13710,6 +14163,7 @@ fn write_static_image_segment(
         segment_duration.as_secs_f64().max(0.001),
         None,
         None,
+        preview_generated.as_ref(),
         None,
     );
     add_elapsed_ns(&shared.stats.archive_commit_notify_ns, commit_start);
@@ -16766,6 +17220,13 @@ fn close_direct_archive_segment(
         segment.opened_at.elapsed().as_secs_f64()
     }
     .max(0.001);
+    let preview_generated = maybe_generate_archive_preview(
+        config,
+        &segment.target,
+        segment.started_unix_ms,
+        &segment.target.segment_path,
+        memory_payload.as_deref(),
+    );
     let commit_start = Instant::now();
     shared
         .stats
@@ -16778,6 +17239,7 @@ fn close_direct_archive_segment(
         duration,
         Some(&mp4_info),
         native_hour_index.as_ref(),
+        preview_generated.as_ref(),
         memory_payload.take(),
     );
     add_elapsed_ns(&shared.stats.archive_commit_notify_ns, commit_start);

@@ -5,18 +5,11 @@ defmodule SesameDvr.Previews.Scheduler do
 
   require Logger
 
-  alias SesameDvr.Camera.RuntimeState
-  alias SesameDvr.Config
   alias SesameDvr.Config.Store
   alias SesameDvr.EventLogStore
-  alias SesameDvr.Ingest.LiveBuffer
-  alias SesameDvr.Previews.Generator
-  alias SesameDvr.Storage.ActualIndexState
 
   @default_max_candidates_per_scan 50
   @default_max_camera_lookups_per_scan 64
-  @preview_task_timeout_ms 30_000
-
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
   end
@@ -225,204 +218,21 @@ defmodule SesameDvr.Previews.Scheduler do
   defp run_scan(config, latest_seen, last_attempted_at_ms, camera_cursor) do
     started_at_ms = System.monotonic_time(:millisecond)
 
-    {candidates, next_camera_cursor, scan_stats} =
-      preview_candidates(
-        config,
-        latest_seen,
-        last_attempted_at_ms,
-        started_at_ms,
-        config.preview_min_interval_ms,
-        camera_cursor
-      )
-
-    :erlang.garbage_collect(self())
-
-    {latest_done, generated, failures, timeouts} =
-      candidates
-      |> Task.async_stream(
-        fn {camera, latest_key, entry} ->
-          Process.flag(:priority, :low)
-          _ = Generator.generate_async(camera.name, entry)
-          {camera.name, latest_key}
-        end,
-        max_concurrency: max(config.preview_max_concurrency, 1),
-        ordered: false,
-        timeout: @preview_task_timeout_ms,
-        on_timeout: :kill_task
-      )
-      |> Enum.reduce({%{}, 0, 0, 0}, fn
-        {:ok, {camera_name, latest_key}}, {acc, generated, failures, timeouts} ->
-          {Map.put(acc, camera_name, latest_key), generated + 1, failures, timeouts}
-
-        {:exit, :timeout}, {acc, generated, failures, timeouts} ->
-          {acc, generated, failures + 1, timeouts + 1}
-
-        _other, {acc, generated, failures, timeouts} ->
-          {acc, generated, failures + 1, timeouts}
-      end)
-
     %{
       durationMs: System.monotonic_time(:millisecond) - started_at_ms,
-      candidates: length(candidates),
-      generated: generated,
-      failures: failures,
-      timeouts: timeouts,
-      latest_seen: latest_done,
-      next_camera_cursor: next_camera_cursor,
-      cameraInspected: Map.get(scan_stats, :camera_inspected, 0),
-      cameraTotal: Map.get(scan_stats, :camera_total, 0),
-      cameraScanLimited: Map.get(scan_stats, :camera_scan_limited, false),
-      cameraCandidateLimited: Map.get(scan_stats, :camera_candidate_limited, false),
-      last_attempted_at_ms:
-        Map.new(candidates, fn {camera, _latest_key, _entry} ->
-          {camera.name, started_at_ms}
-        end)
+      mode: :commit_driven,
+      candidates: 0,
+      generated: 0,
+      failures: 0,
+      timeouts: 0,
+      latest_seen: latest_seen,
+      next_camera_cursor: camera_cursor,
+      cameraInspected: 0,
+      cameraTotal: length(config.cameras || []),
+      cameraScanLimited: false,
+      cameraCandidateLimited: false,
+      last_attempted_at_ms: last_attempted_at_ms
     }
-  end
-
-  defp preview_candidates(
-         %{cameras: cameras} = config,
-         latest_seen,
-         last_attempted_at_ms,
-         now_ms,
-         min_interval_ms,
-         camera_cursor
-       ) do
-    volumes = actual_preview_volumes(config)
-
-    config
-    |> runtime_preview_cameras(cameras)
-    |> preview_candidates_from_latest(
-      latest_seen,
-      last_attempted_at_ms,
-      now_ms,
-      min_interval_ms,
-      camera_cursor,
-      &actual_index_latest_preview_entry(volumes, &1),
-      max_candidates_per_scan(config),
-      max_camera_lookups_per_scan(config)
-    )
-  end
-
-  defp preview_candidates_from_latest(
-         cameras,
-         latest_seen,
-         last_attempted_at_ms,
-         now_ms,
-         min_interval_ms,
-         camera_cursor,
-         latest_preview_entry,
-         max_candidates,
-         max_camera_lookups
-       ) do
-    min_interval_ms = max(min_interval_ms, 0)
-    max_candidates = normalize_max_candidates_per_scan(max_candidates)
-    max_camera_lookups = normalize_max_camera_lookups_per_scan(max_camera_lookups)
-    cameras = Enum.filter(cameras, & &1.enabled)
-    total = length(cameras)
-    cursor = normalize_camera_cursor(camera_cursor, total)
-    scan_limit = min(total, max_camera_lookups)
-
-    {candidates, inspected, _count, capped?} =
-      cameras
-      |> camera_scan_stream(cursor)
-      |> Enum.take(scan_limit)
-      |> Enum.reduce_while({[], 0, 0, false}, fn camera, {acc, inspected, count, _capped?} ->
-        inspected = inspected + 1
-
-        if throttled?(Map.get(last_attempted_at_ms, camera.name), now_ms, min_interval_ms) do
-          {:cont, {acc, inspected, count, false}}
-        else
-          case latest_preview_entry.(camera) do
-            nil ->
-              {:cont, {acc, inspected, count, false}}
-
-            {latest_key, entry} ->
-              cond do
-                Map.get(latest_seen, camera.name) == latest_key ->
-                  {:cont, {acc, inspected, count, false}}
-
-                count + 1 >= max_candidates ->
-                  {:halt, {[{camera, latest_key, entry} | acc], inspected, count + 1, true}}
-
-                true ->
-                  {:cont, {[{camera, latest_key, entry} | acc], inspected, count + 1, false}}
-              end
-          end
-        end
-      end)
-
-    scan_limited? = total > 0 and inspected >= scan_limit and inspected < total
-
-    next_cursor =
-      cond do
-        total == 0 -> 0
-        capped? or scan_limited? -> rem(cursor + inspected, total)
-        true -> 0
-      end
-
-    {Enum.reverse(candidates), next_cursor,
-     %{
-       camera_inspected: inspected,
-       camera_total: total,
-       camera_scan_limited: scan_limited?,
-       camera_candidate_limited: capped?
-     }}
-  end
-
-  defp camera_scan_stream([], _cursor), do: []
-
-  defp camera_scan_stream(cameras, cursor) do
-    cursor = normalize_camera_cursor(cursor, length(cameras))
-    Stream.concat(Enum.drop(cameras, cursor), Enum.take(cameras, cursor))
-  end
-
-  defp normalize_camera_cursor(_cursor, total) when total <= 0, do: 0
-
-  defp normalize_camera_cursor(cursor, total) when is_integer(cursor) do
-    cursor
-    |> max(0)
-    |> rem(total)
-  end
-
-  defp normalize_camera_cursor(_cursor, _total), do: 0
-
-  defp actual_index_latest_preview_entry(volumes, %{name: _camera_name} = camera) do
-    case ActualIndexState.latest_archive_entry(volumes, camera.name) do
-      %{relative: _relative, unix: _unix, full_path: _full_path} = entry ->
-        case Generator.preview_key(camera, entry) do
-          nil -> nil
-          latest_key -> {latest_key, entry}
-        end
-
-      _other ->
-        nil
-    end
-  catch
-    :exit, _reason -> nil
-  end
-
-  defp actual_preview_volumes(%Config{} = config) do
-    volumes = Config.storage_volumes(config)
-
-    if LiveBuffer.memory_mode?() do
-      [LiveBuffer.memory_volume(config) | volumes]
-    else
-      volumes
-    end
-  end
-
-  defp runtime_preview_cameras(_config, cameras) do
-    statuses = RuntimeState.runtime_statuses(cameras)
-
-    Enum.filter(cameras, fn camera ->
-      case Map.get(statuses, camera.name) do
-        %{runtime_desired: true} -> true
-        _other -> false
-      end
-    end)
-  catch
-    :exit, _reason -> cameras
   end
 
   defp max_candidates_per_scan(%{preview_max_candidates_per_scan: value}),
@@ -459,13 +269,6 @@ defmodule SesameDvr.Previews.Scheduler do
 
   defp monotonic_age_ms(_started_at_ms, _now_ms), do: nil
 
-  defp throttled?(nil, _now_ms, _min_interval_ms), do: false
-  defp throttled?(_last_attempted_at_ms, _now_ms, 0), do: false
-
-  defp throttled?(last_attempted_at_ms, now_ms, min_interval_ms) do
-    now_ms - last_attempted_at_ms < min_interval_ms
-  end
-
   defp prune_latest_seen(latest_seen, cameras) do
     names = cameras |> Enum.map(& &1.name) |> MapSet.new()
 
@@ -476,31 +279,5 @@ defmodule SesameDvr.Previews.Scheduler do
 
   defp schedule_tick(interval_ms) do
     Process.send_after(self(), :tick, max(interval_ms, 1_000))
-  end
-
-  if Code.ensure_loaded?(Mix) and function_exported?(Mix, :env, 0) and Mix.env() == :test do
-    def preview_candidates_from_latest_for_test(
-          cameras,
-          latest_seen,
-          last_attempted_at_ms,
-          now_ms,
-          min_interval_ms,
-          camera_cursor,
-          latest_preview_entry,
-          max_candidates,
-          max_camera_lookups
-        ) do
-      preview_candidates_from_latest(
-        cameras,
-        latest_seen,
-        last_attempted_at_ms,
-        now_ms,
-        min_interval_ms,
-        camera_cursor,
-        latest_preview_entry,
-        max_candidates,
-        max_camera_lookups
-      )
-    end
   end
 end

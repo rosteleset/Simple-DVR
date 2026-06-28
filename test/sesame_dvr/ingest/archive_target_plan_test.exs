@@ -30,11 +30,15 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlanTest do
              "version" => 1,
              "mode" => "round_robin",
              "initialCursor" => initial_cursor,
+             "preview" => preview,
              "volumes" => volumes
            } = ArchiveTargetPlan.build(config, camera, "archive_fmp4_direct")
 
     assert is_integer(initial_cursor)
     assert initial_cursor in 0..2
+    assert preview["mode"] == "archive"
+    assert preview["format"] == "mp4"
+    assert is_binary(preview["settingsHash"])
 
     assert Enum.map(volumes, &Map.take(&1, ["id", "root"])) == [
              %{"id" => "hdd01", "root" => Path.join(root, "hdd01")},
@@ -94,6 +98,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlanTest do
     with_live_buffer_app_env("memory", tmpfs_root, fn ->
       assert %{
                "mode" => "single",
+               "preview" => %{"mode" => "memory_live_buffer", "format" => "mp4"},
                "volumes" => [%{"id" => id, "root" => ^tmpfs_root} = volume]
              } = ArchiveTargetPlan.build(config, camera, "archive_fmp4_live_buffer")
 
@@ -129,6 +134,9 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlanTest do
       assert %{"mode" => "round_robin", "volumes" => volumes} =
                ArchiveTargetPlan.build(config, camera, "archive_fmp4_live_buffer")
 
+      assert %{"preview" => %{"mode" => "disk_live_buffer", "format" => "mp4"}} =
+               ArchiveTargetPlan.build(config, camera, "archive_fmp4_live_buffer")
+
       assert Enum.map(volumes, &Map.take(&1, ["id", "root"])) == [
                %{
                  "id" => "live-buffer-disk:hdd01",
@@ -158,6 +166,17 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlanTest do
     assert ArchiveTargetPlan.build(config, camera, "archive_fmp4_temp_only") == nil
     assert ArchiveTargetPlan.build(config, camera, "archive_fmp4_discard") == nil
     assert ArchiveTargetPlan.build(config, static_camera, "static_image_live") == nil
+  end
+
+  test "omits native preview plan when mp4 previews are disabled" do
+    root = tmp_dir()
+    config = config(root, preview_mp4_cache_enabled: false)
+    camera = %Camera{name: "cam-a", source: "rtsp://example.invalid/live"}
+
+    refute Map.has_key?(
+             ArchiveTargetPlan.build(config, camera, "archive_fmp4_direct"),
+             "preview"
+           )
   end
 
   test "passes native cidx materializer flag to native plan" do
@@ -196,6 +215,10 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlanTest do
 
     %Config{
       dvr_root: Path.join(root, "legacy"),
+      preview_enabled: Keyword.get(opts, :preview_enabled, true),
+      preview_mp4_cache_enabled: Keyword.get(opts, :preview_mp4_cache_enabled, true),
+      preview_duration: Keyword.get(opts, :preview_duration, 0.2),
+      preview_min_interval_ms: Keyword.get(opts, :preview_min_interval_ms, 60_000),
       storage: %Storage{
         mode: "multi_volume",
         volumes: volumes,

@@ -18,7 +18,9 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
   def build(%Config{} = config, %Camera{} = camera, output_mode)
       when is_binary(output_mode) do
     if native_plan_allowed?(camera, output_mode) do
-      build_from_policy(config, camera, output_mode)
+      config
+      |> build_from_policy(camera, output_mode)
+      |> maybe_put_preview_plan(config, camera, output_mode)
     else
       nil
     end
@@ -218,6 +220,64 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
   end
 
   defp put_disk_live_buffer_volumes(plan), do: plan
+
+  defp maybe_put_preview_plan(nil, _config, _camera, _output_mode), do: nil
+
+  defp maybe_put_preview_plan(plan, %Config{} = config, %Camera{} = camera, output_mode)
+       when is_map(plan) do
+    if preview_plan_enabled?(config, camera) do
+      Map.put(plan, "preview", %{
+        "mode" => preview_plan_mode(config, camera, output_mode),
+        "format" => "mp4",
+        "duration" => config.preview_duration,
+        "settingsHash" => preview_mp4_settings_hash(config),
+        "minIntervalMs" => normalize_preview_min_interval_ms(config.preview_min_interval_ms)
+      })
+    else
+      plan
+    end
+  end
+
+  defp preview_plan_enabled?(%Config{} = config, %Camera{} = camera) do
+    config.preview_enabled != false and
+      config.preview_mp4_cache_enabled == true and
+      not Camera.static_image?(camera)
+  end
+
+  defp preview_plan_mode(
+         %Config{} = config,
+         %Camera{archive_enabled: false} = camera,
+         output_mode
+       )
+       when output_mode == @live_buffer_archive_mode do
+    if LiveBuffer.memory_target?(config, camera, output_mode),
+      do: "memory_live_buffer",
+      else: "disk_live_buffer"
+  end
+
+  defp preview_plan_mode(_config, _camera, _output_mode), do: "archive"
+
+  defp preview_mp4_settings_hash(%Config{} = config) do
+    :erlang.phash2({:mp4, config.preview_duration})
+    |> Integer.to_string(36)
+  end
+
+  defp normalize_preview_min_interval_ms(value) when is_integer(value), do: max(value, 0)
+
+  defp normalize_preview_min_interval_ms(value) when is_float(value) and value == value do
+    value
+    |> round()
+    |> max(0)
+  end
+
+  defp normalize_preview_min_interval_ms(value) when is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {parsed, ""} -> max(parsed, 0)
+      _other -> 0
+    end
+  end
+
+  defp normalize_preview_min_interval_ms(_value), do: 0
 
   defp native_cidx_materializer_enabled? do
     Application.get_env(:sesame_dvr, :native_cidx_materializer_enabled, false) == true

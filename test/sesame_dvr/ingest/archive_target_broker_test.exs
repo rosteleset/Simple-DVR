@@ -43,6 +43,15 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
     assert String.ends_with?(target.segment_path, target.relative)
     assert String.ends_with?(target.tmp_path, ".tmp")
     assert target.hour_key == "2026/05/10/07"
+    assert target.preview_target.mode == :archive
+    assert target.preview_target.format == :mp4
+
+    assert String.ends_with?(
+             target.preview_target.path,
+             "2026/05/10/07/.previews/#{unix_ms}_preview.mp4"
+           )
+
+    assert String.starts_with?(target.preview_target.tmp_path, target.preview_target.path)
   end
 
   test "resolves multi-volume camera-segment targets with the archive layout" do

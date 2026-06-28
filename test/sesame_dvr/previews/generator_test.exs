@@ -202,6 +202,78 @@ defmodule SesameDvr.Previews.GeneratorTest do
            ) != []
   end
 
+  test "commit-driven live-buffer preview uses provided segment entry without scheduler scan" do
+    root = tmp_dir()
+    volume = %Volume{id: "archive-a", root: Path.join(root, "volume-a")}
+    live_volume = LiveBuffer.disk_volume(volume)
+
+    camera = %Camera{
+      name: "cam-commit-live-preview",
+      source: "rtsp://example.invalid/stream",
+      archive_enabled: false
+    }
+
+    unix_ms = 1_778_342_400_000
+
+    segment_path =
+      write_archive_fmp4_segment(live_volume.root, camera.name, "2026/05/09/12", unix_ms)
+
+    config = %Config{
+      dvr_root: Path.join(root, "legacy"),
+      segment_duration: 4,
+      preview_jpeg_enabled: false,
+      preview_min_interval_ms: 60_000,
+      cameras: [camera],
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume],
+        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
+      }
+    }
+
+    entry = %{
+      relative: "2026/05/09/12/#{unix_ms}.fmp4",
+      full_path: segment_path,
+      hour_key: "2026/05/09/12",
+      unix: div(unix_ms, 1_000),
+      unix_ms: unix_ms,
+      layout: :archive_fmp4,
+      volume_id: live_volume.id
+    }
+
+    old_config = :sys.get_state(Store)
+    old_export_fun = Application.fetch_env(:sesame_dvr, :preview_mp4_export_fun)
+    test_pid = self()
+
+    on_exit(fn ->
+      restore_app_env(:preview_mp4_export_fun, old_export_fun)
+      :sys.replace_state(Store, fn _state -> old_config end)
+      File.rm_rf(root)
+    end)
+
+    Application.put_env(:sesame_dvr, :preview_mp4_export_fun, fn input_url,
+                                                                 output_path,
+                                                                 duration_seconds ->
+      File.mkdir_p!(Path.dirname(output_path))
+      File.write!(output_path, "commit-preview")
+      send(test_pid, {:commit_preview_export, input_url, output_path, duration_seconds})
+      :ok
+    end)
+
+    :sys.replace_state(Store, fn _state -> config end)
+
+    preview_path = Generator.preview_path(config, camera.name, entry, :mp4)
+
+    assert :ok = Generator.generate_for_committed_segment(camera.name, entry)
+    assert_receive {:commit_preview_export, ^segment_path, tmp_path, _duration}, 1_000
+    assert String.starts_with?(tmp_path, preview_path <> ".")
+    wait_for_file(preview_path)
+    assert File.read!(preview_path) == "commit-preview"
+
+    assert :ok = Generator.generate_for_committed_segment(camera.name, entry)
+    refute_receive {:commit_preview_export, _input_url, _output_path, _duration}, 100
+  end
+
   test "stores memory live-buffer preview only in memory cache" do
     root = tmp_dir()
     volume = %Volume{id: "archive-a", root: Path.join(root, "volume-a")}
@@ -515,6 +587,20 @@ defmodule SesameDvr.Previews.GeneratorTest do
     else
       Process.sleep(10)
       wait_for_latest_entry(camera_name, deadline)
+    end
+  end
+
+  defp wait_for_file(path) do
+    deadline = System.monotonic_time(:millisecond) + 500
+    wait_for_file(path, deadline)
+  end
+
+  defp wait_for_file(path, deadline) do
+    if File.exists?(path) || System.monotonic_time(:millisecond) >= deadline do
+      :ok
+    else
+      Process.sleep(10)
+      wait_for_file(path, deadline)
     end
   end
 
