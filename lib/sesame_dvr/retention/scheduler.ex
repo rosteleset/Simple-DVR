@@ -784,9 +784,13 @@ defmodule SesameDvr.Retention.Scheduler do
       not benign_cleanup_skip_reason?(Map.get(report, :skip_reason))
   end
 
-  defp benign_cleanup_skip_reason?(reason) when reason in ["not_requested", "interval"], do: true
+  defp benign_cleanup_skip_reason?(reason)
+       when reason in ["not_requested", "interval", "legacy_preview_root_disabled"],
+       do: true
+
   defp benign_cleanup_skip_reason?(:not_requested), do: true
   defp benign_cleanup_skip_reason?(:interval), do: true
+  defp benign_cleanup_skip_reason?(:legacy_preview_root_disabled), do: true
   defp benign_cleanup_skip_reason?(_reason), do: false
 
   defp report_error_count(reports) do
