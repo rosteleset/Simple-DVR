@@ -61,7 +61,7 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
 
       %{
         alive: true,
-        status: "running",
+        status: "reconnecting",
         failure_reason: nil,
         native_thread_id: 123,
         native_thread_name: "native-test",
@@ -283,6 +283,7 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     refute_received :runtime_info_called
 
     assert %{running: true, ingest_stats: stats} = RuntimeState.status(camera.name)
+    assert RuntimeState.status(camera.name).producer_status == "reconnecting"
     assert stats.packetsTotal == 42
     assert stats.bytesIn == 12_345
   end
@@ -721,6 +722,33 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     delay_ms = Process.read_timer(next_state.restart_timer)
     assert delay_ms >= 20_000
     assert delay_ms <= 25_000
+
+    Process.cancel_timer(next_state.restart_timer)
+  end
+
+  test "leaves fast startup retry after repeated failures" do
+    camera = %Camera{name: "cam1", source: "rtsp://example.invalid/stream", enabled: true}
+
+    state = %{
+      camera: camera,
+      recording_enabled: true,
+      port: :old_port,
+      os_pid: nil,
+      producer_handle: nil,
+      ffmpeg_started_at_unix: nil,
+      runner_started_at_ms: System.monotonic_time(:millisecond),
+      restart_timer: nil,
+      restart_failures: 3,
+      restart_delay_ms: 30_000,
+      log_partial: ""
+    }
+
+    assert {:noreply, next_state} = FFmpegRunner.handle_info({:EXIT, :old_port, :normal}, state)
+    assert next_state.restart_failures == 4
+
+    delay_ms = Process.read_timer(next_state.restart_timer)
+    assert delay_ms > 200_000
+    assert delay_ms <= 270_000
 
     Process.cancel_timer(next_state.restart_timer)
   end

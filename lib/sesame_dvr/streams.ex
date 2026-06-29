@@ -930,6 +930,7 @@ defmodule SesameDvr.Streams do
       ffmpegUptimeSeconds: runtime.ffmpeg_uptime_seconds,
       lastProducerFailureReason: Map.get(runtime, :last_producer_failure_reason),
       lastProducerFailureAtUnix: Map.get(runtime, :last_producer_failure_at_unix),
+      producerStatus: Map.get(runtime, :producer_status),
       ingestStats: Map.get(runtime, :ingest_stats, %{}),
       archiveEnabled: archive_enabled?(camera),
       retentionDays: camera.retention_days,

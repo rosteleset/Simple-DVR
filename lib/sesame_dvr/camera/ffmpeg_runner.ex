@@ -32,6 +32,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   @restart_success_reset_seconds 120
   @startup_start_jitter_max_ms 15_000
   @startup_fast_restart_window_ms 10 * 60_000
+  @startup_fast_restart_failure_limit 3
   @startup_restart_base_delay_ms 5_000
   @startup_restart_backoff_max_ms 20_000
   @startup_restart_jitter_max_ms 5_000
@@ -1541,6 +1542,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       ffmpeg_uptime_seconds: ffmpeg_uptime_seconds(running, started_at_unix),
       last_args: Map.get(state, :last_args, []),
       ingest_producer: module.name(),
+      producer_status: nil,
       native_thread_id: Map.get(runtime_info, :native_thread_id),
       native_thread_name: Map.get(runtime_info, :native_thread_name),
       ingest_stats: Map.get(runtime_info, :ingest_stats, %{}),
@@ -1573,6 +1575,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       ffmpeg_uptime_seconds: ffmpeg_uptime_seconds(running, started_at_unix),
       last_args: Map.get(state, :last_args, []),
       ingest_producer: module.name(),
+      producer_status: Map.get(health, :status),
       native_thread_id: Map.get(runtime_info, :native_thread_id),
       native_thread_name: Map.get(runtime_info, :native_thread_name),
       ingest_stats: Map.get(runtime_info, :ingest_stats, %{}),
@@ -1773,43 +1776,45 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   defp restart_failures(_state), do: 0
 
   defp restart_backoff_ms(state, restart_failures) do
-    base_delay_ms = restart_base_delay_ms(state)
+    base_delay_ms = restart_base_delay_ms(state, restart_failures)
     exponent = restart_failures |> max(1) |> Kernel.-(1) |> min(10)
     factor = Integer.pow(2, exponent)
 
-    min(base_delay_ms * factor, restart_backoff_max_ms(state))
+    min(base_delay_ms * factor, restart_backoff_max_ms(state, restart_failures))
   end
 
-  defp restart_base_delay_ms(state) do
+  defp restart_base_delay_ms(state, restart_failures) do
     configured_delay_ms = max(restart_delay_ms(state), 1)
 
-    if startup_fast_restart?(state) do
+    if startup_fast_restart?(state, restart_failures) do
       # During a full service start many cameras can fail transiently before
       # routes, NAT tables, or upstream RTSP services settle. The start gate
       # still limits concurrent attempts, so cap the per-runner backoff here
-      # instead of inheriting a large steady-state reconnect delay and leaving
-      # hundreds of streams idle for minutes after deploy.
+      # for the first few failures instead of leaving hundreds of streams idle
+      # for minutes after deploy.
       min(configured_delay_ms, @startup_restart_base_delay_ms)
     else
       configured_delay_ms
     end
   end
 
-  defp restart_backoff_max_ms(state) do
-    if startup_fast_restart?(state) do
+  defp restart_backoff_max_ms(state, restart_failures) do
+    if startup_fast_restart?(state, restart_failures) do
       min(@restart_backoff_max_ms, @startup_restart_backoff_max_ms)
     else
       @restart_backoff_max_ms
     end
   end
 
-  defp startup_fast_restart?(%{runner_started_at_ms: started_at_ms})
-       when is_integer(started_at_ms) do
+  defp startup_fast_restart?(%{runner_started_at_ms: started_at_ms}, restart_failures)
+       when is_integer(started_at_ms) and is_integer(restart_failures) do
     elapsed_ms = System.monotonic_time(:millisecond) - started_at_ms
-    elapsed_ms >= 0 and elapsed_ms <= @startup_fast_restart_window_ms
+
+    elapsed_ms >= 0 and elapsed_ms <= @startup_fast_restart_window_ms and
+      restart_failures <= @startup_fast_restart_failure_limit
   end
 
-  defp startup_fast_restart?(_state), do: false
+  defp startup_fast_restart?(_state, _restart_failures), do: false
 
   defp restart_jitter_ms(_state, _restart_failures, delay_ms) when delay_ms <= 0, do: 0
 
@@ -1824,7 +1829,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   end
 
   defp restart_jitter_max_ms(state) do
-    if startup_fast_restart?(state),
+    if startup_fast_restart?(state, restart_failures(state) + 1),
       do: @startup_restart_jitter_max_ms,
       else: @restart_jitter_max_ms
   end
@@ -1853,7 +1858,9 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   end
 
   defp stable_uptime?(state) do
-    case runtime_status(state).ffmpeg_uptime_seconds do
+    running = producer_alive?(state)
+
+    case ffmpeg_uptime_seconds(running, Map.get(state, :ffmpeg_started_at_unix)) do
       seconds when is_integer(seconds) and seconds >= @restart_success_reset_seconds -> true
       _other -> false
     end

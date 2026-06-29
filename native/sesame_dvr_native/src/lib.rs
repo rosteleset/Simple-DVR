@@ -45,6 +45,9 @@ const RTSP_IO_TIMEOUT_US: &str = "15000000";
 const HTTP_IO_TIMEOUT_US: &str = "15000000";
 const HTTP_RECONNECT_DELAY_MAX_SECONDS: &str = "5";
 const HTTP_RECONNECT_DELAY_TOTAL_MAX_SECONDS: &str = "30";
+const INGEST_RECONNECT_BASE_DELAY_MS: u64 = 5_000;
+const INGEST_RECONNECT_BACKOFF_MAX_MS: u64 = 5 * 60_000;
+const INGEST_RECONNECT_JITTER_MAX_MS: u64 = 30_000;
 const HLS_LIVE_START_INDEX: &str = "-1";
 const HLS_MAX_RELOAD: &str = "1000";
 const HLS_M3U8_HOLD_COUNTERS: &str = "1000";
@@ -4215,6 +4218,7 @@ mod atoms {
         running,
         stopped,
         failed,
+        reconnecting,
         missing,
         unsafe_path,
         eacces,
@@ -5777,6 +5781,7 @@ struct SharedState {
 #[derive(Clone)]
 enum IngestStatus {
     Running,
+    Reconnecting(String),
     Stopped,
     Failed(String),
 }
@@ -10154,6 +10159,7 @@ fn nif_alive(resource: ResourceArc<IngestResource>) -> bool {
 fn nif_status(resource: ResourceArc<IngestResource>) -> (Atom, String) {
     match status(&resource) {
         IngestStatus::Running => (atoms::running(), String::new()),
+        IngestStatus::Reconnecting(reason) => (atoms::reconnecting(), reason),
         IngestStatus::Stopped => (atoms::stopped(), String::new()),
         IngestStatus::Failed(reason) => (atoms::failed(), reason),
     }
@@ -10177,6 +10183,7 @@ fn nif_health<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifRes
     };
     let (status, failure_reason) = match status(&resource) {
         IngestStatus::Running => ("running", String::new()),
+        IngestStatus::Reconnecting(reason) => ("reconnecting", reason),
         IngestStatus::Stopped => ("stopped", String::new()),
         IngestStatus::Failed(reason) => ("failed", reason),
     };
@@ -13274,6 +13281,7 @@ fn shared_status(shared: &SharedState) -> IngestStatus {
 fn status_name(status: IngestStatus) -> &'static str {
     match status {
         IngestStatus::Running => "running",
+        IngestStatus::Reconnecting(_) => "reconnecting",
         IngestStatus::Stopped => "stopped",
         IngestStatus::Failed(_) => "failed",
     }
@@ -14093,7 +14101,39 @@ fn open_ingest_input(
 }
 
 fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), String> {
+    let mut reconnect_failures = 0_u64;
+
+    loop {
+        if shared.stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+
+        set_ingest_status(&shared, IngestStatus::Running);
+
+        match run_ingest_attempt(config.clone(), Arc::clone(&shared)) {
+            Ok(()) => return Ok(()),
+            Err(_reason) if shared.stop.load(Ordering::Relaxed) => return Ok(()),
+            Err(reason) if retryable_ingest_failure(&config, &reason) => {
+                reconnect_failures = reconnect_failures.saturating_add(1);
+                set_ingest_status(&shared, IngestStatus::Reconnecting(reason.clone()));
+                trim_native_heap();
+
+                let delay_ms = ingest_reconnect_delay_ms(&config, &reason, reconnect_failures);
+                if delay_ms > 0 && !sleep_or_stopped(&shared, Duration::from_millis(delay_ms)) {
+                    return Ok(());
+                }
+            }
+            Err(reason) => return Err(reason),
+        }
+    }
+}
+
+fn run_ingest_attempt(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), String> {
     let fallback_source = config.fallback_source.clone();
+    shared
+        .stats
+        .source_fallback_active
+        .store(false, Ordering::Relaxed);
     let primary_result = run_ingest_once(config.clone(), Arc::clone(&shared));
 
     match (primary_result, fallback_source) {
@@ -14123,6 +14163,92 @@ fn run_ingest(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), Stri
 
         (result, _fallback_source) => result,
     }
+}
+
+fn set_ingest_status(shared: &SharedState, status: IngestStatus) {
+    if let Ok(mut current) = shared.status.lock() {
+        *current = status;
+    }
+}
+
+fn retryable_ingest_failure(config: &IngestConfig, reason: &str) -> bool {
+    if config.source_type == "video_file" && reason.contains("video_file_eof") {
+        return true;
+    }
+
+    if !retryable_ingest_source(config) {
+        return false;
+    }
+
+    reason.contains("input_open_failed:")
+        || reason.contains("input_watchdog_timeout")
+        || reason.contains("input_eof")
+        || reason.contains("input_read_failed:")
+}
+
+fn retryable_ingest_source(config: &IngestConfig) -> bool {
+    continuous_network_source(config)
+        || config.fallback_source.as_deref().is_some_and(|source| {
+            http_source(source)
+                || rtsp_source(source)
+                || source_has_scheme(source, "srt://")
+                || source_has_scheme(source, "tcp://")
+        })
+}
+
+fn ingest_reconnect_delay_ms(config: &IngestConfig, reason: &str, reconnect_failures: u64) -> u64 {
+    if config.source_type == "video_file" && reason.contains("video_file_eof") {
+        return 0;
+    }
+
+    let exponent = reconnect_failures.saturating_sub(1).min(10);
+    let factor = 1_u64.checked_shl(exponent as u32).unwrap_or(1 << 10);
+    let base_delay_ms = (INGEST_RECONNECT_BASE_DELAY_MS.saturating_mul(factor))
+        .min(INGEST_RECONNECT_BACKOFF_MAX_MS);
+    base_delay_ms.saturating_add(ingest_reconnect_jitter_ms(
+        config,
+        reconnect_failures,
+        base_delay_ms,
+    ))
+}
+
+fn ingest_reconnect_jitter_ms(
+    config: &IngestConfig,
+    reconnect_failures: u64,
+    delay_ms: u64,
+) -> u64 {
+    if delay_ms == 0 {
+        return 0;
+    }
+
+    let jitter_window_ms = (delay_ms / 2).clamp(1_000, INGEST_RECONNECT_JITTER_MAX_MS);
+    deterministic_reconnect_hash(&config.camera_name, reconnect_failures) % (jitter_window_ms + 1)
+}
+
+fn deterministic_reconnect_hash(camera_name: &str, reconnect_failures: u64) -> u64 {
+    let mut hash = 14_695_981_039_346_656_037_u64 ^ reconnect_failures;
+
+    for byte in camera_name.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(1_099_511_628_211);
+    }
+
+    hash
+}
+
+fn sleep_or_stopped(shared: &SharedState, duration: Duration) -> bool {
+    let deadline = Instant::now() + duration;
+
+    while !shared.stop.load(Ordering::Relaxed) {
+        let now = Instant::now();
+        if now >= deadline {
+            return true;
+        }
+
+        thread::sleep((deadline - now).min(Duration::from_millis(250)));
+    }
+
+    false
 }
 
 fn run_ingest_once(config: IngestConfig, shared: Arc<SharedState>) -> Result<(), String> {
@@ -26751,6 +26877,57 @@ mod tests {
         assert_eq!(options.get("rtsp_transport"), Some("tcp"));
         assert_eq!(options.get("stimeout"), Some(RTSP_IO_TIMEOUT_US));
         assert_eq!(options.get("rw_timeout"), Some(RTSP_IO_TIMEOUT_US));
+    }
+
+    #[test]
+    fn retryable_ingest_failure_accepts_network_input_failures() {
+        let config = ingest_config("rtsp://example.test/live", true);
+
+        assert!(retryable_ingest_failure(
+            &config,
+            "input_open_failed:Connection refused"
+        ));
+        assert!(retryable_ingest_failure(
+            &config,
+            "primary_failed:input_open_failed:Network is unreachable;fallback_failed:input_watchdog_timeout"
+        ));
+        assert!(retryable_ingest_failure(&config, "input_eof"));
+        assert!(!retryable_ingest_failure(
+            &config,
+            "write_header_failed:Invalid argument"
+        ));
+    }
+
+    #[test]
+    fn retryable_ingest_failure_rejects_non_network_input_sources() {
+        let config = ingest_config("/tmp/local.mp4", true);
+
+        assert!(!retryable_ingest_failure(
+            &config,
+            "input_open_failed:No such file or directory"
+        ));
+    }
+
+    #[test]
+    fn retryable_ingest_failure_accepts_looped_video_file_eof() {
+        let mut config = ingest_config("/tmp/loop.mp4", true);
+        config.source_type = "video_file".to_string();
+
+        assert!(retryable_ingest_failure(&config, "video_file_eof"));
+        assert_eq!(ingest_reconnect_delay_ms(&config, "video_file_eof", 10), 0);
+    }
+
+    #[test]
+    fn ingest_reconnect_delay_backs_off_to_max_with_jitter() {
+        let config = ingest_config("rtsp://example.test/live", true);
+
+        let first = ingest_reconnect_delay_ms(&config, "input_open_failed:refused", 1);
+        let later = ingest_reconnect_delay_ms(&config, "input_open_failed:refused", 8);
+
+        assert!(first >= INGEST_RECONNECT_BASE_DELAY_MS);
+        assert!(first <= INGEST_RECONNECT_BASE_DELAY_MS + INGEST_RECONNECT_JITTER_MAX_MS);
+        assert!(later > first);
+        assert!(later <= INGEST_RECONNECT_BACKOFF_MAX_MS + INGEST_RECONNECT_JITTER_MAX_MS);
     }
 
     #[test]
