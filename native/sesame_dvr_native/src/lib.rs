@@ -20157,7 +20157,8 @@ fn export_mp4_preview_from_memory_payload(
 
     let mut ictx = input_from_memory(input_label, payload, input_options)?;
     let preview_stats = preview_memory_output_stats();
-    let mut output = direct_archive_output_as_memory(input_label, "mp4", &preview_stats)?;
+    let mut output =
+        direct_archive_output_as_memory("memory-live-buffer-preview.mp4", "mp4", &preview_stats)?;
 
     export_mp4_context(
         ictx.context_mut(),
@@ -20165,7 +20166,7 @@ fn export_mp4_preview_from_memory_payload(
         timestamp_plan,
         max_duration_seconds,
         true,
-        false,
+        true,
         None,
     )?;
 
