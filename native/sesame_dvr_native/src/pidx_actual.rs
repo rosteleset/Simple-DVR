@@ -815,26 +815,31 @@ pub fn retention_cleanup<'a>(
     ensure_camera_mirror_before_mutation(&mut state, &camera_key, now, disk_mirror_ttl_ms);
 
     let generation = next_generation();
+    let mut camera_synced_after_cleanup = false;
+    let camera_mirror = state.camera_disk_mirror.get(&camera_key).cloned();
     if let Some(camera_state) = state.cameras.get_mut(&camera_key) {
-        for hour_key in deleted_hour_keys.iter().filter(|key| !key.is_empty()) {
-            camera_state.hours.remove(hour_key);
-            camera_state.deleted_hours.insert(hour_key.clone());
-            deleted = deleted.saturating_add(1);
-        }
+        let cleanup = pidx_apply_retention_cleanup_to_camera(
+            camera_state,
+            &changed_hour_keys,
+            &deleted_hour_keys,
+        );
+        changed = cleanup.changed_hours;
+        deleted = cleanup.deleted_hours;
 
-        for hour_key in changed_hour_keys.iter().filter(|key| !key.is_empty()) {
-            if camera_state.hours.contains_key(hour_key) {
-                changed = changed.saturating_add(1);
-            }
-        }
-
-        if deleted > 0 || changed > 0 {
+        if cleanup.serialized_touched {
             camera_state.generation = generation;
-            camera_state.dirty = true;
-            camera_state.disk_synced = false;
             camera_state.updated_ms = now;
             camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
+            camera_state.dirty = camera_mirror
+                .as_ref()
+                .map(|mirror| pidx_camera_changed_from_mirror(camera_state, Some(mirror)))
+                .unwrap_or(true);
+            camera_state.disk_synced = !camera_state.dirty;
+            camera_synced_after_cleanup = camera_state.disk_synced;
         }
+    }
+    if camera_synced_after_cleanup {
+        state.camera_disk_mirror.remove(&camera_key);
     }
 
     for hour_key in deleted_hour_keys.iter().filter(|key| !key.is_empty()) {
@@ -854,6 +859,43 @@ pub fn retention_cleanup<'a>(
         .map_put("changedHours", changed)?
         .map_put("deletedHours", deleted)?
         .map_put("generation", generation)?)
+}
+
+struct PidxRetentionCleanupResult {
+    changed_hours: u64,
+    deleted_hours: u64,
+    serialized_touched: bool,
+}
+
+fn pidx_apply_retention_cleanup_to_camera(
+    camera_state: &mut PidxCameraState,
+    changed_hour_keys: &[String],
+    deleted_hour_keys: &[String],
+) -> PidxRetentionCleanupResult {
+    let mut changed_hours = 0_u64;
+    let mut deleted_hours = 0_u64;
+    let mut serialized_touched = false;
+
+    for hour_key in deleted_hour_keys.iter().filter(|key| !key.is_empty()) {
+        if camera_state.hours.remove(hour_key).is_some() {
+            deleted_hours = deleted_hours.saturating_add(1);
+            serialized_touched = true;
+        }
+        camera_state.deleted_hours.insert(hour_key.clone());
+    }
+
+    for hour_key in changed_hour_keys.iter().filter(|key| !key.is_empty()) {
+        if camera_state.hours.contains_key(hour_key) {
+            changed_hours = changed_hours.saturating_add(1);
+            serialized_touched = true;
+        }
+    }
+
+    PidxRetentionCleanupResult {
+        changed_hours,
+        deleted_hours,
+        serialized_touched,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3827,6 +3869,37 @@ mod tests {
             latest_jpg: None,
             generation: 1,
         }
+    }
+
+    #[test]
+    fn pidx_retention_cleanup_missing_deleted_hour_does_not_touch_serialized_camera() {
+        let mut camera = test_dirty_camera("vol", "cam-a", 1_000);
+        camera.hours.clear();
+        camera.deleted_hours.clear();
+        let deleted_hour = "2026/06/29/09".to_string();
+
+        let cleanup =
+            pidx_apply_retention_cleanup_to_camera(&mut camera, &[], &[deleted_hour.clone()]);
+
+        assert_eq!(cleanup.changed_hours, 0);
+        assert_eq!(cleanup.deleted_hours, 0);
+        assert!(!cleanup.serialized_touched);
+        assert!(camera.deleted_hours.contains(&deleted_hour));
+    }
+
+    #[test]
+    fn pidx_retention_cleanup_existing_deleted_hour_touches_serialized_camera() {
+        let mut camera = test_dirty_camera("vol", "cam-a", 1_000);
+        let deleted_hour = "2026/06/29/10".to_string();
+
+        let cleanup =
+            pidx_apply_retention_cleanup_to_camera(&mut camera, &[], &[deleted_hour.clone()]);
+
+        assert_eq!(cleanup.changed_hours, 0);
+        assert_eq!(cleanup.deleted_hours, 1);
+        assert!(cleanup.serialized_touched);
+        assert!(!camera.hours.contains_key(&deleted_hour));
+        assert!(camera.deleted_hours.contains(&deleted_hour));
     }
 
     #[test]
