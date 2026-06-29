@@ -4187,13 +4187,12 @@ fn cidx_materialize_pending(limit: u64) -> CidxMaterializeResult {
         let mut failures = 0_u64;
         let mut errors = Vec::new();
 
-        for (key, camera) in state
-            .cameras
-            .iter()
-            .filter(|(key, camera)| camera_has_materializable_cidx_delta(&state, key, camera))
-            .take(limit)
-        {
-            match cidx_materialize_job(&state, key, camera) {
+        for key in cidx_materializable_camera_keys_by_oldest_dirty(&state, limit) {
+            let Some(camera) = state.cameras.get(&key) else {
+                continue;
+            };
+
+            match cidx_materialize_job(&state, &key, camera) {
                 Ok(Some(job)) => jobs.push(job),
                 Ok(None) => {}
                 Err(reason) if reason == "missing_cidx_path" => {
@@ -4274,6 +4273,36 @@ fn cidx_materialize_pending(limit: u64) -> CidxMaterializeResult {
     }
 
     result
+}
+
+fn cidx_materializable_camera_keys_by_oldest_dirty(
+    state: &ActualIndexState,
+    limit: usize,
+) -> Vec<CameraKey> {
+    let mut candidates = state
+        .cameras
+        .iter()
+        .filter(|(key, camera)| camera_has_materializable_cidx_delta(state, key, camera))
+        .map(|(key, camera)| {
+            (
+                oldest_camera_materializable_dirty_ms(state, key, camera),
+                key.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+
+    candidates.sort_by(|(left_ms, left_key), (right_ms, right_key)| {
+        left_ms
+            .cmp(right_ms)
+            .then_with(|| left_key.volume_id.cmp(&right_key.volume_id))
+            .then_with(|| left_key.camera.cmp(&right_key.camera))
+    });
+
+    candidates
+        .into_iter()
+        .take(limit)
+        .map(|(_, key)| key)
+        .collect()
 }
 
 fn cidx_materialize_job(
@@ -9455,6 +9484,7 @@ mod tests {
             disk_generation: 42,
             disk_header: None,
             disk_synced: false,
+            disk_baseline: DiskBaselineState::Present,
             last_materialized_at_ms: 0,
             loaded_from: "test".to_string(),
             expires_at_ms: TTL_INFINITY_MS,
@@ -9494,6 +9524,7 @@ mod tests {
             disk_generation: 42,
             disk_header: Some(crate::cidx_empty_header()),
             disk_synced: false,
+            disk_baseline: DiskBaselineState::Present,
             last_materialized_at_ms: 0,
             updated_ms: 0,
             expires_at_ms: TTL_INFINITY_MS,
@@ -9537,6 +9568,64 @@ mod tests {
             &key,
             state.cameras.get(&key).unwrap()
         ));
+    }
+
+    #[test]
+    fn cidx_materializer_selects_oldest_materializable_cameras_first() {
+        let suffix = next_generation();
+        let volume_id = format!("test-volume-{suffix}");
+        let oldest_key = CameraKey {
+            volume_id: volume_id.clone(),
+            camera: format!("oldest-camera-{suffix}"),
+        };
+        let middle_key = CameraKey {
+            volume_id: volume_id.clone(),
+            camera: format!("middle-camera-{suffix}"),
+        };
+        let newest_key = CameraKey {
+            volume_id: volume_id.clone(),
+            camera: format!("newest-camera-{suffix}"),
+        };
+
+        fn insert_dirty_camera(state: &mut ActualIndexState, key: &CameraKey, updated_ms: i64) {
+            let hour_key = "2026/06/26/17".to_string();
+            let mut summary = test_cidx_summary(&hour_key, 43, 3, 6_000);
+            summary.updated_ms = updated_ms;
+
+            state.cameras.insert(
+                key.clone(),
+                ActualCameraState {
+                    volume_id: key.volume_id.clone(),
+                    camera: key.camera.clone(),
+                    volume_root: "/tmp/test-volume".to_string(),
+                    writer_id: "test".to_string(),
+                    cidx_path: format!("/tmp/test-volume/{}/.camera_index.test.cidx", key.camera),
+                    hours: HashMap::from([(hour_key, summary)]),
+                    retention_hour_keys: BTreeSet::new(),
+                    deleted_hours: HashSet::new(),
+                    generation: 43,
+                    dirty_cidx: true,
+                    disk_generation: 42,
+                    disk_header: Some(crate::cidx_empty_header()),
+                    disk_synced: false,
+                    disk_baseline: DiskBaselineState::Present,
+                    last_materialized_at_ms: 0,
+                    updated_ms,
+                    expires_at_ms: TTL_INFINITY_MS,
+                },
+            );
+        }
+
+        let mut state = ActualIndexState::default();
+        insert_dirty_camera(&mut state, &newest_key, 3_000);
+        insert_dirty_camera(&mut state, &oldest_key, 1_000);
+        insert_dirty_camera(&mut state, &middle_key, 2_000);
+
+        let selected = cidx_materializable_camera_keys_by_oldest_dirty(&state, 2);
+
+        assert_eq!(selected.len(), 2);
+        assert!(selected[0] == oldest_key);
+        assert!(selected[1] == middle_key);
     }
 
     #[test]
@@ -9591,6 +9680,7 @@ mod tests {
             disk_generation: 42,
             disk_header: Some(header),
             disk_synced: true,
+            disk_baseline: DiskBaselineState::Present,
             last_materialized_at_ms: 0,
             loaded_from: "test".to_string(),
             expires_at_ms: TTL_INFINITY_MS,
@@ -9664,6 +9754,7 @@ mod tests {
                 disk_generation: 42,
                 disk_header: Some(header),
                 disk_synced: true,
+                disk_baseline: DiskBaselineState::Present,
                 last_materialized_at_ms: 0,
                 updated_ms: 0,
                 expires_at_ms: TTL_INFINITY_MS,
@@ -9709,6 +9800,7 @@ mod tests {
             disk_generation: 0,
             disk_header: None,
             disk_synced: false,
+            disk_baseline: DiskBaselineState::KnownMissing,
             last_materialized_at_ms: 0,
             updated_ms: 0,
             expires_at_ms: TTL_INFINITY_MS,
@@ -9776,6 +9868,7 @@ mod tests {
             disk_generation: 0,
             disk_header: None,
             disk_synced: false,
+            disk_baseline: DiskBaselineState::KnownMissing,
             last_materialized_at_ms: 0,
             updated_ms: 0,
             expires_at_ms: TTL_INFINITY_MS,
@@ -9985,6 +10078,7 @@ mod tests {
                 disk_generation: 0,
                 disk_header: None,
                 disk_synced: false,
+                disk_baseline: DiskBaselineState::Present,
                 last_materialized_at_ms: 0,
                 updated_ms: 0,
                 expires_at_ms: TTL_INFINITY_MS,
@@ -10094,6 +10188,7 @@ mod tests {
             disk_generation: 42,
             disk_header: Some(header),
             disk_synced: true,
+            disk_baseline: DiskBaselineState::Present,
             last_materialized_at_ms: 0,
             loaded_from: "test".to_string(),
             expires_at_ms: TTL_INFINITY_MS,
@@ -10127,6 +10222,7 @@ mod tests {
                 disk_generation: 42,
                 disk_header: Some(crate::cidx_empty_header()),
                 disk_synced: true,
+                disk_baseline: DiskBaselineState::Present,
                 last_materialized_at_ms: 0,
                 updated_ms: 0,
                 expires_at_ms: TTL_INFINITY_MS,
