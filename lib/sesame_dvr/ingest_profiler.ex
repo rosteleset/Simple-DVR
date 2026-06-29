@@ -96,16 +96,23 @@ defmodule SesameDvr.IngestProfiler do
 
     aggregate_cpu_summary = aggregate_cpu_summary(cpu_mode, now_ms, logical_cores, samples)
 
-    profile_from_samples(
-      opts,
-      samples,
-      now_ms,
-      @usage_native_ingest_cache_key,
-      nil,
-      aggregate_cpu_summary,
-      cpu_mode,
-      logical_cores
-    )
+    if samples == [] and Keyword.get(opts, :fallback_runtime_state, true) do
+      opts
+      |> Keyword.delete(:source)
+      |> Keyword.put(:fallback_runtime_state, false)
+      |> runtime_state_profile()
+    else
+      profile_from_samples(
+        opts,
+        samples,
+        now_ms,
+        @usage_native_ingest_cache_key,
+        nil,
+        aggregate_cpu_summary,
+        cpu_mode,
+        logical_cores
+      )
+    end
   end
 
   defp profile_from_samples(

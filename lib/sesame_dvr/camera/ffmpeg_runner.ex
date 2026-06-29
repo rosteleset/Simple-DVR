@@ -438,7 +438,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       state = release_start_gate(state)
 
       next_state =
-        case stop_ffmpeg(state) do
+        case stop_ffmpeg(state, reason: "restart requested: #{reason}") do
           :ok ->
             send(self(), :start_ffmpeg)
 
@@ -513,9 +513,9 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   end
 
   @impl true
-  def terminate(_reason, state) do
+  def terminate(reason, state) do
     release_start_gate(state)
-    stop_ffmpeg(state)
+    stop_ffmpeg(state, reason: "runner terminate: #{redacted_reason(reason)}")
     RuntimeState.clear_status(state.camera.name)
     :ok
   end
@@ -701,7 +701,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
 
         state = release_start_gate(state)
 
-        case stop_ffmpeg(state) do
+        case stop_ffmpeg(state, reason: "source failover: #{reason}") do
           :ok ->
             timer = Process.send_after(self(), :start_ffmpeg, 0)
 
@@ -846,7 +846,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
         |> Map.put(:metadata_persisted, false)
         |> Map.put(:metadata_persist_attempt_ms, nil)
 
-      case stop_ffmpeg(state) do
+      case stop_ffmpeg(state, reason: "source recovery: recovered #{status.activeLabel}") do
         :ok ->
           send(self(), :start_ffmpeg)
 
@@ -889,7 +889,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
 
     if health_alive?(health) do
       log_event(state.camera.name, :info, "ingest producer health check stopped disabled runtime")
-      stop_ffmpeg(state)
+      stop_ffmpeg(state, reason: "disabled runtime health cleanup")
 
       Map.merge(state, %{
         port: nil,
@@ -952,7 +952,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
 
         loop_restart? = looped_video_file_eof?(state, reason)
 
-        cleanup_managed_producer_handle(state, log?: not loop_restart?)
+        cleanup_managed_producer_handle(state, log?: not loop_restart?, reason: message)
 
         state =
           state
@@ -984,7 +984,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
 
     state =
       state
-      |> tap(&cleanup_managed_producer_handle/1)
+      |> tap(&cleanup_managed_producer_handle(&1, reason: "exit: #{reason}"))
       |> put_producer_failure("ingest producer exited (#{reason})")
       |> Map.put(:port, nil)
       |> Map.put(:os_pid, nil)
@@ -1003,7 +1003,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     end
   end
 
-  defp stop_ffmpeg(state, opts \\ [])
+  defp stop_ffmpeg(state, opts)
 
   defp stop_ffmpeg(%{camera: camera} = state, opts) do
     case producer_handle(state) do
@@ -1014,8 +1014,9 @@ defmodule SesameDvr.Camera.FFmpegRunner do
         module = producer_module(state)
 
         if Keyword.get(opts, :log?, true) do
-          Logger.info("Stopping #{module.name()} for #{camera.name}")
-          log_event(camera.name, :info, "Stopping #{module.name()}")
+          stop_message = stop_ffmpeg_message(module.name(), camera.name, opts)
+          Logger.info(stop_message)
+          log_event(camera.name, :info, stop_message)
         end
 
         case module.stop(handle, camera_stop_timeout_ms(state), @signal_poll_ms) do
@@ -1027,6 +1028,16 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   end
 
   defp stop_ffmpeg(_state, _opts), do: :ok
+
+  defp stop_ffmpeg_message(module_name, camera_name, opts) do
+    case Keyword.get(opts, :reason) do
+      nil ->
+        "Stopping #{module_name} for #{camera_name}"
+
+      reason ->
+        "Stopping #{module_name} for #{camera_name}: #{redacted_reason(reason)}"
+    end
+  end
 
   defp request_stop_ffmpeg(state) do
     case producer_handle(state) do
@@ -1044,7 +1055,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     end
   end
 
-  defp cleanup_managed_producer_handle(state, opts \\ [])
+  defp cleanup_managed_producer_handle(state, opts)
 
   defp cleanup_managed_producer_handle(%{producer_handle: handle} = state, opts)
        when is_map(handle) do
