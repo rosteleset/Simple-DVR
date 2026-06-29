@@ -431,6 +431,12 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     :exit, _reason -> stats_snapshot(nil)
   end
 
+  if Code.ensure_loaded?(Mix) and Mix.env() == :test do
+    def reset_for_test do
+      FFmpegIngest.actual_index_pidx_reset_for_test()
+    end
+  end
+
   @impl true
   def init(_opts) do
     {:ok,

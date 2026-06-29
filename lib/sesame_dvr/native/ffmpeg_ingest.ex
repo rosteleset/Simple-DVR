@@ -1037,6 +1037,16 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> %{status: "unavailable"}
   end
 
+  if Code.ensure_loaded?(Mix) and Mix.env() == :test do
+    def actual_index_pidx_reset_for_test do
+      nif_actual_index_pidx_reset_for_test()
+    rescue
+      _error -> :ok
+    catch
+      :exit, _reason -> :ok
+    end
+  end
+
   def actual_index_note_legacy_direct_usage(kind) do
     nif_actual_index_note_legacy_direct_usage(to_string(kind || "read"))
   rescue
@@ -3056,6 +3066,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
        do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_actual_index_pidx_stats,
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_pidx_reset_for_test,
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_actual_index_note_legacy_direct_usage(_kind),

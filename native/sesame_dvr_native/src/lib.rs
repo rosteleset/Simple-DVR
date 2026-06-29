@@ -8149,6 +8149,12 @@ fn nif_actual_index_pidx_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
 }
 
 #[rustler::nif]
+fn nif_actual_index_pidx_reset_for_test() -> Atom {
+    pidx_actual::reset_for_test();
+    atoms::ok()
+}
+
+#[rustler::nif]
 fn nif_actual_index_note_legacy_direct_usage(kind: String) -> Atom {
     actual_index_state::note_legacy_direct_usage(kind);
     atoms::ok()

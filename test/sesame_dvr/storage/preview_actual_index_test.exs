@@ -8,8 +8,14 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
   alias SesameDvr.Storage.PreviewActualIndex
 
   setup do
+    PreviewActualIndex.reset_for_test()
     root = tmp_dir()
-    on_exit(fn -> File.rm_rf(root) end)
+
+    on_exit(fn ->
+      PreviewActualIndex.reset_for_test()
+      File.rm_rf(root)
+    end)
+
     {:ok, root: root}
   end
 
@@ -26,8 +32,8 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     config = storage_config(volume)
 
     assert {:ok, %{indexed: 1}} = PreviewActualIndex.rebuild_camera(volume, camera)
-    assert File.exists?(hour_pidx_path(volume, preview_path))
-    assert File.exists?(camera_pidx_path(volume, camera))
+    assert File.exists?(day_pidx_path(volume, camera, hour_key))
+    refute File.exists?(camera_pidx_path(volume, camera))
 
     assert PreviewActualIndex.nearest_preview_path(config, camera, div(unix_ms, 1_000), :jpg) ==
              {:ok, preview_path}
@@ -58,8 +64,8 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     assert :ok = PreviewActualIndex.upsert_preview(config, camera, entry, :jpg, preview_path)
     assert :ok = PreviewActualIndex.flush()
 
-    assert File.exists?(hour_pidx_path(volume, preview_path))
-    assert File.exists?(camera_pidx_path(volume, camera))
+    assert File.exists?(day_pidx_path(volume, camera, hour_key))
+    refute File.exists?(camera_pidx_path(volume, camera))
 
     assert PreviewActualIndex.nearest_preview_path(config, camera, div(unix_ms, 1_000), :jpg) ==
              {:ok, preview_path}
@@ -136,8 +142,8 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
 
     assert :ok = PreviewActualIndex.upsert_preview(config, camera, entry, :jpg, preview_path)
     assert :ok = PreviewActualIndex.flush()
-    assert File.exists?(hour_pidx_path(volume, preview_path))
-    assert File.exists?(camera_pidx_path(volume, camera))
+    assert File.exists?(day_pidx_path(volume, camera, hour_key))
+    refute File.exists?(camera_pidx_path(volume, camera))
 
     before_counts = pidx_disk_mirror_counts()
     writer_id = HourIndex.writer_id_for_volume(volume)
@@ -171,7 +177,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     assert PreviewActualIndex.nearest_preview_path(config, camera, div(unix_ms, 1_000), :jpg) ==
              {:error, :preview_not_found}
 
-    refute File.exists?(hour_pidx_path(volume, preview_path))
+    refute File.exists?(day_pidx_path(volume, camera, hour_key))
     refute File.exists?(camera_pidx_path(volume, camera))
 
     assert {:ok, %{indexed: 1}} = PreviewActualIndex.rebuild_camera(volume, camera)
@@ -302,11 +308,18 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     path
   end
 
-  defp hour_pidx_path(volume, preview_path) do
-    Path.join(
-      Path.dirname(preview_path),
+  defp day_pidx_path(volume, camera, hour_key) do
+    [year, month, day | _] = String.split(hour_key, "/")
+
+    Path.join([
+      volume.root,
+      "segments",
+      camera,
+      year,
+      month,
+      day,
       pidx_filename(volume, ".preview_index.pidx", ".preview_index.")
-    )
+    ])
   end
 
   defp camera_pidx_path(volume, camera) do

@@ -14,6 +14,12 @@ defmodule SesameDvr.Previews.GeneratorTest do
   alias SesameDvr.Storage.CatalogAudit
   alias SesameDvr.Storage.PreviewActualIndex
 
+  setup do
+    PreviewActualIndex.reset_for_test()
+    on_exit(fn -> PreviewActualIndex.reset_for_test() end)
+    :ok
+  end
+
   test "builds stable preview keys per minute" do
     assert Generator.preview_key(%{
              relative: "2026/04/20/18/1776700864123.fmp4",
