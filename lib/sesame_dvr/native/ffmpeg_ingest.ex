@@ -1831,6 +1831,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   def alive?(ref), do: nif_alive(ref)
   def status(ref), do: nif_status(ref)
+  def health(ref), do: decode_health(nif_health(ref))
   def stats(ref), do: decode_stats(nif_stats(ref))
 
   def ingest_threads do
@@ -3192,6 +3193,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp nif_stop_ingest_thread(_native_thread_id), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_alive(_ref), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_status(_ref), do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_health(_ref), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_stats(_ref), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_export_mp4(_input_url, _output_path), do: :erlang.nif_error(:nif_not_loaded)
 
@@ -3777,6 +3779,23 @@ defmodule SesameDvr.Native.FFmpegIngest do
   end
 
   defp decode_stats(_other), do: %{}
+
+  defp decode_health(health) when is_map(health) do
+    %{
+      alive: get_stat(health, "alive") == true,
+      status: blank_to_nil(get_stat(health, "status")),
+      failureReason: blank_to_nil(get_stat(health, "failureReason")),
+      nativeThreadId: positive_int(get_stat(health, "nativeThreadId")),
+      nativeThreadName: blank_to_nil(get_stat(health, "nativeThreadName")),
+      packetsTotal: non_negative_int(get_stat(health, "packetsTotal")),
+      bytesIn: non_negative_int(get_stat(health, "bytesIn")),
+      videoPackets: non_negative_int(get_stat(health, "videoPackets")),
+      audioPackets: non_negative_int(get_stat(health, "audioPackets")),
+      lastPacketUnixMs: zero_to_nil(get_stat(health, "lastPacketUnixMs"))
+    }
+  end
+
+  defp decode_health(_other), do: %{alive: false, ingest_stats: %{}}
 
   defp decode_string_map(%{} = map) do
     Enum.reduce(map, %{}, fn

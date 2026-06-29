@@ -188,16 +188,20 @@ defmodule SesameDvr.Camera.FFmpegRunner do
 
   @impl true
   def handle_info(:health_check, state) do
+    state = refresh_runtime_state(state)
+    health = producer_health(state)
+
     state =
       state
-      |> refresh_runtime_state()
-      |> maybe_failover_unhealthy_source()
-      |> recover_missing_ffmpeg()
+      |> maybe_failover_unhealthy_source(health)
+      |> recover_missing_ffmpeg(health)
       |> maybe_probe_primary_recovery()
-      |> maybe_persist_runtime_metadata()
+      |> maybe_persist_runtime_metadata(health)
 
     schedule_health_check()
-    noreply(state)
+    status = runtime_status(state, health)
+    publish_runtime_status(state, status)
+    noreply_without_publish(state)
   end
 
   @impl true
@@ -595,7 +599,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     end
   end
 
-  defp maybe_failover_unhealthy_source(state) do
+  defp maybe_failover_unhealthy_source(state, health) do
     current_index = source_failover_index(state)
     next_index = SourceCandidates.next_index(state.camera, current_index)
 
@@ -608,7 +612,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
 
       true ->
         thresholds = source_failover_thresholds(state.camera, next_index)
-        {state, reason} = source_health_failure_reason(state, thresholds)
+        {state, reason} = source_health_failure_reason(state, thresholds, health)
 
         case reason do
           nil -> state
@@ -617,10 +621,9 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     end
   end
 
-  defp source_health_failure_reason(state, thresholds) do
-    if producer_alive?(state) do
-      runtime_info = producer_runtime_info(state, persist_metadata: false)
-      stats = Map.get(runtime_info, :ingest_stats, %{})
+  defp source_health_failure_reason(state, thresholds, health) do
+    if health_alive?(health) do
+      stats = health_ingest_stats(health)
       now_ms = System.monotonic_time(:millisecond)
       now_unix_ms = System.system_time(:millisecond)
       state = update_source_health_from_stats(state, stats, now_ms, now_unix_ms, thresholds)
@@ -878,11 +881,13 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     Process.send_after(self(), :health_check, @health_check_ms)
   end
 
-  defp recover_missing_ffmpeg(%{recording_enabled: false} = state) do
+  defp recover_missing_ffmpeg(state, health)
+
+  defp recover_missing_ffmpeg(%{recording_enabled: false} = state, health) do
     if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
     state = release_start_gate(state)
 
-    if producer_alive?(state) do
+    if health_alive?(health) do
       log_event(state.camera.name, :info, "ingest producer health check stopped disabled runtime")
       stop_ffmpeg(state)
 
@@ -919,9 +924,9 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     end
   end
 
-  defp recover_missing_ffmpeg(state) do
+  defp recover_missing_ffmpeg(state, health) do
     cond do
-      producer_alive?(state) ->
+      health_alive?(health) ->
         maybe_reset_restart_backoff(state)
 
       state.restart_timer ->
@@ -933,7 +938,7 @@ defmodule SesameDvr.Camera.FFmpegRunner do
         |> Map.put(:stopping_for_restart, false)
 
       true ->
-        reason = producer_failure_reason(state)
+        reason = health_failure_reason(health) || producer_failure_reason(state)
 
         message =
           case reason do
@@ -1102,6 +1107,67 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   catch
     :exit, _reason -> empty_runtime_info()
   end
+
+  defp producer_health(state) do
+    module = producer_module(state)
+    handle = producer_handle(state)
+
+    if function_exported?(module, :health, 1) do
+      module.health(handle)
+    else
+      alive = producer_alive?(state)
+
+      runtime_info =
+        if alive, do: producer_runtime_info(state, persist_metadata: false), else: %{}
+
+      runtime_info
+      |> Map.take([:native_thread_id, :native_thread_name, :ingest_stats])
+      |> Map.put(:alive, alive)
+      |> Map.put(:status, if(alive, do: "running", else: nil))
+      |> Map.put(:failure_reason, nil)
+      |> Map.put_new(:ingest_stats, %{})
+    end
+  rescue
+    _error -> empty_health()
+  catch
+    :exit, _reason -> empty_health()
+  end
+
+  defp empty_health do
+    %{
+      alive: false,
+      status: nil,
+      failure_reason: nil,
+      native_thread_id: nil,
+      native_thread_name: nil,
+      ingest_stats: %{}
+    }
+  end
+
+  defp health_alive?(%{alive: alive}) when is_boolean(alive), do: alive
+  defp health_alive?(_health), do: false
+
+  defp health_failure_reason(%{failure_reason: reason}) when is_binary(reason) and reason != "",
+    do: reason
+
+  defp health_failure_reason(%{failureReason: reason}) when is_binary(reason) and reason != "",
+    do: reason
+
+  defp health_failure_reason(_health), do: nil
+
+  defp health_ingest_stats(%{ingest_stats: stats}) when is_map(stats), do: stats
+  defp health_ingest_stats(_health), do: %{}
+
+  defp health_runtime_info(health) when is_map(health) do
+    %{
+      native_thread_id: Map.get(health, :native_thread_id) || Map.get(health, :nativeThreadId),
+      native_thread_name:
+        Map.get(health, :native_thread_name) || Map.get(health, :nativeThreadName),
+      ingest_stats: health_ingest_stats(health)
+    }
+  end
+
+  defp health_runtime_info(_health), do: empty_runtime_info()
 
   defp empty_runtime_info do
     %{
@@ -1474,11 +1540,46 @@ defmodule SesameDvr.Camera.FFmpegRunner do
     }
   end
 
-  defp maybe_persist_runtime_metadata(%{metadata_persisted: true} = state), do: state
+  defp runtime_status(state, health) do
+    running = health_alive?(health) and not is_nil(producer_handle(state))
+    started_at_unix = if running, do: Map.get(state, :ffmpeg_started_at_unix)
+    module = producer_module(state)
+    runtime_info = if running, do: health_runtime_info(health), else: %{}
 
-  defp maybe_persist_runtime_metadata(state) do
+    %{
+      enabled: Map.get(state, :recording_enabled, false),
+      running: running,
+      stopping:
+        running and
+          (Map.get(state, :stop_requested) == true or Map.get(state, :recording_enabled) == false),
+      restarting:
+        not running and
+          (not is_nil(Map.get(state, :restart_timer)) or
+             not is_nil(Map.get(state, :start_gate_ref))),
+      restart_failures: restart_failures(state),
+      os_pid: Map.get(state, :os_pid),
+      ffmpeg_started_at_unix: started_at_unix,
+      ffmpeg_uptime_seconds: ffmpeg_uptime_seconds(running, started_at_unix),
+      last_args: Map.get(state, :last_args, []),
+      ingest_producer: module.name(),
+      native_thread_id: Map.get(runtime_info, :native_thread_id),
+      native_thread_name: Map.get(runtime_info, :native_thread_name),
+      ingest_stats: Map.get(runtime_info, :ingest_stats, %{}),
+      source_failover: source_failover_status(state),
+      last_producer_failure_reason:
+        Map.get(state, :last_producer_failure_reason) || health_failure_reason(health),
+      last_producer_failure_at_unix: Map.get(state, :last_producer_failure_at_unix),
+      runner_pid: self()
+    }
+  end
+
+  defp maybe_persist_runtime_metadata(state, health)
+
+  defp maybe_persist_runtime_metadata(%{metadata_persisted: true} = state, _health), do: state
+
+  defp maybe_persist_runtime_metadata(state, health) do
     cond do
-      not producer_alive?(state) ->
+      not health_alive?(health) or is_nil(producer_handle(state)) ->
         state
 
       not metadata_persist_due?(state) ->
@@ -1519,6 +1620,14 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   defp noreply(state) do
     publish_runtime_status(state)
 
+    if large_process_heap?() do
+      {:noreply, state, :hibernate}
+    else
+      {:noreply, state}
+    end
+  end
+
+  defp noreply_without_publish(state) do
     if large_process_heap?() do
       {:noreply, state, :hibernate}
     else

@@ -9460,6 +9460,47 @@ fn nif_status(resource: ResourceArc<IngestResource>) -> (Atom, String) {
 }
 
 #[rustler::nif]
+fn nif_health<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResult<Term<'a>> {
+    let stats = &resource.shared.stats;
+    let alive = if let Ok(thread) = resource.thread.lock() {
+        if let Some(handle) = thread.as_ref() {
+            !handle.is_finished()
+        } else if resource.shared.stop.load(Ordering::Relaxed) {
+            false
+        } else {
+            matches!(status(&resource), IngestStatus::Running)
+        }
+    } else if resource.shared.stop.load(Ordering::Relaxed) {
+        false
+    } else {
+        matches!(status(&resource), IngestStatus::Running)
+    };
+    let (status, failure_reason) = match status(&resource) {
+        IngestStatus::Running => ("running", String::new()),
+        IngestStatus::Stopped => ("stopped", String::new()),
+        IngestStatus::Failed(reason) => ("failed", reason),
+    };
+
+    Term::map_new(env)
+        .map_put("alive", alive)?
+        .map_put("status", status)?
+        .map_put("failureReason", failure_reason)?
+        .map_put(
+            "nativeThreadId",
+            stats.native_thread_id.load(Ordering::Relaxed),
+        )?
+        .map_put("nativeThreadName", stats.thread_name.clone())?
+        .map_put("packetsTotal", stats.packets_total.load(Ordering::Relaxed))?
+        .map_put("bytesIn", stats.bytes_in.load(Ordering::Relaxed))?
+        .map_put("videoPackets", stats.video_packets.load(Ordering::Relaxed))?
+        .map_put("audioPackets", stats.audio_packets.load(Ordering::Relaxed))?
+        .map_put(
+            "lastPacketUnixMs",
+            stats.last_packet_unix_ms.load(Ordering::Relaxed),
+        )
+}
+
+#[rustler::nif]
 fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResult<Term<'a>> {
     let stats = &resource.shared.stats;
     let metadata = resource

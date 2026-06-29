@@ -122,6 +122,26 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   def failure_reason(%{ref: ref}), do: native_failure_reason(ref)
   def failure_reason(_handle), do: nil
 
+  @impl true
+  def health(%{ref: ref}) do
+    health = FFmpegIngest.health(ref)
+
+    %{
+      alive: Map.get(health, :alive) == true,
+      status: Map.get(health, :status),
+      failure_reason: Map.get(health, :failureReason),
+      native_thread_id: Map.get(health, :nativeThreadId),
+      native_thread_name: Map.get(health, :nativeThreadName),
+      ingest_stats: compact_health_stats(health)
+    }
+  rescue
+    _error -> default_health()
+  catch
+    :exit, _reason -> default_health()
+  end
+
+  def health(_handle), do: default_health()
+
   defp ingest_alive?(ref) do
     FFmpegIngest.alive?(ref)
   rescue
@@ -434,6 +454,31 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
   catch
     :exit, _reason -> %{}
   end
+
+  defp compact_health_stats(health) when is_map(health) do
+    %{
+      packetsTotal: non_negative_int(Map.get(health, :packetsTotal)),
+      bytesIn: non_negative_int(Map.get(health, :bytesIn)),
+      videoPackets: non_negative_int(Map.get(health, :videoPackets)),
+      audioPackets: non_negative_int(Map.get(health, :audioPackets)),
+      lastPacketUnixMs: Map.get(health, :lastPacketUnixMs)
+    }
+  end
+
+  defp default_health do
+    %{
+      alive: false,
+      status: nil,
+      failure_reason: nil,
+      native_thread_id: nil,
+      native_thread_name: nil,
+      ingest_stats: %{}
+    }
+  end
+
+  defp non_negative_int(value) when is_integer(value) and value >= 0, do: value
+  defp non_negative_int(value) when is_float(value) and value >= 0, do: trunc(value)
+  defp non_negative_int(_value), do: 0
 
   defp persist_runtime_metadata(
          %{metadata: %{streams: streams} = metadata},

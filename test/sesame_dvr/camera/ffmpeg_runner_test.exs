@@ -3,6 +3,7 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
 
   alias SesameDvr.Camera.FFmpegRunner
   alias SesameDvr.Camera.FFmpegLogStore
+  alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Camera.SourceFallback
@@ -44,6 +45,36 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
         ingest_stats: %{}
       }
     end
+  end
+
+  defmodule TestHealthProducer do
+    def name, do: "ffmpeg_nif"
+    def log_source, do: "ffmpeg_nif"
+    def start(_config, _camera, _start_unix), do: {:error, :not_used}
+    def stop(_handle, _timeout_ms, _signal_poll_ms), do: :ok
+    def request_stop(_handle), do: :ok
+    def alive?(_handle), do: raise("health check should use health/1")
+    def failure_reason(_handle), do: nil
+
+    def health(%{test_pid: pid, stats: stats}) do
+      send(pid, :health_called)
+
+      %{
+        alive: true,
+        status: "running",
+        failure_reason: nil,
+        native_thread_id: 123,
+        native_thread_name: "native-test",
+        ingest_stats: stats
+      }
+    end
+
+    def runtime_info(%{test_pid: pid}, _opts) do
+      send(pid, :runtime_info_called)
+      raise "health check should not call runtime_info/2"
+    end
+
+    def runtime_info(handle), do: runtime_info(handle, [])
   end
 
   test "ignores stale port messages" do
@@ -205,6 +236,55 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     assert next_state.os_pid == nil
 
     Process.cancel_timer(next_state.restart_timer)
+  end
+
+  test "health check uses compact producer health without full runtime info" do
+    camera = %Camera{name: "cam_health", source: "rtsp://example.invalid/stream", enabled: true}
+    old_config = Store.get()
+    now_ms = System.system_time(:millisecond)
+
+    :sys.replace_state(Store, fn _state -> %{old_config | cameras: [camera]} end)
+
+    state = %{
+      camera: camera,
+      recording_enabled: true,
+      producer_module: TestHealthProducer,
+      producer_handle: %{
+        test_pid: self(),
+        stats: %{
+          packetsTotal: 42,
+          bytesIn: 12_345,
+          videoPackets: 40,
+          audioPackets: 2,
+          lastPacketUnixMs: now_ms
+        }
+      },
+      port: nil,
+      os_pid: nil,
+      ffmpeg_started_at_unix: System.system_time(:second) - 5,
+      restart_timer: nil,
+      restart_delay_ms: 5_000,
+      camera_stop_timeout_ms: 3_000,
+      start_gate_ref: nil,
+      source_failover_index: 0,
+      source_health: %{index: 0, input_absent_since_ms: nil},
+      metadata_persisted: true,
+      metadata_persist_attempt_ms: nil
+    }
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_config end)
+      RuntimeState.clear_status(camera.name)
+    end)
+
+    assert {:noreply, next_state} = FFmpegRunner.handle_info(:health_check, state)
+    assert next_state.recording_enabled == true
+    assert_receive :health_called
+    refute_received :runtime_info_called
+
+    assert %{running: true, ingest_stats: stats} = RuntimeState.status(camera.name)
+    assert stats.packetsTotal == 42
+    assert stats.bytesIn == 12_345
   end
 
   test "backs off repeated restart scheduling" do

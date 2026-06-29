@@ -14,8 +14,9 @@ defmodule SesameDvr.Ingest.Producer do
   @callback stop(map(), non_neg_integer(), non_neg_integer()) :: :ok
   @callback request_stop(map() | nil) :: :ok | {:error, term()}
   @callback alive?(map() | nil) :: boolean()
+  @callback health(map() | nil) :: map()
   @callback runtime_info(map() | nil) :: map()
-  @optional_callbacks request_stop: 1
+  @optional_callbacks request_stop: 1, health: 1
 
   def validate_config(%Config{} = config) do
     Enum.each(config.cameras, &ProducerSelector.camera_name(config, &1))
