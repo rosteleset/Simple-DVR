@@ -42,8 +42,6 @@ defmodule SesameDvr.Camera.FFmpegRunner do
   @supervisor_shutdown_ms 15_000
   @source_recovery_probe_ms 60_000
   @source_recovery_probe_timeout_ms 10_000
-  @startup_ffprobe_timeout_ms 15_000
-  @startup_ffprobe_retry_ms 5_000
   @default_source_failover_input_absent_ms 10_000
   @default_source_failover_video_absent_ms 20_000
 
@@ -139,10 +137,6 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       source_recovery_probe_ref: nil,
       source_recovery_probe_started_at_ms: nil,
       last_source_recovery_probe_at_ms: nil,
-      startup_ffprobe_ref: nil,
-      startup_ffprobe_source_key: nil,
-      startup_ffprobe_started_at_ms: nil,
-      startup_ffprobe_completed_sources: MapSet.new(),
       source_health: initial_source_health(0)
     }
 
@@ -217,52 +211,6 @@ defmodule SesameDvr.Camera.FFmpegRunner do
       |> maybe_switch_to_recovered_source(result)
 
     {:noreply, state}
-  end
-
-  @impl true
-  def handle_info({ref, {:startup_ffprobe, result}}, %{startup_ffprobe_ref: ref} = state)
-      when is_reference(ref) do
-    Process.demonitor(ref, [:flush])
-
-    state =
-      state
-      |> Map.put(:startup_ffprobe_ref, nil)
-      |> Map.put(:startup_ffprobe_started_at_ms, nil)
-
-    state =
-      if ffprobe_ok?(result) do
-        state
-        |> mark_startup_ffprobe_complete()
-        |> put_producer_failure(nil)
-      else
-        reason = startup_ffprobe_failure_reason(result)
-
-        state
-        |> put_producer_failure("ffprobe preflight failed: #{reason}")
-        |> schedule_restart_after_source_failure("ffprobe preflight failed: #{reason}")
-      end
-
-    if ffprobe_ok?(result), do: send(self(), :start_ffmpeg)
-    noreply(state, :hibernate)
-  end
-
-  def handle_info({ref, {:startup_ffprobe, _result}}, state) when is_reference(ref) do
-    {:noreply, state}
-  end
-
-  @impl true
-  def handle_info(
-        {:DOWN, ref, :process, _pid, _reason},
-        %{startup_ffprobe_ref: ref} = state
-      ) do
-    state =
-      state
-      |> Map.put(:startup_ffprobe_ref, nil)
-      |> Map.put(:startup_ffprobe_started_at_ms, nil)
-      |> put_producer_failure("ffprobe preflight task stopped")
-      |> schedule_restart_after_source_failure("ffprobe preflight task stopped")
-
-    noreply(state, :hibernate)
   end
 
   def handle_info(
@@ -347,140 +295,9 @@ defmodule SesameDvr.Camera.FFmpegRunner do
         |> noreply()
 
       true ->
-        state = Map.put(state, :stopping_for_restart, false)
-
-        case maybe_startup_ffprobe(state) do
-          {:ready, state} ->
-            maybe_reserve_start_slot(config, state, start_slot)
-
-          {:wait, state} ->
-            state
-            |> release_start_gate()
-            |> noreply(:hibernate)
-        end
+        maybe_reserve_start_slot(config, Map.put(state, :stopping_for_restart, false), start_slot)
     end
   end
-
-  defp maybe_startup_ffprobe(state) do
-    camera = active_source_camera(state)
-    source_key = startup_ffprobe_source_key(camera)
-
-    cond do
-      not startup_ffprobe_probeable?(camera) ->
-        {:ready, mark_startup_ffprobe_complete(state, source_key)}
-
-      startup_ffprobe_complete?(state, source_key) ->
-        {:ready, state}
-
-      is_reference(Map.get(state, :startup_ffprobe_ref)) ->
-        {:wait, state}
-
-      true ->
-        start_startup_ffprobe(state, camera, source_key)
-    end
-  end
-
-  defp start_startup_ffprobe(state, %Camera{} = camera, source_key) do
-    opts = [timeout_ms: @startup_ffprobe_timeout_ms, min_interval_ms: 0]
-
-    case startup_ffprobe_start(camera, opts) do
-      {:ok, ref} when is_reference(ref) ->
-        if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
-
-        {:wait,
-         state
-         |> Map.put(:startup_ffprobe_ref, ref)
-         |> Map.put(:startup_ffprobe_source_key, source_key)
-         |> Map.put(:startup_ffprobe_started_at_ms, System.monotonic_time(:millisecond))
-         |> Map.put(:restart_timer, nil)}
-
-      {:skip, reason} when reason in [:running, :busy] ->
-        if state.restart_timer, do: Process.cancel_timer(state.restart_timer)
-
-        timer =
-          Process.send_after(
-            self(),
-            :start_ffmpeg,
-            startup_ffprobe_retry_delay_ms(state, reason)
-          )
-
-        {:wait,
-         state
-         |> Map.put(:restart_timer, timer)
-         |> put_producer_failure("ffprobe preflight #{reason}")}
-
-      {:skip, :recent} ->
-        {:ready, mark_startup_ffprobe_complete(state, source_key)}
-
-      {:skip, reason} ->
-        reason = "ffprobe preflight #{reason}"
-
-        {:wait,
-         state
-         |> put_producer_failure(reason)
-         |> schedule_restart_after_source_failure(reason)}
-    end
-  end
-
-  defp startup_ffprobe_start(%Camera{} = camera, opts) do
-    case Application.get_env(:sesame_dvr, :startup_ffprobe_start_fun) do
-      fun when is_function(fun, 2) -> fun.(camera, opts)
-      _other -> FFprobe.start_result_task(camera, opts, :startup_ffprobe)
-    end
-  end
-
-  defp startup_ffprobe_retry_delay_ms(state, reason) do
-    base_ms =
-      case reason do
-        :busy -> @startup_ffprobe_retry_ms
-        :running -> div(@startup_ffprobe_retry_ms, 2)
-        _other -> @startup_ffprobe_retry_ms
-      end
-
-    base_ms + rem(:erlang.phash2({state.camera.name, System.monotonic_time()}), base_ms)
-  end
-
-  defp startup_ffprobe_probeable?(%Camera{source_type: source_type})
-       when source_type in ["push", "image", "multi_bitrate_hls"],
-       do: false
-
-  defp startup_ffprobe_probeable?(%Camera{source: source})
-       when is_binary(source) and source != "",
-       do: true
-
-  defp startup_ffprobe_probeable?(%Camera{}), do: false
-
-  defp startup_ffprobe_source_key(%Camera{source_type: source_type, source: source}) do
-    {source_type || "unknown", source}
-  end
-
-  defp startup_ffprobe_complete?(state, source_key) do
-    state
-    |> Map.get(:startup_ffprobe_completed_sources, MapSet.new())
-    |> MapSet.member?(source_key)
-  end
-
-  defp mark_startup_ffprobe_complete(state) do
-    case Map.get(state, :startup_ffprobe_source_key) do
-      nil -> state
-      source_key -> mark_startup_ffprobe_complete(state, source_key)
-    end
-  end
-
-  defp mark_startup_ffprobe_complete(state, source_key) do
-    completed =
-      state
-      |> Map.get(:startup_ffprobe_completed_sources, MapSet.new())
-      |> MapSet.put(source_key)
-
-    state
-    |> Map.put(:startup_ffprobe_completed_sources, completed)
-    |> Map.put(:startup_ffprobe_source_key, source_key)
-  end
-
-  defp startup_ffprobe_failure_reason(%{error: error}) when is_binary(error), do: error
-  defp startup_ffprobe_failure_reason(%{"error" => error}) when is_binary(error), do: error
-  defp startup_ffprobe_failure_reason(result), do: inspect(result)
 
   defp maybe_reserve_start_slot(_config, state, :reserve_start_slot) do
     case Map.get(state, :start_gate_ref) do

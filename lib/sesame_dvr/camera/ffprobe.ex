@@ -58,53 +58,6 @@ defmodule SesameDvr.Camera.FFprobe do
     end
   end
 
-  def start_result_task(%Camera{} = camera, opts \\ [], tag \\ :ffprobe_result) do
-    min_interval_ms = Keyword.get(opts, :min_interval_ms, @min_interval_ms)
-    max_concurrency = ffprobe_max_concurrency(opts)
-
-    case FFprobeStore.reserve(
-           camera.name,
-           camera.source,
-           min_interval_ms,
-           max_concurrency
-         ) do
-      :ok ->
-        try do
-          task =
-            Task.Supervisor.async_nolink(SesameDvr.FFprobeTaskSupervisor, fn ->
-              {tag, run(camera, opts)}
-            end)
-
-          {:ok, task.ref}
-        rescue
-          error ->
-            cancel_after_result_task_start_failure(camera, Exception.message(error))
-        catch
-          kind, reason ->
-            cancel_after_result_task_start_failure(camera, "#{kind}: #{inspect(reason)}")
-        end
-
-      {:skip, reason} ->
-        {:skip, reason}
-    end
-  end
-
-  defp cancel_after_result_task_start_failure(%Camera{} = camera, reason) do
-    :ok = FFprobeStore.cancel(camera.name, camera.source)
-    message = "failed to start ffprobe task: #{reason}"
-    Logger.warning("#{camera.name} #{message}")
-    FFmpegLogStore.append(camera.name, :warning, message, %{source: "ffprobe"})
-
-    EventLogStore.append(:warning, "#{camera.name}: #{message}", %{
-      source: "ffprobe",
-      event: "ffprobe_start_failed",
-      camera: camera.name,
-      reason: reason
-    })
-
-    {:skip, :start_failed}
-  end
-
   defp ffprobe_max_concurrency(opts) do
     opts
     |> Keyword.get(:max_concurrency, Store.get().ffprobe_max_concurrency)

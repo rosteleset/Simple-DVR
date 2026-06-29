@@ -116,44 +116,9 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
     assert status.stopping == true
   end
 
-  test "runs startup ffprobe before requesting start gate" do
+  test "starts through start gate without ffprobe preflight" do
     camera = %Camera{
       name: "cam_startup_probe",
-      source: "rtsp://example.invalid/stream",
-      enabled: true
-    }
-
-    old_config = Store.get()
-    previous_probe_fun = Application.fetch_env(:sesame_dvr, :startup_ffprobe_start_fun)
-    test_pid = self()
-    ref = make_ref()
-
-    Application.put_env(:sesame_dvr, :startup_ffprobe_start_fun, fn probe_camera, opts ->
-      send(test_pid, {:startup_ffprobe_called, probe_camera.source, opts})
-      {:ok, ref}
-    end)
-
-    on_exit(fn ->
-      :sys.replace_state(Store, fn _state -> old_config end)
-      restore_app_env(:startup_ffprobe_start_fun, previous_probe_fun)
-    end)
-
-    :sys.replace_state(Store, fn _state -> %{old_config | cameras: [camera]} end)
-
-    assert {:noreply, next_state, :hibernate} =
-             FFmpegRunner.handle_info(:start_ffmpeg, base_runner_state(camera))
-
-    assert_receive {:startup_ffprobe_called, "rtsp://example.invalid/stream", opts}, 500
-    assert opts[:timeout_ms] == 15_000
-    assert opts[:min_interval_ms] == 0
-    assert next_state.startup_ffprobe_ref == ref
-    assert next_state.start_gate_ref == nil
-    refute_receive {:ffmpeg_start_gate_granted, _ref}, 50
-  end
-
-  test "does not rerun startup ffprobe for reconnect on the same source" do
-    camera = %Camera{
-      name: "cam_startup_probe_done",
       source: "rtsp://example.invalid/stream",
       enabled: true
     }
@@ -174,17 +139,8 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
 
     :sys.replace_state(Store, fn _state -> %{old_config | cameras: [camera]} end)
 
-    state =
-      camera
-      |> base_runner_state()
-      |> Map.put(
-        :startup_ffprobe_completed_sources,
-        MapSet.new([{camera.source_type, camera.source}])
-      )
-
     next_state =
-      :start_ffmpeg
-      |> FFmpegRunner.handle_info(state)
+      FFmpegRunner.handle_info(:start_ffmpeg, base_runner_state(camera))
       |> noreply_state()
 
     assert is_reference(next_state.start_gate_ref)
@@ -893,10 +849,6 @@ defmodule SesameDvr.Camera.FFmpegRunnerTest do
       start_gate_release_timer: nil,
       stopping_for_restart: false,
       source_failover_index: 0,
-      startup_ffprobe_ref: nil,
-      startup_ffprobe_source_key: nil,
-      startup_ffprobe_started_at_ms: nil,
-      startup_ffprobe_completed_sources: MapSet.new(),
       source_health: %{index: 0, input_absent_since_ms: nil},
       log_partial: "",
       metadata_persisted: false,
