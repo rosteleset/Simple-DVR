@@ -88,6 +88,8 @@ const NATIVE_LIVE_BUFFER_MAX_BYTES_ENV: &str = "SESAME_DVR_NATIVE_LIVE_BUFFER_MA
 const NATIVE_LIVE_BUFFER_MAX_ENTRIES_ENV: &str = "SESAME_DVR_NATIVE_LIVE_BUFFER_MAX_ENTRIES";
 const NATIVE_LIVE_BUFFER_MAX_BYTES_DEFAULT: usize = 2 * 1024 * 1024 * 1024;
 const NATIVE_LIVE_BUFFER_MAX_ENTRIES_DEFAULT: usize = 0;
+const NATIVE_LIVE_BUFFER_PRESSURE_WARN_INTERVAL_SECS: u64 = 60;
+const NATIVE_LIVE_BUFFER_PRESSURE_WARN_PERCENT: usize = 95;
 const DIRECT_ARCHIVE_MP4_METADATA_CAPTURE_MAX_BYTES: usize = 256 * 1024;
 const DIRECT_OUTPUT_WRITE_SLOW_CALL_NS: u64 = 10_000_000;
 const DIRECT_OUTPUT_WRITE_DURATION_BUCKET_LIMITS_NS: [u64; 12] = [
@@ -759,6 +761,9 @@ struct LiveBufferPayloadStore {
     rejected_bytes: u64,
     max_bytes: usize,
     max_entries: usize,
+    last_pressure_warning_at: Option<Instant>,
+    last_pressure_warning_evictions: u64,
+    last_pressure_warning_rejected_puts: u64,
 }
 
 impl LiveBufferPayloadStore {
@@ -790,6 +795,9 @@ impl LiveBufferPayloadStore {
             rejected_bytes: 0,
             max_bytes,
             max_entries,
+            last_pressure_warning_at: None,
+            last_pressure_warning_evictions: 0,
+            last_pressure_warning_rejected_puts: 0,
         }
     }
 
@@ -798,6 +806,7 @@ impl LiveBufferPayloadStore {
 
         if !self.payload_can_fit(bytes) {
             self.reject_put(bytes);
+            self.maybe_log_pressure_warning();
             return None;
         }
 
@@ -805,6 +814,7 @@ impl LiveBufferPayloadStore {
 
         if !self.payload_insert_fits(bytes) {
             self.reject_put(bytes);
+            self.maybe_log_pressure_warning();
             return None;
         }
 
@@ -817,6 +827,7 @@ impl LiveBufferPayloadStore {
         }
         self.entries
             .insert(id.clone(), LiveBufferPayloadEntry { data, bytes });
+        self.maybe_log_pressure_warning();
         Some(LiveBufferPayloadHandle { id, bytes })
     }
 
@@ -910,6 +921,65 @@ impl LiveBufferPayloadStore {
         }
 
         false
+    }
+
+    fn maybe_log_pressure_warning(&mut self) {
+        if !self.pressure_warning_needed() {
+            return;
+        }
+
+        let now = Instant::now();
+        if let Some(previous) = self.last_pressure_warning_at {
+            if now.duration_since(previous)
+                < Duration::from_secs(NATIVE_LIVE_BUFFER_PRESSURE_WARN_INTERVAL_SECS)
+            {
+                return;
+            }
+        }
+
+        eprintln!(
+            "sesame_dvr_native live-buffer payload store pressure bytes={} maxBytes={} entries={} maxEntries={} puts={} releases={} evictions={} rejectedPuts={} rejectedBytes={}",
+            self.bytes,
+            self.max_bytes,
+            self.entries.len(),
+            self.max_entries,
+            self.puts,
+            self.releases,
+            self.evictions,
+            self.rejected_puts,
+            self.rejected_bytes
+        );
+
+        self.last_pressure_warning_at = Some(now);
+        self.last_pressure_warning_evictions = self.evictions;
+        self.last_pressure_warning_rejected_puts = self.rejected_puts;
+    }
+
+    fn pressure_warning_needed(&self) -> bool {
+        self.bytes_near_limit()
+            || self.entries_near_limit()
+            || self.evictions > self.last_pressure_warning_evictions
+            || self.rejected_puts > self.last_pressure_warning_rejected_puts
+    }
+
+    fn bytes_near_limit(&self) -> bool {
+        self.max_bytes > 0
+            && self.bytes
+                >= self
+                    .max_bytes
+                    .saturating_mul(NATIVE_LIVE_BUFFER_PRESSURE_WARN_PERCENT)
+                    .saturating_div(100)
+                    .max(1)
+    }
+
+    fn entries_near_limit(&self) -> bool {
+        self.max_entries > 0
+            && self.entries.len()
+                >= self
+                    .max_entries
+                    .saturating_mul(NATIVE_LIVE_BUFFER_PRESSURE_WARN_PERCENT)
+                    .saturating_div(100)
+                    .max(1)
     }
 }
 
