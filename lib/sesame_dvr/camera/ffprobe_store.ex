@@ -133,10 +133,13 @@ defmodule SesameDvr.Camera.FFprobeStore do
 
   @impl true
   def handle_call({:put, camera_name, info}, _from, state) do
+    info = normalize_info(info)
+
     next_entry =
       state.entries
       |> Map.get(camera_name, %{})
-      |> Map.put(:info, normalize_info(info))
+      |> Map.put(:info, info)
+      |> Map.put(:summary, summarize_info(info))
       |> Map.put(:running, false)
       |> Map.put(:completed_at_ms, System.monotonic_time(:millisecond))
 
@@ -148,10 +151,13 @@ defmodule SesameDvr.Camera.FFprobeStore do
     entry = Map.get(state.entries, camera_name, %{})
 
     if entry == %{} or same_probe?(entry, source) do
+      info = normalize_info(info)
+
       next_entry =
         entry
         |> Map.put(:source, source)
-        |> Map.put(:info, normalize_info(info))
+        |> Map.put(:info, info)
+        |> Map.put(:summary, summarize_info(info))
         |> Map.put(:running, false)
         |> Map.put(:completed_at_ms, System.monotonic_time(:millisecond))
 
@@ -178,10 +184,13 @@ defmodule SesameDvr.Camera.FFprobeStore do
         {:reply, :current, state}
 
       true ->
+        info = normalize_info(info)
+
         next_entry =
           entry
           |> Map.put(:source, source)
-          |> Map.put(:info, normalize_info(info))
+          |> Map.put(:info, info)
+          |> Map.put(:summary, summarize_info(info))
           |> Map.put(:running, false)
           |> Map.put(:completed_at_ms, System.monotonic_time(:millisecond))
 
@@ -216,13 +225,13 @@ defmodule SesameDvr.Camera.FFprobeStore do
   @impl true
   def handle_call({:summary, camera_name}, _from, state) do
     entry = Map.get(state.entries, camera_name, %{})
-    {:reply, summarize_info(Map.get(entry, :info)), state}
+    {:reply, entry_summary(entry), state}
   end
 
   @impl true
   def handle_call({:summary_current, %Camera{} = camera}, _from, state) do
     entry = Map.get(state.entries, camera.name, %{})
-    {:reply, summarize_info(current_info(entry, camera)), state}
+    {:reply, current_summary(entry, camera), state}
   end
 
   @impl true
@@ -232,7 +241,7 @@ defmodule SesameDvr.Camera.FFprobeStore do
       |> Enum.filter(&is_binary/1)
       |> Map.new(fn camera_name ->
         entry = Map.get(state.entries, camera_name, %{})
-        {camera_name, summarize_info(Map.get(entry, :info))}
+        {camera_name, entry_summary(entry)}
       end)
 
     {:reply, summaries, state}
@@ -245,7 +254,7 @@ defmodule SesameDvr.Camera.FFprobeStore do
       |> Enum.filter(&match?(%Camera{}, &1))
       |> Map.new(fn %Camera{} = camera ->
         entry = Map.get(state.entries, camera.name, %{})
-        {camera.name, summarize_info(current_info(entry, camera))}
+        {camera.name, current_summary(entry, camera)}
       end)
 
     {:reply, summaries, state}
@@ -264,13 +273,30 @@ defmodule SesameDvr.Camera.FFprobeStore do
   end
 
   defp put_entry(state, camera_name, entry, opts \\ []) do
+    old_entry = Map.get(state.entries, camera_name)
     next_state = %{state | entries: Map.put(state.entries, camera_name, entry)}
+    persist? = Keyword.get(opts, :persist?, true)
 
-    case Keyword.get(opts, :persist?, true) do
-      true -> persist_now(next_state)
-      :deferred -> schedule_persist(next_state)
-      false -> next_state
+    if persistent_entry_changed?(old_entry, entry) do
+      persist_entry_change(next_state, persist?)
+    else
+      next_state
     end
+  end
+
+  defp persist_entry_change(state, persist?) do
+    case persist? do
+      true -> persist_now(state)
+      :deferred -> schedule_persist(state)
+      false -> state
+    end
+  end
+
+  defp persistent_entry_changed?(nil, entry),
+    do: serializable_entry(entry) != serializable_entry(%{})
+
+  defp persistent_entry_changed?(old_entry, next_entry) do
+    serializable_entry(old_entry) != serializable_entry(next_entry)
   end
 
   defp persist_now(state) do
@@ -336,16 +362,36 @@ defmodule SesameDvr.Camera.FFprobeStore do
     end
   end
 
+  defp current_summary(entry, %Camera{} = camera) do
+    cond do
+      entry == %{} ->
+        nil
+
+      not Map.has_key?(entry, :source) ->
+        entry_summary(entry)
+
+      current_probe?(entry, camera) ->
+        entry_summary(entry)
+
+      true ->
+        nil
+    end
+  end
+
   defp current_info_sufficient?(entry, source) do
     with true <- same_probe?(entry, source),
          %{status: "ok", videoCodec: codec, videoWidth: width, videoHeight: height}
          when is_binary(codec) and is_integer(width) and width > 0 and is_integer(height) and
-                height > 0 <- summarize_info(Map.get(entry, :info)) do
+                height > 0 <- entry_summary(entry) do
       true
     else
       _other -> false
     end
   end
+
+  defp entry_summary(%{summary: summary}) when is_map(summary), do: summary
+  defp entry_summary(%{info: info}), do: summarize_info(info)
+  defp entry_summary(_entry), do: nil
 
   defp same_probe?(entry, source), do: Map.get(entry, :source) == source
 
@@ -589,7 +635,8 @@ defmodule SesameDvr.Camera.FFprobeStore do
 
           {:ok, entries} when is_map(entries) ->
             Map.new(entries, fn {camera_name, info} ->
-              {camera_name, %{info: normalize_info(info), running: false}}
+              info = normalize_info(info)
+              {camera_name, %{info: info, summary: summarize_info(info), running: false}}
             end)
 
           {:ok, _other} ->
@@ -625,7 +672,7 @@ defmodule SesameDvr.Camera.FFprobeStore do
     tmp_path = Path.join(dir, ".#{Path.basename(path)}.#{System.unique_integer([:positive])}.tmp")
 
     with :ok <- File.mkdir_p(dir),
-         {:ok, json} <- Jason.encode(payload, pretty: true),
+         {:ok, json} <- Jason.encode(payload),
          :ok <- File.write(tmp_path, json <> "\n"),
          :ok <- File.rename(tmp_path, path) do
       :ok
@@ -638,9 +685,12 @@ defmodule SesameDvr.Camera.FFprobeStore do
   end
 
   defp normalize_entry(entry) when is_map(entry) do
+    info = normalize_info(map_key(entry, "info"))
+
     %{
       source: string_key(entry, "source"),
-      info: normalize_info(map_key(entry, "info")),
+      info: info,
+      summary: normalize_summary(map_key(entry, "summary")) || summarize_info(info),
       running: false,
       completed_at_ms: System.monotonic_time(:millisecond)
     }
@@ -659,7 +709,8 @@ defmodule SesameDvr.Camera.FFprobeStore do
   defp serializable_entry(entry) do
     %{
       "source" => Map.get(entry, :source),
-      "info" => Map.get(entry, :info)
+      "info" => Map.get(entry, :info),
+      "summary" => Map.get(entry, :summary)
     }
   end
 
@@ -673,6 +724,39 @@ defmodule SesameDvr.Camera.FFprobeStore do
   end
 
   defp normalize_info(_info), do: nil
+
+  defp normalize_summary(summary) when is_map(summary) do
+    summary
+    |> Enum.reduce(%{}, fn {key, value}, acc ->
+      case summary_key(key) do
+        nil -> acc
+        normalized_key -> Map.put(acc, normalized_key, value)
+      end
+    end)
+    |> case do
+      %{status: status} = normalized when is_binary(status) -> normalized
+      _other -> nil
+    end
+  end
+
+  defp normalize_summary(_summary), do: nil
+
+  defp summary_key(key) when is_atom(key), do: key
+
+  defp summary_key(key) when is_binary(key) do
+    case key do
+      "status" -> :status
+      "timestamp" -> :timestamp
+      "error" -> :error
+      "videoCodec" -> :videoCodec
+      "videoWidth" -> :videoWidth
+      "videoHeight" -> :videoHeight
+      "videoFps" -> :videoFps
+      "audioCodec" -> :audioCodec
+      "bitRate" -> :bitRate
+      _other -> nil
+    end
+  end
 
   defp info_value(info, key) do
     Map.get(info, key) || Map.get(info, Atom.to_string(key))
