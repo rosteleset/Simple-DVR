@@ -8,6 +8,7 @@ defmodule SesameDvr.Camera.RuntimeState do
   @type override :: :started | :stopped
   @override_table __MODULE__.Overrides
   @status_table __MODULE__.Status
+  @running_ffmpeg_nif_table __MODULE__.RunningFfmpegNif
   @autostart_env "SESAME_DVR_CAMERA_RUNTIME_AUTOSTART"
 
   def start_link(_opts) do
@@ -15,6 +16,7 @@ defmodule SesameDvr.Camera.RuntimeState do
       fn ->
         ensure_override_table()
         ensure_status_table()
+        ensure_running_ffmpeg_nif_table()
         %{}
       end,
       name: __MODULE__
@@ -79,15 +81,34 @@ defmodule SesameDvr.Camera.RuntimeState do
         :ok
 
       table ->
-        :ets.insert(table, {camera_name, compact_status(status)})
+        status = compact_status(status)
+        :ets.insert(table, {camera_name, status})
+        sync_running_ffmpeg_nif_status(camera_name, status)
         :ok
     end
   end
 
   def clear_status(camera_name) when is_binary(camera_name) do
     case status_table() do
-      nil -> :ok
-      table -> :ets.delete(table, camera_name)
+      nil ->
+        :ok
+
+      table ->
+        :ets.delete(table, camera_name)
+        clear_running_ffmpeg_nif_status(camera_name)
+    end
+  end
+
+  def running_ffmpeg_nif_count do
+    case running_ffmpeg_nif_table() do
+      nil ->
+        0
+
+      table ->
+        case :ets.info(table, :size) do
+          size when is_integer(size) and size >= 0 -> size
+          _other -> 0
+        end
     end
   end
 
@@ -267,6 +288,24 @@ defmodule SesameDvr.Camera.RuntimeState do
     end
   end
 
+  defp ensure_running_ffmpeg_nif_table do
+    case :ets.whereis(@running_ffmpeg_nif_table) do
+      :undefined ->
+        :ets.new(@running_ffmpeg_nif_table, [
+          :named_table,
+          :public,
+          read_concurrency: true,
+          write_concurrency: true
+        ])
+
+        rebuild_running_ffmpeg_nif_table()
+        :ok
+
+      _table ->
+        :ok
+    end
+  end
+
   defp ensure_override_table do
     case :ets.whereis(@override_table) do
       :undefined ->
@@ -296,5 +335,57 @@ defmodule SesameDvr.Camera.RuntimeState do
       :undefined -> nil
       table -> table
     end
+  end
+
+  defp running_ffmpeg_nif_table do
+    ensure_running_ffmpeg_nif_table()
+
+    case :ets.whereis(@running_ffmpeg_nif_table) do
+      :undefined -> nil
+      table -> table
+    end
+  end
+
+  defp sync_running_ffmpeg_nif_status(camera_name, status) do
+    if running_ffmpeg_nif_status?(status) do
+      put_running_ffmpeg_nif_status(camera_name)
+    else
+      clear_running_ffmpeg_nif_status(camera_name)
+    end
+  end
+
+  defp running_ffmpeg_nif_status?(status) when is_map(status) do
+    Map.get(status, :running) == true and Map.get(status, :ingest_producer) == "ffmpeg_nif"
+  end
+
+  defp running_ffmpeg_nif_status?(_status), do: false
+
+  defp put_running_ffmpeg_nif_status(camera_name) do
+    case running_ffmpeg_nif_table() do
+      nil -> :ok
+      table -> :ets.insert(table, {camera_name, true})
+    end
+  end
+
+  defp clear_running_ffmpeg_nif_status(camera_name) do
+    case running_ffmpeg_nif_table() do
+      nil -> :ok
+      table -> :ets.delete(table, camera_name)
+    end
+  end
+
+  defp rebuild_running_ffmpeg_nif_table do
+    with status_table when not is_nil(status_table) <- status_table(),
+         running_table when not is_nil(running_table) <- running_ffmpeg_nif_table() do
+      :ets.delete_all_objects(running_table)
+
+      status_table
+      |> :ets.tab2list()
+      |> Enum.each(fn {camera_name, status} ->
+        sync_running_ffmpeg_nif_status(camera_name, status)
+      end)
+    end
+
+    :ok
   end
 end

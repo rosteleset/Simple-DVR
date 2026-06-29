@@ -47,6 +47,49 @@ defmodule SesameDvr.Camera.RuntimeStateTest do
     refute Map.has_key?(status, :runner_pid)
   end
 
+  test "tracks running ffmpeg_nif count without scanning runtime statuses" do
+    camera_name = "runtime_state_count_cam_#{System.unique_integer([:positive])}"
+    other_name = "#{camera_name}_other"
+    base_count = RuntimeState.running_ffmpeg_nif_count()
+
+    on_exit(fn ->
+      RuntimeState.clear_status(camera_name)
+      RuntimeState.clear_status(other_name)
+    end)
+
+    RuntimeState.put_status(camera_name, %{
+      running: true,
+      ingest_producer: "ffmpeg_nif"
+    })
+
+    assert RuntimeState.running_ffmpeg_nif_count() == base_count + 1
+
+    RuntimeState.put_status(camera_name, %{
+      running: true,
+      ingest_producer: "hls_passthrough"
+    })
+
+    assert RuntimeState.running_ffmpeg_nif_count() == base_count
+
+    RuntimeState.put_status(other_name, %{
+      running: false,
+      ingest_producer: "ffmpeg_nif"
+    })
+
+    assert RuntimeState.running_ffmpeg_nif_count() == base_count
+
+    RuntimeState.put_status(camera_name, %{
+      running: true,
+      ingest_producer: "ffmpeg_nif"
+    })
+
+    assert RuntimeState.running_ffmpeg_nif_count() == base_count + 1
+
+    RuntimeState.clear_status(camera_name)
+
+    assert RuntimeState.running_ffmpeg_nif_count() == base_count
+  end
+
   test "falls back to stopped status when no runner snapshot exists" do
     camera_name = "runtime_state_missing_cam_#{System.unique_integer([:positive])}"
     camera = %Camera{name: camera_name, source: "rtsp://example.invalid/stream", enabled: true}

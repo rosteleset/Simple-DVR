@@ -223,16 +223,8 @@ defmodule SesameDvr.Ingest.FFmpegNifProducer do
     :exit, _reason -> false
   end
 
-  defp require_stream_capacity(%Config{} = config) do
-    running =
-      config.cameras
-      |> RuntimeState.runtime_statuses()
-      |> Map.values()
-      |> Enum.count(
-        &(Map.get(&1, :running) == true and Map.get(&1, :ingest_producer) == "ffmpeg_nif")
-      )
-
-    LicenseGuard.require_limit_available("maxStreams", running)
+  defp require_stream_capacity(%Config{}) do
+    LicenseGuard.require_limit_available("maxStreams", RuntimeState.running_ffmpeg_nif_count())
   end
 
   defp ingest_opts(%Config{} = config, %Camera{} = camera, source, output, init_filename) do
