@@ -108,9 +108,37 @@ defmodule SesameDvr.Camera.RuntimeReconcilerTest do
     assert RuntimeReconciler.archive_stale_for_restart?(runtime, nil, @threshold, @now_ms)
   end
 
+  test "does not restart archive while native producer is reconnecting" do
+    runtime =
+      runtime_status(
+        uptime: 1_801,
+        producer_status: "reconnecting",
+        ingest_stats: %{}
+      )
+
+    refute RuntimeReconciler.archive_stale_for_restart?(runtime, nil, @threshold, @now_ms)
+  end
+
+  test "keeps archive stale watchdog active for running native producer" do
+    runtime =
+      runtime_status(
+        uptime: @threshold + 1,
+        producer_status: "running",
+        ingest_stats: %{}
+      )
+
+    assert RuntimeReconciler.archive_stale_for_restart?(
+             runtime,
+             @now_unix - @threshold - 1,
+             @threshold,
+             @now_ms
+           )
+  end
+
   defp runtime_status(opts) do
     %{
       ffmpeg_uptime_seconds: Keyword.fetch!(opts, :uptime),
+      producer_status: Keyword.get(opts, :producer_status),
       ingest_stats: Keyword.get(opts, :ingest_stats, %{})
     }
   end

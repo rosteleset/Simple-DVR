@@ -265,6 +265,9 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
     uptime = runtime.ffmpeg_uptime_seconds || 0
 
     cond do
+      not archive_stale_watchdog_active?(runtime) ->
+        false
+
       uptime < threshold ->
         false
 
@@ -315,6 +318,18 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
   end
 
   defp stat_int(_stats, _key), do: 0
+
+  defp archive_stale_watchdog_active?(runtime) when is_map(runtime) do
+    case Map.get(runtime, :producer_status) || Map.get(runtime, "producer_status") ||
+           Map.get(runtime, "producerStatus") do
+      nil -> true
+      :running -> true
+      "running" -> true
+      _other -> false
+    end
+  end
+
+  defp archive_stale_watchdog_active?(_runtime), do: true
 
   defp restart_stale_archive(camera_name, runtime, threshold, jitter_seconds, latest_unix) do
     lag_seconds = latest_unix && max(System.system_time(:second) - latest_unix, 0)
