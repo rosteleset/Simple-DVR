@@ -671,7 +671,7 @@ impl Default for HidxMaterializeResult {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct HidxMaterializerConfig {
     enabled: bool,
     interval_ms: u64,
@@ -684,12 +684,28 @@ struct HidxMaterializerConfig {
 impl Default for HidxMaterializerConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
-            interval_ms: 2_000,
-            limit: 256,
-            hidx_actual_tail_ttl_ms: TTL_INFINITY_MS,
-            hidx_disk_mirror_ttl_ms: TTL_INFINITY_MS,
-            cidx_actual_ttl_ms: TTL_INFINITY_MS,
+            enabled: env_bool("SESAME_DVR_ACTUAL_INDEX_HIDX_MATERIALIZER_ENABLED", true),
+            interval_ms: env_u64(
+                "SESAME_DVR_ACTUAL_INDEX_HIDX_MATERIALIZER_INTERVAL_MS",
+                2_000,
+                1,
+            ),
+            limit: env_u64("SESAME_DVR_ACTUAL_INDEX_HIDX_MATERIALIZER_LIMIT", 256, 0),
+            hidx_actual_tail_ttl_ms: normalize_ttl_ms(env_i64(
+                "SESAME_DVR_ACTUAL_INDEX_HIDX_ACTUAL_TAIL_TTL_MS",
+                TTL_INFINITY_MS,
+                0,
+            )),
+            hidx_disk_mirror_ttl_ms: normalize_ttl_ms(env_i64(
+                "SESAME_DVR_ACTUAL_INDEX_HIDX_DISK_MIRROR_TTL_MS",
+                2 * 60 * 60 * 1_000,
+                0,
+            )),
+            cidx_actual_ttl_ms: normalize_ttl_ms(env_i64(
+                "SESAME_DVR_ACTUAL_INDEX_CIDX_ACTUAL_TTL_MS",
+                2 * 60 * 60 * 1_000,
+                0,
+            )),
         }
     }
 }
@@ -812,6 +828,14 @@ fn env_u64(name: &str, default: u64, min: u64) -> u64 {
     std::env::var(name)
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(default)
+        .max(min)
+}
+
+fn env_i64(name: &str, default: i64, min: i64) -> i64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.trim().parse::<i64>().ok())
         .unwrap_or(default)
         .max(min)
 }
@@ -4758,6 +4782,38 @@ fn notify_hidx_materializer() {
 
 fn notify_cidx_materializer() {
     CIDX_MATERIALIZER_SCHEDULER.notify();
+}
+
+pub fn configure_hidx_materializer(
+    enabled: bool,
+    interval_ms: u64,
+    limit: u64,
+    hidx_actual_tail_ttl_ms: i64,
+    hidx_disk_mirror_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+) {
+    let next = HidxMaterializerConfig {
+        enabled,
+        interval_ms: interval_ms.max(1),
+        limit,
+        hidx_actual_tail_ttl_ms: normalize_ttl_ms(hidx_actual_tail_ttl_ms),
+        hidx_disk_mirror_ttl_ms: normalize_ttl_ms(hidx_disk_mirror_ttl_ms),
+        cidx_actual_ttl_ms: normalize_ttl_ms(cidx_actual_ttl_ms),
+    };
+
+    let changed = {
+        let mut runtime = HIDX_MATERIALIZER_SCHEDULER.runtime.lock().unwrap();
+        if runtime.config == next {
+            false
+        } else {
+            runtime.config = next;
+            true
+        }
+    };
+
+    if changed {
+        HIDX_MATERIALIZER_SCHEDULER.notify();
+    }
 }
 
 pub fn configure_cidx_materializer(enabled: bool, interval_ms: u64, limit: u64) {

@@ -26,14 +26,37 @@ defmodule SesameDvr.Storage.ActualIndexState do
   @default_cidx_actual_max_bytes 512 * 1_024 * 1_024
   @default_cidx_disk_mirror_max_entries 25_000
   @default_cidx_disk_mirror_max_bytes 256 * 1_024 * 1_024
+  @default_hidx_materializer_enabled true
+  @default_hidx_materializer_interval_ms 2_000
+  @default_hidx_materializer_limit 256
   @default_cidx_materializer_enabled true
   @default_cidx_materializer_interval_ms 5_000
   @default_cidx_materializer_limit 512
 
   def stats, do: FFmpegIngest.actual_index_state_stats(ttl_config())
 
+  def apply_materializer_runtime_config do
+    apply_hidx_materializer_runtime_config()
+    apply_cidx_materializer_runtime_config()
+  end
+
+  def apply_hidx_materializer_runtime_config do
+    FFmpegIngest.actual_index_configure_hidx_materializer(hidx_materializer_runtime_config())
+  end
+
   def apply_cidx_materializer_runtime_config do
     FFmpegIngest.actual_index_configure_cidx_materializer(cidx_materializer_runtime_config())
+  end
+
+  def hidx_materializer_runtime_config do
+    %{
+      actual_index_hidx_materializer_enabled: hidx_materializer_enabled?(),
+      actual_index_hidx_materializer_interval_ms: hidx_materializer_interval_ms(),
+      actual_index_hidx_materializer_limit: hidx_materializer_limit(),
+      actual_index_hidx_actual_tail_ttl_ms: hidx_actual_tail_ttl_ms(),
+      actual_index_hidx_disk_mirror_ttl_ms: hidx_disk_mirror_ttl_ms(),
+      actual_index_cidx_actual_ttl_ms: cidx_actual_ttl_ms()
+    }
   end
 
   def cidx_materializer_runtime_config do
@@ -1210,6 +1233,29 @@ defmodule SesameDvr.Storage.ActualIndexState do
     RuntimeEnv.app_env_int(
       :actual_index_cidx_disk_mirror_max_bytes,
       @default_cidx_disk_mirror_max_bytes,
+      0
+    )
+  end
+
+  defp hidx_materializer_enabled? do
+    RuntimeEnv.app_env_bool(
+      :actual_index_hidx_materializer_enabled,
+      @default_hidx_materializer_enabled
+    )
+  end
+
+  defp hidx_materializer_interval_ms do
+    RuntimeEnv.app_env_int(
+      :actual_index_hidx_materializer_interval_ms,
+      @default_hidx_materializer_interval_ms,
+      1
+    )
+  end
+
+  defp hidx_materializer_limit do
+    RuntimeEnv.app_env_int(
+      :actual_index_hidx_materializer_limit,
+      @default_hidx_materializer_limit,
       0
     )
   end

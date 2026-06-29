@@ -138,6 +138,24 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> %{status: "unavailable"}
   end
 
+  def actual_index_configure_hidx_materializer(config) when is_map(config) do
+    case nif_actual_index_configure_hidx_materializer(
+           bool_value(config, :actual_index_hidx_materializer_enabled, true),
+           int_value(config, :actual_index_hidx_materializer_interval_ms, 2_000),
+           int_value(config, :actual_index_hidx_materializer_limit, 256),
+           int_value(config, :actual_index_hidx_actual_tail_ttl_ms, 0),
+           int_value(config, :actual_index_hidx_disk_mirror_ttl_ms, 0),
+           int_value(config, :actual_index_cidx_actual_ttl_ms, 0)
+         ) do
+      :ok -> :ok
+      other -> {:error, other}
+    end
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
   def actual_index_configure_cidx_materializer(config) when is_map(config) do
     case nif_actual_index_configure_cidx_materializer(
            bool_value(config, :actual_index_cidx_materializer_enabled, true),
@@ -2613,6 +2631,16 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _cidx_actual_max_bytes,
          _cidx_disk_mirror_max_entries,
          _cidx_disk_mirror_max_bytes
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_configure_hidx_materializer(
+         _enabled,
+         _interval_ms,
+         _limit,
+         _hidx_actual_tail_ttl_ms,
+         _hidx_disk_mirror_ttl_ms,
+         _cidx_actual_ttl_ms
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 

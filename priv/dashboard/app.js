@@ -5153,10 +5153,15 @@
     if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
     const mat = actual.hidxMaterializer || {};
     return [
+      mat.enabled === false ? "disabled" : "enabled",
+      mat.active ? "active" : null,
+      mat.intervalMs != null ? `interval ${formatDurationMsShort(mat.intervalMs)}` : null,
+      mat.limit != null ? `limit ${mat.limit === 0 ? "INF" : formatCount(mat.limit)}` : null,
       `${formatCount(mat.pendingDirtyHours || 0)} pending dirty`,
       `${formatCount(mat.reads || 0)} reads`,
       `${formatCount(mat.acks || 0)} acks`,
       `${formatCount(mat.writes || 0)} writes`,
+      mat.lastDurationMs != null ? `last ${formatDurationMsShort(mat.lastDurationMs)}` : null,
       `${formatCount(mat.skippedNonPrefix || 0)} skipped non-prefix`,
       `${formatCount(mat.skippedMissingSeq || 0)} skipped missing seq`,
       mat.lagMs != null ? `lag ${formatDurationMsShort(mat.lagMs)}` : null,

@@ -932,6 +932,30 @@ defmodule SesameDvr.RuntimeTuning do
       apply: :app_env
     },
     %{
+      key: "actual_index_hidx_materializer_enabled",
+      label: "HIDX materializer enabled",
+      type: :boolean,
+      default: true,
+      apply: :app_env
+    },
+    %{
+      key: "actual_index_hidx_materializer_interval_ms",
+      label: "HIDX materializer interval, ms",
+      type: :integer,
+      min: 1,
+      default: 2_000,
+      apply: :app_env
+    },
+    %{
+      key: "actual_index_hidx_materializer_limit",
+      label: "HIDX materializer jobs per pass",
+      type: :integer,
+      min: 0,
+      default: 256,
+      limit_zero_unbounded: true,
+      apply: :app_env
+    },
+    %{
       key: "actual_index_cidx_materializer_enabled",
       label: "CIDX materializer enabled",
       type: :boolean,
@@ -1203,6 +1227,12 @@ defmodule SesameDvr.RuntimeTuning do
       "Максимальное число CIDX disk mirror camera entries. 0 отключает entry limit.",
     "actualIndexState.actual_index_cidx_disk_mirror_max_bytes" =>
       "Memory budget CIDX disk mirror cache. 0 отключает byte limit.",
+    "actualIndexState.actual_index_hidx_materializer_enabled" =>
+      "Включает native HIDX materializer scheduler. Выключать только для диагностики: dirty HIDX останутся в Actual и не будут сбрасываться в HIDX disk mirror.",
+    "actualIndexState.actual_index_hidx_materializer_interval_ms" =>
+      "Минимальная частота wakeup native HIDX materializer scheduler. Он также просыпается раньше по internal notify от Actual.",
+    "actualIndexState.actual_index_hidx_materializer_limit" =>
+      "Сколько dirty HIDX hours брать за один проход. 0 означает без лимита.",
     "actualIndexState.actual_index_cidx_materializer_enabled" =>
       "Включает native CIDX materializer scheduler. Выключайте только для диагностики: CIDX disk mirror перестанет догонять HIDX materialized changes.",
     "actualIndexState.actual_index_cidx_materializer_interval_ms" =>
@@ -1376,7 +1406,7 @@ defmodule SesameDvr.RuntimeTuning do
     maybe_restore_scheduler_enabled_from_config(originals)
     apply_native_io_gateway_live_config()
     apply_direct_archive_live_config()
-    ActualIndexState.apply_cidx_materializer_runtime_config()
+    ActualIndexState.apply_materializer_runtime_config()
     :persistent_term.erase(@originals_key)
 
     EventLogStore.append(:warning, "Runtime tuning reset", %{
@@ -1729,7 +1759,7 @@ defmodule SesameDvr.RuntimeTuning do
     end
 
     if Enum.any?(changes, &(&1.section == "actualIndexState")) do
-      ActualIndexState.apply_cidx_materializer_runtime_config()
+      ActualIndexState.apply_materializer_runtime_config()
     end
 
     :ok

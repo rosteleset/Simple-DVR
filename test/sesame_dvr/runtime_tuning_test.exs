@@ -44,6 +44,9 @@ defmodule SesameDvr.RuntimeTuningTest do
       "SESAME_DVR_ACTUAL_INDEX_CIDX_ACTUAL_MAX_BYTES",
       "SESAME_DVR_ACTUAL_INDEX_CIDX_DISK_MIRROR_MAX_ENTRIES",
       "SESAME_DVR_ACTUAL_INDEX_CIDX_DISK_MIRROR_MAX_BYTES",
+      "SESAME_DVR_ACTUAL_INDEX_HIDX_MATERIALIZER_ENABLED",
+      "SESAME_DVR_ACTUAL_INDEX_HIDX_MATERIALIZER_INTERVAL_MS",
+      "SESAME_DVR_ACTUAL_INDEX_HIDX_MATERIALIZER_LIMIT",
       "SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_ENABLED",
       "SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_INTERVAL_MS",
       "SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_LIMIT",
@@ -109,6 +112,9 @@ defmodule SesameDvr.RuntimeTuningTest do
           :actual_index_cidx_actual_max_bytes,
           :actual_index_cidx_disk_mirror_max_entries,
           :actual_index_cidx_disk_mirror_max_bytes,
+          :actual_index_hidx_materializer_enabled,
+          :actual_index_hidx_materializer_interval_ms,
+          :actual_index_hidx_materializer_limit,
           :actual_index_cidx_materializer_enabled,
           :actual_index_cidx_materializer_interval_ms,
           :actual_index_cidx_materializer_limit,
@@ -637,10 +643,12 @@ defmodule SesameDvr.RuntimeTuningTest do
   test "reads app-env runtime tuning fields from system env when app env is unset" do
     Application.delete_env(:sesame_dvr, :retention_volume_cleanup_concurrency)
     Application.delete_env(:sesame_dvr, :actual_index_hidx_actual_head_ttl_ms)
+    Application.delete_env(:sesame_dvr, :actual_index_hidx_materializer_interval_ms)
     Application.delete_env(:sesame_dvr, :actual_index_cidx_materializer_interval_ms)
 
     System.put_env("SESAME_DVR_RETENTION_VOLUME_CLEANUP_CONCURRENCY", "9")
     System.put_env("SESAME_DVR_ACTUAL_INDEX_HIDX_ACTUAL_HEAD_TTL_MS", "22222")
+    System.put_env("SESAME_DVR_ACTUAL_INDEX_HIDX_MATERIALIZER_INTERVAL_MS", "1500")
     System.put_env("SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_INTERVAL_MS", "2500")
 
     snapshot = RuntimeTuning.snapshot()
@@ -651,6 +659,9 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert %{value: 22_222, source: "env"} =
              field(snapshot, "actualIndexState", "actual_index_hidx_actual_head_ttl_ms")
 
+    assert %{value: 1_500, source: "env"} =
+             field(snapshot, "actualIndexState", "actual_index_hidx_materializer_interval_ms")
+
     assert %{value: 2_500, source: "env"} =
              field(snapshot, "actualIndexState", "actual_index_cidx_materializer_interval_ms")
 
@@ -659,6 +670,9 @@ defmodule SesameDvr.RuntimeTuningTest do
                "values" => %{
                  "actualIndexState" => %{
                    "actual_index_hidx_actual_head_ttl_ms" => 33_333,
+                   "actual_index_hidx_materializer_enabled" => false,
+                   "actual_index_hidx_materializer_interval_ms" => 1_000,
+                   "actual_index_hidx_materializer_limit" => 16,
                    "actual_index_cidx_materializer_enabled" => false,
                    "actual_index_cidx_materializer_interval_ms" => 3_000,
                    "actual_index_cidx_materializer_limit" => 32
@@ -668,6 +682,15 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     assert %{value: 33_333, source: "runtime_app_env"} =
              field(snapshot, "actualIndexState", "actual_index_hidx_actual_head_ttl_ms")
+
+    assert %{value: false, source: "runtime_app_env"} =
+             field(snapshot, "actualIndexState", "actual_index_hidx_materializer_enabled")
+
+    assert %{value: 1_000, source: "runtime_app_env"} =
+             field(snapshot, "actualIndexState", "actual_index_hidx_materializer_interval_ms")
+
+    assert %{value: 16, source: "runtime_app_env"} =
+             field(snapshot, "actualIndexState", "actual_index_hidx_materializer_limit")
 
     assert %{value: false, source: "runtime_app_env"} =
              field(snapshot, "actualIndexState", "actual_index_cidx_materializer_enabled")
@@ -693,6 +716,9 @@ defmodule SesameDvr.RuntimeTuningTest do
     Application.delete_env(:sesame_dvr, :actual_index_cidx_actual_max_bytes)
     Application.delete_env(:sesame_dvr, :actual_index_cidx_disk_mirror_max_entries)
     Application.delete_env(:sesame_dvr, :actual_index_cidx_disk_mirror_max_bytes)
+    Application.delete_env(:sesame_dvr, :actual_index_hidx_materializer_enabled)
+    Application.delete_env(:sesame_dvr, :actual_index_hidx_materializer_interval_ms)
+    Application.delete_env(:sesame_dvr, :actual_index_hidx_materializer_limit)
     Application.delete_env(:sesame_dvr, :actual_index_cidx_materializer_enabled)
     Application.delete_env(:sesame_dvr, :actual_index_cidx_materializer_interval_ms)
     Application.delete_env(:sesame_dvr, :actual_index_cidx_materializer_limit)
@@ -710,6 +736,9 @@ defmodule SesameDvr.RuntimeTuningTest do
     System.delete_env("SESAME_DVR_ACTUAL_INDEX_CIDX_ACTUAL_MAX_BYTES")
     System.delete_env("SESAME_DVR_ACTUAL_INDEX_CIDX_DISK_MIRROR_MAX_ENTRIES")
     System.delete_env("SESAME_DVR_ACTUAL_INDEX_CIDX_DISK_MIRROR_MAX_BYTES")
+    System.delete_env("SESAME_DVR_ACTUAL_INDEX_HIDX_MATERIALIZER_ENABLED")
+    System.delete_env("SESAME_DVR_ACTUAL_INDEX_HIDX_MATERIALIZER_INTERVAL_MS")
+    System.delete_env("SESAME_DVR_ACTUAL_INDEX_HIDX_MATERIALIZER_LIMIT")
     System.delete_env("SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_ENABLED")
     System.delete_env("SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_INTERVAL_MS")
     System.delete_env("SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_LIMIT")
@@ -742,6 +771,15 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     assert %{value: 268_435_456, source: "default"} =
              field(snapshot, "actualIndexState", "actual_index_cidx_disk_mirror_max_bytes")
+
+    assert %{value: true, source: "default"} =
+             field(snapshot, "actualIndexState", "actual_index_hidx_materializer_enabled")
+
+    assert %{value: 2_000, source: "default"} =
+             field(snapshot, "actualIndexState", "actual_index_hidx_materializer_interval_ms")
+
+    assert %{value: 256, source: "default"} =
+             field(snapshot, "actualIndexState", "actual_index_hidx_materializer_limit")
 
     assert %{value: true, source: "default"} =
              field(snapshot, "actualIndexState", "actual_index_cidx_materializer_enabled")
@@ -787,6 +825,9 @@ defmodule SesameDvr.RuntimeTuningTest do
                    "actual_index_hidx_actual_max_entries" => 123_456,
                    "actual_index_cidx_actual_ttl_ms" => 222_222,
                    "actual_index_cidx_disk_mirror_max_entries" => 1_111,
+                   "actual_index_hidx_materializer_enabled" => false,
+                   "actual_index_hidx_materializer_interval_ms" => 1_500,
+                   "actual_index_hidx_materializer_limit" => 64,
                    "actual_index_cidx_materializer_enabled" => false,
                    "actual_index_cidx_materializer_interval_ms" => 2_500,
                    "actual_index_cidx_materializer_limit" => 128
@@ -821,6 +862,12 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert "SESAME_DVR_ACTUAL_INDEX_CIDX_ACTUAL_TTL_MS" in result.startupConfig.writtenKeys
 
     assert "SESAME_DVR_ACTUAL_INDEX_CIDX_DISK_MIRROR_MAX_ENTRIES" in result.startupConfig.writtenKeys
+
+    assert "SESAME_DVR_ACTUAL_INDEX_HIDX_MATERIALIZER_ENABLED" in result.startupConfig.writtenKeys
+
+    assert "SESAME_DVR_ACTUAL_INDEX_HIDX_MATERIALIZER_INTERVAL_MS" in result.startupConfig.writtenKeys
+
+    assert "SESAME_DVR_ACTUAL_INDEX_HIDX_MATERIALIZER_LIMIT" in result.startupConfig.writtenKeys
 
     assert "SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_ENABLED" in result.startupConfig.writtenKeys
 
@@ -868,6 +915,9 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert data =~ "SESAME_DVR_ACTUAL_INDEX_HIDX_ACTUAL_MAX_ENTRIES='123456'"
     assert data =~ "SESAME_DVR_ACTUAL_INDEX_CIDX_ACTUAL_TTL_MS='222222'"
     assert data =~ "SESAME_DVR_ACTUAL_INDEX_CIDX_DISK_MIRROR_MAX_ENTRIES='1111'"
+    assert data =~ "SESAME_DVR_ACTUAL_INDEX_HIDX_MATERIALIZER_ENABLED='0'"
+    assert data =~ "SESAME_DVR_ACTUAL_INDEX_HIDX_MATERIALIZER_INTERVAL_MS='1500'"
+    assert data =~ "SESAME_DVR_ACTUAL_INDEX_HIDX_MATERIALIZER_LIMIT='64'"
     assert data =~ "SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_ENABLED='0'"
     assert data =~ "SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_INTERVAL_MS='2500'"
     assert data =~ "SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_LIMIT='128'"

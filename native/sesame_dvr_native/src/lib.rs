@@ -7191,6 +7191,26 @@ fn nif_actual_index_state_stats<'a>(
 }
 
 #[rustler::nif]
+fn nif_actual_index_configure_hidx_materializer(
+    enabled: bool,
+    interval_ms: u64,
+    limit: u64,
+    hidx_actual_tail_ttl_ms: i64,
+    hidx_disk_mirror_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+) -> Atom {
+    actual_index_state::configure_hidx_materializer(
+        enabled,
+        interval_ms,
+        limit,
+        hidx_actual_tail_ttl_ms,
+        hidx_disk_mirror_ttl_ms,
+        cidx_actual_ttl_ms,
+    );
+    atoms::ok()
+}
+
+#[rustler::nif]
 fn nif_actual_index_configure_cidx_materializer(
     enabled: bool,
     interval_ms: u64,
