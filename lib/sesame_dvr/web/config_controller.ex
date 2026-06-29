@@ -4,7 +4,6 @@ defmodule SesameDvr.Web.ConfigController do
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Writer
   alias SesameDvr.EventLogStore
-  alias SesameDvr.Previews.JPEGGeneratorQueue
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Web.AdminPassword
   alias SesameDvr.Web.ControllerHelpers
@@ -32,8 +31,6 @@ defmodule SesameDvr.Web.ConfigController do
          :ok <- validate_sensitive_confirmations(conn, body),
          updates <- Map.drop(body, @confirmation_fields),
          {:ok, config} <- Store.update_global_config(updates) do
-      maybe_refresh_preview_workers(updates)
-
       EventLogStore.append(:info, "Global config updated", %{
         source: "config",
         event: "config_updated",
@@ -46,12 +43,6 @@ defmodule SesameDvr.Web.ConfigController do
       {:error, reason} -> send_error(conn, reason)
     end
   end
-
-  defp maybe_refresh_preview_workers(%{"previewMaxConcurrency" => _value}) do
-    JPEGGeneratorQueue.refresh()
-  end
-
-  defp maybe_refresh_preview_workers(_updates), do: :ok
 
   def rotate_management_token(conn) do
     with {:ok, body, conn} <- read_json_object(conn),

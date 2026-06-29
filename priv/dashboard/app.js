@@ -1721,7 +1721,6 @@
         ["Last scan", previewSchedulerLastScanText(previewScheduler.lastScan || {})],
         ["State", previewSchedulerStateText(previewScheduler)],
         ["Totals", previewSchedulerTotalsText(previewScheduler.totals || {})],
-        ["JPEG queue", previewJpegQueueText(previewScheduler.jpegQueue || {})],
         ["Native preview queue", previewNativeQueueText(previewScheduler.nativePreviewQueue || {})],
         ["PIDX actual", previewPidxActualText(previewScheduler.pidxActual || {})]
       ],
@@ -3535,24 +3534,6 @@
       `${formatCount(totals.generated)} generated`,
       totals.failures ? `${formatCount(totals.failures)} failures` : null,
       totals.timeouts ? `${formatCount(totals.timeouts)} timeouts` : null
-    ].filter(Boolean).join(" · ");
-  }
-
-  function previewJpegQueueText(queue) {
-    if (!queue || queue.status === "unavailable") return "unavailable";
-    if (queue.status === "error") return `error ${queue.reason || ""}`.trim();
-    return [
-      `pending ${formatCount(queue.pending)}`,
-      `active ${formatCount(queue.active)} / ${formatCount(queue.maxWorkers)}`,
-      `accepted ${formatCount(queue.accepted)}`,
-      queue.rejected ? `rejected ${formatCount(queue.rejected)}` : null,
-      `completed ${formatCount(queue.completed)}`,
-      queue.failed ? `failed ${formatCount(queue.failed)}` : null,
-      queue.unavailable ? `unavailable ${formatCount(queue.unavailable)}` : null,
-      `last ${formatMs(queue.lastMs)}`,
-      `max ${formatMs(queue.maxMs)}`,
-      `max pending ${formatCount(queue.maxPending)}`,
-      queue.lastError ? `last error ${queue.lastError}` : null
     ].filter(Boolean).join(" · ");
   }
 

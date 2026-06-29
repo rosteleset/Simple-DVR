@@ -18,7 +18,6 @@ defmodule SesameDvr.SystemMetrics do
   alias SesameDvr.Onvif.MotionEventRangeStore
   alias SesameDvr.Onvif.MotionTimelineCache
   alias SesameDvr.Previews.MemoryCache, as: PreviewMemoryCache
-  alias SesameDvr.Previews.JPEGGeneratorQueue, as: PreviewJPEGGeneratorQueue
   alias SesameDvr.Previews.Scheduler, as: PreviewScheduler
   alias SesameDvr.Retention.CatalogWarmup, as: RetentionCatalogWarmup
   alias SesameDvr.Retention.Cleaner, as: RetentionCleaner
@@ -1072,7 +1071,6 @@ defmodule SesameDvr.SystemMetrics do
 
   defp preview_scheduler_snapshot do
     PreviewScheduler.stats()
-    |> Map.put(:jpegQueue, PreviewJPEGGeneratorQueue.stats())
     |> Map.put(:nativePreviewQueue, native_preview_queue_stats())
     |> Map.put(:pidxActual, PreviewActualIndex.stats())
     |> json_safe()

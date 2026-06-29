@@ -13,7 +13,6 @@ defmodule SesameDvr.Previews.Generator do
   alias SesameDvr.DVR.Timestamps
   alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Native.FFmpegIngest
-  alias SesameDvr.Previews.JPEGGeneratorQueue
   alias SesameDvr.Previews.MemoryCache
   alias SesameDvr.Profiling
   alias SesameDvr.Storage.ArchiveStorage
@@ -60,35 +59,7 @@ defmodule SesameDvr.Previews.Generator do
 
     with true <- config.preview_enabled != false,
          %Camera{} = camera <- camera_by_name(config, camera_name) do
-      maybe_enqueue_committed_jpeg(config, camera, entry)
       maybe_start_committed_mp4_task(config, camera, entry)
-    else
-      _other -> :ok
-    end
-  end
-
-  def enqueue_jpeg_for_committed_segment(
-        camera_name,
-        %{relative: _relative, full_path: _full_path} = entry
-      )
-      when is_binary(camera_name) do
-    config = Store.get()
-
-    with %Camera{} = camera <- camera_by_name(config, camera_name) do
-      enqueue_jpeg_for_committed_segment(config, camera, entry)
-    else
-      _other -> :ok
-    end
-  end
-
-  def enqueue_jpeg_for_committed_segment(
-        %Config{} = config,
-        %Camera{} = camera,
-        %{relative: _relative, full_path: _full_path} = entry
-      ) do
-    with true <- config.preview_enabled != false,
-         true <- config.preview_jpeg_enabled == true do
-      maybe_enqueue_committed_jpeg(config, camera.name, entry)
     else
       _other -> :ok
     end
@@ -250,34 +221,6 @@ defmodule SesameDvr.Previews.Generator do
 
   defp normalize_min_interval_ms(value) when is_integer(value), do: value
   defp normalize_min_interval_ms(_value), do: 0
-
-  defp maybe_enqueue_committed_jpeg(
-         %Config{preview_jpeg_enabled: true} = config,
-         %Camera{} = camera,
-         entry
-       ) do
-    if preview_commit_due?(config, camera, entry, :jpg) do
-      maybe_enqueue_committed_jpeg(config, camera.name, entry)
-    else
-      :ok
-    end
-  end
-
-  defp maybe_enqueue_committed_jpeg(%Config{preview_jpeg_enabled: true}, camera_name, entry) do
-    case JPEGGeneratorQueue.enqueue(camera_name, entry) do
-      :ok ->
-        :ok
-
-      {:error, reason} ->
-        Logger.debug("jpeg preview enqueue failed for #{camera_name}: #{inspect(reason)}")
-        :ok
-
-      _other ->
-        :ok
-    end
-  end
-
-  defp maybe_enqueue_committed_jpeg(_config, _camera_name, _entry), do: :ok
 
   defp maybe_start_committed_mp4_task(
          %Config{preview_mp4_cache_enabled: true} = config,

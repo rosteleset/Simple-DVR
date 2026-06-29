@@ -10,7 +10,6 @@ defmodule SesameDvr.Previews.GeneratorTest do
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Previews.Generator
-  alias SesameDvr.Previews.JPEGGeneratorQueue
   alias SesameDvr.Previews.MemoryCache
   alias SesameDvr.Storage.CatalogAudit
   alias SesameDvr.Storage.PreviewActualIndex
@@ -325,69 +324,6 @@ defmodule SesameDvr.Previews.GeneratorTest do
              )
 
     refute updated_settings_hash == first_settings_hash
-  end
-
-  test "native-registered jpeg enqueue does not own preview min interval" do
-    root = tmp_dir()
-    volume = %Volume{id: "archive-a", root: Path.join(root, "volume-a")}
-
-    camera = %Camera{
-      name: "cam-commit-jpeg-preview-#{System.unique_integer([:positive])}",
-      source: "rtsp://example.invalid/stream"
-    }
-
-    unix_ms = 1_778_342_400_000
-    segment_path = write_archive_fmp4_segment(volume.root, camera.name, "2026/05/09/12", unix_ms)
-
-    config = %Config{
-      dvr_root: Path.join(root, "legacy"),
-      segment_duration: 4,
-      preview_jpeg_enabled: true,
-      preview_mp4_cache_enabled: false,
-      preview_min_interval_ms: 300_000,
-      cameras: [camera],
-      storage: %Storage{
-        mode: "multi_volume",
-        volumes: [volume],
-        write_policy: %WritePolicy{type: "single", volume_id: volume.id}
-      }
-    }
-
-    entry = %{
-      relative: "2026/05/09/12/#{unix_ms}.fmp4",
-      full_path: segment_path,
-      hour_key: "2026/05/09/12",
-      unix: div(unix_ms, 1_000),
-      unix_ms: unix_ms,
-      layout: :archive_fmp4,
-      volume_id: volume.id
-    }
-
-    old_config = :sys.get_state(Store)
-    old_export_fun = Application.fetch_env(:sesame_dvr, :preview_jpeg_export_fun)
-
-    on_exit(fn ->
-      restore_app_env(:preview_jpeg_export_fun, old_export_fun)
-      :sys.replace_state(Store, fn _state -> old_config end)
-      File.rm_rf(root)
-    end)
-
-    Application.put_env(:sesame_dvr, :preview_jpeg_export_fun, fn _input_url,
-                                                                  output_path,
-                                                                  _width ->
-      File.mkdir_p!(Path.dirname(output_path))
-      File.write!(output_path, "jpeg-preview")
-      :ok
-    end)
-
-    :sys.replace_state(Store, fn _state -> config end)
-
-    accepted_before = JPEGGeneratorQueue.stats().accepted
-
-    assert :ok = Generator.enqueue_jpeg_for_committed_segment(config, camera, entry)
-    assert :ok = Generator.enqueue_jpeg_for_committed_segment(config, camera, entry)
-
-    assert JPEGGeneratorQueue.stats().accepted == accepted_before + 2
   end
 
   test "stores memory live-buffer preview only in memory cache" do
