@@ -1817,10 +1817,12 @@ fn migrate_legacy_camera_if_needed(
     }
     state.legacy_checked_cameras.insert(camera_key.clone());
 
-    let legacy_camera_path = legacy_preview_camera_pidx_path(volume_root, camera, writer_id);
-    let Ok(summaries) = load_legacy_camera_summaries(env, &legacy_camera_path, writer_id) else {
+    let Some((legacy_camera_path, summaries)) =
+        load_legacy_camera_summaries_from_candidates(env, volume_root, camera, writer_id)
+    else {
         return;
     };
+
     if summaries.is_empty() {
         let _ = fs::remove_file(&legacy_camera_path);
         return;
@@ -1830,11 +1832,12 @@ fn migrate_legacy_camera_if_needed(
     let mut legacy_hour_files = Vec::new();
     for summary in summaries.values() {
         let preview_dir_abs = absolute_from_root(volume_root, &summary.preview_dir);
-        let legacy_hour_path =
-            legacy_preview_hour_pidx_path_from_summary(&preview_dir_abs, summary, writer_id);
-        if let Ok(mut entries) =
-            load_legacy_hour_previews(env, &legacy_hour_path, volume_root, camera)
-        {
+        if let Some((legacy_hour_path, mut entries)) = load_legacy_hour_previews_from_candidates(
+            env,
+            legacy_preview_hour_pidx_paths_from_summary(&preview_dir_abs, summary, writer_id),
+            volume_root,
+            camera,
+        ) {
             if let Some(day_key) = day_key_from_hour_key(&summary.hour_key) {
                 grouped.entry(day_key).or_default().append(&mut entries);
                 legacy_hour_files.push(legacy_hour_path);
@@ -1897,18 +1900,70 @@ fn migrate_legacy_camera_if_needed(
     }
 }
 
+fn load_legacy_camera_summaries_from_candidates(
+    env: Env<'_>,
+    volume_root: &str,
+    camera: &str,
+    writer_id: &str,
+) -> Option<(String, HashMap<String, PreviewHourSummary>)> {
+    for path in legacy_preview_camera_paths(volume_root, camera, writer_id) {
+        if let Ok(summaries) = load_legacy_camera_summaries(env, &path, writer_id) {
+            return Some((path, summaries));
+        }
+    }
+    None
+}
+
 fn load_legacy_camera_summaries(
     env: Env<'_>,
     path: &str,
     writer_id: &str,
 ) -> Result<HashMap<String, PreviewHourSummary>, String> {
-    let (_header, terms, _bytes) =
-        load_legacy_pidx_record_terms(env, path, LEGACY_PIDX_KIND_CAMERA)?;
-    let mut hours = HashMap::new();
-    for term in terms {
-        apply_legacy_camera_record(&mut hours, term, writer_id);
+    match load_legacy_pidx_record_terms(env, path, LEGACY_PIDX_KIND_CAMERA) {
+        Ok((_header, terms, _bytes)) => {
+            let mut hours = HashMap::new();
+            for term in terms {
+                apply_legacy_camera_record(&mut hours, term, writer_id);
+            }
+            Ok(hours)
+        }
+        Err(_reason) => load_legacy_camera_term_summaries(env, path, writer_id),
     }
-    Ok(hours)
+}
+
+fn load_legacy_camera_term_summaries(
+    env: Env<'_>,
+    path: &str,
+    writer_id: &str,
+) -> Result<HashMap<String, PreviewHourSummary>, String> {
+    let body = fs::read(path).map_err(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            "not_found".to_string()
+        } else {
+            error.to_string()
+        }
+    })?;
+    let Some((term, _read)) = env.binary_to_term(&body) else {
+        return Err("bad_legacy_camera_term".to_string());
+    };
+
+    let hours_term = term.map_get(atoms::hours()).unwrap_or(term);
+    legacy_camera_hours_from_term(hours_term, writer_id)
+        .ok_or_else(|| "bad_legacy_camera_hours".to_string())
+}
+
+fn load_legacy_hour_previews_from_candidates(
+    env: Env<'_>,
+    paths: Vec<String>,
+    volume_root: &str,
+    camera: &str,
+) -> Option<(String, Vec<PreviewEntry>)> {
+    for path in paths {
+        if let Ok(entries) = load_legacy_hour_previews(env, &path, volume_root, camera) {
+            return Some((path, entries));
+        }
+    }
+    None
 }
 
 fn load_legacy_hour_previews(
@@ -2876,11 +2931,24 @@ fn legacy_preview_hour_filename(writer_id: &str) -> String {
     index_filename(".preview_index.pidx", ".preview_index.", ".pidx", writer_id)
 }
 
+fn legacy_preview_hour_term_filename(writer_id: &str) -> String {
+    index_filename(".preview_index.term", ".preview_index.", ".term", writer_id)
+}
+
 fn legacy_preview_camera_filename(writer_id: &str) -> String {
     index_filename(
         ".preview_camera_index.pidx",
         ".preview_camera_index.",
         ".pidx",
+        writer_id,
+    )
+}
+
+fn legacy_preview_camera_term_filename(writer_id: &str) -> String {
+    index_filename(
+        ".preview_camera_index.term",
+        ".preview_camera_index.",
+        ".term",
         writer_id,
     )
 }
@@ -2894,27 +2962,61 @@ fn index_filename(base: &str, prefix: &str, suffix: &str, writer_id: &str) -> St
     }
 }
 
-fn legacy_preview_hour_pidx_path_from_summary(
+fn legacy_preview_hour_pidx_paths_from_summary(
     preview_dir_abs: &str,
     summary: &PreviewHourSummary,
     writer_id: &str,
-) -> String {
-    let filename = if summary.index_file.is_empty() {
-        legacy_preview_hour_filename(writer_id)
-    } else {
-        summary.index_file.clone()
-    };
-    Path::new(preview_dir_abs)
-        .join(filename)
-        .to_string_lossy()
-        .to_string()
+) -> Vec<String> {
+    let mut filenames = Vec::new();
+    push_unique(
+        &mut filenames,
+        if summary.index_file.is_empty() {
+            legacy_preview_hour_filename(writer_id)
+        } else {
+            summary.index_file.clone()
+        },
+    );
+
+    if summary.index_file.ends_with(".term") {
+        push_unique(
+            &mut filenames,
+            format!("{}.pidx", summary.index_file.trim_end_matches(".term")),
+        );
+    }
+
+    push_unique(&mut filenames, legacy_preview_hour_filename(writer_id));
+    push_unique(&mut filenames, legacy_preview_hour_term_filename(writer_id));
+
+    filenames
+        .into_iter()
+        .map(|filename| {
+            Path::new(preview_dir_abs)
+                .join(filename)
+                .to_string_lossy()
+                .to_string()
+        })
+        .collect()
 }
 
-fn legacy_preview_camera_pidx_path(volume_root: &str, camera: &str, writer_id: &str) -> String {
-    camera_root(volume_root, camera)
-        .join(legacy_preview_camera_filename(writer_id))
-        .to_string_lossy()
-        .to_string()
+fn legacy_preview_camera_paths(volume_root: &str, camera: &str, writer_id: &str) -> Vec<String> {
+    let root = camera_root(volume_root, camera);
+    let mut filenames = Vec::new();
+    push_unique(&mut filenames, legacy_preview_camera_filename(writer_id));
+    push_unique(
+        &mut filenames,
+        legacy_preview_camera_term_filename(writer_id),
+    );
+
+    filenames
+        .into_iter()
+        .map(|filename| root.join(filename).to_string_lossy().to_string())
+        .collect()
+}
+
+fn push_unique(values: &mut Vec<String>, value: String) {
+    if !values.iter().any(|existing| existing == &value) {
+        values.push(value);
+    }
 }
 
 fn day_key_from_hour_key(hour_key: &str) -> Option<String> {

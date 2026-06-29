@@ -164,6 +164,81 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     assert pidx_disk_mirror_counts() == before_counts
   end
 
+  test "legacy camera term summaries migrate hour pidx files to day pidx", %{root: root} do
+    volume = %Volume{id: "pidx-legacy-term", root: Path.join(root, "a")}
+    camera = "cam-legacy-term"
+    hour_key = "2026/05/09/12"
+    unix_ms = 1_778_342_417_000
+    writer_id = HourIndex.writer_id_for_volume(volume)
+
+    preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
+    relative_preview_path = Path.relative_to(preview_path, volume.root)
+    preview_dir = Path.dirname(relative_preview_path)
+    legacy_camera_path = legacy_camera_term_path(volume, camera)
+    legacy_hour_path = legacy_hour_pidx_path(volume, camera, hour_key)
+
+    legacy_hour_term_name =
+      pidx_filename(volume, ".preview_index.term", ".preview_index.", ".term")
+
+    write_legacy_hour_pidx(legacy_hour_path, %{
+      type: :snapshot,
+      index: %{
+        previews: [
+          %{
+            unix_ms: unix_ms,
+            format: :jpg,
+            path: relative_preview_path,
+            status: :ready,
+            size: 7,
+            settings_hash: "legacy"
+          }
+        ]
+      }
+    })
+
+    write_legacy_camera_term(legacy_camera_path, %{
+      version: 1,
+      volume_id: volume.id,
+      writer_id: writer_id,
+      camera: camera,
+      hours: %{
+        hour_key => [
+          %{
+            hour_key: hour_key,
+            preview_dir: preview_dir,
+            index_file: legacy_hour_term_name,
+            counts: %{jpg: 1, mp4: 0},
+            from_unix_ms: unix_ms,
+            to_unix_ms: unix_ms
+          }
+        ]
+      }
+    })
+
+    refute File.exists?(day_pidx_path(volume, camera, hour_key))
+
+    assert {:ok, camera_index} = PreviewActualIndex.camera_snapshot(volume, camera)
+    hours = map_get(camera_index, :hours, %{})
+    assert [summary] = Map.fetch!(hours, hour_key)
+    assert map_get(map_get(summary, :counts, %{}), :jpg) == 1
+
+    assert File.exists?(day_pidx_path(volume, camera, hour_key))
+    refute File.exists?(legacy_camera_path)
+    refute File.exists?(legacy_hour_path)
+
+    assert PreviewActualIndex.nearest_preview_path(
+             storage_config(volume),
+             camera,
+             div(unix_ms, 1_000),
+             :jpg
+           ) == {:ok, preview_path}
+
+    stats = PreviewActualIndex.stats()
+    actual = map_get(map_get(stats, :native, %{}), :actual, %{})
+    assert map_get(actual, :migratedLegacyCameras, 0) >= 1
+    assert map_get(actual, :migratedLegacyDays, 0) >= 1
+  end
+
   test "preview lookup does not scan filesystem before explicit PIDX rebuild", %{root: root} do
     volume = %Volume{id: "pidx-miss", root: Path.join(root, "a")}
     camera = "cam-miss"
@@ -339,6 +414,69 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     else
       prefix <> writer_id <> ".pidx"
     end
+  end
+
+  defp pidx_filename(volume, default, prefix, suffix) do
+    writer_id = HourIndex.writer_id_for_volume(volume)
+
+    if writer_id == "" do
+      default
+    else
+      prefix <> writer_id <> suffix
+    end
+  end
+
+  defp legacy_camera_term_path(volume, camera) do
+    Path.join([
+      volume.root,
+      "segments",
+      camera,
+      pidx_filename(volume, ".preview_camera_index.term", ".preview_camera_index.", ".term")
+    ])
+  end
+
+  defp legacy_hour_pidx_path(volume, camera, hour_key) do
+    Path.join([
+      volume.root,
+      "segments",
+      camera
+      | String.split(hour_key, "/") ++
+          [".previews", pidx_filename(volume, ".preview_index.pidx", ".preview_index.", ".pidx")]
+    ])
+  end
+
+  defp write_legacy_camera_term(path, term) do
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, :erlang.term_to_binary(term))
+  end
+
+  defp write_legacy_hour_pidx(path, record) do
+    payload = :erlang.term_to_binary(record)
+    record_body = legacy_pidx_record(1, payload)
+    committed_offset = 8_192 + byte_size(record_body)
+    body = legacy_pidx_header(1, committed_offset) <> :binary.copy(<<0>>, 4_096) <> record_body
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, body)
+  end
+
+  defp legacy_pidx_header(kind, committed_offset) do
+    prefix =
+      "SESAME_PIDX_HDR1" <>
+        <<1::16, kind::8, 0::8, 1::64, 0::128, committed_offset::64>>
+
+    crc = :erlang.crc32(prefix)
+
+    (prefix <> <<crc::32>>)
+    |> pad_binary(4_096)
+  end
+
+  defp legacy_pidx_record(kind, payload) do
+    "PIDXREC1" <>
+      <<1::16, kind::8, 0::72, byte_size(payload)::32, :erlang.crc32(payload)::32>> <> payload
+  end
+
+  defp pad_binary(binary, size) do
+    binary <> :binary.copy(<<0>>, size - byte_size(binary))
   end
 
   defp map_get(map, key, default \\ nil)
