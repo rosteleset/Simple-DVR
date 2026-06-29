@@ -866,7 +866,7 @@ pub fn retention_plan<'a>(
     cutoff_ms: i64,
     limit: u64,
     actual_ttl_ms: i64,
-    _disk_mirror_ttl_ms: i64,
+    disk_mirror_ttl_ms: i64,
 ) -> NifResult<Term<'a>> {
     if volume_id.is_empty() || volume_root.is_empty() || camera.is_empty() {
         let empty: Vec<Term<'a>> = Vec::new();
@@ -899,6 +899,7 @@ pub fn retention_plan<'a>(
         cutoff_ms,
         now,
         actual_ttl_ms,
+        disk_mirror_ttl_ms,
     );
 
     summaries.sort_by(|left, right| {
@@ -935,6 +936,7 @@ pub fn retention_plan<'a>(
             &hour_pidx_path,
             now,
             actual_ttl_ms,
+            disk_mirror_ttl_ms,
         ) else {
             continue;
         };
@@ -991,6 +993,7 @@ fn retention_plan_camera_summaries(
     cutoff_ms: i64,
     now: i64,
     actual_ttl_ms: i64,
+    disk_mirror_ttl_ms: i64,
 ) -> Vec<PreviewHourSummary> {
     {
         let mut state = STATE.lock().unwrap();
@@ -1058,6 +1061,12 @@ fn retention_plan_camera_summaries(
 
     match loaded {
         Ok((mut camera_state, header)) => {
+            let disk_mirror = pidx_camera_disk_mirror_from_camera(
+                &camera_state,
+                &header,
+                now,
+                disk_mirror_ttl_ms,
+            );
             if let Some(existing) = state.cameras.get(key).cloned() {
                 camera_state.generation = camera_state.generation.max(existing.generation);
                 camera_state.updated_ms = camera_state.updated_ms.max(existing.updated_ms);
@@ -1069,15 +1078,16 @@ fn retention_plan_camera_summaries(
                     camera_state.deleted_hours.insert(hour_key);
                 }
                 camera_state.dirty = existing.dirty;
-                camera_state.disk_synced =
-                    !camera_state.dirty && camera_state.disk_generation >= camera_state.generation;
             }
             camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
             camera_state.disk_baseline = PidxDiskBaselineState::Present;
-            if header.generation > 0 {
-                camera_state.disk_generation = header.generation;
-                camera_state.disk_synced =
-                    !camera_state.dirty && camera_state.disk_generation >= camera_state.generation;
+            camera_state.disk_generation = header.generation;
+            if camera_state.dirty {
+                camera_state.dirty =
+                    pidx_camera_changed_from_mirror(&camera_state, Some(&disk_mirror));
+                camera_state.disk_synced = !camera_state.dirty;
+            } else {
+                camera_state.disk_synced = true;
             }
             let summaries = camera_state
                 .hours
@@ -1085,36 +1095,65 @@ fn retention_plan_camera_summaries(
                 .filter(|summary| pidx_summary_before_cutoff(summary, cutoff_ms))
                 .cloned()
                 .collect::<Vec<_>>();
+            if camera_state.dirty {
+                state.camera_disk_mirror.insert(key.clone(), disk_mirror);
+            } else {
+                state.camera_disk_mirror.remove(key);
+            }
             state.cameras.insert(key.clone(), camera_state);
             summaries
         }
-        Err(PidxDiskBaselineState::KnownMissing) => match state.cameras.get_mut(key) {
-            Some(camera_state) => {
-                camera_state.disk_baseline = PidxDiskBaselineState::KnownMissing;
-                camera_state.disk_synced = !camera_state.dirty;
-                camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
-                camera_state
-                    .hours
-                    .values()
-                    .filter(|summary| pidx_summary_before_cutoff(summary, cutoff_ms))
-                    .cloned()
-                    .collect::<Vec<_>>()
+        Err(PidxDiskBaselineState::KnownMissing) => {
+            let mut mirror_after_load = None;
+            let mut remove_mirror = false;
+            let summaries = match state.cameras.get_mut(key) {
+                Some(camera_state) => {
+                    camera_state.disk_baseline = PidxDiskBaselineState::KnownMissing;
+                    if camera_state.dirty {
+                        let mirror = pidx_empty_camera_disk_mirror(now, disk_mirror_ttl_ms);
+                        camera_state.dirty =
+                            pidx_camera_changed_from_mirror(camera_state, Some(&mirror));
+                        camera_state.disk_synced = !camera_state.dirty;
+                        if camera_state.dirty {
+                            mirror_after_load = Some(mirror);
+                        } else {
+                            remove_mirror = true;
+                        }
+                    } else {
+                        camera_state.disk_synced = true;
+                        remove_mirror = true;
+                    }
+                    camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
+                    camera_state
+                        .hours
+                        .values()
+                        .filter(|summary| pidx_summary_before_cutoff(summary, cutoff_ms))
+                        .cloned()
+                        .collect::<Vec<_>>()
+                }
+                None => {
+                    let mut camera_state = empty_camera_state(
+                        volume_id,
+                        volume_root,
+                        writer_id,
+                        camera,
+                        camera_pidx_path,
+                        PidxDiskBaselineState::KnownMissing,
+                        now,
+                        actual_ttl_ms,
+                    );
+                    camera_state.disk_synced = true;
+                    state.cameras.insert(key.clone(), camera_state);
+                    Vec::new()
+                }
+            };
+            if let Some(mirror) = mirror_after_load {
+                state.camera_disk_mirror.insert(key.clone(), mirror);
+            } else if remove_mirror {
+                state.camera_disk_mirror.remove(key);
             }
-            None => {
-                let camera_state = empty_camera_state(
-                    volume_id,
-                    volume_root,
-                    writer_id,
-                    camera,
-                    camera_pidx_path,
-                    PidxDiskBaselineState::KnownMissing,
-                    now,
-                    actual_ttl_ms,
-                );
-                state.cameras.insert(key.clone(), camera_state);
-                Vec::new()
-            }
-        },
+            summaries
+        }
         Err(_baseline) => {
             state.load_failures = state.load_failures.saturating_add(1);
             match state.cameras.get_mut(key) {
@@ -1157,6 +1196,7 @@ fn retention_plan_hour_state(
     hour_pidx_path: &str,
     now: i64,
     actual_ttl_ms: i64,
+    disk_mirror_ttl_ms: i64,
 ) -> Option<PidxHourState> {
     {
         let mut state = STATE.lock().unwrap();
@@ -1208,6 +1248,8 @@ fn retention_plan_hour_state(
 
     match loaded {
         Ok((mut hour, header)) => {
+            let disk_mirror =
+                pidx_hour_disk_mirror_from_hour(&hour, &header, now, disk_mirror_ttl_ms);
             if let Some(existing) = state.hours.get(key).cloned() {
                 hour.generation = hour.generation.max(existing.generation);
                 hour.updated_ms = hour.updated_ms.max(existing.updated_ms);
@@ -1217,41 +1259,71 @@ fn retention_plan_hour_state(
                     hour.previews.insert(preview_key, preview);
                 }
                 hour.dirty = existing.dirty;
-                hour.disk_synced = !hour.dirty && hour.disk_generation >= hour.generation;
             }
             hour.expires_at_ms = expires_at(now, actual_ttl_ms);
             hour.disk_baseline = PidxDiskBaselineState::Present;
-            if header.generation > 0 {
-                hour.disk_generation = header.generation;
-                hour.disk_synced = !hour.dirty && hour.disk_generation >= hour.generation;
+            hour.disk_generation = header.generation;
+            if hour.dirty {
+                hour.dirty = pidx_hour_changed_from_mirror(&hour, Some(&disk_mirror));
+                hour.disk_synced = !hour.dirty;
+            } else {
+                hour.disk_synced = true;
+            }
+            if hour.dirty {
+                state.hour_disk_mirror.insert(key.clone(), disk_mirror);
+            } else {
+                state.hour_disk_mirror.remove(key);
             }
             state.hours.insert(key.clone(), hour.clone());
             Some(hour)
         }
-        Err(PidxDiskBaselineState::KnownMissing) => match state.hours.get_mut(key) {
-            Some(hour) => {
-                hour.disk_baseline = PidxDiskBaselineState::KnownMissing;
-                hour.disk_synced = !hour.dirty;
-                hour.expires_at_ms = expires_at(now, actual_ttl_ms);
-                Some(hour.clone())
+        Err(PidxDiskBaselineState::KnownMissing) => {
+            let mut mirror_after_load = None;
+            let mut remove_mirror = false;
+            let result = match state.hours.get_mut(key) {
+                Some(hour) => {
+                    hour.disk_baseline = PidxDiskBaselineState::KnownMissing;
+                    if hour.dirty {
+                        let mirror = pidx_empty_hour_disk_mirror(now, disk_mirror_ttl_ms);
+                        hour.dirty = pidx_hour_changed_from_mirror(hour, Some(&mirror));
+                        hour.disk_synced = !hour.dirty;
+                        if hour.dirty {
+                            mirror_after_load = Some(mirror);
+                        } else {
+                            remove_mirror = true;
+                        }
+                    } else {
+                        hour.disk_synced = true;
+                        remove_mirror = true;
+                    }
+                    hour.expires_at_ms = expires_at(now, actual_ttl_ms);
+                    Some(hour.clone())
+                }
+                None => {
+                    let mut hour = empty_hour_state(
+                        volume_id,
+                        volume_root,
+                        writer_id,
+                        camera,
+                        hour_key,
+                        preview_dir,
+                        hour_pidx_path,
+                        PidxDiskBaselineState::KnownMissing,
+                        now,
+                        actual_ttl_ms,
+                    );
+                    hour.disk_synced = true;
+                    state.hours.insert(key.clone(), hour.clone());
+                    Some(hour)
+                }
+            };
+            if let Some(mirror) = mirror_after_load {
+                state.hour_disk_mirror.insert(key.clone(), mirror);
+            } else if remove_mirror {
+                state.hour_disk_mirror.remove(key);
             }
-            None => {
-                let hour = empty_hour_state(
-                    volume_id,
-                    volume_root,
-                    writer_id,
-                    camera,
-                    hour_key,
-                    preview_dir,
-                    hour_pidx_path,
-                    PidxDiskBaselineState::KnownMissing,
-                    now,
-                    actual_ttl_ms,
-                );
-                state.hours.insert(key.clone(), hour.clone());
-                Some(hour)
-            }
-        },
+            result
+        }
         Err(_baseline) => {
             state.load_failures = state.load_failures.saturating_add(1);
             match state.hours.get_mut(key) {
@@ -1814,8 +1886,8 @@ impl PidxVolumeLimitedJob for PidxPreparedJob {
 }
 
 enum PidxAck {
-    Hour(HourKey, u64, PidxHeader),
-    Camera(CameraKey, u64, PidxHeader),
+    Hour(HourKey, PidxHourDiskMirror),
+    Camera(CameraKey, PidxCameraDiskMirror),
 }
 
 fn prepare_pidx_materialize_job(env: Env<'_>, job: PidxJob) -> Result<PidxPreparedJob, String> {
@@ -1827,9 +1899,15 @@ fn prepare_pidx_materialize_job(env: Env<'_>, job: PidxJob) -> Result<PidxPrepar
                 hour_key: hour.hour_key.clone(),
             };
             let snapshot = prepare_hour_snapshot(env, &hour)?;
+            let mirror = pidx_hour_disk_mirror_from_hour(
+                &hour,
+                &snapshot.header,
+                now_ms(),
+                DEFAULT_PIDX_DISK_MIRROR_TTL_MS,
+            );
             Ok(PidxPreparedJob {
                 volume_id: hour.volume_id,
-                ack: PidxAck::Hour(key, hour.generation, snapshot.header.clone()),
+                ack: PidxAck::Hour(key, mirror),
                 snapshot,
             })
         }
@@ -1839,9 +1917,15 @@ fn prepare_pidx_materialize_job(env: Env<'_>, job: PidxJob) -> Result<PidxPrepar
                 camera: camera.camera.clone(),
             };
             let snapshot = prepare_camera_snapshot(env, &camera)?;
+            let mirror = pidx_camera_disk_mirror_from_camera(
+                &camera,
+                &snapshot.header,
+                now_ms(),
+                DEFAULT_PIDX_DISK_MIRROR_TTL_MS,
+            );
             Ok(PidxPreparedJob {
                 volume_id: camera.volume_id,
-                ack: PidxAck::Camera(key, camera.generation, snapshot.header.clone()),
+                ack: PidxAck::Camera(key, mirror),
                 snapshot,
             })
         }
@@ -1940,7 +2024,7 @@ fn collect_materialize_jobs(state: &PidxState, limit: u64) -> Vec<PidxJob> {
     for (key, hour) in state
         .hours
         .iter()
-        .filter(|(_key, hour)| hour.dirty && pidx_hour_baseline_materializable(hour))
+        .filter(|(key, hour)| pidx_hour_has_materializable_diff(state, key, hour))
     {
         jobs.push((
             hour.updated_ms,
@@ -1955,7 +2039,7 @@ fn collect_materialize_jobs(state: &PidxState, limit: u64) -> Vec<PidxJob> {
     for (key, camera) in state
         .cameras
         .iter()
-        .filter(|(_key, camera)| camera.dirty && pidx_camera_baseline_materializable(camera))
+        .filter(|(key, camera)| pidx_camera_has_materializable_diff(state, key, camera))
     {
         jobs.push((
             camera.updated_ms,
@@ -1989,7 +2073,7 @@ fn ack_materialized(ack: PidxAck, actual_ttl_ms: i64, disk_mirror_ttl_ms: i64) {
     let now = now_ms();
 
     match ack {
-        PidxAck::Hour(key, generation, header) => {
+        PidxAck::Hour(key, mut written_mirror) => {
             let camera_key = CameraKey {
                 volume_id: key.volume_id.clone(),
                 camera: key.camera.clone(),
@@ -1998,36 +2082,40 @@ fn ack_materialized(ack: PidxAck, actual_ttl_ms: i64, disk_mirror_ttl_ms: i64) {
             let _pidx_guard = pidx_lock.lock().unwrap();
             let mut state = STATE.lock().unwrap();
             if let Some(hour) = state.hours.get_mut(&key) {
-                if hour.generation == generation {
-                    hour.disk_generation = header.generation;
-                    hour.dirty = false;
-                    hour.disk_synced = true;
-                    hour.disk_baseline = PidxDiskBaselineState::Present;
-                    hour.expires_at_ms = expires_at(now, actual_ttl_ms);
+                hour.disk_generation = written_mirror.generation;
+                hour.disk_baseline = PidxDiskBaselineState::Present;
+                hour.expires_at_ms = expires_at(now, actual_ttl_ms);
+                hour.dirty = pidx_hour_changed_from_mirror(hour, Some(&written_mirror));
+                hour.disk_synced = !hour.dirty;
+                if hour.disk_synced {
                     state.hour_disk_mirror.remove(&key);
-                    state.materializer_acks = state.materializer_acks.saturating_add(1);
-                    state.materializer_writes = state.materializer_writes.saturating_add(1);
+                } else {
+                    written_mirror.expires_at_ms = expires_at(now, disk_mirror_ttl_ms);
+                    state.hour_disk_mirror.insert(key.clone(), written_mirror);
                 }
+                state.materializer_acks = state.materializer_acks.saturating_add(1);
+                state.materializer_writes = state.materializer_writes.saturating_add(1);
             }
-            let _ = disk_mirror_ttl_ms;
         }
-        PidxAck::Camera(key, generation, header) => {
+        PidxAck::Camera(key, mut written_mirror) => {
             let pidx_lock = PIDX_ACTUAL_LOCKS.lock_for(&key);
             let _pidx_guard = pidx_lock.lock().unwrap();
             let mut state = STATE.lock().unwrap();
             if let Some(camera) = state.cameras.get_mut(&key) {
-                if camera.generation == generation {
-                    camera.disk_generation = header.generation;
-                    camera.dirty = false;
-                    camera.disk_synced = true;
-                    camera.disk_baseline = PidxDiskBaselineState::Present;
-                    camera.expires_at_ms = expires_at(now, actual_ttl_ms);
+                camera.disk_generation = written_mirror.generation;
+                camera.disk_baseline = PidxDiskBaselineState::Present;
+                camera.expires_at_ms = expires_at(now, actual_ttl_ms);
+                camera.dirty = pidx_camera_changed_from_mirror(camera, Some(&written_mirror));
+                camera.disk_synced = !camera.dirty;
+                if camera.disk_synced {
                     state.camera_disk_mirror.remove(&key);
-                    state.materializer_acks = state.materializer_acks.saturating_add(1);
-                    state.materializer_writes = state.materializer_writes.saturating_add(1);
+                } else {
+                    written_mirror.expires_at_ms = expires_at(now, disk_mirror_ttl_ms);
+                    state.camera_disk_mirror.insert(key.clone(), written_mirror);
                 }
+                state.materializer_acks = state.materializer_acks.saturating_add(1);
+                state.materializer_writes = state.materializer_writes.saturating_add(1);
             }
-            let _ = disk_mirror_ttl_ms;
         }
     }
 }
@@ -2044,6 +2132,105 @@ fn pidx_camera_needs_disk_read(camera: &PidxCameraState) -> bool {
         camera.disk_baseline,
         PidxDiskBaselineState::Unknown | PidxDiskBaselineState::LoadFailed
     )
+}
+
+fn pidx_hour_has_materializable_diff(
+    state: &PidxState,
+    key: &HourKey,
+    hour: &PidxHourState,
+) -> bool {
+    hour.dirty
+        && pidx_hour_baseline_materializable(hour)
+        && pidx_hour_changed_from_mirror(hour, state.hour_disk_mirror.get(key))
+}
+
+fn pidx_camera_has_materializable_diff(
+    state: &PidxState,
+    key: &CameraKey,
+    camera: &PidxCameraState,
+) -> bool {
+    camera.dirty
+        && pidx_camera_baseline_materializable(camera)
+        && pidx_camera_changed_from_mirror(camera, state.camera_disk_mirror.get(key))
+}
+
+fn pidx_hour_changed_from_mirror(
+    hour: &PidxHourState,
+    mirror: Option<&PidxHourDiskMirror>,
+) -> bool {
+    let Some(mirror) = mirror else {
+        return false;
+    };
+
+    if hour.deleted {
+        return !mirror.previews.is_empty();
+    }
+
+    preview_maps_differ(&hour.previews, &mirror.previews)
+}
+
+fn pidx_camera_changed_from_mirror(
+    camera: &PidxCameraState,
+    mirror: Option<&PidxCameraDiskMirror>,
+) -> bool {
+    let Some(mirror) = mirror else {
+        return false;
+    };
+
+    hour_summary_maps_differ(&camera.hours, &mirror.hours)
+}
+
+fn preview_maps_differ(
+    left: &HashMap<(i64, String), PreviewEntry>,
+    right: &HashMap<(i64, String), PreviewEntry>,
+) -> bool {
+    left.len() != right.len()
+        || left.iter().any(|(key, left_entry)| match right.get(key) {
+            Some(right_entry) => !preview_entries_equal(left_entry, right_entry),
+            None => true,
+        })
+}
+
+fn hour_summary_maps_differ(
+    left: &HashMap<String, PreviewHourSummary>,
+    right: &HashMap<String, PreviewHourSummary>,
+) -> bool {
+    left.len() != right.len()
+        || left.iter().any(|(key, left_summary)| match right.get(key) {
+            Some(right_summary) => !preview_hour_summaries_equal(left_summary, right_summary),
+            None => true,
+        })
+}
+
+fn preview_entries_equal(left: &PreviewEntry, right: &PreviewEntry) -> bool {
+    left.unix_ms == right.unix_ms
+        && left.format == right.format
+        && left.path == right.path
+        && left.status == right.status
+        && left.source_segment_unix_ms == right.source_segment_unix_ms
+        && left.source_segment_path == right.source_segment_path
+        && left.settings_hash == right.settings_hash
+        && left.size == right.size
+}
+
+fn preview_hour_summaries_equal(left: &PreviewHourSummary, right: &PreviewHourSummary) -> bool {
+    left.hour_key == right.hour_key
+        && left.preview_dir == right.preview_dir
+        && left.index_file == right.index_file
+        && left.counts_mp4 == right.counts_mp4
+        && left.counts_jpg == right.counts_jpg
+        && left.from_unix_ms == right.from_unix_ms
+        && left.to_unix_ms == right.to_unix_ms
+        && preview_options_equal(left.latest_mp4.as_ref(), right.latest_mp4.as_ref())
+        && preview_options_equal(left.latest_jpg.as_ref(), right.latest_jpg.as_ref())
+}
+
+fn preview_options_equal(left: Option<&PreviewEntry>, right: Option<&PreviewEntry>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => preview_entries_equal(left, right),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 fn pidx_hour_baseline_materializable(hour: &PidxHourState) -> bool {
@@ -2082,7 +2269,7 @@ fn ensure_hour_loaded(
     hour_pidx_path: &str,
     now: i64,
     actual_ttl_ms: i64,
-    _disk_mirror_ttl_ms: i64,
+    disk_mirror_ttl_ms: i64,
 ) -> bool {
     state.reads = state.reads.saturating_add(1);
 
@@ -2111,6 +2298,8 @@ fn ensure_hour_loaded(
     ) {
         Ok((hour, header, _bytes)) => {
             let mut hour = hour;
+            let disk_mirror =
+                pidx_hour_disk_mirror_from_hour(&hour, &header, now, disk_mirror_ttl_ms);
             if let Some(existing) = existing {
                 hour.generation = hour.generation.max(existing.generation);
                 hour.updated_ms = hour.updated_ms.max(existing.updated_ms);
@@ -2120,13 +2309,20 @@ fn ensure_hour_loaded(
                     hour.previews.insert(preview_key, preview);
                 }
                 hour.dirty = existing.dirty;
-                hour.disk_synced = !hour.dirty && hour.disk_generation >= hour.generation;
             }
             hour.expires_at_ms = expires_at(now, actual_ttl_ms);
             hour.disk_baseline = PidxDiskBaselineState::Present;
-            if header.generation > 0 {
-                hour.disk_generation = header.generation;
-                hour.disk_synced = !hour.dirty && hour.disk_generation >= hour.generation;
+            hour.disk_generation = header.generation;
+            if hour.dirty {
+                hour.dirty = pidx_hour_changed_from_mirror(&hour, Some(&disk_mirror));
+                hour.disk_synced = !hour.dirty;
+            } else {
+                hour.disk_synced = true;
+            }
+            if hour.dirty {
+                state.hour_disk_mirror.insert(key.clone(), disk_mirror);
+            } else {
+                state.hour_disk_mirror.remove(key);
             }
             state.hours.insert(key.clone(), hour);
             true
@@ -2134,29 +2330,47 @@ fn ensure_hour_loaded(
         Err(_reason) => {
             let baseline = pidx_failed_load_baseline(hour_pidx_path);
             if baseline == PidxDiskBaselineState::KnownMissing {
+                let mut mirror_after_load = None;
+                let mut remove_mirror = false;
                 match state.hours.get_mut(key) {
                     Some(hour) => {
                         hour.disk_baseline = PidxDiskBaselineState::KnownMissing;
-                        hour.disk_synced = !hour.dirty;
+                        if hour.dirty {
+                            let mirror = pidx_empty_hour_disk_mirror(now, disk_mirror_ttl_ms);
+                            hour.dirty = pidx_hour_changed_from_mirror(hour, Some(&mirror));
+                            hour.disk_synced = !hour.dirty;
+                            if hour.dirty {
+                                mirror_after_load = Some(mirror);
+                            } else {
+                                remove_mirror = true;
+                            }
+                        } else {
+                            hour.disk_synced = true;
+                            remove_mirror = true;
+                        }
                         hour.expires_at_ms = expires_at(now, actual_ttl_ms);
                     }
                     None => {
-                        state.hours.insert(
-                            key.clone(),
-                            empty_hour_state(
-                                volume_id,
-                                volume_root,
-                                writer_id,
-                                camera,
-                                hour_key,
-                                preview_dir,
-                                hour_pidx_path,
-                                PidxDiskBaselineState::KnownMissing,
-                                now,
-                                actual_ttl_ms,
-                            ),
+                        let mut hour = empty_hour_state(
+                            volume_id,
+                            volume_root,
+                            writer_id,
+                            camera,
+                            hour_key,
+                            preview_dir,
+                            hour_pidx_path,
+                            PidxDiskBaselineState::KnownMissing,
+                            now,
+                            actual_ttl_ms,
                         );
+                        hour.disk_synced = true;
+                        state.hours.insert(key.clone(), hour);
                     }
+                }
+                if let Some(mirror) = mirror_after_load {
+                    state.hour_disk_mirror.insert(key.clone(), mirror);
+                } else if remove_mirror {
+                    state.hour_disk_mirror.remove(key);
                 }
                 true
             } else {
@@ -2203,7 +2417,7 @@ fn ensure_camera_loaded(
     camera_pidx_path: &str,
     now: i64,
     actual_ttl_ms: i64,
-    _disk_mirror_ttl_ms: i64,
+    disk_mirror_ttl_ms: i64,
 ) -> bool {
     state.reads = state.reads.saturating_add(1);
 
@@ -2230,6 +2444,12 @@ fn ensure_camera_loaded(
     ) {
         Ok((camera_state, header, _bytes)) => {
             let mut camera_state = camera_state;
+            let disk_mirror = pidx_camera_disk_mirror_from_camera(
+                &camera_state,
+                &header,
+                now,
+                disk_mirror_ttl_ms,
+            );
             if let Some(existing) = existing {
                 camera_state.generation = camera_state.generation.max(existing.generation);
                 camera_state.updated_ms = camera_state.updated_ms.max(existing.updated_ms);
@@ -2241,15 +2461,21 @@ fn ensure_camera_loaded(
                     camera_state.deleted_hours.insert(hour_key);
                 }
                 camera_state.dirty = existing.dirty;
-                camera_state.disk_synced =
-                    !camera_state.dirty && camera_state.disk_generation >= camera_state.generation;
             }
             camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
             camera_state.disk_baseline = PidxDiskBaselineState::Present;
-            if header.generation > 0 {
-                camera_state.disk_generation = header.generation;
-                camera_state.disk_synced =
-                    !camera_state.dirty && camera_state.disk_generation >= camera_state.generation;
+            camera_state.disk_generation = header.generation;
+            if camera_state.dirty {
+                camera_state.dirty =
+                    pidx_camera_changed_from_mirror(&camera_state, Some(&disk_mirror));
+                camera_state.disk_synced = !camera_state.dirty;
+            } else {
+                camera_state.disk_synced = true;
+            }
+            if camera_state.dirty {
+                state.camera_disk_mirror.insert(key.clone(), disk_mirror);
+            } else {
+                state.camera_disk_mirror.remove(key);
             }
             state.cameras.insert(key.clone(), camera_state);
             true
@@ -2257,27 +2483,46 @@ fn ensure_camera_loaded(
         Err(_reason) => {
             let baseline = pidx_failed_load_baseline(camera_pidx_path);
             if baseline == PidxDiskBaselineState::KnownMissing {
+                let mut mirror_after_load = None;
+                let mut remove_mirror = false;
                 match state.cameras.get_mut(key) {
                     Some(camera_state) => {
                         camera_state.disk_baseline = PidxDiskBaselineState::KnownMissing;
-                        camera_state.disk_synced = !camera_state.dirty;
+                        if camera_state.dirty {
+                            let mirror = pidx_empty_camera_disk_mirror(now, disk_mirror_ttl_ms);
+                            camera_state.dirty =
+                                pidx_camera_changed_from_mirror(camera_state, Some(&mirror));
+                            camera_state.disk_synced = !camera_state.dirty;
+                            if camera_state.dirty {
+                                mirror_after_load = Some(mirror);
+                            } else {
+                                remove_mirror = true;
+                            }
+                        } else {
+                            camera_state.disk_synced = true;
+                            remove_mirror = true;
+                        }
                         camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
                     }
                     None => {
-                        state.cameras.insert(
-                            key.clone(),
-                            empty_camera_state(
-                                volume_id,
-                                volume_root,
-                                writer_id,
-                                camera,
-                                camera_pidx_path,
-                                PidxDiskBaselineState::KnownMissing,
-                                now,
-                                actual_ttl_ms,
-                            ),
+                        let mut camera_state = empty_camera_state(
+                            volume_id,
+                            volume_root,
+                            writer_id,
+                            camera,
+                            camera_pidx_path,
+                            PidxDiskBaselineState::KnownMissing,
+                            now,
+                            actual_ttl_ms,
                         );
+                        camera_state.disk_synced = true;
+                        state.cameras.insert(key.clone(), camera_state);
                     }
+                }
+                if let Some(mirror) = mirror_after_load {
+                    state.camera_disk_mirror.insert(key.clone(), mirror);
+                } else if remove_mirror {
+                    state.camera_disk_mirror.remove(key);
                 }
                 true
             } else {
@@ -2321,17 +2566,20 @@ fn ensure_hour_mirror_before_mutation(
     }
 
     if let Some(hour) = state.hours.get(key) {
-        if hour.disk_synced && hour.disk_generation > 0 {
-            state.hour_disk_mirror.insert(
-                key.clone(),
-                PidxHourDiskMirror {
-                    generation: hour.disk_generation,
-                    previews: hour.previews.clone(),
-                    bytes: hour.previews.len() as u64,
-                    loaded_at_ms: now,
-                    expires_at_ms: expires_at(now, disk_mirror_ttl_ms),
-                },
-            );
+        if hour.disk_synced {
+            let mirror = match hour.disk_baseline {
+                PidxDiskBaselineState::Present => pidx_hour_disk_mirror_from_hour_state(
+                    hour,
+                    hour.disk_generation,
+                    now,
+                    disk_mirror_ttl_ms,
+                ),
+                PidxDiskBaselineState::KnownMissing => {
+                    pidx_empty_hour_disk_mirror(now, disk_mirror_ttl_ms)
+                }
+                PidxDiskBaselineState::Unknown | PidxDiskBaselineState::LoadFailed => return,
+            };
+            state.hour_disk_mirror.insert(key.clone(), mirror);
         }
     }
 }
@@ -2347,18 +2595,95 @@ fn ensure_camera_mirror_before_mutation(
     }
 
     if let Some(camera) = state.cameras.get(key) {
-        if camera.disk_synced && camera.disk_generation > 0 {
-            state.camera_disk_mirror.insert(
-                key.clone(),
-                PidxCameraDiskMirror {
-                    generation: camera.disk_generation,
-                    hours: camera.hours.clone(),
-                    bytes: camera.hours.len() as u64,
-                    loaded_at_ms: now,
-                    expires_at_ms: expires_at(now, disk_mirror_ttl_ms),
-                },
-            );
+        if camera.disk_synced {
+            let mirror = match camera.disk_baseline {
+                PidxDiskBaselineState::Present => pidx_camera_disk_mirror_from_camera_state(
+                    camera,
+                    camera.disk_generation,
+                    now,
+                    disk_mirror_ttl_ms,
+                ),
+                PidxDiskBaselineState::KnownMissing => {
+                    pidx_empty_camera_disk_mirror(now, disk_mirror_ttl_ms)
+                }
+                PidxDiskBaselineState::Unknown | PidxDiskBaselineState::LoadFailed => return,
+            };
+            state.camera_disk_mirror.insert(key.clone(), mirror);
         }
+    }
+}
+
+fn pidx_hour_disk_mirror_from_hour(
+    hour: &PidxHourState,
+    header: &PidxHeader,
+    now: i64,
+    disk_mirror_ttl_ms: i64,
+) -> PidxHourDiskMirror {
+    pidx_hour_disk_mirror_from_hour_state(hour, header.generation, now, disk_mirror_ttl_ms)
+}
+
+fn pidx_hour_disk_mirror_from_hour_state(
+    hour: &PidxHourState,
+    generation: u64,
+    now: i64,
+    disk_mirror_ttl_ms: i64,
+) -> PidxHourDiskMirror {
+    let previews = if hour.deleted {
+        HashMap::new()
+    } else {
+        hour.previews.clone()
+    };
+    let bytes = previews.len() as u64;
+    PidxHourDiskMirror {
+        generation,
+        previews,
+        bytes,
+        loaded_at_ms: now,
+        expires_at_ms: expires_at(now, disk_mirror_ttl_ms),
+    }
+}
+
+fn pidx_empty_hour_disk_mirror(now: i64, disk_mirror_ttl_ms: i64) -> PidxHourDiskMirror {
+    PidxHourDiskMirror {
+        generation: 0,
+        previews: HashMap::new(),
+        bytes: 0,
+        loaded_at_ms: now,
+        expires_at_ms: expires_at(now, disk_mirror_ttl_ms),
+    }
+}
+
+fn pidx_camera_disk_mirror_from_camera(
+    camera: &PidxCameraState,
+    header: &PidxHeader,
+    now: i64,
+    disk_mirror_ttl_ms: i64,
+) -> PidxCameraDiskMirror {
+    pidx_camera_disk_mirror_from_camera_state(camera, header.generation, now, disk_mirror_ttl_ms)
+}
+
+fn pidx_camera_disk_mirror_from_camera_state(
+    camera: &PidxCameraState,
+    generation: u64,
+    now: i64,
+    disk_mirror_ttl_ms: i64,
+) -> PidxCameraDiskMirror {
+    PidxCameraDiskMirror {
+        generation,
+        hours: camera.hours.clone(),
+        bytes: camera.hours.len() as u64,
+        loaded_at_ms: now,
+        expires_at_ms: expires_at(now, disk_mirror_ttl_ms),
+    }
+}
+
+fn pidx_empty_camera_disk_mirror(now: i64, disk_mirror_ttl_ms: i64) -> PidxCameraDiskMirror {
+    PidxCameraDiskMirror {
+        generation: 0,
+        hours: HashMap::new(),
+        bytes: 0,
+        loaded_at_ms: now,
+        expires_at_ms: expires_at(now, disk_mirror_ttl_ms),
     }
 }
 
@@ -2780,11 +3105,7 @@ fn decode_best_header(body: &[u8], kind_id: u8) -> Option<PidxHeader> {
     let second = decode_header(body.get(PIDX_HEADER_SIZE..PIDX_DATA_OFFSET)?, kind_id);
 
     match (first, second) {
-        (Some(left), Some(right)) => Some(if left.generation >= right.generation {
-            left
-        } else {
-            right
-        }),
+        (Some(header), Some(_alternate)) => Some(header),
         (Some(header), None) | (None, Some(header)) => Some(header),
         (None, None) => None,
     }
@@ -2882,7 +3203,7 @@ fn prepare_snapshot(
         path: PathBuf::from(path),
         body,
         header: PidxHeader {
-            generation: 1,
+            generation,
             record_count: 1,
             committed_offset: committed_offset as u64,
         },
@@ -3434,6 +3755,7 @@ mod tests {
         hour_key: &str,
         updated_ms: i64,
     ) -> PidxHourState {
+        let preview = test_preview_entry(updated_ms);
         PidxHourState {
             volume_id: volume_id.to_string(),
             volume_root: "/tmp/test-volume".to_string(),
@@ -3444,7 +3766,7 @@ mod tests {
             hour_pidx_path: format!(
                 "/tmp/test-volume/{camera}/{hour_key}/.preview/.preview_index.pidx"
             ),
-            previews: HashMap::new(),
+            previews: HashMap::from([((preview.unix_ms, preview.format.clone()), preview)]),
             generation: 1,
             disk_generation: 0,
             dirty: true,
@@ -3457,13 +3779,17 @@ mod tests {
     }
 
     fn test_dirty_camera(volume_id: &str, camera: &str, updated_ms: i64) -> PidxCameraState {
+        let hour_key = "2026/06/29/10";
         PidxCameraState {
             volume_id: volume_id.to_string(),
             volume_root: "/tmp/test-volume".to_string(),
             writer_id: volume_id.to_string(),
             camera: camera.to_string(),
             camera_pidx_path: format!("/tmp/test-volume/{camera}/.preview_index.pidx"),
-            hours: HashMap::new(),
+            hours: HashMap::from([(
+                hour_key.to_string(),
+                test_preview_hour_summary(hour_key, updated_ms),
+            )]),
             deleted_hours: HashSet::new(),
             generation: 1,
             disk_generation: 0,
@@ -3472,6 +3798,34 @@ mod tests {
             disk_baseline: PidxDiskBaselineState::KnownMissing,
             updated_ms,
             expires_at_ms: DEFAULT_PIDX_ACTUAL_TTL_MS,
+        }
+    }
+
+    fn test_preview_entry(unix_ms: i64) -> PreviewEntry {
+        PreviewEntry {
+            unix_ms,
+            format: "mp4".to_string(),
+            path: format!("segments/cam/2026/06/29/10/.preview/{unix_ms}.mp4"),
+            status: "ready".to_string(),
+            source_segment_unix_ms: Some(unix_ms),
+            source_segment_path: Some(format!("segments/cam/2026/06/29/10/{unix_ms}.fmp4")),
+            settings_hash: Some("settings".to_string()),
+            size: Some(1024),
+        }
+    }
+
+    fn test_preview_hour_summary(hour_key: &str, unix_ms: i64) -> PreviewHourSummary {
+        PreviewHourSummary {
+            hour_key: hour_key.to_string(),
+            preview_dir: format!("segments/cam/{hour_key}/.preview"),
+            index_file: ".preview_index.pidx".to_string(),
+            counts_mp4: 1,
+            counts_jpg: 0,
+            from_unix_ms: Some(unix_ms),
+            to_unix_ms: Some(unix_ms),
+            latest_mp4: Some(test_preview_entry(unix_ms)),
+            latest_jpg: None,
+            generation: 1,
         }
     }
 
@@ -3502,6 +3856,9 @@ mod tests {
                 3_000,
             ),
         );
+        state
+            .hour_disk_mirror
+            .insert(newest_hour.clone(), pidx_empty_hour_disk_mirror(0, 60_000));
         state.hours.insert(
             middle_hour.clone(),
             test_dirty_hour(
@@ -3511,9 +3868,16 @@ mod tests {
                 2_000,
             ),
         );
+        state
+            .hour_disk_mirror
+            .insert(middle_hour.clone(), pidx_empty_hour_disk_mirror(0, 60_000));
         state.cameras.insert(
             oldest_camera.clone(),
             test_dirty_camera(&oldest_camera.volume_id, &oldest_camera.camera, 1_000),
+        );
+        state.camera_disk_mirror.insert(
+            oldest_camera.clone(),
+            pidx_empty_camera_disk_mirror(0, 60_000),
         );
 
         let jobs = collect_materialize_jobs(&state, 2);
@@ -3525,6 +3889,75 @@ mod tests {
         match &jobs[1] {
             PidxJob::Hour(hour) => assert_eq!(hour.hour_key, middle_hour.hour_key),
             PidxJob::Camera(_) => panic!("expected middle hour job second"),
+        }
+    }
+
+    #[test]
+    fn pidx_materializer_requires_disk_mirror_diff_not_generation() {
+        let key = HourKey {
+            volume_id: "vol".to_string(),
+            camera: "cam-a".to_string(),
+            hour_key: "2026/06/29/11".to_string(),
+        };
+        let mut state = PidxState::default();
+        state.hours.insert(
+            key.clone(),
+            test_dirty_hour(&key.volume_id, &key.camera, &key.hour_key, 1_000),
+        );
+
+        assert!(collect_materialize_jobs(&state, 10).is_empty());
+
+        state
+            .hour_disk_mirror
+            .insert(key.clone(), pidx_empty_hour_disk_mirror(0, 60_000));
+        assert_eq!(collect_materialize_jobs(&state, 10).len(), 1);
+    }
+
+    #[test]
+    fn pidx_ack_keeps_dirty_when_actual_changed_after_snapshot() {
+        let key = HourKey {
+            volume_id: "vol".to_string(),
+            camera: "cam-a".to_string(),
+            hour_key: "2026/06/29/12".to_string(),
+        };
+        let camera_key = CameraKey {
+            volume_id: key.volume_id.clone(),
+            camera: key.camera.clone(),
+        };
+        let mut written = test_dirty_hour(&key.volume_id, &key.camera, &key.hour_key, 1_000);
+        written.dirty = false;
+        written.disk_synced = true;
+        written.disk_baseline = PidxDiskBaselineState::Present;
+        let written_mirror = pidx_hour_disk_mirror_from_hour_state(&written, 10, 0, 60_000);
+        let mut actual = written.clone();
+        let newer = test_preview_entry(2_000);
+        actual
+            .previews
+            .insert((newer.unix_ms, newer.format.clone()), newer);
+        actual.generation = 11;
+        actual.dirty = true;
+        actual.disk_synced = false;
+
+        {
+            let mut state = STATE.lock().unwrap();
+            state.hours.insert(key.clone(), actual);
+            state
+                .hour_disk_mirror
+                .insert(key.clone(), pidx_empty_hour_disk_mirror(0, 60_000));
+        }
+
+        ack_materialized(PidxAck::Hour(key.clone(), written_mirror), 60_000, 60_000);
+
+        {
+            let mut state = STATE.lock().unwrap();
+            let hour = state.hours.get(&key).unwrap();
+            assert!(hour.dirty);
+            assert!(!hour.disk_synced);
+            let mirror = state.hour_disk_mirror.get(&key).unwrap();
+            assert_eq!(mirror.previews.len(), 1);
+            state.hours.remove(&key);
+            state.hour_disk_mirror.remove(&key);
+            state.cameras.remove(&camera_key);
         }
     }
 }
