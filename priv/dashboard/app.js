@@ -187,10 +187,12 @@
     historyDiskIoPressureNote: document.getElementById("history-disk-io-pressure-note"),
     historyDeleteQueueNote: document.getElementById("history-delete-queue-note"),
     historyWriteQueueNote: document.getElementById("history-write-queue-note"),
-    historyIndexMaterializationTotalCurrent: document.getElementById("history-index-materialization-total-current"),
-    historyIndexMaterializationHourCurrent: document.getElementById("history-index-materialization-hour-current"),
-    historyIndexMaterializationCameraCurrent: document.getElementById("history-index-materialization-camera-current"),
-    historyIndexMaterializationVolumeCurrent: document.getElementById("history-index-materialization-volume-current"),
+    historyIndexMaterializationHidxLagCurrent: document.getElementById("history-index-materialization-hidx-lag-current"),
+    historyIndexMaterializationCidxLagCurrent: document.getElementById("history-index-materialization-cidx-lag-current"),
+    historyIndexMaterializationPidxLagCurrent: document.getElementById("history-index-materialization-pidx-lag-current"),
+    historyIndexMaterializationHidxLastCurrent: document.getElementById("history-index-materialization-hidx-last-current"),
+    historyIndexMaterializationCidxLastCurrent: document.getElementById("history-index-materialization-cidx-last-current"),
+    historyIndexMaterializationPidxLastCurrent: document.getElementById("history-index-materialization-pidx-last-current"),
     historyIndexMaterializationLagNote: document.getElementById("history-index-materialization-lag-note"),
     historyStoragePressureNote: document.getElementById("history-storage-pressure-note"),
     archiveStorageMapNote: document.getElementById("archive-storage-map-note"),
@@ -1371,7 +1373,6 @@
     const retention = source.retention || base.retention || {};
     const writeQueue = source.writeQueue || base.writeQueue || {};
     const deleteQueue = retention.deleteQueue || {};
-    const cameraMaterializer = retention.cameraIndexMaterializer || {};
     const volumeMaterializer = retention.volumeIndexMaterializer || {};
     const nativeGateway = debugSnapshot ? debugSnapshot.nativeIoGateway || {} : debugSnapshotPlaceholder(snapshot);
     const rawFileIO = debugSnapshot ? debugSnapshot.rawFileIO || {} : debugSnapshotPlaceholder(snapshot);
@@ -1421,14 +1422,6 @@
         ["retention IO", lifecycleArchiveIndexBrief(retention.archive || {})],
         ["hidx write", lifecycleHidxWriteBrief(source.hourIndexHidx || {})],
         ["hidx read", lifecycleHidxReadBrief(source.hourIndexHidx || {})]
-      ]),
-      cameraMat: lifecycleCard("camera-mat", "CameraIndexMaterializer", ".cidx materialization", [
-        ["queue", lifecycleCameraMaterializerQueueBrief(cameraMaterializer)],
-        ["workers", lifecycleMaterializerWorkersBrief(cameraMaterializer)],
-        ["flush", lifecycleMaterializerFlushBrief(cameraMaterializer)],
-        ["phases", lifecycleCameraMaterializerPhaseBrief(cameraMaterializer)],
-        ["cidx batch", lifecycleCidxPatchBrief(source.cameraIndexCidx || {})],
-        ["cidx read", lifecycleCidxReadBrief(source.cameraIndexCidx || {})]
       ]),
       volumeMat: lifecycleCard("volume-mat", "VolumeIndexMaterializer", "volume index projection", [
         ["queue", retentionVolumeMaterializerText(volumeMaterializer)],
@@ -1486,13 +1479,8 @@
         )
       ]),
       lifecycleEdge(
-        "CIDX actual materialization",
-        lifecycleCameraMaterializerQueueBrief(cameraMaterializer)
-      ),
-      lifecyclePipelineStage(stages.cameraMat),
-      lifecycleEdge(
         "camera summary projection",
-        retentionVolumeMaterializerText(volumeMaterializer)
+        `cidx ${formatCount(cidxMaterializer.pendingHours)} pending · ${retentionVolumeMaterializerText(volumeMaterializer)}`
       ),
       lifecyclePipelineStage(stages.volumeMat),
       lifecycleEdge(
@@ -1675,7 +1663,7 @@
     if (stage.startsWith("archive_commit")) return "commit";
     if (stage.startsWith("archive_index")) return "archive-index";
     if (stage.startsWith("hour_index_delta") || stage.includes("hour_index_cache")) return "hour-cache";
-    if (stage.startsWith("camera_materializer") || stage.includes("camera_index")) return "camera-index";
+    if (stage.includes("camera_index")) return "camera-index";
     if (stage.startsWith("volume_materializer") || stage.includes("volume_index")) return "volume-index";
     if (stage.startsWith("delete_queue")) return "delete-queue";
     if (stage.includes("retention") || stage.includes("planner")) return "planner";
@@ -2206,10 +2194,12 @@
       formatMsPerSecond(latest.ingestAvgDirectOutputWriteGatewayWaitMsPerSecond)
     );
     setText(els.historyWriteQueueCommitPendingCurrent, formatOpsRate(latest.ingestDirectFileWriteCallsPerSecond));
-    setText(els.historyIndexMaterializationTotalCurrent, formatMaterializationLag(latest.indexMaterializationLagTotalMs));
-    setText(els.historyIndexMaterializationHourCurrent, formatOpsRate(latest.actualHidxMaterializerWritesPerSecond));
-    setText(els.historyIndexMaterializationCameraCurrent, formatOpsRate(latest.actualCidxMaterializerWritesPerSecond));
-    setText(els.historyIndexMaterializationVolumeCurrent, formatCount(historyActualIndexMaterializationPending(latest)));
+    setText(els.historyIndexMaterializationHidxLagCurrent, formatMaterializationLag(latest.indexMaterializationLagHourMs));
+    setText(els.historyIndexMaterializationCidxLagCurrent, formatMaterializationLag(latest.indexMaterializationLagCameraMs));
+    setText(els.historyIndexMaterializationPidxLagCurrent, formatMaterializationLag(latest.indexMaterializationLagPreviewMs));
+    setText(els.historyIndexMaterializationHidxLastCurrent, formatMs(latest.actualHidxMaterializerLastDurationMs));
+    setText(els.historyIndexMaterializationCidxLastCurrent, formatMs(latest.actualCidxMaterializerLastDurationMs));
+    setText(els.historyIndexMaterializationPidxLastCurrent, formatMs(latest.actualPidxMaterializerLastDurationMs));
     setText(els.historyIngestPipelineProcessCurrent, formatMsPerSecond(latest.ingestAvgPacketProcessMsPerSecond));
     setText(els.historyIngestPipelineWriteCurrent, formatMsPerSecond(latest.ingestAvgWritePacketMsPerSecond));
     setText(els.historyIngestPipelineBrokerCurrent, formatMsPerSecond(latest.ingestAvgArchiveTargetWaitMsPerSecond));
@@ -2350,7 +2340,7 @@
       ]
     });
     drawTimeChart(els.indexMaterializationLagHistoryChart, samples, {
-      unit: "ops / tasks / ms",
+      unit: "lag / tasks",
       series: historyIndexMaterializationLagSeries(),
       overlays: historyIndexMaterializationLagOverlays()
     });
@@ -2415,7 +2405,6 @@
 
     const retention = snapshot.retention || {};
     const deleteQueue = retention.deleteQueue || {};
-    const cameraMaterializer = retention.cameraIndexMaterializer || {};
     const volumeMaterializer = retention.volumeIndexMaterializer || {};
     const recordingStatusCache = retention.recordingStatusCache || {};
     const timelapseSegmentsCache = retention.timelapseSegmentsCache || {};
@@ -2539,9 +2528,6 @@
       "retention_index",
       tr("retentionIndex", "Retention index"),
       [
-        ["Camera materializer", retentionCameraMaterializerText(cameraMaterializer)],
-        ["Camera materializer flush", retentionIndexFlushText(cameraMaterializer)],
-        ["Camera materializer phases", retentionCameraMaterializerPhaseText(cameraMaterializer)],
         ["Volume materializer", retentionVolumeMaterializerText(volumeMaterializer)],
         ["Volume materializer flush", retentionIndexFlushText(volumeMaterializer)],
         ["Volume materializer phases", retentionVolumeMaterializerPhaseText(volumeMaterializer)]
@@ -4079,7 +4065,6 @@
   function retentionDiagnosticsVerdict(retention, deleteQueue) {
     const pending = numberOrNull(deleteQueue.pending) || 0;
     const active = numberOrNull(deleteQueue.activeDeleteTasks) || 0;
-    const cameraMaterializerPending = numberOrNull(retention.cameraIndexMaterializer && retention.cameraIndexMaterializer.pending) || 0;
     const volumeMaterializerPending = numberOrNull(retention.volumeIndexMaterializer && retention.volumeIndexMaterializer.pending) || 0;
     const archive = retention.archive || {};
     const status = String(retention.status || "");
@@ -4093,7 +4078,7 @@
     if (pending > 0 || active > 0) {
       return { label: tr("physicalDeleteBacklog", "physical delete backlog"), className: "is-busy" };
     }
-    if (cameraMaterializerPending > 0 || volumeMaterializerPending > 0) {
+    if (volumeMaterializerPending > 0) {
       return { label: tr("retentionMaterializerPending", "index materialization pending"), className: "is-busy" };
     }
     if (archive.cursorComplete === false || archive.cursorComplete === 0) {
@@ -4123,7 +4108,6 @@
   function retentionLimiterText(retention, deleteQueue) {
     const pending = numberOrNull(deleteQueue.pending) || 0;
     const active = numberOrNull(deleteQueue.activeDeleteTasks) || 0;
-    const cameraMaterializerPending = numberOrNull(retention.cameraIndexMaterializer && retention.cameraIndexMaterializer.pending) || 0;
     const volumeMaterializerPending = numberOrNull(retention.volumeIndexMaterializer && retention.volumeIndexMaterializer.pending) || 0;
     const archive = retention.archive || {};
 
@@ -4134,12 +4118,11 @@
         active: formatCount(active)
       });
     }
-    if (cameraMaterializerPending > 0 || volumeMaterializerPending > 0) {
+    if (volumeMaterializerPending > 0) {
       return tr(
         "limitedByIndexMaterializers",
-        "после planner ждёт materializers: camera {camera}, volume {volume}",
+        "после planner ждёт materializer: volume {volume}",
         {
-          camera: formatCount(cameraMaterializerPending),
           volume: formatCount(volumeMaterializerPending)
         }
       );
@@ -4468,6 +4451,8 @@
       `${formatCount(mat.reads || 0)} reads`,
       `${formatCount(mat.writes || 0)} writes`,
       `${formatCount(mat.acks || 0)} acks`,
+      mat.lastDurationMs != null ? `last ${formatCount(mat.lastWritten)} / ${formatCount(mat.lastAttempted)} in ${formatDurationMsShort(mat.lastDurationMs)}` : null,
+      mat.lastFailed ? `last failed ${formatCount(mat.lastFailed)}` : null,
       mat.lagMs != null ? `lag ${formatDurationMsShort(mat.lagMs)}` : null,
       `${formatCount(mat.failures || 0)} failures`
     ].filter(Boolean).join(" · ") || "-";
@@ -5308,11 +5293,14 @@
   function actualIndexCidxMaterializerText(actual) {
     if (!actual || typeof actual !== "object" || Object.keys(actual).length === 0) return "not populated yet";
     const cidx = actual.cidxMaterializer || {};
+    const runtime = cidx.runtime || {};
     return [
       `${formatCount(cidx.pendingCameras || 0)} pending cameras`,
       `${formatCount(cidx.pendingHours || 0)} pending hours`,
       `${formatCount(cidx.reads || 0)} reads`,
       `${formatCount(cidx.acks || 0)} acks`,
+      runtime.lastDurationMs != null ? `last ${formatCount(runtime.lastWritten)} / ${formatCount(runtime.lastAttempted)} in ${formatDurationMsShort(runtime.lastDurationMs)}` : null,
+      runtime.lastFailed ? `last failed ${formatCount(runtime.lastFailed)}` : null,
       cidx.lagMs != null ? `lag ${formatDurationMsShort(cidx.lagMs)}` : null
     ].filter(Boolean).join(" · ") || "-";
   }
@@ -6198,16 +6186,22 @@
   function historyIndexMaterializationLagSeries() {
     return [
       {
-        key: "actualHidxMaterializerWritesPerSecond",
-        label: "HIDX writes/s",
+        key: "indexMaterializationLagHourMs",
+        label: "HIDX lag",
         color: "#5b84ff",
-        format: formatOpsRate
+        format: formatMaterializationLag
       },
       {
-        key: "actualCidxMaterializerWritesPerSecond",
-        label: "CIDX writes/s",
+        key: "indexMaterializationLagCameraMs",
+        label: "CIDX lag",
         color: "#2aa876",
-        format: formatOpsRate
+        format: formatMaterializationLag
+      },
+      {
+        key: "indexMaterializationLagPreviewMs",
+        label: "PIDX lag",
+        color: "#b96500",
+        format: formatMaterializationLag
       },
       {
         key: "actualHidxMaterializerPendingDirtyHours",
@@ -6222,20 +6216,19 @@
         color: "#7c5cff",
         format: formatCount,
         dash: [2, 4]
+      },
+      {
+        key: "actualPidxMaterializerPendingJobs",
+        label: "PIDX pending",
+        color: "#d6534a",
+        format: formatCount,
+        dash: [5, 4]
       }
     ];
   }
 
   function historyIndexMaterializationLagOverlays() {
-    return [
-      {
-        key: "indexMaterializationLagTotalMs",
-        label: "disk flush lag",
-        color: "#1f2529",
-        format: formatMaterializationLag,
-        lineWidth: 2
-      }
-    ];
+    return [];
   }
 
   function historyDiskIoThroughputSeries() {
@@ -6325,13 +6318,6 @@
         avgKey: "diskIoCatalogCameraAvgRunMs",
         label: "camera index",
         color: "#2aa876",
-        format: formatMsPerSecond
-      },
-      {
-        key: "diskIoCameraIndexMaterializerRunMsPerSecond",
-        avgKey: "diskIoCameraIndexMaterializerAvgRunMs",
-        label: "camera mat",
-        color: "#1f9d7a",
         format: formatMsPerSecond
       },
       {
@@ -6677,7 +6663,6 @@
       row && row.diskIoCatalogCameraOpsPerSecond,
       row && row.diskIoCatalogVolumeOpsPerSecond,
       row && row.diskIoRetentionOpsPerSecond,
-      row && row.diskIoCameraIndexMaterializerOpsPerSecond,
       row && row.diskIoVolumeIndexMaterializerOpsPerSecond
     ]);
   }
@@ -6688,7 +6673,6 @@
       row && row.diskIoCatalogCameraRunMsPerSecond,
       row && row.diskIoCatalogVolumeRunMsPerSecond,
       row && row.diskIoRetentionRunMsPerSecond,
-      row && row.diskIoCameraIndexMaterializerRunMsPerSecond,
       row && row.diskIoVolumeIndexMaterializerRunMsPerSecond
     ]);
   }
@@ -6792,21 +6776,29 @@
   function historyIndexMaterializationLagNote(row) {
     if (!row) return "-";
 
-    const total = numberOrNull(row.indexMaterializationLagTotalMs);
     const hidxWrites = numberOrNull(row.actualHidxMaterializerWritesPerSecond);
     const cidxWrites = numberOrNull(row.actualCidxMaterializerWritesPerSecond);
+    const pidxWrites = numberOrNull(row.actualPidxMaterializerWritesPerSecond);
     const hidxPending = numberOrNull(row.actualHidxMaterializerPendingDirtyHours);
     const cidxPending = numberOrNull(row.actualCidxMaterializerPendingHours);
     const cidxPendingCameras = numberOrNull(row.actualCidxMaterializerPendingCameras);
+    const pidxPending = numberOrNull(row.actualPidxMaterializerPendingJobs);
+    const pidxPendingCameras = numberOrNull(row.actualPidxMaterializerPendingCameras);
     const parts = [
-      total != null ? `durable disk lag ${formatMaterializationLag(total)}` : null,
+      `HIDX lag ${formatMaterializationLag(row.indexMaterializationLagHourMs)}`,
+      `CIDX lag ${formatMaterializationLag(row.indexMaterializationLagCameraMs)}`,
+      `PIDX lag ${formatMaterializationLag(row.indexMaterializationLagPreviewMs)}`,
       `HIDX writes ${formatOpsRate(hidxWrites)}`,
       `CIDX writes ${formatOpsRate(cidxWrites)}`,
+      `PIDX writes ${formatOpsRate(pidxWrites)}`,
       `HIDX pending ${formatCount(hidxPending)}`,
       `CIDX pending ${formatCount(cidxPending)}`,
       cidxPendingCameras != null ? `CIDX cameras ${formatCount(cidxPendingCameras)}` : null,
+      `PIDX pending ${formatCount(pidxPending)}`,
+      pidxPendingCameras != null ? `PIDX cameras ${formatCount(pidxPendingCameras)}` : null,
       `HIDX last ${formatCount(row.actualHidxMaterializerLastWritten)} in ${formatMs(row.actualHidxMaterializerLastDurationMs)}`,
       `CIDX last ${formatCount(row.actualCidxMaterializerLastWritten)} in ${formatMs(row.actualCidxMaterializerLastDurationMs)}`,
+      `PIDX last ${formatCount(row.actualPidxMaterializerLastWritten)} in ${formatMs(row.actualPidxMaterializerLastDurationMs)}`,
       `VolumeIndex disk flush ${formatMaterializationLag(row.indexMaterializationLagVolumeMs)}`,
       "memory cache can be fresher than disk"
     ].filter(Boolean);
@@ -6817,7 +6809,8 @@
   function historyActualIndexMaterializationPending(row) {
     const values = [
       numberOrNull(row && row.actualHidxMaterializerPendingDirtyHours),
-      numberOrNull(row && row.actualCidxMaterializerPendingHours)
+      numberOrNull(row && row.actualCidxMaterializerPendingHours),
+      numberOrNull(row && row.actualPidxMaterializerPendingJobs)
     ].filter((value) => value != null);
     if (values.length === 0) return null;
     return values.reduce((sum, value) => sum + value, 0);

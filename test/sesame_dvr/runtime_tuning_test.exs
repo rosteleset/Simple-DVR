@@ -6,7 +6,6 @@ defmodule SesameDvr.RuntimeTuningTest do
   alias SesameDvr.Retention.Scheduler
   alias SesameDvr.RuntimeTuning
   alias SesameDvr.Storage.CameraIndexDirtyJournal
-  alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.VolumeIndexMaterializer
 
   setup do
@@ -51,12 +50,6 @@ defmodule SesameDvr.RuntimeTuningTest do
       "SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_INTERVAL_MS",
       "SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_LIMIT",
       "SESAME_DVR_RETENTION_SCHEDULER_ENABLED",
-      "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_ENABLED",
-      "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_IDLE_MS",
-      "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_SLICE_DELAY_MS",
-      "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_CAMERAS_PER_SLICE",
-      "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS",
-      "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS_PER_VOLUME",
       "SESAME_DVR_CAMERA_INDEX_DIRTY_JOURNAL_FLUSH_INTERVAL_MS",
       "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_ENABLED",
       "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_IDLE_MS",
@@ -69,9 +62,6 @@ defmodule SesameDvr.RuntimeTuningTest do
       "SESAME_DVR_DISK_IO_ARCHIVE_INDEX_HOUR_WEIGHT",
       "SESAME_DVR_DISK_IO_ARCHIVE_INDEX_HOUR_MAX_ACTIVE",
       "SESAME_DVR_DISK_IO_ARCHIVE_INDEX_HOUR_MAX_PER_VOLUME",
-      "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_ACTIVE",
-      "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_PER_VOLUME",
-      "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_WEIGHT",
       "SESAME_DVR_DISK_IO_RETENTION_INDEX_WEIGHT",
       "SESAME_DVR_DISK_IO_RETENTION_INDEX_MAX_ACTIVE",
       "SESAME_DVR_DISK_IO_RETENTION_INDEX_MAX_PER_VOLUME",
@@ -128,12 +118,6 @@ defmodule SesameDvr.RuntimeTuningTest do
           :live_buffer_segment_count,
           :stream_bulk_concurrency,
           :retention_scheduler_enabled,
-          :camera_index_materializer_enabled,
-          :camera_index_materializer_idle_ms,
-          :camera_index_materializer_slice_delay_ms,
-          :camera_index_materializer_max_cameras_per_slice,
-          :camera_index_materializer_max_workers,
-          :camera_index_materializer_max_workers_per_volume,
           :volume_index_materializer_enabled,
           :volume_index_materializer_idle_ms,
           :volume_index_materializer_slice_delay_ms,
@@ -148,7 +132,6 @@ defmodule SesameDvr.RuntimeTuningTest do
     ensure_camera_index_dirty_journal_started()
     old_scheduler_state = :sys.get_state(Scheduler, 2_000)
     old_delete_queue_state = :sys.get_state(DeleteQueue, 2_000)
-    old_camera_materializer_state = :sys.get_state(CameraIndexMaterializer, 2_000)
     old_dirty_journal_state = :sys.get_state(CameraIndexDirtyJournal, 2_000)
     old_volume_materializer_state = :sys.get_state(VolumeIndexMaterializer, 2_000)
     old_disk_io_scheduler_state = :sys.get_state(DiskIoScheduler, 2_000)
@@ -162,12 +145,10 @@ defmodule SesameDvr.RuntimeTuningTest do
 
       replace_state_if_running(Scheduler, old_scheduler_state)
       :sys.replace_state(DeleteQueue, fn _state -> old_delete_queue_state end)
-      :sys.replace_state(CameraIndexMaterializer, fn _state -> old_camera_materializer_state end)
       replace_state_if_running(CameraIndexDirtyJournal, old_dirty_journal_state)
       :sys.replace_state(VolumeIndexMaterializer, fn _state -> old_volume_materializer_state end)
       :sys.replace_state(DiskIoScheduler, fn _state -> old_disk_io_scheduler_state end)
       _ = Scheduler.update_runtime(%{}, 2_000)
-      _ = CameraIndexMaterializer.update_runtime(%{}, 2_000)
       _ = VolumeIndexMaterializer.update_runtime(%{}, 2_000)
       _ = DiskIoScheduler.update_runtime(%{}, 2_000)
 
@@ -328,8 +309,7 @@ defmodule SesameDvr.RuntimeTuningTest do
              RuntimeTuning.update(%{
                "values" => %{
                  "retentionScheduler" => %{"enabled" => false},
-                 "deleteQueue" => %{"enabled" => false},
-                 "cameraIndexMaterializer" => %{"enabled" => false}
+                 "deleteQueue" => %{"enabled" => false}
                }
              })
 
@@ -340,14 +320,12 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert System.get_env("SESAME_DVR_RETENTION_SCHEDULER_ENABLED") == "0"
     assert %{enabled: false} = Scheduler.metrics(2_000)
     assert %{enabled: false, timer_ref: nil} = :sys.get_state(DeleteQueue, 2_000)
-    assert %{enabled: false, timer_ref: nil} = :sys.get_state(CameraIndexMaterializer, 2_000)
 
     assert {:ok, snapshot} =
              RuntimeTuning.update(%{
                "values" => %{
                  "retentionScheduler" => %{"enabled" => true},
-                 "deleteQueue" => %{"enabled" => true},
-                 "cameraIndexMaterializer" => %{"enabled" => true}
+                 "deleteQueue" => %{"enabled" => true}
                }
              })
 
@@ -358,7 +336,6 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert System.get_env("SESAME_DVR_RETENTION_SCHEDULER_ENABLED") == "1"
     assert %{enabled: true} = Scheduler.metrics(2_000)
     assert %{enabled: true} = DeleteQueue.stats(2_000)
-    assert %{enabled: true} = CameraIndexMaterializer.stats(2_000)
   end
 
   test "retention scheduler enabled stays configurable while scheduler metrics are unavailable" do
@@ -380,79 +357,21 @@ defmodule SesameDvr.RuntimeTuningTest do
     end
   end
 
-  test "patches autonomous materializer runtime settings" do
-    assert {:ok, snapshot} =
-             RuntimeTuning.update(%{
-               "values" => %{
-                 "cameraIndexMaterializer" => %{
-                   "idle_delay_ms" => 1_111,
-                   "slice_delay_ms" => 22,
-                   "max_cameras_per_slice" => 5,
-                   "max_workers" => 3,
-                   "max_workers_per_volume" => 2
-                 }
-               }
-             })
-
-    assert %{
-             idle_delay_ms: 1_111,
-             slice_delay_ms: 22,
-             max_cameras_per_slice: 5,
-             max_workers: 3,
-             max_workers_per_volume: 2
-           } =
-             :sys.get_state(CameraIndexMaterializer, 2_000)
-
-    assert %{maxCamerasPerSlice: 5, maxWorkers: 3, maxWorkersPerVolume: 2, status: nil} =
-             CameraIndexMaterializer.stats(1) |> Map.put_new(:status, nil)
-
-    assert "runtime_state" =
-             snapshot
-             |> field("cameraIndexMaterializer", "max_cameras_per_slice")
-             |> Map.fetch!(:source)
-
-    assert "runtime_state" =
-             snapshot
-             |> field("cameraIndexMaterializer", "max_workers")
-             |> Map.fetch!(:source)
-
-    assert "runtime_state" =
-             snapshot
-             |> field("cameraIndexMaterializer", "max_workers_per_volume")
-             |> Map.fetch!(:source)
-
-    assert {:ok, reset_snapshot} = RuntimeTuning.reset()
-    refute reset_snapshot.resetAvailable
-  end
-
   test "patches DiskIoScheduler global limits and weighted lane settings" do
     assert {:ok, snapshot} =
              RuntimeTuning.update(%{
                "values" => %{
-                 "cameraIndexMaterializer" => %{
-                   "max_workers" => 14
-                 },
                  "diskIoScheduler" => %{
                    "max_active" => 32,
                    "max_active_per_volume" => 4,
-                   "camera_index_materializer_weight" => 11,
-                   "camera_index_materializer_max_active" => 14,
-                   "camera_index_materializer_max_per_volume" => 2,
                    "delete_file_weight" => 5
                  }
                }
              })
 
-    assert %{max_workers: 14} = :sys.get_state(CameraIndexMaterializer, 2_000)
-
     stats = DiskIoScheduler.stats()
     assert stats.maxActive == 32
     assert stats.maxActivePerVolume == 4
-
-    lane = disk_io_lane("camera_index_materializer")
-    assert lane.weight == 11
-    assert lane.maxActive == 14
-    assert lane.maxPerVolume == 2
 
     delete_lane = disk_io_lane("delete_file")
     assert delete_lane.weight == 5
@@ -463,92 +382,29 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert %{value: 4, source: "runtime_state"} =
              field(snapshot, "diskIoScheduler", "max_active_per_volume")
 
-    assert %{value: 11, source: "runtime_state"} =
-             field(snapshot, "diskIoScheduler", "camera_index_materializer_weight")
-
-    assert %{value: 14, source: "runtime_state"} =
-             field(snapshot, "diskIoScheduler", "camera_index_materializer_max_active")
-
-    assert %{value: 2, source: "runtime_state"} =
-             field(snapshot, "diskIoScheduler", "camera_index_materializer_max_per_volume")
-
     assert {:ok, reset_snapshot} = RuntimeTuning.reset()
     refute reset_snapshot.resetAvailable
   end
 
-  test "materializer stats return cached values while servers are busy" do
-    assert :ok =
-             CameraIndexMaterializer.update_runtime(
-               %{max_cameras_per_slice: 9, max_workers: 4, max_workers_per_volume: 2},
-               2_000
-             )
-
+  test "volume materializer stats return cached values while server is busy" do
     assert :ok =
              VolumeIndexMaterializer.update_runtime(
                %{max_volumes_per_tick: 3, max_cameras_per_slice: 11},
                2_000
              )
 
-    camera_pid = Process.whereis(CameraIndexMaterializer)
     volume_pid = Process.whereis(VolumeIndexMaterializer)
-    assert is_pid(camera_pid)
     assert is_pid(volume_pid)
 
-    :sys.suspend(camera_pid)
     :sys.suspend(volume_pid)
 
     try do
-      assert %{running: true, maxCamerasPerSlice: 9, maxWorkers: 4, maxWorkersPerVolume: 2} =
-               CameraIndexMaterializer.stats(1)
-
       assert %{running: true, maxVolumesPerTick: 3, maxCamerasPerSlice: 11} =
                VolumeIndexMaterializer.stats(1)
 
-      refute Map.get(CameraIndexMaterializer.stats(1), :status) == "timeout"
       refute Map.get(VolumeIndexMaterializer.stats(1), :status) == "timeout"
     after
-      :sys.resume(camera_pid)
       :sys.resume(volume_pid)
-    end
-  end
-
-  test "patches materializer runtime settings while servers are busy" do
-    assert :ok =
-             CameraIndexMaterializer.update_runtime(
-               %{max_cameras_per_slice: 9, max_workers: 4, max_workers_per_volume: 2},
-               2_000
-             )
-
-    camera_pid = Process.whereis(CameraIndexMaterializer)
-    assert is_pid(camera_pid)
-
-    :sys.suspend(camera_pid)
-
-    try do
-      assert {:ok, snapshot} =
-               RuntimeTuning.update(%{
-                 "values" => %{
-                   "cameraIndexMaterializer" => %{
-                     "max_cameras_per_slice" => 17,
-                     "max_workers" => 5,
-                     "max_workers_per_volume" => 3
-                   }
-                 }
-               })
-
-      assert %{value: 17, source: "runtime_state"} =
-               field(snapshot, "cameraIndexMaterializer", "max_cameras_per_slice")
-
-      assert %{value: 5, source: "runtime_state"} =
-               field(snapshot, "cameraIndexMaterializer", "max_workers")
-
-      assert %{value: 3, source: "runtime_state"} =
-               field(snapshot, "cameraIndexMaterializer", "max_workers_per_volume")
-
-      assert %{running: true, maxCamerasPerSlice: 17, maxWorkers: 5, maxWorkersPerVolume: 3} =
-               CameraIndexMaterializer.stats(1)
-    after
-      :sys.resume(camera_pid)
     end
   end
 
@@ -832,13 +688,7 @@ defmodule SesameDvr.RuntimeTuningTest do
                    "actual_index_cidx_materializer_interval_ms" => 2_500,
                    "actual_index_cidx_materializer_limit" => 128
                  },
-                 "cameraIndexMaterializer" => %{
-                   "max_workers" => 13,
-                   "max_workers_per_volume" => 2
-                 },
                  "diskIoScheduler" => %{
-                   "camera_index_materializer_max_active" => 13,
-                   "camera_index_materializer_max_per_volume" => 1,
                    "delete_file_weight" => 5
                  },
                  "nativeIoGateway" => %{
@@ -874,14 +724,6 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert "SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_INTERVAL_MS" in result.startupConfig.writtenKeys
 
     assert "SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_LIMIT" in result.startupConfig.writtenKeys
-
-    assert "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS" in result.startupConfig.writtenKeys
-
-    assert "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS_PER_VOLUME" in result.startupConfig.writtenKeys
-
-    assert "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_ACTIVE" in result.startupConfig.writtenKeys
-
-    assert "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_PER_VOLUME" in result.startupConfig.writtenKeys
 
     assert "SESAME_DVR_DISK_IO_DELETE_FILE_WEIGHT" in result.startupConfig.writtenKeys
 
@@ -921,10 +763,6 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert data =~ "SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_ENABLED='0'"
     assert data =~ "SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_INTERVAL_MS='2500'"
     assert data =~ "SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_LIMIT='128'"
-    assert data =~ "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS='13'"
-    assert data =~ "SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS_PER_VOLUME='2'"
-    assert data =~ "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_ACTIVE='13'"
-    assert data =~ "SESAME_DVR_DISK_IO_CAMERA_INDEX_MATERIALIZER_MAX_PER_VOLUME='1'"
     assert data =~ "SESAME_DVR_DISK_IO_DELETE_FILE_WEIGHT='5'"
     assert data =~ "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_BYTES='268435456'"
     assert data =~ "SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES='33554432'"
@@ -942,49 +780,25 @@ defmodule SesameDvr.RuntimeTuningTest do
   end
 
   test "state workers can start from system env defaults" do
-    Application.delete_env(:sesame_dvr, :camera_index_materializer_enabled)
-    Application.delete_env(:sesame_dvr, :camera_index_materializer_idle_ms)
-    Application.delete_env(:sesame_dvr, :camera_index_materializer_slice_delay_ms)
-    Application.delete_env(:sesame_dvr, :camera_index_materializer_max_cameras_per_slice)
-    Application.delete_env(:sesame_dvr, :camera_index_materializer_max_workers)
-    Application.delete_env(:sesame_dvr, :camera_index_materializer_max_workers_per_volume)
     Application.delete_env(:sesame_dvr, :volume_index_materializer_enabled)
     Application.delete_env(:sesame_dvr, :volume_index_materializer_idle_ms)
     Application.delete_env(:sesame_dvr, :volume_index_materializer_slice_delay_ms)
     Application.delete_env(:sesame_dvr, :volume_index_materializer_max_volumes_per_tick)
     Application.delete_env(:sesame_dvr, :volume_index_materializer_max_cameras_per_slice)
 
-    System.put_env("SESAME_DVR_CAMERA_INDEX_MATERIALIZER_ENABLED", "0")
-    System.put_env("SESAME_DVR_CAMERA_INDEX_MATERIALIZER_IDLE_MS", "1234")
-    System.put_env("SESAME_DVR_CAMERA_INDEX_MATERIALIZER_SLICE_DELAY_MS", "56")
-    System.put_env("SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_CAMERAS_PER_SLICE", "7")
-    System.put_env("SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS", "6")
-    System.put_env("SESAME_DVR_CAMERA_INDEX_MATERIALIZER_MAX_WORKERS_PER_VOLUME", "2")
     System.put_env("SESAME_DVR_VOLUME_INDEX_MATERIALIZER_ENABLED", "0")
     System.put_env("SESAME_DVR_VOLUME_INDEX_MATERIALIZER_IDLE_MS", "2222")
     System.put_env("SESAME_DVR_VOLUME_INDEX_MATERIALIZER_SLICE_DELAY_MS", "77")
     System.put_env("SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_VOLUMES_PER_TICK", "3")
     System.put_env("SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_CAMERAS_PER_SLICE", "8")
 
-    camera_name = :"camera_index_materializer_env_test_#{System.unique_integer([:positive])}"
     volume_name = :"volume_index_materializer_env_test_#{System.unique_integer([:positive])}"
 
-    {:ok, camera_pid} = CameraIndexMaterializer.start_link(name: camera_name)
     {:ok, volume_pid} = VolumeIndexMaterializer.start_link(name: volume_name)
 
     on_exit(fn ->
-      stop_if_alive(camera_pid)
       stop_if_alive(volume_pid)
     end)
-
-    assert %{
-             enabled: false,
-             idle_delay_ms: 1_234,
-             slice_delay_ms: 56,
-             max_cameras_per_slice: 7,
-             max_workers: 6,
-             max_workers_per_volume: 2
-           } = :sys.get_state(camera_pid, 2_000)
 
     assert %{
              enabled: false,

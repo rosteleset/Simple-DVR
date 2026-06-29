@@ -1213,8 +1213,8 @@ defmodule SesameDvr.Web.SystemControllerTest do
             "arch" => "amd64",
             "updateChannel" => "release",
             "manifestJsonUrl" => "https://example.test/hot-patch.json",
-            "modules" => ["SesameDvr.Storage.CameraIndexMaterializer"],
-            "requiresQuiesce" => ["camera_index_materializer"]
+            "modules" => ["SesameDvr.Storage.VolumeIndexMaterializer"],
+            "requiresQuiesce" => ["volume_index_materializer"]
           }
         ]
       })

@@ -7,7 +7,6 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
   alias SesameDvr.Storage.CameraIndexCidx
   alias SesameDvr.Storage.CameraIndexDirtyJournal
   alias SesameDvr.Storage.CameraIndexIntentFlusher
-  alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.RawFileIO
 
@@ -279,18 +278,9 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
     assert task.source == :cidx_recovery_hint_cleanup
   end
 
-  test "materializer writes full actual cidx summary without hidx fallback read" do
+  test "actual materializer writes full actual cidx summary" do
     root = tmp_dir()
     on_exit(fn -> File.rm_rf(root) end)
-
-    previous_enabled = Map.get(CameraIndexMaterializer.stats(500), :enabled)
-    :ok = CameraIndexMaterializer.update_runtime(%{enabled: true}, 5_000)
-
-    on_exit(fn ->
-      if is_boolean(previous_enabled) do
-        _ = CameraIndexMaterializer.update_runtime(%{enabled: previous_enabled}, 5_000)
-      end
-    end)
 
     unique = System.unique_integer([:positive])
     volume = %Volume{id: "dvr-cidx-full-#{unique}", root: root}
@@ -344,10 +334,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
              }
            ] = ActualIndexState.cidx_deltas([{volume.id, camera}])
 
-    fallback_reads_before = Map.get(CameraIndexMaterializer.stats(500), :fallbackHourReads, 0)
-    assert :ok = CameraIndexMaterializer.flush(5_000)
-    fallback_reads_after = Map.get(CameraIndexMaterializer.stats(500), :fallbackHourReads, 0)
-    assert fallback_reads_after == fallback_reads_before
+    assert :ok = ActualIndexState.drain_materializers(5_000)
 
     cidx_path =
       volume
@@ -390,7 +377,7 @@ defmodule SesameDvr.Storage.CameraIndexCidxTest do
              ActualIndexState.cidx_deltas([{volume.id, camera}])
 
     refute is_nil(disk_header)
-    assert :ok = CameraIndexMaterializer.flush(5_000)
+    assert :ok = ActualIndexState.drain_materializers(5_000)
     assert {:ok, cidx} = CameraIndexCidx.load(cidx_path, volume.id, camera, writer_id)
     assert Map.has_key?(cidx.hours, hour_key)
     assert Map.has_key?(cidx.hours, next_hour_key)

@@ -18,9 +18,9 @@ defmodule SesameDvr.Retention.CleanerTest do
   alias SesameDvr.Retention.Diagnostics
   alias SesameDvr.Retention.StartupCleanup
   alias SesameDvr.Retention.TombstoneCleanup
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CameraIndex
   alias SesameDvr.Storage.CameraIndexCache
-  alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.CatalogRepairQueue
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.HourIndex
@@ -31,7 +31,7 @@ defmodule SesameDvr.Retention.CleanerTest do
 
   setup do
     _ = DeleteQueue.flush()
-    _ = CameraIndexMaterializer.flush()
+    _ = ActualIndexState.drain_materializers()
 
     DiskFlowMetrics.reset!()
     Cleaner.reset_retention_catalog_cache_metrics_for_test()
@@ -241,7 +241,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert {:ok, %{segments: [%{filename: filename}]}} = HourIndex.load(hour_path)
     assert filename == Path.basename(retained)
 
-    assert :ok = CameraIndexMaterializer.flush()
+    assert :ok = ActualIndexState.drain_materializers()
     assert {:ok, %{hours: hours}} = CameraIndex.load(volume, camera.name)
     assert [%{summary: %{count: 1}}] = Map.fetch!(hours, "2026/04/27/09")
 
@@ -661,7 +661,7 @@ defmodule SesameDvr.Retention.CleanerTest do
   test "async multi-volume retention patches primary hour index before physical delete", %{
     dvr_root: dvr_root
   } do
-    assert :ok = CameraIndexMaterializer.flush()
+    assert :ok = ActualIndexState.drain_materializers()
     HourIndexCache.clear()
 
     volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
@@ -712,15 +712,7 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     HourIndexCache.put_latest(volume.id, hour_path, extra_hour_index)
 
-    before_camera_materializer_stats = CameraIndexMaterializer.stats()
-    assert :ok = CameraIndexMaterializer.flush()
-    after_camera_materializer_stats = CameraIndexMaterializer.stats()
-
-    assert after_camera_materializer_stats.upsertedHours -
-             before_camera_materializer_stats.upsertedHours >= 1
-
-    assert after_camera_materializer_stats.updatedHours -
-             before_camera_materializer_stats.updatedHours >= 1
+    assert :ok = ActualIndexState.drain_materializers()
 
     assert {:ok, %{segments: segments}} = HourIndex.load(hour_path)
 
@@ -735,7 +727,7 @@ defmodule SesameDvr.Retention.CleanerTest do
       io_volume: volume
     )
 
-    assert :ok = CameraIndexMaterializer.flush()
+    assert :ok = ActualIndexState.drain_materializers()
 
     assert {:ok, %{hours: hours}} = CameraIndex.load(volume, camera.name)
     assert [%{summary: %{count: 2}}] = Map.fetch!(hours, "2026/04/27/09")
@@ -750,126 +742,6 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert %{deletedBytes: 16, retentionLogicalDeletedBytes: 16} = DiskFlowMetrics.counters()
   end
 
-  test "camera index materializer uses cached HourIndex summaries", %{dvr_root: dvr_root} do
-    assert :ok = CameraIndexMaterializer.flush()
-    HourIndexCache.clear()
-
-    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
-    camera = "cam-cache-materializer"
-    hour_key = "2026/04/27/09"
-    hour_path = Path.join([volume.root, "segments", camera | String.split(hour_key, "/")])
-    writer_id = HourIndex.writer_id_for_volume(volume)
-
-    stale_summary = hour_summary(1, 100, 1_777_281_000_000)
-    fresh_summary = hour_summary(2, 200, 1_777_281_004_000)
-
-    File.mkdir_p!(hour_path)
-
-    HourIndexCache.put_latest(
-      volume.id,
-      hour_path,
-      Map.merge(stale_summary, %{camera: camera, hour_key: hour_key, hour_path: hour_path}),
-      io_volume: volume
-    )
-
-    assert :ok = CameraIndexMaterializer.flush()
-
-    assert {:ok, %{hours: hours}} =
-             CameraIndex.load(volume, camera,
-               writer_id: writer_id,
-               validate_loaded_placements: false
-             )
-
-    assert [%{summary: %{count: 1}}] = Map.fetch!(hours, hour_key)
-
-    HourIndexCache.put_latest(
-      volume.id,
-      hour_path,
-      Map.merge(fresh_summary, %{camera: camera, hour_key: hour_key, hour_path: hour_path}),
-      io_volume: volume
-    )
-
-    assert :ok = CameraIndexMaterializer.flush()
-
-    assert {:ok, %{hours: hours}} =
-             CameraIndex.load(volume, camera,
-               writer_id: writer_id,
-               validate_loaded_placements: false
-             )
-
-    assert [%{summary: %{count: 2}}] = Map.fetch!(hours, hour_key)
-
-    HourIndexCache.mark_latest_deleted(volume.id, hour_path,
-      camera: camera,
-      hour_key: hour_key,
-      io_volume: volume
-    )
-
-    assert :ok = CameraIndexMaterializer.flush()
-
-    assert {:ok, %{hours: hours}} =
-             CameraIndex.load(volume, camera,
-               writer_id: writer_id,
-               validate_loaded_placements: false
-             )
-
-    refute Map.has_key?(hours, hour_key)
-  end
-
-  test "camera index materializer ignores upserts without cached HourIndex summary",
-       %{
-         dvr_root: dvr_root
-       } do
-    assert :ok = CameraIndexMaterializer.flush()
-    HourIndexCache.clear()
-
-    volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
-    camera = "cam-cache-fallback-materializer"
-    hour_key = "2026/04/27/09"
-    hour_path = Path.join([volume.root, "segments", camera | String.split(hour_key, "/")])
-
-    File.mkdir_p!(hour_path)
-
-    first_ms = DateTime.to_unix(~U[2026-04-27 09:00:00Z], :millisecond)
-
-    for offset <- [0, 4_000, 8_000] do
-      File.write!(Path.join(hour_path, "#{first_ms + offset}.fmp4"), "segment")
-    end
-
-    assert {:ok, %{summary: %{count: 3}}} =
-             HourIndex.rebuild(camera, hour_key, hour_path,
-               hour_index_writer_id: HourIndex.writer_id_for_volume(volume),
-               segment_duration: 4
-             )
-
-    HourIndexCache.clear()
-    before_stats = CameraIndexMaterializer.stats()
-
-    assert :ok =
-             CameraIndexMaterializer.enqueue(%{
-               volume: volume,
-               camera: camera,
-               delete_hours: [],
-               upserts: [%{camera: camera, hour_key: hour_key, hour_path: hour_path}]
-             })
-
-    assert :ok = CameraIndexMaterializer.flush()
-
-    after_stats = CameraIndexMaterializer.stats()
-
-    assert after_stats.fallbackHourReads - Map.get(before_stats, :fallbackHourReads, 0) == 0
-
-    assert after_stats.missingHourSummaries - Map.get(before_stats, :missingHourSummaries, 0) == 0
-
-    assert after_stats.upsertedHours - Map.get(before_stats, :upsertedHours, 0) == 0
-
-    assert :error =
-             CameraIndex.load(volume, camera,
-               writer_id: HourIndex.writer_id_for_volume(volume),
-               validate_loaded_placements: false
-             )
-  end
-
   test "startup cleanup after unclean restart ignores hour tombstones", %{
     dvr_root: dvr_root
   } do
@@ -878,7 +750,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     # Store to its isolated config, otherwise startup cleanup can see an extra
     # tombstone file under this test's volume.
     assert :ok = DeleteQueue.flush()
-    assert :ok = CameraIndexMaterializer.flush()
+    assert :ok = ActualIndexState.drain_materializers()
 
     volume = %Volume{id: "archive-a", root: Path.join(dvr_root, "volume-a")}
 
@@ -1043,14 +915,14 @@ defmodule SesameDvr.Retention.CleanerTest do
              deleted_segments: 0
            } = report
 
-    assert :ok = CameraIndexMaterializer.flush()
+    assert :ok = ActualIndexState.drain_materializers()
     assert {:ok, %{hours: hours}} = CameraIndex.load(volume, camera.name)
     assert [%{retention_pending: true}] = Map.fetch!(hours, "2026/04/27/09")
 
     cleanup(storage_config(volume, [camera]), now_ms)
 
     refute File.exists?(expired)
-    assert :ok = CameraIndexMaterializer.flush()
+    assert :ok = ActualIndexState.drain_materializers()
     assert {:ok, %{hours: hours}} = CameraIndex.load(volume, camera.name)
 
     assert [
@@ -1937,7 +1809,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert %{deletedBytes: 0, retentionLogicalDeletedBytes: 16} = DiskFlowMetrics.counters()
 
     assert :ok = DeleteQueue.flush()
-    assert :ok = CameraIndexMaterializer.flush()
+    assert :ok = ActualIndexState.drain_materializers()
     refute File.exists?(expired)
     assert %{deletedBytes: 16, retentionLogicalDeletedBytes: 16} = DiskFlowMetrics.counters()
 
@@ -1988,7 +1860,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     after_delete = DeleteQueue.stats()
     assert after_delete.deletedDirs > before_delete.deletedDirs
 
-    assert :ok = CameraIndexMaterializer.flush()
+    assert :ok = ActualIndexState.drain_materializers()
 
     assert {:ok, %{hours: hours_after_flush, deleted_hours: deleted_hours}} =
              CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
@@ -2045,7 +1917,7 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     assert %{deleted_dirs: 0, deleted_hours: 0} = second
 
-    assert :ok = CameraIndexMaterializer.flush()
+    assert :ok = ActualIndexState.drain_materializers()
 
     assert {:ok, %{hours: hours}} =
              CameraIndex.load(volume, camera.name, validate_loaded_placements: false)
@@ -2053,7 +1925,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert Map.has_key?(hours, "2026/04/27/10")
 
     assert :ok = DeleteQueue.flush()
-    assert :ok = CameraIndexMaterializer.flush()
+    assert :ok = ActualIndexState.drain_materializers()
     refute File.exists?(expired)
 
     assert {:ok, %{hours: hours}} =
@@ -2179,7 +2051,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     assert %{deleted_files: 1, deleted_segments: 1, changed_hours: 1} = report
     assert File.exists?(retained)
 
-    assert :ok = CameraIndexMaterializer.flush()
+    assert :ok = ActualIndexState.drain_materializers()
 
     assert {:ok, %{hours: hours}} =
              CameraIndex.load(volume, camera.name, validate_loaded_placements: false)

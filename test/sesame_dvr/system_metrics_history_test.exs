@@ -134,8 +134,6 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
       diskIoCatalogVolumeCompleted: 4,
       diskIoRetentionRunMsTotal: 50,
       diskIoRetentionCompleted: 5,
-      diskIoCameraIndexMaterializerRunMsTotal: 60,
-      diskIoCameraIndexMaterializerCompleted: 6,
       diskIoVolumeIndexMaterializerRunMsTotal: 70,
       diskIoVolumeIndexMaterializerCompleted: 7,
       hourIndexHidxAppendCommitCount: 12,
@@ -366,12 +364,6 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           %{lane: "catalog_volume_index", opsPerSecond: 13.0, runMsTotal: 90, completed: 9},
           %{lane: "retention_index", opsPerSecond: 14.0, runMsTotal: 110, completed: 11},
           %{
-            lane: "camera_index_materializer",
-            opsPerSecond: 15.0,
-            runMsTotal: 130,
-            completed: 13
-          },
-          %{
             lane: "volume_index_materializer",
             opsPerSecond: 16.0,
             runMsTotal: 150,
@@ -419,6 +411,24 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           cidxMaterializer: %{lagMs: 2_250}
         }
       },
+      previewScheduler: %{
+        pidxActual: %{
+          native: %{
+            materializer: %{
+              lagMs: 750,
+              pendingHours: 11,
+              pendingCameras: 3,
+              writes: 41,
+              acks: 42,
+              failures: 1,
+              lastDurationMs: 17,
+              lastAttempted: 5,
+              lastWritten: 4,
+              lastFailed: 1
+            }
+          }
+        }
+      },
       writeQueue: %{
         targetBroker: %{
           mailboxPending: 4,
@@ -450,24 +460,6 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
           deletePendingJournal: %{
             recoveredTasks: 14,
             recoveredCompletedTasks: 15
-          }
-        },
-        cameraIndexMaterializer: %{
-          oldestPendingAgeMs: 2_500,
-          cidxIntentFlusher: %{
-            flushes: 12,
-            requests: 1_300,
-            receivedIntents: 1_500,
-            replacedIntents: 250,
-            writtenPatches: 1_300,
-            errors: 3,
-            flushMsTotal: 240,
-            lastFlushMs: 30,
-            maxFlushMs: 40,
-            lastBatchSize: 200,
-            maxBatchSize: 250,
-            activeFlushes: 1,
-            maxActiveFlushes: 4
           }
         },
         volumeIndexMaterializer: %{
@@ -656,11 +648,6 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.diskIoRetentionCompleted == 11
     assert sample.diskIoRetentionRunMsPerSecond == 30.0
     assert sample.diskIoRetentionAvgRunMs == 10.0
-    assert sample.diskIoCameraIndexMaterializerOpsPerSecond == 15.0
-    assert sample.diskIoCameraIndexMaterializerRunMsTotal == 130
-    assert sample.diskIoCameraIndexMaterializerCompleted == 13
-    assert sample.diskIoCameraIndexMaterializerRunMsPerSecond == 35.0
-    assert sample.diskIoCameraIndexMaterializerAvgRunMs == 10.0
     assert sample.diskIoVolumeIndexMaterializerOpsPerSecond == 16.0
     assert sample.diskIoVolumeIndexMaterializerRunMsTotal == 150
     assert sample.diskIoVolumeIndexMaterializerCompleted == 15
@@ -810,8 +797,16 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.writeQueueCommitFailures == 1
     assert sample.indexMaterializationLagHourMs == 1_250
     assert sample.indexMaterializationLagCameraMs == 2_250
+    assert sample.indexMaterializationLagPreviewMs == 750
     assert sample.indexMaterializationLagVolumeMs == 3_500
-    assert sample.indexMaterializationLagTotalMs == 7_000
+    refute Map.has_key?(sample, :indexMaterializationLagTotalMs)
+    assert sample.actualPidxMaterializerPendingHours == 11
+    assert sample.actualPidxMaterializerPendingCameras == 3
+    assert sample.actualPidxMaterializerPendingJobs == 14
+    assert sample.actualPidxMaterializerLastDurationMs == 17
+    assert sample.actualPidxMaterializerLastAttempted == 5
+    assert sample.actualPidxMaterializerLastWritten == 4
+    assert sample.actualPidxMaterializerLastFailed == 1
     assert sample.streamConfigOn == 8
     assert sample.streamConfigOff == 2
     assert sample.streamRuntimeOn == 7
@@ -1244,10 +1239,12 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
         hourIndexHidxAppendOpsPerSecond: 3.0,
         cameraIndexCidxPatchOpsPerSecond: 5.0,
         cameraIndexCidxPatchBatchOpsPerSecond: 12.0,
-        indexMaterializationLagTotalMs: 6_000,
         indexMaterializationLagHourMs: 1_000,
         indexMaterializationLagCameraMs: 2_000,
+        indexMaterializationLagPreviewMs: 500,
         indexMaterializationLagVolumeMs: 3_000,
+        actualPidxMaterializerPendingJobs: 4,
+        actualPidxMaterializerLastDurationMs: 12,
         storageTotalBytes: 123
       }
     ]
@@ -1324,10 +1321,13 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
 
     sample = List.first(decoded["samples"])
 
-    assert sample["indexMaterializationLagTotalMs"] == 6_000
+    refute Map.has_key?(sample, "indexMaterializationLagTotalMs")
     assert sample["indexMaterializationLagHourMs"] == 1_000
     assert sample["indexMaterializationLagCameraMs"] == 2_000
+    assert sample["indexMaterializationLagPreviewMs"] == 500
     assert sample["indexMaterializationLagVolumeMs"] == 3_000
+    assert sample["actualPidxMaterializerPendingJobs"] == 4
+    assert sample["actualPidxMaterializerLastDurationMs"] == 12
     refute Map.has_key?(sample, "cpuPercent")
   end
 end

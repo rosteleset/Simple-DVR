@@ -2,7 +2,7 @@ defmodule SesameDvr.HotPatchTest do
   use ExUnit.Case, async: false
 
   alias SesameDvr.HotPatch
-  alias SesameDvr.Storage.CameraIndexMaterializer
+  alias SesameDvr.Storage.VolumeIndexMaterializer
 
   setup do
     old_allowed = Application.get_env(:sesame_dvr, :hot_patch_allowed_modules)
@@ -718,14 +718,14 @@ defmodule SesameDvr.HotPatchTest do
     :code.delete(module)
     {:module, ^module} = :code.load_abs(String.to_charlist(Path.rootname(beam_v1.path)))
 
-    before_enabled = Map.get(CameraIndexMaterializer.stats(), :enabled)
+    before_enabled = Map.get(VolumeIndexMaterializer.stats(), :enabled)
 
     Application.put_env(:sesame_dvr, :hot_patch_allowed_modules, [module])
 
     manifest =
       dir
       |> manifest("build-a", [beam_v2])
-      |> Map.put("requiresQuiesce", ["camera_index_materializer"])
+      |> Map.put("requiresQuiesce", ["volume_index_materializer"])
 
     assert {:error, {:smoke_failed, "SesameDvr.HotPatchTest.SmokeTarget", {:error, :boom}},
             status} =
@@ -738,7 +738,7 @@ defmodule SesameDvr.HotPatchTest do
     assert apply(module, :version, []) == 1
 
     if is_boolean(before_enabled) do
-      assert Map.get(CameraIndexMaterializer.stats(), :enabled) == before_enabled
+      assert Map.get(VolumeIndexMaterializer.stats(), :enabled) == before_enabled
     end
   end
 

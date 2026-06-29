@@ -17,7 +17,6 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CameraIndex
-  alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.HourIndexCache
   alias SesameDvr.Storage.VolumeIndex
@@ -738,7 +737,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetBrokerTest do
   defp target_volume(%{volume_id: volume_id}, root), do: %Volume{id: volume_id, root: root}
 
   defp flush_materializers do
-    assert :ok = CameraIndexMaterializer.flush(timeout: 5_000, cascade: true)
+    assert :ok = ActualIndexState.drain_materializers(timeout: 5_000)
     assert :ok = VolumeIndexMaterializer.flush(timeout: 5_000)
   end
 

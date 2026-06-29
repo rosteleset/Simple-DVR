@@ -8,8 +8,8 @@ defmodule SesameDvr.Ingest.FileContractTest do
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Ingest.FileContract
   alias SesameDvr.Ingest.LiveBuffer
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.CameraIndex
-  alias SesameDvr.Storage.CameraIndexMaterializer
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Storage.VolumeIndexMaterializer
@@ -454,7 +454,7 @@ defmodule SesameDvr.Ingest.FileContractTest do
       end)
 
     assert :ok = FileContract.flush_archive_catalog_updates([skip_volume_update])
-    assert :ok = CameraIndexMaterializer.flush(timeout: 5_000, cascade: true)
+    assert :ok = ActualIndexState.drain_materializers(timeout: 5_000)
     assert {:ok, camera_index} = CameraIndex.load(volume, "cam1")
     assert [%{summary: %{count: 1}}] = camera_index.hours["2024/06/15/14"]
     assert VolumeIndex.load(volume) == :error
@@ -598,7 +598,7 @@ defmodule SesameDvr.Ingest.FileContractTest do
   end
 
   defp flush_materializers do
-    assert :ok = CameraIndexMaterializer.flush(timeout: 5_000, cascade: true)
+    assert :ok = ActualIndexState.drain_materializers(timeout: 5_000)
     assert :ok = VolumeIndexMaterializer.flush(timeout: 5_000)
   end
 

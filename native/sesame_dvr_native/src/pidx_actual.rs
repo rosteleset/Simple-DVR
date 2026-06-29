@@ -1,11 +1,12 @@
 use once_cell::sync::Lazy;
 use rustler::{Atom, Encoder, Env, NifResult, Term};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{mpsc, Arc, Mutex, Weak};
+use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const PIDX_VERSION: u16 = 1;
@@ -19,6 +20,8 @@ const DEFAULT_PIDX_ACTUAL_TTL_MS: i64 = 2 * 60 * 60 * 1000;
 const DEFAULT_PIDX_DISK_MIRROR_TTL_MS: i64 = 2 * 60 * 60 * 1000;
 const DEFAULT_PIDX_MAX_ENTRIES: u64 = 250_000;
 const DEFAULT_PIDX_MAX_BYTES: u64 = 256 * 1024 * 1024;
+const PIDX_MATERIALIZER_MAX_WORKERS: usize = 8;
+const PIDX_MATERIALIZER_MAX_WORKERS_PER_VOLUME: usize = 1;
 
 mod atoms {
     rustler::atoms! {
@@ -194,6 +197,10 @@ struct PidxState {
     materializer_writes: u64,
     materializer_acks: u64,
     materializer_failures: u64,
+    materializer_last_duration_ms: i64,
+    materializer_last_attempted: u64,
+    materializer_last_written: u64,
+    materializer_last_failed: u64,
 }
 
 #[derive(Clone)]
@@ -224,6 +231,51 @@ impl Default for PidxMaterializeResult {
             written: 0,
             failed: 0,
             errors: Vec::new(),
+        }
+    }
+}
+
+trait PidxVolumeLimitedJob {
+    fn volume_id(&self) -> &str;
+}
+
+struct PidxVolumeLimitedWork<T> {
+    jobs: VecDeque<T>,
+    active_by_volume: HashMap<String, usize>,
+    max_workers_per_volume: usize,
+}
+
+impl<T: PidxVolumeLimitedJob> PidxVolumeLimitedWork<T> {
+    fn new(jobs: Vec<T>, max_workers_per_volume: usize) -> Self {
+        Self {
+            jobs: jobs.into(),
+            active_by_volume: HashMap::new(),
+            max_workers_per_volume: max_workers_per_volume.max(1),
+        }
+    }
+
+    fn take(&mut self) -> Option<T> {
+        let position = self.jobs.iter().position(|job| {
+            self.active_by_volume
+                .get(job.volume_id())
+                .copied()
+                .unwrap_or(0)
+                < self.max_workers_per_volume
+        })?;
+        let job = self.jobs.remove(position)?;
+        let volume_id = job.volume_id().to_string();
+        let active = self.active_by_volume.entry(volume_id).or_insert(0);
+        *active = active.saturating_add(1);
+        Some(job)
+    }
+
+    fn finish(&mut self, volume_id: &str) {
+        match self.active_by_volume.get_mut(volume_id) {
+            Some(active) if *active > 1 => *active -= 1,
+            Some(_active) => {
+                self.active_by_volume.remove(volume_id);
+            }
+            None => {}
         }
     }
 }
@@ -1591,6 +1643,7 @@ pub(crate) fn materialize_pending(
     actual_ttl_ms: i64,
     disk_mirror_ttl_ms: i64,
 ) -> PidxMaterializeResult {
+    let started_ms = now_ms();
     let jobs = {
         let mut state = STATE.lock().unwrap();
         state.materializer_reads = state.materializer_reads.saturating_add(1);
@@ -1599,40 +1652,35 @@ pub(crate) fn materialize_pending(
 
     let mut result = PidxMaterializeResult::default();
 
+    let mut prepared_jobs = Vec::new();
     for job in jobs {
         result.attempted = result.attempted.saturating_add(1);
-        let write_result = match job {
-            PidxJob::Hour(hour) => {
-                let key = HourKey {
-                    volume_id: hour.volume_id.clone(),
-                    camera: hour.camera.clone(),
-                    hour_key: hour.hour_key.clone(),
-                };
-                write_hour_snapshot(env, &hour)
-                    .map(|header| PidxAck::Hour(key, hour.generation, header))
-            }
-            PidxJob::Camera(camera) => {
-                let key = CameraKey {
-                    volume_id: camera.volume_id.clone(),
-                    camera: camera.camera.clone(),
-                };
-                write_camera_snapshot(env, &camera)
-                    .map(|header| PidxAck::Camera(key, camera.generation, header))
-            }
-        };
-
-        match write_result {
-            Ok(ack) => {
-                ack_materialized(ack, actual_ttl_ms, disk_mirror_ttl_ms);
-                result.written = result.written.saturating_add(1);
-            }
+        match prepare_pidx_materialize_job(env, job) {
+            Ok(prepared) => prepared_jobs.push(prepared),
             Err(error) => {
                 result.failed = result.failed.saturating_add(1);
                 result.errors.push(error);
-                let mut state = STATE.lock().unwrap();
-                state.materializer_failures = state.materializer_failures.saturating_add(1);
             }
         }
+    }
+
+    let disk_result =
+        materialize_prepared_pidx_jobs(prepared_jobs, actual_ttl_ms, disk_mirror_ttl_ms);
+    result.written = result.written.saturating_add(disk_result.written);
+    result.failed = result.failed.saturating_add(disk_result.failed);
+    result.errors.extend(disk_result.errors);
+
+    if result.failed > 0 {
+        let mut state = STATE.lock().unwrap();
+        state.materializer_failures = state.materializer_failures.saturating_add(result.failed);
+    }
+
+    {
+        let mut state = STATE.lock().unwrap();
+        state.materializer_last_duration_ms = now_ms().saturating_sub(started_ms);
+        state.materializer_last_attempted = result.attempted;
+        state.materializer_last_written = result.written;
+        state.materializer_last_failed = result.failed;
     }
 
     result
@@ -1724,6 +1772,15 @@ pub fn stats_term<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         .map_put("writes", state.materializer_writes)?
         .map_put("acks", state.materializer_acks)?
         .map_put("failures", state.materializer_failures)?
+        .map_put("maxWorkers", PIDX_MATERIALIZER_MAX_WORKERS as u64)?
+        .map_put(
+            "maxWorkersPerVolume",
+            PIDX_MATERIALIZER_MAX_WORKERS_PER_VOLUME as u64,
+        )?
+        .map_put("lastDurationMs", state.materializer_last_duration_ms)?
+        .map_put("lastAttempted", state.materializer_last_attempted)?
+        .map_put("lastWritten", state.materializer_last_written)?
+        .map_put("lastFailed", state.materializer_last_failed)?
         .map_put("lagMs", oldest_dirty)?;
 
     Term::map_new(env)
@@ -1738,38 +1795,194 @@ enum PidxJob {
     Camera(PidxCameraState),
 }
 
+struct PidxPreparedSnapshot {
+    path: PathBuf,
+    body: Vec<u8>,
+    header: PidxHeader,
+}
+
+struct PidxPreparedJob {
+    volume_id: String,
+    ack: PidxAck,
+    snapshot: PidxPreparedSnapshot,
+}
+
+impl PidxVolumeLimitedJob for PidxPreparedJob {
+    fn volume_id(&self) -> &str {
+        &self.volume_id
+    }
+}
+
 enum PidxAck {
     Hour(HourKey, u64, PidxHeader),
     Camera(CameraKey, u64, PidxHeader),
 }
 
+fn prepare_pidx_materialize_job(env: Env<'_>, job: PidxJob) -> Result<PidxPreparedJob, String> {
+    match job {
+        PidxJob::Hour(hour) => {
+            let key = HourKey {
+                volume_id: hour.volume_id.clone(),
+                camera: hour.camera.clone(),
+                hour_key: hour.hour_key.clone(),
+            };
+            let snapshot = prepare_hour_snapshot(env, &hour)?;
+            Ok(PidxPreparedJob {
+                volume_id: hour.volume_id,
+                ack: PidxAck::Hour(key, hour.generation, snapshot.header.clone()),
+                snapshot,
+            })
+        }
+        PidxJob::Camera(camera) => {
+            let key = CameraKey {
+                volume_id: camera.volume_id.clone(),
+                camera: camera.camera.clone(),
+            };
+            let snapshot = prepare_camera_snapshot(env, &camera)?;
+            Ok(PidxPreparedJob {
+                volume_id: camera.volume_id,
+                ack: PidxAck::Camera(key, camera.generation, snapshot.header.clone()),
+                snapshot,
+            })
+        }
+    }
+}
+
+fn materialize_prepared_pidx_jobs(
+    jobs: Vec<PidxPreparedJob>,
+    actual_ttl_ms: i64,
+    disk_mirror_ttl_ms: i64,
+) -> PidxMaterializeResult {
+    if jobs.is_empty() {
+        return PidxMaterializeResult::default();
+    }
+
+    let worker_count = PIDX_MATERIALIZER_MAX_WORKERS.min(jobs.len()).max(1);
+    if worker_count == 1 {
+        let mut result = PidxMaterializeResult::default();
+        for job in jobs {
+            merge_pidx_materialize_result(
+                &mut result,
+                materialize_prepared_pidx_job(job, actual_ttl_ms, disk_mirror_ttl_ms),
+            );
+        }
+        return result;
+    }
+
+    let work = Arc::new(Mutex::new(PidxVolumeLimitedWork::new(
+        jobs,
+        PIDX_MATERIALIZER_MAX_WORKERS_PER_VOLUME,
+    )));
+    let (sender, receiver) = mpsc::channel();
+
+    thread::scope(|scope| {
+        for _worker in 0..worker_count {
+            let work = Arc::clone(&work);
+            let sender = sender.clone();
+            scope.spawn(move || loop {
+                let job = {
+                    let mut work = work.lock().unwrap();
+                    work.take()
+                };
+                let Some(job) = job else {
+                    break;
+                };
+                let volume_id = job.volume_id().to_string();
+                let result = materialize_prepared_pidx_job(job, actual_ttl_ms, disk_mirror_ttl_ms);
+                {
+                    let mut work = work.lock().unwrap();
+                    work.finish(&volume_id);
+                }
+                if sender.send(result).is_err() {
+                    break;
+                }
+            });
+        }
+        drop(sender);
+
+        let mut result = PidxMaterializeResult::default();
+        for worker_result in receiver {
+            merge_pidx_materialize_result(&mut result, worker_result);
+        }
+        result
+    })
+}
+
+fn merge_pidx_materialize_result(result: &mut PidxMaterializeResult, next: PidxMaterializeResult) {
+    result.written = result.written.saturating_add(next.written);
+    result.failed = result.failed.saturating_add(next.failed);
+    result.errors.extend(next.errors);
+}
+
+fn materialize_prepared_pidx_job(
+    job: PidxPreparedJob,
+    actual_ttl_ms: i64,
+    disk_mirror_ttl_ms: i64,
+) -> PidxMaterializeResult {
+    let mut result = PidxMaterializeResult::default();
+    match write_prepared_snapshot(&job.snapshot) {
+        Ok(()) => {
+            ack_materialized(job.ack, actual_ttl_ms, disk_mirror_ttl_ms);
+            result.written = result.written.saturating_add(1);
+        }
+        Err(error) => {
+            result.failed = result.failed.saturating_add(1);
+            result.errors.push(error);
+        }
+    }
+    result
+}
+
 fn collect_materialize_jobs(state: &PidxState, limit: u64) -> Vec<PidxJob> {
-    let mut jobs = Vec::new();
     let limit = limit.max(1) as usize;
+    let mut jobs = Vec::new();
 
-    for hour in state
+    for (key, hour) in state
         .hours
-        .values()
-        .filter(|hour| hour.dirty && pidx_hour_baseline_materializable(hour))
+        .iter()
+        .filter(|(_key, hour)| hour.dirty && pidx_hour_baseline_materializable(hour))
     {
-        if jobs.len() >= limit {
-            return jobs;
-        }
-        jobs.push(PidxJob::Hour(hour.clone()));
+        jobs.push((
+            hour.updated_ms,
+            0_u8,
+            key.volume_id.clone(),
+            key.camera.clone(),
+            key.hour_key.clone(),
+            PidxJob::Hour(hour.clone()),
+        ));
     }
 
-    for camera in state
+    for (key, camera) in state
         .cameras
-        .values()
-        .filter(|camera| camera.dirty && pidx_camera_baseline_materializable(camera))
+        .iter()
+        .filter(|(_key, camera)| camera.dirty && pidx_camera_baseline_materializable(camera))
     {
-        if jobs.len() >= limit {
-            return jobs;
-        }
-        jobs.push(PidxJob::Camera(camera.clone()));
+        jobs.push((
+            camera.updated_ms,
+            1_u8,
+            key.volume_id.clone(),
+            key.camera.clone(),
+            String::new(),
+            PidxJob::Camera(camera.clone()),
+        ));
     }
 
-    jobs
+    jobs.sort_by(
+        |(left_ms, left_kind, left_volume, left_camera, left_hour, _left_job),
+         (right_ms, right_kind, right_volume, right_camera, right_hour, _right_job)| {
+            left_ms
+                .cmp(right_ms)
+                .then_with(|| left_kind.cmp(right_kind))
+                .then_with(|| left_volume.cmp(right_volume))
+                .then_with(|| left_camera.cmp(right_camera))
+                .then_with(|| left_hour.cmp(right_hour))
+        },
+    );
+
+    jobs.into_iter()
+        .take(limit)
+        .map(|(_updated_ms, _kind, _volume_id, _camera, _hour_key, job)| job)
+        .collect()
 }
 
 fn ack_materialized(ack: PidxAck, actual_ttl_ms: i64, disk_mirror_ttl_ms: i64) {
@@ -2608,9 +2821,12 @@ fn decode_header(header: &[u8], kind_id: u8) -> Option<PidxHeader> {
     })
 }
 
-fn write_hour_snapshot(env: Env<'_>, hour: &PidxHourState) -> Result<PidxHeader, String> {
+fn prepare_hour_snapshot(
+    env: Env<'_>,
+    hour: &PidxHourState,
+) -> Result<PidxPreparedSnapshot, String> {
     let index = hour_index_term(env, hour).map_err(|_| "encode_hour_index".to_string())?;
-    write_snapshot(
+    prepare_snapshot(
         env,
         &hour.hour_pidx_path,
         PIDX_KIND_HOUR,
@@ -2619,9 +2835,12 @@ fn write_hour_snapshot(env: Env<'_>, hour: &PidxHourState) -> Result<PidxHeader,
     )
 }
 
-fn write_camera_snapshot(env: Env<'_>, camera: &PidxCameraState) -> Result<PidxHeader, String> {
+fn prepare_camera_snapshot(
+    env: Env<'_>,
+    camera: &PidxCameraState,
+) -> Result<PidxPreparedSnapshot, String> {
     let index = camera_index_term(env, camera).map_err(|_| "encode_camera_index".to_string())?;
-    write_snapshot(
+    prepare_snapshot(
         env,
         &camera.camera_pidx_path,
         PIDX_KIND_CAMERA,
@@ -2630,13 +2849,13 @@ fn write_camera_snapshot(env: Env<'_>, camera: &PidxCameraState) -> Result<PidxH
     )
 }
 
-fn write_snapshot(
+fn prepare_snapshot(
     env: Env<'_>,
     path: &str,
     kind_id: u8,
     generation: u64,
     index: Term<'_>,
-) -> Result<PidxHeader, String> {
+) -> Result<PidxPreparedSnapshot, String> {
     let record = Term::map_new(env)
         .map_put(atoms::type_atom(), atoms::snapshot())
         .map_err(|_| "record_type".to_string())?
@@ -2659,19 +2878,24 @@ fn write_snapshot(
     body.extend_from_slice(&empty_header);
     body.extend_from_slice(&record_bytes);
 
-    let path = Path::new(path);
-    if let Some(parent) = path.parent() {
+    Ok(PidxPreparedSnapshot {
+        path: PathBuf::from(path),
+        body,
+        header: PidxHeader {
+            generation: 1,
+            record_count: 1,
+            committed_offset: committed_offset as u64,
+        },
+    })
+}
+
+fn write_prepared_snapshot(snapshot: &PidxPreparedSnapshot) -> Result<(), String> {
+    if let Some(parent) = snapshot.path.parent() {
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    let tmp_path = tmp_path(path);
-    fs::write(&tmp_path, body).map_err(|error| error.to_string())?;
-    fs::rename(&tmp_path, path).map_err(|error| error.to_string())?;
-
-    Ok(PidxHeader {
-        generation: 1,
-        record_count: 1,
-        committed_offset: committed_offset as u64,
-    })
+    let tmp_path = tmp_path(&snapshot.path);
+    fs::write(&tmp_path, &snapshot.body).map_err(|error| error.to_string())?;
+    fs::rename(&tmp_path, &snapshot.path).map_err(|error| error.to_string())
 }
 
 fn encode_record(kind_id: u8, sequence: u64, payload: &[u8]) -> Vec<u8> {
@@ -3198,6 +3422,111 @@ fn expires_at(now: i64, ttl_ms: i64) -> i64 {
         DEFAULT_PIDX_ACTUAL_TTL_MS
     };
     now.saturating_add(ttl_ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_dirty_hour(
+        volume_id: &str,
+        camera: &str,
+        hour_key: &str,
+        updated_ms: i64,
+    ) -> PidxHourState {
+        PidxHourState {
+            volume_id: volume_id.to_string(),
+            volume_root: "/tmp/test-volume".to_string(),
+            writer_id: volume_id.to_string(),
+            camera: camera.to_string(),
+            hour_key: hour_key.to_string(),
+            preview_dir: format!("/tmp/test-volume/{camera}/{hour_key}/.preview"),
+            hour_pidx_path: format!(
+                "/tmp/test-volume/{camera}/{hour_key}/.preview/.preview_index.pidx"
+            ),
+            previews: HashMap::new(),
+            generation: 1,
+            disk_generation: 0,
+            dirty: true,
+            disk_synced: false,
+            disk_baseline: PidxDiskBaselineState::KnownMissing,
+            deleted: false,
+            updated_ms,
+            expires_at_ms: DEFAULT_PIDX_ACTUAL_TTL_MS,
+        }
+    }
+
+    fn test_dirty_camera(volume_id: &str, camera: &str, updated_ms: i64) -> PidxCameraState {
+        PidxCameraState {
+            volume_id: volume_id.to_string(),
+            volume_root: "/tmp/test-volume".to_string(),
+            writer_id: volume_id.to_string(),
+            camera: camera.to_string(),
+            camera_pidx_path: format!("/tmp/test-volume/{camera}/.preview_index.pidx"),
+            hours: HashMap::new(),
+            deleted_hours: HashSet::new(),
+            generation: 1,
+            disk_generation: 0,
+            dirty: true,
+            disk_synced: false,
+            disk_baseline: PidxDiskBaselineState::KnownMissing,
+            updated_ms,
+            expires_at_ms: DEFAULT_PIDX_ACTUAL_TTL_MS,
+        }
+    }
+
+    #[test]
+    fn pidx_materializer_selects_oldest_jobs_first() {
+        let mut state = PidxState::default();
+        let newest_hour = HourKey {
+            volume_id: "vol".to_string(),
+            camera: "cam-b".to_string(),
+            hour_key: "2026/06/29/12".to_string(),
+        };
+        let middle_hour = HourKey {
+            volume_id: "vol".to_string(),
+            camera: "cam-a".to_string(),
+            hour_key: "2026/06/29/11".to_string(),
+        };
+        let oldest_camera = CameraKey {
+            volume_id: "vol".to_string(),
+            camera: "cam-a".to_string(),
+        };
+
+        state.hours.insert(
+            newest_hour.clone(),
+            test_dirty_hour(
+                &newest_hour.volume_id,
+                &newest_hour.camera,
+                &newest_hour.hour_key,
+                3_000,
+            ),
+        );
+        state.hours.insert(
+            middle_hour.clone(),
+            test_dirty_hour(
+                &middle_hour.volume_id,
+                &middle_hour.camera,
+                &middle_hour.hour_key,
+                2_000,
+            ),
+        );
+        state.cameras.insert(
+            oldest_camera.clone(),
+            test_dirty_camera(&oldest_camera.volume_id, &oldest_camera.camera, 1_000),
+        );
+
+        let jobs = collect_materialize_jobs(&state, 2);
+        assert_eq!(jobs.len(), 2);
+        match &jobs[0] {
+            PidxJob::Camera(camera) => assert_eq!(camera.camera, oldest_camera.camera),
+            PidxJob::Hour(_) => panic!("expected oldest camera job first"),
+        }
+        match &jobs[1] {
+            PidxJob::Hour(hour) => assert_eq!(hour.hour_key, middle_hour.hour_key),
+            PidxJob::Camera(_) => panic!("expected middle hour job second"),
+        }
+    }
 }
 
 fn pidx_actual_memory_bytes(state: &PidxState) -> u64 {
