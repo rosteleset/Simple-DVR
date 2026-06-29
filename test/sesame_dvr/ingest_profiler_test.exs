@@ -10,6 +10,7 @@ defmodule SesameDvr.IngestProfilerTest do
   setup do
     :persistent_term.erase({IngestProfiler, :usage_cache})
     :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
+    :persistent_term.erase({IngestProfiler, :usage_native_ingest_cache})
     :persistent_term.erase({IngestProfiler, :usage_cpu_summary_cache})
     :persistent_term.erase({IngestProfiler, :usage_aggregate_cpu_cache})
     :ok
@@ -96,6 +97,7 @@ defmodule SesameDvr.IngestProfilerTest do
       RuntimeState.clear_status(camera.name)
       :persistent_term.erase({IngestProfiler, :usage_cache})
       :persistent_term.erase({IngestProfiler, :usage_no_cpu_cache})
+      :persistent_term.erase({IngestProfiler, :usage_native_ingest_cache})
       :persistent_term.erase({IngestProfiler, :usage_cpu_summary_cache})
       :persistent_term.erase({IngestProfiler, :usage_aggregate_cpu_cache})
     end)

@@ -1878,6 +1878,15 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> []
   end
 
+  def ingest_metrics_snapshot do
+    nif_ingest_metrics_snapshot()
+    |> Enum.map(&decode_stats/1)
+  rescue
+    _error -> []
+  catch
+    :exit, _reason -> []
+  end
+
   def stop_ingest_thread(native_thread_id) when is_integer(native_thread_id) do
     case nif_stop_ingest_thread(native_thread_id) do
       {:ok, _message} -> :ok
@@ -3244,6 +3253,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
   defp nif_stop(_ref, _timeout_ms), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_request_stop(_ref), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_ingest_threads, do: :erlang.nif_error(:nif_not_loaded)
+  defp nif_ingest_metrics_snapshot, do: :erlang.nif_error(:nif_not_loaded)
   defp nif_stop_ingest_thread(_native_thread_id), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_alive(_ref), do: :erlang.nif_error(:nif_not_loaded)
   defp nif_status(_ref), do: :erlang.nif_error(:nif_not_loaded)

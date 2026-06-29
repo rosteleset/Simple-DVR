@@ -9461,6 +9461,576 @@ fn nif_ingest_threads() -> Vec<(i64, String, String, String)> {
 }
 
 #[rustler::nif]
+fn nif_ingest_metrics_snapshot<'a>(env: Env<'a>) -> NifResult<Vec<Term<'a>>> {
+    let shared_states = {
+        let Ok(mut registry) = INGEST_THREAD_REGISTRY.lock() else {
+            return Ok(Vec::new());
+        };
+
+        let mut shared_states = Vec::with_capacity(registry.len());
+
+        registry.retain(|_native_thread_id, weak| {
+            let Some(shared) = weak.upgrade() else {
+                return false;
+            };
+
+            shared_states.push(shared);
+            true
+        });
+
+        shared_states
+    };
+
+    let mut samples = Vec::with_capacity(shared_states.len());
+
+    for shared in shared_states {
+        if !matches!(shared_status(&shared), IngestStatus::Running) {
+            continue;
+        }
+
+        samples.push(ingest_metrics_term(env, &shared.stats)?);
+    }
+
+    Ok(samples)
+}
+
+fn ingest_metrics_term<'a>(env: Env<'a>, stats: &IngestStats) -> NifResult<Term<'a>> {
+    Term::map_new(env)
+        .map_put("cameraName", stats.camera_name.clone())?
+        .map_put(
+            "nativeThreadId",
+            stats.native_thread_id.load(Ordering::Relaxed),
+        )?
+        .map_put("nativeThreadName", stats.thread_name.clone())?
+        .map_put("copyAudio", stats.copy_audio)?
+        .map_put("webrtcFastStart", stats.webrtc_fast_start)?
+        .map_put("audioCodec", stats.audio_codec.clone())?
+        .map_put("rtspTransport", stats.rtsp_transport.clone())?
+        .map_put("outputMode", stats.output_mode.clone())?
+        .map_put(
+            "archiveWritesSuppressed",
+            stats.output_mode == (IngestOutputMode::ArchiveFmp4Discard).as_str(),
+        )?
+        .map_put(
+            "archiveTempOnly",
+            stats.output_mode == (IngestOutputMode::ArchiveFmp4TempOnly).as_str(),
+        )?
+        .map_put("timestampPlanKey", stats.timestamp_plan_key.clone())?
+        .map_put("timestampAnchorBacked", stats.timestamp_anchor_backed)?
+        .map_put("timestampNormalize", stats.timestamp_normalize)?
+        .map_put("packetsTotal", stats.packets_total.load(Ordering::Relaxed))?
+        .map_put("bytesIn", stats.bytes_in.load(Ordering::Relaxed))?
+        .map_put(
+            "packetSizeBuckets",
+            packet_size_buckets_term(env, &stats.packet_size_buckets)?,
+        )?
+        .map_put("videoPackets", stats.video_packets.load(Ordering::Relaxed))?
+        .map_put("audioPackets", stats.audio_packets.load(Ordering::Relaxed))?
+        .map_put(
+            "skippedPackets",
+            stats.skipped_packets.load(Ordering::Relaxed),
+        )?
+        .map_put("inputReadNs", stats.input_read_ns.load(Ordering::Relaxed))?
+        .map_put(
+            "inputReadThreadCpuNs",
+            stats.input_read_thread_cpu_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "inputReadCalls",
+            stats.input_read_calls.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "inputReadPackets",
+            stats.input_read_packets.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "inputReadEmpty",
+            stats.input_read_empty.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "inputReadErrors",
+            stats.input_read_errors.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "packetProcessNs",
+            stats.packet_process_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "packetProcessThreadCpuNs",
+            stats.packet_process_thread_cpu_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directPacketTimestampFillNs",
+            stats
+                .direct_packet_timestamp_fill_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directPacketWebrtcSampleNs",
+            stats.direct_packet_webrtc_sample_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directPacketTemplateRepairNs",
+            stats
+                .direct_packet_template_repair_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directPacketHeaderReadyCheckNs",
+            stats
+                .direct_packet_header_ready_check_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directPacketRotateCheckNs",
+            stats.direct_packet_rotate_check_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directPacketHevcProbeNs",
+            stats.direct_packet_hevc_probe_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "timestampNormalizeNs",
+            stats.timestamp_normalize_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "writePacketNs",
+            stats.write_packet_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "bitstreamFilterNs",
+            stats.bitstream_filter_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "audioTranscodeNs",
+            stats.audio_transcode_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "webrtcBroadcastNs",
+            stats.webrtc_broadcast_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "archiveTargetRequests",
+            stats.archive_target_requests.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "archiveTargetPlanEnabled",
+            stats.archive_target_plan_enabled,
+        )?
+        .map_put(
+            "archiveTargetLocalRequests",
+            stats.archive_target_local_requests.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "archiveTargetWaitNs",
+            stats.archive_target_wait_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "archiveTargetTimeouts",
+            stats.archive_target_timeouts.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "archiveTargetMaxWaitNs",
+            stats.archive_target_max_wait_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "archiveTargetMkdirNs",
+            stats.archive_target_mkdir_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "archiveCommitEvents",
+            stats.archive_commit_events.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "archiveCommitNotifyNs",
+            stats.archive_commit_notify_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directSegmentOpens",
+            stats.direct_segment_opens.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directSegmentOpenNs",
+            stats.direct_segment_open_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputOpenNs",
+            stats.direct_output_open_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directWriteHeaderNs",
+            stats.direct_write_header_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directSegmentCloseNs",
+            stats.direct_segment_close_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directReorderNs",
+            stats.direct_reorder_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteNs",
+            stats.direct_output_write_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteCalls",
+            stats.direct_output_write_calls.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteBytes",
+            stats.direct_output_write_bytes.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteThreadCpuNs",
+            stats
+                .direct_output_write_thread_cpu_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteSelfNs",
+            stats.direct_output_write_self_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteFileNs",
+            stats.direct_output_write_file_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteGatewayWaitNs",
+            stats
+                .direct_output_write_gateway_wait_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteAvioCallbacks",
+            stats
+                .direct_output_write_avio_callbacks
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteAvioBytes",
+            stats.direct_output_write_avio_bytes.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteSlowCalls",
+            stats.direct_output_write_slow_calls.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteMaxNs",
+            stats.direct_output_write_max_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteDurationBucketUpperBoundsNs",
+            DIRECT_OUTPUT_WRITE_DURATION_BUCKET_LIMITS_NS.to_vec(),
+        )?
+        .map_put(
+            "directOutputWriteDurationBuckets",
+            stats
+                .direct_output_write_duration_buckets
+                .iter()
+                .map(|bucket| bucket.load(Ordering::Relaxed))
+                .collect::<Vec<_>>(),
+        )?
+        .map_put(
+            "directOutputWriteSingleStreamNs",
+            stats
+                .direct_output_write_single_stream_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteSingleStreamThreadCpuNs",
+            stats
+                .direct_output_write_single_stream_thread_cpu_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteFastMultiStreamNs",
+            stats
+                .direct_output_write_fast_multi_stream_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteFastMultiStreamThreadCpuNs",
+            stats
+                .direct_output_write_fast_multi_stream_thread_cpu_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteReorderFallbackNs",
+            stats
+                .direct_output_write_reorder_fallback_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteReorderFallbackThreadCpuNs",
+            stats
+                .direct_output_write_reorder_fallback_thread_cpu_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMuxGuardChecks",
+            stats.direct_mux_guard_checks.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMuxGuardAdjustments",
+            stats.direct_mux_guard_adjustments.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMuxGuardShiftTicks",
+            stats.direct_mux_guard_shift_ticks.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMuxGuardMaxShiftTicks",
+            stats
+                .direct_mux_guard_max_shift_ticks
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directFileWriteNs",
+            stats.direct_file_write_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directFileWriteCalls",
+            stats.direct_file_write_calls.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directFileWriteBytes",
+            stats.direct_file_write_bytes.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directFileSeekNs",
+            stats.direct_file_seek_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directFileSeekCalls",
+            stats.direct_file_seek_calls.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directFileFlushNs",
+            stats.direct_file_flush_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directFileFlushCalls",
+            stats.direct_file_flush_calls.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directFileOpenNs",
+            stats.direct_file_open_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directFileCloseNs",
+            stats.direct_file_close_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directFileAvioBufferSize",
+            stats.direct_file_avio_buffer_size.load(Ordering::Relaxed),
+        )?
+        .map_put("directIoGatewayEnabled", true)?
+        .map_put(
+            "directIoGatewayPermits",
+            stats.direct_io_gateway_permits.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayWaits",
+            stats.direct_io_gateway_waits.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayWaitNs",
+            stats.direct_io_gateway_wait_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayWritePermits",
+            stats
+                .direct_io_gateway_write_permits
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayWriteWaits",
+            stats.direct_io_gateway_write_waits.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayWriteWaitNs",
+            stats
+                .direct_io_gateway_write_wait_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayCommitPermits",
+            stats
+                .direct_io_gateway_commit_permits
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayCommitWaits",
+            stats.direct_io_gateway_commit_waits.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayCommitWaitNs",
+            stats
+                .direct_io_gateway_commit_wait_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayGlobalQueuedBytesMax",
+            stats
+                .direct_io_gateway_global_queued_bytes_max
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayVolumeQueuedBytesMax",
+            stats
+                .direct_io_gateway_volume_queued_bytes_max
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayGlobalInflightBytesMax",
+            stats
+                .direct_io_gateway_global_inflight_bytes_max
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayVolumeInflightBytesMax",
+            stats
+                .direct_io_gateway_volume_inflight_bytes_max
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directOutputWriteCpuProfileEnabled",
+            DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMuxSingleStreamNs",
+            stats.direct_mux_single_stream_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMuxSingleStreamThreadCpuNs",
+            stats
+                .direct_mux_single_stream_thread_cpu_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMuxFastMultiStreamNs",
+            stats
+                .direct_mux_fast_multi_stream_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMuxFastMultiStreamThreadCpuNs",
+            stats
+                .direct_mux_fast_multi_stream_thread_cpu_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMuxReorderFallbackNs",
+            stats.direct_mux_reorder_fallback_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMuxReorderFallbackThreadCpuNs",
+            stats
+                .direct_mux_reorder_fallback_thread_cpu_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMuxMode",
+            DirectArchiveMuxMode::from_usize(stats.direct_mux_mode.load(Ordering::Relaxed))
+                .as_str(),
+        )?
+        .map_put(
+            "directMp4FragmentMode",
+            direct_archive_mp4_fragment_mode().as_str(),
+        )?
+        .map_put(
+            "directReorderFallbacks",
+            stats.direct_reorder_fallbacks.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directReorderFallbackMaxGapUs",
+            stats
+                .direct_reorder_fallback_max_gap_us
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directWriteTrailerNs",
+            stats.direct_write_trailer_ns.load(Ordering::Relaxed),
+        )?
+        .map_put("directVideoTimelineRepairMode", {
+            let (mode, _source) = direct_archive_effective_video_timeline_repair_mode(
+                stats.direct_video_timeline_repair_mode_override,
+            );
+            mode.as_str()
+        })?
+        .map_put("directVideoTimelineRepairModeSource", {
+            let (_mode, source) = direct_archive_effective_video_timeline_repair_mode(
+                stats.direct_video_timeline_repair_mode_override,
+            );
+            source
+        })?
+        .map_put(
+            "directMp4PatchNs",
+            stats.direct_mp4_patch_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directTfdtPatchNs",
+            stats.direct_tfdt_patch_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directVideoTimelinePatchNs",
+            stats.direct_video_timeline_patch_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directContinuousTimelinePatchNs",
+            stats
+                .direct_continuous_timeline_patch_ns
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMp4MetadataCapturePatches",
+            stats
+                .direct_mp4_metadata_capture_patches
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMp4MetadataCaptureFallbacks",
+            stats
+                .direct_mp4_metadata_capture_fallbacks
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directMp4MetadataCapturePatchBytes",
+            stats
+                .direct_mp4_metadata_capture_patch_bytes
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directVideoTimelineRepairRuns",
+            stats
+                .direct_video_timeline_repair_runs
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directVideoTimelineRepairSkipped",
+            stats
+                .direct_video_timeline_repair_skipped
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directVideoTimelineRepairSignals",
+            stats
+                .direct_video_timeline_repair_signals
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directRenameNs",
+            stats.direct_rename_ns.load(Ordering::Relaxed),
+        )?
+        .map_put("finishNs", stats.finish_ns.load(Ordering::Relaxed))?
+        .map_put(
+            "lastPacketUnixMs",
+            stats.last_packet_unix_ms.load(Ordering::Relaxed),
+        )
+}
+
+#[rustler::nif]
 fn nif_stop_ingest_thread(native_thread_id: i64) -> (Atom, String) {
     match request_ingest_thread_stop(native_thread_id) {
         Ok(()) => (atoms::ok(), String::new()),

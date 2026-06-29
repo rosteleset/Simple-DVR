@@ -5,16 +5,37 @@ defmodule SesameDvr.IngestProfiler do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Store
   alias SesameDvr.Ingest.Producer
+  alias SesameDvr.Native.FFmpegIngest
 
   @proc_root "/proc"
   @usage_cache_key {__MODULE__, :usage_cache}
   @usage_no_cpu_cache_key {__MODULE__, :usage_no_cpu_cache}
+  @usage_native_ingest_cache_key {__MODULE__, :usage_native_ingest_cache}
   @usage_cpu_summary_cache_key {__MODULE__, :usage_cpu_summary_cache}
   @usage_aggregate_cpu_cache_key {__MODULE__, :usage_aggregate_cpu_cache}
   @default_cached_cpu_sample_interval_ms 30_000
   @min_aggregate_cpu_sample_interval_ms 5_000
 
   def profile(opts \\ []) do
+    if native_ingest_metrics_source?(Keyword.get(opts, :source)) do
+      native_ingest_metrics_profile(opts)
+    else
+      runtime_state_profile(opts)
+    end
+  end
+
+  defp native_ingest_metrics_source?(source)
+       when source in [
+              :native_ingest_metrics,
+              :native_history,
+              "native_ingest_metrics",
+              "native_history"
+            ],
+       do: true
+
+  defp native_ingest_metrics_source?(_source), do: false
+
+  defp runtime_state_profile(opts) do
     config = Store.get()
     runtimes = RuntimeState.runtime_statuses(config.cameras)
     now_ms = System.monotonic_time(:millisecond)
@@ -37,6 +58,66 @@ defmodule SesameDvr.IngestProfiler do
 
     aggregate_cpu_summary = aggregate_cpu_summary(cpu_mode, now_ms, logical_cores, samples)
 
+    profile_from_samples(
+      opts,
+      samples,
+      now_ms,
+      usage_cache_key,
+      aggregate_total,
+      aggregate_cpu_summary,
+      cpu_mode,
+      logical_cores
+    )
+  end
+
+  defp native_ingest_metrics_profile(opts) do
+    now_ms = System.monotonic_time(:millisecond)
+    include_cpu_opt = Keyword.get(opts, :include_cpu, :cached)
+
+    cpu_sample_interval_ms =
+      Keyword.get(opts, :cpu_sample_interval_ms, @default_cached_cpu_sample_interval_ms)
+
+    include_streams = Keyword.get(opts, :include_streams, false)
+
+    cpu_mode =
+      include_cpu_opt
+      |> cpu_mode(include_streams, now_ms, cpu_sample_interval_ms)
+      |> case do
+        :per_stream -> :aggregate
+        mode -> mode
+      end
+
+    logical_cores = logical_core_count()
+
+    samples =
+      FFmpegIngest.ingest_metrics_snapshot()
+      |> Enum.map(&native_ingest_metrics_sample/1)
+      |> Enum.reject(&is_nil/1)
+
+    aggregate_cpu_summary = aggregate_cpu_summary(cpu_mode, now_ms, logical_cores, samples)
+
+    profile_from_samples(
+      opts,
+      samples,
+      now_ms,
+      @usage_native_ingest_cache_key,
+      nil,
+      aggregate_cpu_summary,
+      cpu_mode,
+      logical_cores
+    )
+  end
+
+  defp profile_from_samples(
+         opts,
+         samples,
+         now_ms,
+         usage_cache_key,
+         aggregate_total,
+         aggregate_cpu_summary,
+         cpu_mode,
+         logical_cores
+       ) do
     previous = :persistent_term.get(usage_cache_key, nil)
     current = current_usage_sample(now_ms, aggregate_total, samples)
     :persistent_term.put(usage_cache_key, current)
@@ -46,6 +127,7 @@ defmodule SesameDvr.IngestProfiler do
     elapsed_seconds = elapsed_seconds(interval_ms)
     now_unix_ms = System.system_time(:millisecond)
     limit = Keyword.get(opts, :limit)
+    include_streams = Keyword.get(opts, :include_streams, true)
 
     profile_base = %{
       collectedAt: DateTime.utc_now() |> DateTime.to_iso8601(),
@@ -423,6 +505,37 @@ defmodule SesameDvr.IngestProfiler do
       _other -> []
     end
   end
+
+  defp native_ingest_metrics_sample(stats) when is_map(stats) do
+    stats = normalize_stats(stats)
+    native_thread_id = positive_int(stats.nativeThreadId)
+
+    source_id =
+      cond do
+        is_integer(native_thread_id) -> "native-ingest:#{native_thread_id}"
+        is_binary(stats.nativeThreadName) -> "native-ingest:#{stats.nativeThreadName}"
+        is_binary(stats.cameraName) -> "native-ingest-camera:#{stats.cameraName}"
+        true -> nil
+      end
+
+    if is_binary(source_id) do
+      %{
+        name: stats.cameraName || stats.nativeThreadName || source_id,
+        producer: "ffmpeg_nif",
+        source_scheme: nil,
+        native_thread_id: native_thread_id,
+        native_thread_name: stats.nativeThreadName,
+        os_pid: nil,
+        source_kind: "native_thread",
+        source_id: source_id,
+        cpu_time_jiffies: nil,
+        ffmpeg_uptime_seconds: nil,
+        stats: stats
+      }
+    end
+  end
+
+  defp native_ingest_metrics_sample(_stats), do: nil
 
   defp stream_sample(%Camera{} = camera, runtime, config, include_cpu) when is_map(runtime) do
     if runtime.running == true do

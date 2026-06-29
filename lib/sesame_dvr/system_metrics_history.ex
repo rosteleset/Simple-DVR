@@ -3817,6 +3817,7 @@ defmodule SesameDvr.SystemMetricsHistory do
 
   defp history_ingest_profile do
     IngestProfiler.profile(
+      source: :native_ingest_metrics,
       include_cpu: :cached,
       include_streams: false,
       cpu_sample_interval_ms: SesameDvr.system_metrics_history_native_cpu_sample_interval_ms()
