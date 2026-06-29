@@ -438,6 +438,59 @@ pub(crate) fn upsert_preview_with_mode(
     ensure_hour_mirror_before_mutation(&mut state, &hour_key_struct, now, disk_mirror_ttl_ms);
     ensure_camera_mirror_before_mutation(&mut state, &camera_key, now, disk_mirror_ttl_ms);
 
+    if mode == PreviewUpsertMode::Append {
+        let generation = next_generation();
+        let detached = state.hours.remove(&hour_key_struct).and_then(|hour| {
+            state
+                .cameras
+                .remove(&camera_key)
+                .map(|camera_state| (hour, camera_state))
+        });
+        drop(state);
+
+        let Some((mut hour, mut camera_state)) = detached else {
+            return PidxUpsertResult {
+                generation: 0,
+                replaced_previews: 0,
+            };
+        };
+
+        hour.volume_root = volume_root.clone();
+        hour.preview_dir = preview_dir_rel;
+        hour.hour_pidx_path = hour_pidx_path;
+        hour.previews.insert((unix_ms, format.clone()), entry);
+        hour.generation = generation;
+        hour.dirty = true;
+        hour.disk_synced = false;
+        hour.deleted = false;
+        hour.updated_ms = now;
+        hour.expires_at_ms = expires_at(now, actual_ttl_ms);
+
+        let summary = hour_summary(&hour);
+        if summary.counts_mp4 + summary.counts_jpg > 0 {
+            camera_state.hours.insert(hour_key.clone(), summary);
+            camera_state.deleted_hours.remove(&hour_key);
+        } else {
+            camera_state.hours.remove(&hour_key);
+            camera_state.deleted_hours.insert(hour_key.clone());
+        }
+        camera_state.generation = generation;
+        camera_state.dirty = true;
+        camera_state.disk_synced = false;
+        camera_state.updated_ms = now;
+        camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
+
+        let mut state = STATE.lock().unwrap();
+        state.hours.insert(hour_key_struct, hour);
+        state.cameras.insert(camera_key, camera_state);
+        state.upserts = state.upserts.saturating_add(1);
+
+        return PidxUpsertResult {
+            generation,
+            replaced_previews: 0,
+        };
+    }
+
     let generation = next_generation();
     let (replaced_previews, mut affected_hour_keys) = if mode == PreviewUpsertMode::ReplaceLatest {
         replace_existing_format_previews(
