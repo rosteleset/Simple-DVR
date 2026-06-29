@@ -47,7 +47,6 @@ defmodule SesameDvr.Application do
       {SesameDvr.Camera.FFmpegStartGate, []},
       {SesameDvr.Camera.FFmpegLogStore, []},
       {SesameDvr.Camera.FFprobeStore, []},
-      {SesameDvr.Debug.TraceRegistry, []},
       {SesameDvr.EdgeAgents.AuthRateLimiter, []},
       {SesameDvr.EdgeAgents.Registry, []},
       {SesameDvr.EdgeAgents.PublishTokens, []},

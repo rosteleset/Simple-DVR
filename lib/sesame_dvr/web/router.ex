@@ -222,26 +222,6 @@ defmodule SesameDvr.Web.Router do
     SystemController.segment_index_profile(conn)
   end
 
-  get "/api/system/debug-traces" do
-    SystemController.debug_traces(conn)
-  end
-
-  post "/api/system/debug-traces/capture-next" do
-    SystemController.debug_trace_capture_next(conn)
-  end
-
-  post "/api/system/debug-traces/manual" do
-    SystemController.debug_trace_manual(conn)
-  end
-
-  delete "/api/system/debug-traces" do
-    SystemController.debug_traces_clear(conn)
-  end
-
-  delete "/api/system/debug-traces/:trace_id" do
-    SystemController.debug_trace_delete(conn, trace_id)
-  end
-
   get "/api/storage/volumes" do
     SystemController.storage_volumes(conn)
   end

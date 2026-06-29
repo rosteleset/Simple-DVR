@@ -8,7 +8,6 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
   alias SesameDvr.Config
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Storage.Volume
-  alias SesameDvr.Debug.TraceRegistry
   alias SesameDvr.DiskIoScheduler
   alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.CameraIndexDurableStateCache
@@ -476,28 +475,12 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
 
       changes = volume_camera_changes(volume_targets)
 
-      trace_volume_targets(volume_targets, :volume_materializer_started, %{
-        cameras: length(cameras),
-        volumeId: volume_id
-      })
-
       case apply_volume_candidates(config, volume_id, root, cameras, changes) do
         {:ok, stats} ->
-          trace_volume_targets(volume_targets, :volume_materializer_applied, %{
-            cameras: length(cameras),
-            writes: Map.get(stats, :volume_index_writes, 0),
-            writeMs: Map.get(stats, :volume_index_write_last_ms, 0)
-          })
-
           ack_candidate_targets(volume_targets)
           {:cont, {:ok, merge_apply_stats(acc, stats)}}
 
         {:error, _reason} = error ->
-          trace_volume_targets(volume_targets, :volume_materializer_failed, %{
-            cameras: length(cameras),
-            reason: inspect(error)
-          })
-
           {:halt, error}
       end
     end)
@@ -869,48 +852,6 @@ defmodule SesameDvr.Storage.VolumeIndexMaterializer do
        do: {:upsert, camera, summary}
 
   defp target_camera_change(_target), do: :unknown
-
-  defp trace_volume_targets(targets, stage, attrs) when is_list(targets) do
-    Enum.each(targets, fn target ->
-      TraceRegistry.event_for_object(
-        %{
-          volumeId: target_volume_id(target),
-          camera: target_camera(target)
-        },
-        stage,
-        attrs
-        |> Map.put(:generation, target_generation(target))
-        |> Map.put(:action, target_action(target))
-      )
-    end)
-  end
-
-  defp trace_volume_targets(_targets, _stage, _attrs), do: :ok
-
-  defp target_volume_id({volume_id, _root, _camera, _generation, _queued_ms}), do: volume_id
-
-  defp target_volume_id({volume_id, _root, _camera, _generation, _queued_ms, _camera_summary}),
-    do: volume_id
-
-  defp target_volume_id({volume_id, _root, _camera, _generation, _queued_ms, _action, _summary}),
-    do: volume_id
-
-  defp target_volume_id(_target), do: nil
-
-  defp target_generation({_volume_id, _root, _camera, generation, _queued_ms}), do: generation
-
-  defp target_generation({_volume_id, _root, _camera, generation, _queued_ms, _camera_summary}),
-    do: generation
-
-  defp target_generation({_volume_id, _root, _camera, generation, _queued_ms, _action, _summary}),
-    do: generation
-
-  defp target_generation(_target), do: nil
-
-  defp target_action({_volume_id, _root, _camera, _generation, _queued_ms, action, _summary}),
-    do: action
-
-  defp target_action(_target), do: :unknown
 
   defp ack_candidate_targets(targets) when is_list(targets) do
     Enum.each(targets, fn

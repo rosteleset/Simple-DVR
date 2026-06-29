@@ -5,7 +5,6 @@ defmodule SesameDvr.Web.SystemController do
   alias SesameDvr.Archive.StorageMap
   alias SesameDvr.BeamProfiler
   alias SesameDvr.Config.Store
-  alias SesameDvr.Debug.TraceRegistry
   alias SesameDvr.DVR.SegmentIndexDiagnostics
   alias SesameDvr.EventLogStore
   alias SesameDvr.HotPatch
@@ -388,101 +387,6 @@ defmodule SesameDvr.Web.SystemController do
     end)
   end
 
-  def debug_traces(conn) do
-    # Trace registry controls are recovery tools too: if the registry mailbox is
-    # clogged, clear/capture must stay reachable even when regular debug
-    # diagnostics are disabled.
-    ControllerHelpers.send_json(conn, 200, %{debugTraceRegistry: TraceRegistry.snapshot()})
-  end
-
-  def debug_trace_capture_next(conn) do
-    with {:ok, params, conn} <- read_json_body(conn) do
-      kind = params["kind"] || params["type"] || params["target"]
-
-      opts = [
-        count: parse_int(params["count"]) || 1,
-        probability:
-          parse_float(params["probability"]) ||
-            parse_float(params["sampleRate"]) ||
-            parse_float(params["sample_rate"]) ||
-            1.0
-      ]
-
-      case TraceRegistry.capture_next(kind, opts) do
-        {:ok, rule} ->
-          ControllerHelpers.send_json(conn, 202, %{
-            captureRule: rule,
-            debugTraceRegistry: TraceRegistry.snapshot()
-          })
-
-        {:error, reason} ->
-          ControllerHelpers.send_json(conn, 422, %{
-            error: "debug_trace_capture_failed",
-            reason: inspect(reason)
-          })
-      end
-    else
-      {:error, _reason, conn} ->
-        ControllerHelpers.send_json(conn, 400, %{error: "invalid_json"})
-    end
-  end
-
-  def debug_trace_manual(conn) do
-    with {:ok, params, conn} <- read_json_body(conn) do
-      object =
-        params
-        |> Map.get("object", params)
-        |> case do
-          object when is_map(object) -> object
-          value when is_binary(value) -> %{"path" => value}
-          value -> %{"value" => inspect(value)}
-        end
-
-      case TraceRegistry.add_manual(object) do
-        {:ok, trace} ->
-          ControllerHelpers.send_json(conn, 201, %{
-            trace: trace,
-            debugTraceRegistry: TraceRegistry.snapshot()
-          })
-
-        {:error, reason} ->
-          ControllerHelpers.send_json(conn, 503, %{
-            error: "debug_trace_manual_failed",
-            reason: inspect(reason)
-          })
-      end
-    else
-      {:error, _reason, conn} ->
-        ControllerHelpers.send_json(conn, 400, %{error: "invalid_json"})
-    end
-  end
-
-  def debug_trace_delete(conn, trace_id) do
-    case TraceRegistry.delete(trace_id) do
-      :ok ->
-        ControllerHelpers.send_json(conn, 200, %{debugTraceRegistry: TraceRegistry.snapshot()})
-
-      {:error, reason} ->
-        ControllerHelpers.send_json(conn, 503, %{
-          error: "debug_trace_delete_failed",
-          reason: inspect(reason)
-        })
-    end
-  end
-
-  def debug_traces_clear(conn) do
-    case TraceRegistry.clear() do
-      :ok ->
-        ControllerHelpers.send_json(conn, 200, %{debugTraceRegistry: TraceRegistry.snapshot()})
-
-      {:error, reason} ->
-        ControllerHelpers.send_json(conn, 503, %{
-          error: "debug_traces_clear_failed",
-          reason: inspect(reason)
-        })
-    end
-  end
-
   def storage_volumes(conn) do
     conn = fetch_query_params(conn)
     opts = storage_opts(conn)
@@ -691,18 +595,6 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   defp parse_int(_value), do: nil
-
-  defp parse_float(value) when is_float(value), do: value
-  defp parse_float(value) when is_integer(value), do: value / 1
-
-  defp parse_float(value) when is_binary(value) do
-    case Float.parse(value) do
-      {float, ""} -> float
-      _other -> nil
-    end
-  end
-
-  defp parse_float(_value), do: nil
 
   defp parse_bool(value) when is_boolean(value), do: value
 
