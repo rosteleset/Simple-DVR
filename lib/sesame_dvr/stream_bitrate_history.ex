@@ -47,46 +47,65 @@ defmodule SesameDvr.StreamBitrateHistory do
       when is_integer(now_ms) do
     previous_unix_ms = normalize_previous_unix_ms(previous_unix_ms, now_ms)
     interval_ms = max(now_ms - previous_unix_ms, 1)
-    current = counters_by_name(current_counters)
     previous = counters_by_name(previous_counters)
+    stream_limit = Keyword.get(opts, :stream_limit)
+    collect_streams? = stream_limit != 0
 
-    streams =
-      current
-      |> Enum.map(fn {name, stats} ->
+    {streams, total_delta_bytes, total_delta_segments, stream_count, tracked_stream_count} =
+      current_counters
+      |> normalized_counters()
+      |> Enum.reduce({[], 0, 0, 0, 0}, fn %{name: name} = stats,
+                                          {streams, total_bytes, total_segments, stream_count,
+                                           tracked_count} ->
         previous_stats = Map.get(previous, name, %{})
         delta_bytes = non_negative_delta(stats[:bytes], previous_stats[:bytes])
         delta_segments = non_negative_delta(stats[:segments], previous_stats[:segments])
+        tracked_count = tracked_count + 1
 
         if delta_bytes > 0 or delta_segments > 0 do
           bytes_per_second = rate_per_second(delta_bytes, interval_ms)
+          stream_count = stream_count + 1
+          total_bytes = total_bytes + delta_bytes
+          total_segments = total_segments + delta_segments
 
-          %{
-            name: name,
-            bitsPerSecond: bytes_per_second * 8,
-            bytesPerSecond: bytes_per_second,
-            deltaBytes: delta_bytes,
-            deltaSegments: delta_segments,
-            totalBytes: integer_value(stats[:bytes]),
-            totalSegments: integer_value(stats[:segments]),
-            lastSegmentUnixMs: stats[:lastSegmentUnixMs]
-          }
+          streams =
+            if collect_streams? do
+              [
+                %{
+                  name: name,
+                  bitsPerSecond: bytes_per_second * 8,
+                  bytesPerSecond: bytes_per_second,
+                  deltaBytes: delta_bytes,
+                  deltaSegments: delta_segments,
+                  totalBytes: integer_value(stats[:bytes]),
+                  totalSegments: integer_value(stats[:segments]),
+                  lastSegmentUnixMs: stats[:lastSegmentUnixMs]
+                }
+                | streams
+              ]
+            else
+              streams
+            end
+
+          {streams, total_bytes, total_segments, stream_count, tracked_count}
+        else
+          {streams, total_bytes, total_segments, stream_count, tracked_count}
         end
       end)
-      |> Enum.reject(&is_nil/1)
-      |> Enum.sort_by(&{-&1.bitsPerSecond, &1.name})
 
-    total_delta_bytes = Enum.reduce(streams, 0, &(&1.deltaBytes + &2))
-    total_delta_segments = Enum.reduce(streams, 0, &(&1.deltaSegments + &2))
+    streams =
+      streams
+      |> Enum.sort_by(&{-&1.bitsPerSecond, &1.name})
+      |> limit_streams(stream_limit)
+
     total_bytes_per_second = rate_per_second(total_delta_bytes, interval_ms)
-    stream_count = length(streams)
-    streams = limit_streams(streams, Keyword.get(opts, :stream_limit))
 
     %{
       collectedAt: iso8601_ms(now_ms),
       unixMs: now_ms,
       intervalMs: interval_ms,
       streamCount: stream_count,
-      trackedStreamCount: map_size(current),
+      trackedStreamCount: tracked_stream_count,
       returnedStreamCount: length(streams),
       totalBitsPerSecond: total_bytes_per_second * 8,
       totalBytesPerSecond: total_bytes_per_second,
@@ -133,7 +152,7 @@ defmodule SesameDvr.StreamBitrateHistory do
         detail_retention_ms: detail_retention_ms,
         stream_limit: stream_limit,
         samples: load_samples(path, retention_ms, detail_retention_ms, stream_limit),
-        previous_counters: DiskFlowMetrics.archive_stream_counters(),
+        previous_counters: DiskFlowMetrics.archive_stream_counters(sort?: false),
         previous_unix_ms: now_ms,
         last_rewrite_ms: System.monotonic_time(:millisecond),
         history_json_cache: %{}
@@ -173,7 +192,7 @@ defmodule SesameDvr.StreamBitrateHistory do
 
   defp record_sample(state) do
     now_ms = System.system_time(:millisecond)
-    current_counters = DiskFlowMetrics.archive_stream_counters()
+    current_counters = DiskFlowMetrics.archive_stream_counters(sort?: false)
 
     sample =
       sample_from_counters(
@@ -575,6 +594,12 @@ defmodule SesameDvr.StreamBitrateHistory do
   end
 
   defp counters_by_name(_counters), do: %{}
+
+  defp normalized_counters(counters) when is_list(counters) do
+    Enum.flat_map(counters, &normalize_counter/1)
+  end
+
+  defp normalized_counters(_counters), do: []
 
   defp normalize_counter(%{name: name} = counter) when is_binary(name) do
     [

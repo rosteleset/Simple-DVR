@@ -6984,8 +6984,7 @@ fn nif_native_disk_flow_counters<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
 
 #[rustler::nif]
 fn nif_native_archive_stream_counters<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
-    let mut counters = native_disk_flow_archive_stream_counters();
-    counters.sort_by(|left, right| left.0.cmp(&right.0));
+    let counters = native_disk_flow_archive_stream_counters();
 
     let terms = counters
         .iter()

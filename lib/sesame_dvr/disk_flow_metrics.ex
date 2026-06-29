@@ -161,12 +161,13 @@ defmodule SesameDvr.DiskFlowMetrics do
     |> merge_native_counters(FFmpegIngest.native_disk_flow_counters())
   end
 
-  def archive_stream_counters do
+  def archive_stream_counters(opts \\ []) do
     table = ensure_table()
+    sort? = Keyword.get(opts, :sort?, true)
 
     beam_counters =
       table
-      |> :ets.tab2list()
+      |> archive_stream_counter_entries()
       |> Enum.reduce(%{}, &archive_stream_counter_entry/2)
 
     FFmpegIngest.native_archive_stream_counters()
@@ -180,7 +181,7 @@ defmodule SesameDvr.DiskFlowMetrics do
         archiveCommitUnixMs: Map.get(stats, :archiveCommitUnixMs)
       }
     end)
-    |> Enum.sort_by(& &1.name)
+    |> maybe_sort_archive_stream_counters(sort?)
   end
 
   def input_retry_counters do
@@ -338,6 +339,16 @@ defmodule SesameDvr.DiskFlowMetrics do
 
   defp archive_stream_last_segment_key(camera_name),
     do: {:archive_stream_last_segment_unix_ms, camera_name}
+
+  defp archive_stream_counter_entries(table) do
+    :ets.match_object(table, {{:archive_stream_bytes, :_}, :_}) ++
+      :ets.match_object(table, {{:archive_stream_segments, :_}, :_}) ++
+      :ets.match_object(table, {{:archive_stream_last_segment_unix_ms, :_}, :_}) ++
+      :ets.match_object(table, {{:archive_commit_unix_ms, :_}, :_})
+  end
+
+  defp maybe_sort_archive_stream_counters(counters, true), do: Enum.sort_by(counters, & &1.name)
+  defp maybe_sort_archive_stream_counters(counters, _sort?), do: counters
 
   defp native_archive_stream_counter_entry(%{} = counter, acc) do
     name = native_counter_value(counter, :name)
