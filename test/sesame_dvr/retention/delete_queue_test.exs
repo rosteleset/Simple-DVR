@@ -2385,8 +2385,13 @@ defmodule SesameDvr.Retention.DeleteQueueTest do
     send(pid, :drain)
 
     assert wait_until(fn ->
-             %{pending: pending, deletedDirs: deleted_dirs} = GenServer.call(pid, :stats, 5_000)
-             pending == 0 and deleted_dirs == 1
+             %{
+               pending: pending,
+               deletedDirs: deleted_dirs,
+               completedCacheSize: completed_cache_size
+             } = GenServer.call(pid, :stats, 5_000)
+
+             pending == 0 and deleted_dirs == 1 and completed_cache_size == 0
            end)
 
     assert %{recoveredTasks: 0, recoveredCompletedTasks: 0} =

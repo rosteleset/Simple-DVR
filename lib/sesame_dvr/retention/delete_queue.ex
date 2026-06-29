@@ -470,6 +470,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
       opts
       |> pending_journal_enqueue_opts()
       |> Keyword.put(:defer_actual_index_mark?, true)
+      |> Keyword.put(:trace_enabled?, TraceRegistry.enabled?())
 
     if indexed_retention_enqueue_many?(tasks) do
       enqueue_many_indexed_retention_tasks(state, tasks, enqueue_opts, server_started_us)
@@ -647,7 +648,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
             %{state | tasks: tasks}
           end
 
-        trace_delete_queue_enqueued(type, task, key)
+        trace_delete_queue_enqueued(type, task, key, opts)
         {state, :accepted, nil, nil}
 
       enforce_queue_limits?(opts) and queued_type_limit_exhausted?(state, type) ->
@@ -683,7 +684,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
             {state, actual_index_mark_entry(actual_index_mark)}
           end
 
-        trace_delete_queue_enqueued(type, task, key)
+        trace_delete_queue_enqueued(type, task, key, opts)
         {state, :accepted, actual_index_mark_entry, preview_actual_pending_entry(task)}
     end
   end
@@ -1569,7 +1570,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
           end
           |> put_task_indexes(key)
 
-        trace_delete_queue_enqueued(type, task, key)
+        trace_delete_queue_enqueued(type, task, key, opts)
         {state, :accepted}
 
       not actual_index_task? and
@@ -1635,7 +1636,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
               {state, mark_timings, actual_index_mark_entry}
             end
 
-          trace_delete_queue_enqueued(type, task, key)
+          trace_delete_queue_enqueued(type, task, key, opts)
 
           result =
             enqueue_accept_result(
@@ -2686,7 +2687,9 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp apply_worker_result(state, task, {:ok, counters}) do
     :ok = mark_delete_done(task, state)
-    {apply_successful_delete(state, task, counters), :dispatch}
+
+    {apply_successful_delete(state, task, counters, trace_enabled?: TraceRegistry.enabled?()),
+     :dispatch}
   end
 
   defp apply_worker_result(state, tasks, {:file_batch, counters}) when is_map(counters) do
@@ -2707,11 +2710,17 @@ defmodule SesameDvr.Retention.DeleteQueue do
   end
 
   defp apply_worker_result(state, _tasks, {:indexed_batch, results}) do
-    apply_batch_worker_results(state, results, actual_committed?: true)
+    apply_batch_worker_results(state, results,
+      actual_committed?: true,
+      trace_enabled?: TraceRegistry.enabled?()
+    )
   end
 
   defp apply_worker_result(state, _tasks, {:batch, results}) do
-    apply_batch_worker_results(state, results, actual_committed?: false)
+    apply_batch_worker_results(state, results,
+      actual_committed?: false,
+      trace_enabled?: TraceRegistry.enabled?()
+    )
   end
 
   defp apply_worker_result(state, task, {:error, reason}) do
@@ -2736,7 +2745,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
       Enum.reduce(results, {state, 0, []}, fn
         {task, {:ok, counters}}, {state, failed_count, done_tasks} ->
           {
-            apply_successful_delete(state, task, counters),
+            apply_successful_delete(state, task, counters, opts),
             failed_count,
             [task | done_tasks]
           }
@@ -4213,8 +4222,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
       not String.ends_with?(path, "/..")
   end
 
-  defp apply_successful_delete(state, task, counters) do
-    trace_delete_queue_deleted(task, counters)
+  defp apply_successful_delete(state, task, counters, opts) do
+    trace_delete_queue_deleted(task, counters, opts)
 
     state
     |> maybe_drop_child_file_tasks_after_dir_delete(task, counters)
@@ -4402,17 +4411,29 @@ defmodule SesameDvr.Retention.DeleteQueue do
     state
   end
 
-  defp put_completed_key(state, %{type: type, path: path}) when type in [:dir, :indexed_dir] do
+  defp put_completed_key(state, %{type: type} = task) when type in [:dir, :indexed_dir] do
+    if indexed_retention_delete_task?(task) do
+      # Indexed retention is guarded by HIDX/PIDX Actual statuses
+      # (queued/active/deleted). Keeping a duplicate hour-dir tombstone here just
+      # grows DeleteQueue state and repeats pruning work.
+      state
+    else
+      put_generic_completed_dir_key(state, task)
+    end
+  end
+
+  defp put_completed_key(state, _task), do: state
+
+  defp put_generic_completed_dir_key(state, %{path: path}) when is_binary(path) do
     ttl_ms = state.completed_cache_ttl_ms
     max_size = state.completed_cache_max
 
     if ttl_ms <= 0 or max_size <= 0 do
       state
     else
-      # Catalog tombstones are applied from DeleteQueue feedback after physical
-      # deletion. Keep a bounded completed cache so stale catalog reads do not
-      # keep touching the filesystem for paths we already removed or observed
-      # missing while that feedback/materialization catches up.
+      # Generic path deletes do not have HIDX/PIDX Actual statuses. Keep a
+      # bounded completed cache so stale callers do not keep touching the
+      # filesystem for paths we already removed or observed missing.
       now_ms = System.monotonic_time(:millisecond)
       key = task_key(:dir, path)
       expires_ms = now_ms + ttl_ms
@@ -4430,7 +4451,7 @@ defmodule SesameDvr.Retention.DeleteQueue do
     end
   end
 
-  defp put_completed_key(state, _task), do: state
+  defp put_generic_completed_dir_key(state, _task), do: state
 
   defp completed_key?(state, key), do: Map.has_key?(state.completed_keys, key)
 
@@ -4449,8 +4470,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
         %{state | completed_keys: completed_keys, completed_order: completed_order}
         |> prune_completed_cache(now_ms)
 
-      _other ->
-        state
+      {{:value, entry}, completed_order} ->
+        %{state | completed_order: :queue.in_r(entry, completed_order)}
     end
   end
 
@@ -4500,8 +4521,8 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   defp valid_task?(_task), do: false
 
-  defp trace_delete_queue_enqueued(type, task, key) do
-    if TraceRegistry.enabled?() do
+  defp trace_delete_queue_enqueued(type, task, key, opts) do
+    if delete_queue_trace_enabled?(opts) do
       TraceRegistry.capture_or_event(
         delete_trace_kind(type),
         delete_trace_object(task),
@@ -4518,8 +4539,15 @@ defmodule SesameDvr.Retention.DeleteQueue do
     end
   end
 
-  defp trace_delete_queue_deleted(task, counters) do
-    if TraceRegistry.enabled?() do
+  defp delete_queue_trace_enabled?(opts) do
+    case Keyword.fetch(opts, :trace_enabled?) do
+      {:ok, value} -> value == true
+      :error -> TraceRegistry.enabled?()
+    end
+  end
+
+  defp trace_delete_queue_deleted(task, counters, opts) do
+    if delete_queue_trace_enabled?(opts) do
       TraceRegistry.event_for_path(Map.get(task, :path), :delete_queue_deleted, %{
         taskType: Map.get(task, :type),
         metric: Map.get(task, :metric),
