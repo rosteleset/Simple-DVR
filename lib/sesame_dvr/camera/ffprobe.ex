@@ -38,7 +38,10 @@ defmodule SesameDvr.Camera.FFprobe do
             {:ok, pid}
 
           {:error, reason} ->
-            :ok = FFprobeStore.cancel(camera.name, camera.source)
+            safe_store_call(camera, "cancel after start failure", fn ->
+              FFprobeStore.cancel(camera.name, camera.source)
+            end)
+
             message = "failed to start ffprobe task: #{inspect(reason)}"
             Logger.warning("#{camera.name} #{message}")
             FFmpegLogStore.append(camera.name, :warning, message, %{source: "ffprobe"})
@@ -244,7 +247,10 @@ defmodule SesameDvr.Camera.FFprobe do
 
   defp persist_and_log(%Camera{} = camera, %{status: "ok"} = result) do
     if current_camera?(camera) do
-      :ok = FFprobeStore.complete(camera.name, camera.source, result)
+      safe_store_call(camera, "complete ok result", fn ->
+        FFprobeStore.complete(camera.name, camera.source, result)
+      end)
+
       Logger.info("ffprobe completed for #{camera.name}: #{probe_summary(result)}")
 
       FFmpegLogStore.append(camera.name, :info, "ffprobe completed: #{probe_summary(result)}", %{
@@ -261,7 +267,9 @@ defmodule SesameDvr.Camera.FFprobe do
         }
       )
     else
-      :ok = FFprobeStore.cancel(camera.name, camera.source)
+      safe_store_call(camera, "cancel stale ok result", fn ->
+        FFprobeStore.cancel(camera.name, camera.source)
+      end)
     end
 
     :ok
@@ -269,7 +277,10 @@ defmodule SesameDvr.Camera.FFprobe do
 
   defp persist_and_log(%Camera{} = camera, %{status: "error"} = result) do
     if current_camera?(camera) do
-      :ok = FFprobeStore.complete(camera.name, camera.source, result)
+      safe_store_call(camera, "complete error result", fn ->
+        FFprobeStore.complete(camera.name, camera.source, result)
+      end)
+
       Logger.warning("ffprobe failed for #{camera.name}: #{result.error}")
 
       FFmpegLogStore.append(camera.name, :warning, "ffprobe failed: #{result.error}", %{
@@ -282,10 +293,34 @@ defmodule SesameDvr.Camera.FFprobe do
         camera: camera.name
       })
     else
-      :ok = FFprobeStore.cancel(camera.name, camera.source)
+      safe_store_call(camera, "cancel stale error result", fn ->
+        FFprobeStore.cancel(camera.name, camera.source)
+      end)
     end
 
     :ok
+  end
+
+  defp safe_store_call(%Camera{} = camera, action, fun) when is_function(fun, 0) do
+    case fun.() do
+      :ok ->
+        :ok
+
+      other ->
+        Logger.warning("ffprobe store #{action} for #{camera.name} returned #{inspect(other)}")
+        :ok
+    end
+  catch
+    :exit, reason ->
+      Logger.warning("ffprobe store #{action} for #{camera.name} failed: #{inspect(reason)}")
+      :ok
+
+    kind, reason ->
+      Logger.warning(
+        "ffprobe store #{action} for #{camera.name} failed: #{inspect({kind, reason})}"
+      )
+
+      :ok
   end
 
   defp current_camera?(%Camera{} = camera) do

@@ -155,7 +155,7 @@ defmodule SesameDvr.Camera.FFprobeStore do
         |> Map.put(:running, false)
         |> Map.put(:completed_at_ms, System.monotonic_time(:millisecond))
 
-      {:reply, :ok, put_entry(state, camera_name, next_entry)}
+      {:reply, :ok, put_entry(state, camera_name, next_entry, persist?: :deferred)}
     else
       {:reply, :ok, state}
     end
@@ -194,7 +194,8 @@ defmodule SesameDvr.Camera.FFprobeStore do
     entry = Map.get(state.entries, camera_name, %{})
 
     if same_probe?(entry, source) do
-      {:reply, :ok, put_entry(state, camera_name, Map.put(entry, :running, false))}
+      {:reply, :ok,
+       put_entry(state, camera_name, Map.put(entry, :running, false), persist?: :deferred)}
     else
       {:reply, :ok, state}
     end
