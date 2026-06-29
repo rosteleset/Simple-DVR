@@ -870,6 +870,10 @@ defmodule SesameDvr.Retention.Scheduler do
       actualCandidateLookupMs: Map.get(report, :actual_candidate_lookup_ms, 0),
       actualCandidateLookupCount: Map.get(report, :actual_candidate_lookup_count, 0),
       actualCandidateLookupConcurrency: Map.get(report, :actual_candidate_lookup_concurrency, 0),
+      actualHidxPlanMs: Map.get(report, :actual_hidx_plan_ms, 0),
+      actualHidxPlanCount: Map.get(report, :actual_hidx_plan_count, 0),
+      actualPidxPlanMs: Map.get(report, :actual_pidx_plan_ms, 0),
+      actualPidxPlanCount: Map.get(report, :actual_pidx_plan_count, 0),
       deleteQueueEnqueueMs: Map.get(report, :delete_queue_enqueue_ms, 0),
       deleteQueueEnqueueCount: Map.get(report, :delete_queue_enqueue_count, 0),
       deleteQueueEnqueueServerMs: Map.get(report, :delete_queue_enqueue_server_ms, 0),
@@ -981,6 +985,10 @@ defmodule SesameDvr.Retention.Scheduler do
         :"#{prefix}_actual_candidate_lookup_concurrency",
         Map.get(report, :actual_candidate_lookup_concurrency, 0)
       ),
+      field(:"#{prefix}_actual_hidx_plan_ms", Map.get(report, :actual_hidx_plan_ms, 0)),
+      field(:"#{prefix}_actual_hidx_plan_count", Map.get(report, :actual_hidx_plan_count, 0)),
+      field(:"#{prefix}_actual_pidx_plan_ms", Map.get(report, :actual_pidx_plan_ms, 0)),
+      field(:"#{prefix}_actual_pidx_plan_count", Map.get(report, :actual_pidx_plan_count, 0)),
       field(:"#{prefix}_delete_queue_enqueue_ms", Map.get(report, :delete_queue_enqueue_ms, 0)),
       field(
         :"#{prefix}_delete_queue_enqueue_count",

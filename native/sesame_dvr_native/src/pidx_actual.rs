@@ -718,7 +718,7 @@ pub fn retention_plan<'a>(
     cutoff_ms: i64,
     limit: u64,
     actual_ttl_ms: i64,
-    disk_mirror_ttl_ms: i64,
+    _disk_mirror_ttl_ms: i64,
 ) -> NifResult<Term<'a>> {
     if volume_id.is_empty() || volume_root.is_empty() || camera.is_empty() {
         let empty: Vec<Term<'a>> = Vec::new();
@@ -738,43 +738,25 @@ pub fn retention_plan<'a>(
         limit as usize
     };
 
-    let mut summaries = {
-        let mut state = STATE.lock().unwrap();
-        let camera_loaded = ensure_camera_loaded(
-            env,
-            &mut state,
-            &camera_key,
-            &volume_id,
-            &volume_root,
-            &writer_id,
-            &camera,
-            &camera_pidx_path,
-            now,
-            actual_ttl_ms,
-            disk_mirror_ttl_ms,
-        );
-        if !camera_loaded {
-            Vec::new()
-        } else {
-            state
-                .cameras
-                .get(&camera_key)
-                .map(|camera_state| {
-                    camera_state
-                        .hours
-                        .values()
-                        .filter(|summary| {
-                            summary
-                                .from_unix_ms
-                                .map(|from_unix_ms| from_unix_ms < cutoff_ms)
-                                .unwrap_or(false)
-                        })
-                        .cloned()
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default()
-        }
-    };
+    let mut summaries = retention_plan_camera_summaries(
+        env,
+        &camera_key,
+        &volume_id,
+        &volume_root,
+        &writer_id,
+        &camera,
+        &camera_pidx_path,
+        now,
+        actual_ttl_ms,
+    )
+    .into_iter()
+    .filter(|summary| {
+        summary
+            .from_unix_ms
+            .map(|from_unix_ms| from_unix_ms < cutoff_ms)
+            .unwrap_or(false)
+    })
+    .collect::<Vec<_>>();
 
     summaries.sort_by(|left, right| {
         left.from_unix_ms
@@ -784,71 +766,61 @@ pub fn retention_plan<'a>(
     });
 
     let mut tasks = Vec::new();
-    {
-        let mut state = STATE.lock().unwrap();
+    for summary in summaries {
+        if tasks.len() >= max {
+            break;
+        }
 
-        for summary in summaries {
+        let preview_dir_abs = absolute_from_root(&volume_root, &summary.preview_dir);
+        let hour_pidx_path =
+            preview_hour_pidx_path_from_summary(&preview_dir_abs, &summary, &writer_id);
+        let hour_key_struct = HourKey {
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
+            hour_key: summary.hour_key.clone(),
+        };
+
+        let Some(hour) = retention_plan_hour_state(
+            env,
+            &hour_key_struct,
+            &volume_id,
+            &volume_root,
+            &writer_id,
+            &camera,
+            &summary.hour_key,
+            &summary.preview_dir,
+            &hour_pidx_path,
+            now,
+            actual_ttl_ms,
+        ) else {
+            continue;
+        };
+
+        for entry in sorted_previews(&hour.previews)
+            .into_iter()
+            .filter(preview_entry_present)
+            .filter(|entry| entry.unix_ms < cutoff_ms)
+        {
             if tasks.len() >= max {
                 break;
             }
 
-            let preview_dir_abs = absolute_from_root(&volume_root, &summary.preview_dir);
-            let hour_pidx_path =
-                preview_hour_pidx_path_from_summary(&preview_dir_abs, &summary, &writer_id);
-            let hour_key_struct = HourKey {
+            let path = absolute_from_root(&volume_root, &entry.path);
+            if path.is_empty() {
+                continue;
+            }
+
+            tasks.push(PidxRetentionPlanTask {
+                path,
+                bytes: entry.size,
                 volume_id: volume_id.clone(),
+                volume_root: volume_root.clone(),
+                writer_id: writer_id.clone(),
                 camera: camera.clone(),
                 hour_key: summary.hour_key.clone(),
-            };
-
-            if !ensure_hour_loaded(
-                env,
-                &mut state,
-                &hour_key_struct,
-                &volume_id,
-                &volume_root,
-                &writer_id,
-                &camera,
-                &summary.hour_key,
-                &summary.preview_dir,
-                &hour_pidx_path,
-                now,
-                actual_ttl_ms,
-                disk_mirror_ttl_ms,
-            ) {
-                continue;
-            }
-
-            let Some(hour) = state.hours.get(&hour_key_struct) else {
-                continue;
-            };
-
-            for entry in sorted_previews(&hour.previews)
-                .into_iter()
-                .filter(preview_entry_present)
-                .filter(|entry| entry.unix_ms < cutoff_ms)
-            {
-                if tasks.len() >= max {
-                    break;
-                }
-
-                let path = absolute_from_root(&volume_root, &entry.path);
-                if path.is_empty() {
-                    continue;
-                }
-
-                tasks.push(PidxRetentionPlanTask {
-                    path,
-                    bytes: entry.size,
-                    volume_id: volume_id.clone(),
-                    volume_root: volume_root.clone(),
-                    writer_id: writer_id.clone(),
-                    camera: camera.clone(),
-                    hour_key: summary.hour_key.clone(),
-                    format: entry.format,
-                    unix_ms: entry.unix_ms,
-                });
-            }
+                format: entry.format,
+                unix_ms: entry.unix_ms,
+            });
         }
     }
 
@@ -862,6 +834,289 @@ pub fn retention_plan<'a>(
     }
 
     pidx_retention_plan_term(env, tasks)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn retention_plan_camera_summaries(
+    env: Env<'_>,
+    key: &CameraKey,
+    volume_id: &str,
+    volume_root: &str,
+    writer_id: &str,
+    camera: &str,
+    camera_pidx_path: &str,
+    now: i64,
+    actual_ttl_ms: i64,
+) -> Vec<PreviewHourSummary> {
+    {
+        let mut state = STATE.lock().unwrap();
+        state.reads = state.reads.saturating_add(1);
+        let needs_load = state
+            .cameras
+            .get(key)
+            .map(pidx_camera_needs_disk_read)
+            .unwrap_or(true);
+
+        if !needs_load {
+            state.hits = state.hits.saturating_add(1);
+            return state
+                .cameras
+                .get_mut(key)
+                .map(|camera_state| {
+                    camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
+                    camera_state.hours.values().cloned().collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+        }
+
+        state.misses = state.misses.saturating_add(1);
+    }
+
+    let loaded = match load_camera_from_pidx(
+        env,
+        camera_pidx_path,
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+    ) {
+        Ok((camera_state, header, _bytes)) => Ok((camera_state, header)),
+        Err(_reason) => Err(pidx_failed_load_baseline(camera_pidx_path)),
+    };
+
+    let mut state = STATE.lock().unwrap();
+    let needs_load = state
+        .cameras
+        .get(key)
+        .map(pidx_camera_needs_disk_read)
+        .unwrap_or(true);
+
+    if !needs_load {
+        return state
+            .cameras
+            .get_mut(key)
+            .map(|camera_state| {
+                camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
+                camera_state.hours.values().cloned().collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+    }
+
+    match loaded {
+        Ok((mut camera_state, header)) => {
+            if let Some(existing) = state.cameras.get(key).cloned() {
+                camera_state.generation = camera_state.generation.max(existing.generation);
+                camera_state.updated_ms = camera_state.updated_ms.max(existing.updated_ms);
+                camera_state.expires_at_ms = camera_state.expires_at_ms.max(existing.expires_at_ms);
+                for (hour_key, summary) in existing.hours {
+                    camera_state.hours.insert(hour_key, summary);
+                }
+                for hour_key in existing.deleted_hours {
+                    camera_state.deleted_hours.insert(hour_key);
+                }
+                camera_state.dirty = existing.dirty;
+                camera_state.disk_synced =
+                    !camera_state.dirty && camera_state.disk_generation >= camera_state.generation;
+            }
+            camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
+            camera_state.disk_baseline = PidxDiskBaselineState::Present;
+            if header.generation > 0 {
+                camera_state.disk_generation = header.generation;
+                camera_state.disk_synced =
+                    !camera_state.dirty && camera_state.disk_generation >= camera_state.generation;
+            }
+            let summaries = camera_state.hours.values().cloned().collect::<Vec<_>>();
+            state.cameras.insert(key.clone(), camera_state);
+            summaries
+        }
+        Err(PidxDiskBaselineState::KnownMissing) => match state.cameras.get_mut(key) {
+            Some(camera_state) => {
+                camera_state.disk_baseline = PidxDiskBaselineState::KnownMissing;
+                camera_state.disk_synced = !camera_state.dirty;
+                camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
+                camera_state.hours.values().cloned().collect::<Vec<_>>()
+            }
+            None => {
+                let camera_state = empty_camera_state(
+                    volume_id,
+                    volume_root,
+                    writer_id,
+                    camera,
+                    camera_pidx_path,
+                    PidxDiskBaselineState::KnownMissing,
+                    now,
+                    actual_ttl_ms,
+                );
+                state.cameras.insert(key.clone(), camera_state);
+                Vec::new()
+            }
+        },
+        Err(_baseline) => {
+            state.load_failures = state.load_failures.saturating_add(1);
+            match state.cameras.get_mut(key) {
+                Some(camera_state) => {
+                    camera_state.disk_baseline = PidxDiskBaselineState::LoadFailed;
+                    camera_state.disk_synced = false;
+                    camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
+                }
+                None => {
+                    state.cameras.insert(
+                        key.clone(),
+                        empty_camera_state(
+                            volume_id,
+                            volume_root,
+                            writer_id,
+                            camera,
+                            camera_pidx_path,
+                            PidxDiskBaselineState::LoadFailed,
+                            now,
+                            actual_ttl_ms,
+                        ),
+                    );
+                }
+            }
+            Vec::new()
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn retention_plan_hour_state(
+    env: Env<'_>,
+    key: &HourKey,
+    volume_id: &str,
+    volume_root: &str,
+    writer_id: &str,
+    camera: &str,
+    hour_key: &str,
+    preview_dir: &str,
+    hour_pidx_path: &str,
+    now: i64,
+    actual_ttl_ms: i64,
+) -> Option<PidxHourState> {
+    {
+        let mut state = STATE.lock().unwrap();
+        state.reads = state.reads.saturating_add(1);
+        let needs_load = state
+            .hours
+            .get(key)
+            .map(pidx_hour_needs_disk_read)
+            .unwrap_or(true);
+
+        if !needs_load {
+            state.hits = state.hits.saturating_add(1);
+            return state.hours.get_mut(key).map(|hour| {
+                hour.expires_at_ms = expires_at(now, actual_ttl_ms);
+                hour.clone()
+            });
+        }
+
+        state.misses = state.misses.saturating_add(1);
+    }
+
+    let loaded = match load_hour_from_pidx(
+        env,
+        hour_pidx_path,
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+        hour_key,
+        preview_dir,
+    ) {
+        Ok((hour, header, _bytes)) => Ok((hour, header)),
+        Err(_reason) => Err(pidx_failed_load_baseline(hour_pidx_path)),
+    };
+
+    let mut state = STATE.lock().unwrap();
+    let needs_load = state
+        .hours
+        .get(key)
+        .map(pidx_hour_needs_disk_read)
+        .unwrap_or(true);
+
+    if !needs_load {
+        return state.hours.get_mut(key).map(|hour| {
+            hour.expires_at_ms = expires_at(now, actual_ttl_ms);
+            hour.clone()
+        });
+    }
+
+    match loaded {
+        Ok((mut hour, header)) => {
+            if let Some(existing) = state.hours.get(key).cloned() {
+                hour.generation = hour.generation.max(existing.generation);
+                hour.updated_ms = hour.updated_ms.max(existing.updated_ms);
+                hour.expires_at_ms = hour.expires_at_ms.max(existing.expires_at_ms);
+                hour.deleted = existing.deleted;
+                for (preview_key, preview) in existing.previews {
+                    hour.previews.insert(preview_key, preview);
+                }
+                hour.dirty = existing.dirty;
+                hour.disk_synced = !hour.dirty && hour.disk_generation >= hour.generation;
+            }
+            hour.expires_at_ms = expires_at(now, actual_ttl_ms);
+            hour.disk_baseline = PidxDiskBaselineState::Present;
+            if header.generation > 0 {
+                hour.disk_generation = header.generation;
+                hour.disk_synced = !hour.dirty && hour.disk_generation >= hour.generation;
+            }
+            state.hours.insert(key.clone(), hour.clone());
+            Some(hour)
+        }
+        Err(PidxDiskBaselineState::KnownMissing) => match state.hours.get_mut(key) {
+            Some(hour) => {
+                hour.disk_baseline = PidxDiskBaselineState::KnownMissing;
+                hour.disk_synced = !hour.dirty;
+                hour.expires_at_ms = expires_at(now, actual_ttl_ms);
+                Some(hour.clone())
+            }
+            None => {
+                let hour = empty_hour_state(
+                    volume_id,
+                    volume_root,
+                    writer_id,
+                    camera,
+                    hour_key,
+                    preview_dir,
+                    hour_pidx_path,
+                    PidxDiskBaselineState::KnownMissing,
+                    now,
+                    actual_ttl_ms,
+                );
+                state.hours.insert(key.clone(), hour.clone());
+                Some(hour)
+            }
+        },
+        Err(_baseline) => {
+            state.load_failures = state.load_failures.saturating_add(1);
+            match state.hours.get_mut(key) {
+                Some(hour) => {
+                    hour.disk_baseline = PidxDiskBaselineState::LoadFailed;
+                    hour.disk_synced = false;
+                    hour.expires_at_ms = expires_at(now, actual_ttl_ms);
+                }
+                None => {
+                    state.hours.insert(
+                        key.clone(),
+                        empty_hour_state(
+                            volume_id,
+                            volume_root,
+                            writer_id,
+                            camera,
+                            hour_key,
+                            preview_dir,
+                            hour_pidx_path,
+                            PidxDiskBaselineState::LoadFailed,
+                            now,
+                            actual_ttl_ms,
+                        ),
+                    );
+                }
+            }
+            None
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -4241,6 +4241,9 @@
     return [
       `summary ${formatMs(archive.catalogSummaryCheckMs)} / ${formatCount(archive.catalogSummaryCheckCount)}`,
       `candidate ${formatMs(archive.candidateHourBuildMs)} / ${formatCount(archive.candidateHourBuildCount)}`,
+      `actual wall ${formatMs(archive.actualCandidateLookupMs)} / ${formatCount(archive.actualCandidateLookupCount)} @ ${formatCount(archive.actualCandidateLookupConcurrency)}`,
+      `HIDX actual ${formatMs(archive.actualHidxPlanMs)} / ${formatCount(archive.actualHidxPlanCount)}`,
+      `PIDX actual ${formatMs(archive.actualPidxPlanMs)} / ${formatCount(archive.actualPidxPlanCount)}`,
       `workset ${formatMs(archive.cameraWorksetLoadMs)} / ${formatCount(archive.cameraWorksetLoadCount)}`,
       `total ${formatMs(archive.hourDirLookupMs)} / ${formatCount(archive.hourDirLookupCount)}`,
       `fs fallback ${formatMs(archive.filesystemFallbackMs)} / ${formatCount(archive.filesystemFallbackCount)}`
