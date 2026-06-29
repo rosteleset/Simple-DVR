@@ -7201,6 +7201,16 @@ fn nif_actual_index_state_stats<'a>(
 }
 
 #[rustler::nif]
+fn nif_actual_index_configure_cidx_materializer(
+    enabled: bool,
+    interval_ms: u64,
+    limit: u64,
+) -> Atom {
+    actual_index_state::configure_cidx_materializer(enabled, interval_ms, limit);
+    atoms::ok()
+}
+
+#[rustler::nif]
 fn nif_actual_index_segment_committed(
     volume_id: String,
     camera: String,

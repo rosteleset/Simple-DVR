@@ -7,6 +7,7 @@ defmodule SesameDvr.RuntimeTuning do
   alias SesameDvr.Retention.DeleteQueue
   alias SesameDvr.Retention.Scheduler
   alias SesameDvr.RuntimeEnv
+  alias SesameDvr.Storage.ActualIndexState
 
   @originals_key {__MODULE__, :originals}
   @app :sesame_dvr
@@ -936,6 +937,30 @@ defmodule SesameDvr.RuntimeTuning do
       min: 0,
       default: 268_435_456,
       apply: :app_env
+    },
+    %{
+      key: "actual_index_cidx_materializer_enabled",
+      label: "CIDX materializer enabled",
+      type: :boolean,
+      default: true,
+      apply: :app_env
+    },
+    %{
+      key: "actual_index_cidx_materializer_interval_ms",
+      label: "CIDX materializer interval, ms",
+      type: :integer,
+      min: 1,
+      default: 5_000,
+      apply: :app_env
+    },
+    %{
+      key: "actual_index_cidx_materializer_limit",
+      label: "CIDX materializer jobs per pass",
+      type: :integer,
+      min: 0,
+      default: 512,
+      limit_zero_unbounded: true,
+      apply: :app_env
     }
   ]
 
@@ -1187,6 +1212,12 @@ defmodule SesameDvr.RuntimeTuning do
       "Максимальное число CIDX disk mirror camera entries. 0 отключает entry limit.",
     "actualIndexState.actual_index_cidx_disk_mirror_max_bytes" =>
       "Memory budget CIDX disk mirror cache. 0 отключает byte limit.",
+    "actualIndexState.actual_index_cidx_materializer_enabled" =>
+      "Включает native CIDX materializer scheduler. Выключайте только для диагностики: CIDX disk mirror перестанет догонять HIDX materialized changes.",
+    "actualIndexState.actual_index_cidx_materializer_interval_ms" =>
+      "Минимальная частота wakeup native CIDX materializer scheduler. Он также может просыпаться раньше по internal notify.",
+    "actualIndexState.actual_index_cidx_materializer_limit" =>
+      "Сколько CIDX materialization jobs брать за один проход. 0 означает без лимита; один job обычно соответствует camera/volume и может содержать несколько hour changes.",
     "recordingStatusCache.recording_status_cache_ttl_ms" =>
       "TTL готовых merged ranges для recording_status/timeline reads. Значение 0 отключает cache path.",
     "recordingStatusCache.recording_status_cache_max_entries" =>
@@ -1354,6 +1385,7 @@ defmodule SesameDvr.RuntimeTuning do
     maybe_restore_scheduler_enabled_from_config(originals)
     apply_native_io_gateway_live_config()
     apply_direct_archive_live_config()
+    ActualIndexState.apply_cidx_materializer_runtime_config()
     :persistent_term.erase(@originals_key)
 
     EventLogStore.append(:warning, "Runtime tuning reset", %{
@@ -1703,6 +1735,10 @@ defmodule SesameDvr.RuntimeTuning do
 
     if Enum.any?(changes, &(&1.section == "directArchive")) do
       apply_direct_archive_live_config()
+    end
+
+    if Enum.any?(changes, &(&1.section == "actualIndexState")) do
+      ActualIndexState.apply_cidx_materializer_runtime_config()
     end
 
     :ok

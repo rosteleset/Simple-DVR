@@ -138,6 +138,21 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> %{status: "unavailable"}
   end
 
+  def actual_index_configure_cidx_materializer(config) when is_map(config) do
+    case nif_actual_index_configure_cidx_materializer(
+           bool_value(config, :actual_index_cidx_materializer_enabled, true),
+           int_value(config, :actual_index_cidx_materializer_interval_ms, 5_000),
+           int_value(config, :actual_index_cidx_materializer_limit, 512)
+         ) do
+      :ok -> :ok
+      other -> {:error, other}
+    end
+  rescue
+    _error -> :ok
+  catch
+    :exit, _reason -> :ok
+  end
+
   def actual_index_segment_committed(
         volume_id,
         camera,
@@ -2600,6 +2615,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _cidx_disk_mirror_max_bytes
        ),
        do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_configure_cidx_materializer(_enabled, _interval_ms, _limit),
+    do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_actual_index_segment_committed(
          _volume_id,

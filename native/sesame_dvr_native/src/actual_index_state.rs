@@ -743,7 +743,7 @@ struct CidxMaterializeResult {
     errors: Vec<String>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct CidxMaterializerConfig {
     enabled: bool,
     interval_ms: u64,
@@ -753,11 +753,34 @@ struct CidxMaterializerConfig {
 impl Default for CidxMaterializerConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
-            interval_ms: 5_000,
-            limit: 512,
+            enabled: env_bool("SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_ENABLED", true),
+            interval_ms: env_u64(
+                "SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_INTERVAL_MS",
+                5_000,
+                1,
+            ),
+            limit: env_u64("SESAME_DVR_ACTUAL_INDEX_CIDX_MATERIALIZER_LIMIT", 512, 0),
         }
     }
+}
+
+fn env_bool(name: &str, default: bool) -> bool {
+    match std::env::var(name) {
+        Ok(value) => match value.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" | "enabled" => true,
+            "0" | "false" | "no" | "off" | "disabled" => false,
+            _ => default,
+        },
+        Err(_) => default,
+    }
+}
+
+fn env_u64(name: &str, default: u64, min: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(default)
+        .max(min)
 }
 
 #[derive(Clone)]
@@ -4083,6 +4106,28 @@ fn notify_hidx_materializer() {
 
 fn notify_cidx_materializer() {
     CIDX_MATERIALIZER_SCHEDULER.notify();
+}
+
+pub fn configure_cidx_materializer(enabled: bool, interval_ms: u64, limit: u64) {
+    let next = CidxMaterializerConfig {
+        enabled,
+        interval_ms: interval_ms.max(1),
+        limit,
+    };
+
+    let changed = {
+        let mut runtime = CIDX_MATERIALIZER_SCHEDULER.runtime.lock().unwrap();
+        if runtime.config == next {
+            false
+        } else {
+            runtime.config = next;
+            true
+        }
+    };
+
+    if changed {
+        CIDX_MATERIALIZER_SCHEDULER.notify();
+    }
 }
 
 fn cidx_materializer_thread_loop() {

@@ -26,8 +26,23 @@ defmodule SesameDvr.Storage.ActualIndexState do
   @default_cidx_actual_max_bytes 512 * 1_024 * 1_024
   @default_cidx_disk_mirror_max_entries 25_000
   @default_cidx_disk_mirror_max_bytes 256 * 1_024 * 1_024
+  @default_cidx_materializer_enabled true
+  @default_cidx_materializer_interval_ms 5_000
+  @default_cidx_materializer_limit 512
 
   def stats, do: FFmpegIngest.actual_index_state_stats(ttl_config())
+
+  def apply_cidx_materializer_runtime_config do
+    FFmpegIngest.actual_index_configure_cidx_materializer(cidx_materializer_runtime_config())
+  end
+
+  def cidx_materializer_runtime_config do
+    %{
+      actual_index_cidx_materializer_enabled: cidx_materializer_enabled?(),
+      actual_index_cidx_materializer_interval_ms: cidx_materializer_interval_ms(),
+      actual_index_cidx_materializer_limit: cidx_materializer_limit()
+    }
+  end
 
   def repair_volume(%Volume{} = volume, opts \\ []) do
     mode = Keyword.get(opts, :catalog_rebuild_mode, "files")
@@ -1195,6 +1210,29 @@ defmodule SesameDvr.Storage.ActualIndexState do
     RuntimeEnv.app_env_int(
       :actual_index_cidx_disk_mirror_max_bytes,
       @default_cidx_disk_mirror_max_bytes,
+      0
+    )
+  end
+
+  defp cidx_materializer_enabled? do
+    RuntimeEnv.app_env_bool(
+      :actual_index_cidx_materializer_enabled,
+      @default_cidx_materializer_enabled
+    )
+  end
+
+  defp cidx_materializer_interval_ms do
+    RuntimeEnv.app_env_int(
+      :actual_index_cidx_materializer_interval_ms,
+      @default_cidx_materializer_interval_ms,
+      1
+    )
+  end
+
+  defp cidx_materializer_limit do
+    RuntimeEnv.app_env_int(
+      :actual_index_cidx_materializer_limit,
+      @default_cidx_materializer_limit,
       0
     )
   end
