@@ -168,7 +168,9 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     volume = %Volume{id: "pidx-legacy-term", root: Path.join(root, "a")}
     camera = "cam-legacy-term"
     hour_key = "2026/05/09/12"
+    stale_term_hour_key = "2026/05/09/13"
     unix_ms = 1_778_342_417_000
+    stale_term_unix_ms = unix_ms + 3_600_000
     writer_id = HourIndex.writer_id_for_volume(volume)
 
     preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
@@ -176,6 +178,12 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     preview_dir = Path.dirname(relative_preview_path)
     legacy_camera_path = legacy_camera_term_path(volume, camera)
     legacy_hour_path = legacy_hour_pidx_path(volume, camera, hour_key)
+
+    stale_term_preview_path =
+      write_adjacent_preview(volume.root, camera, stale_term_hour_key, stale_term_unix_ms, "jpg")
+
+    stale_term_relative_preview_path = Path.relative_to(stale_term_preview_path, volume.root)
+    stale_term_legacy_hour_path = legacy_hour_pidx_path(volume, camera, stale_term_hour_key)
 
     legacy_hour_term_name =
       pidx_filename(volume, ".preview_index.term", ".preview_index.", ".term")
@@ -190,6 +198,22 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
             path: relative_preview_path,
             status: :ready,
             size: 7,
+            settings_hash: "legacy"
+          }
+        ]
+      }
+    })
+
+    write_legacy_hour_pidx(stale_term_legacy_hour_path, %{
+      type: :snapshot,
+      index: %{
+        previews: [
+          %{
+            unix_ms: stale_term_unix_ms,
+            format: :jpg,
+            path: stale_term_relative_preview_path,
+            status: :ready,
+            size: 9,
             settings_hash: "legacy"
           }
         ]
@@ -221,10 +245,13 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     hours = map_get(camera_index, :hours, %{})
     assert [summary] = Map.fetch!(hours, hour_key)
     assert map_get(map_get(summary, :counts, %{}), :jpg) == 1
+    assert [stale_term_summary] = Map.fetch!(hours, stale_term_hour_key)
+    assert map_get(map_get(stale_term_summary, :counts, %{}), :jpg) == 1
 
     assert File.exists?(day_pidx_path(volume, camera, hour_key))
     refute File.exists?(legacy_camera_path)
     refute File.exists?(legacy_hour_path)
+    refute File.exists?(stale_term_legacy_hour_path)
 
     assert PreviewActualIndex.nearest_preview_path(
              storage_config(volume),
@@ -232,6 +259,13 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
              div(unix_ms, 1_000),
              :jpg
            ) == {:ok, preview_path}
+
+    assert PreviewActualIndex.nearest_preview_path(
+             storage_config(volume),
+             camera,
+             div(stale_term_unix_ms, 1_000),
+             :jpg
+           ) == {:ok, stale_term_preview_path}
 
     stats = PreviewActualIndex.stats()
     actual = map_get(map_get(stats, :native, %{}), :actual, %{})
