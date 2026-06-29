@@ -21,11 +21,13 @@ defmodule SesameDvr.SystemMetricsHistory do
   @default_history_json_max_points 2_400
   @max_in_memory_samples @default_history_json_max_points
   @published_snapshot_max_samples 1_024
+  @history_json_cache_clear_interval_ms 300_000
   @min_history_json_max_points 100
   @max_history_json_max_points 20_000
   @snapshot_table :sesame_dvr_system_metrics_history_snapshot
   @json_cache_table :sesame_dvr_system_metrics_history_json_cache
   @snapshot_key :snapshot
+  @history_json_cache_last_clear_key :__last_clear__
   @nginx_pid_cache_key {__MODULE__, :nginx_pid_cache}
   @nginx_pid_cache_ttl_ms 60_000
   @default_range "1h"
@@ -2197,7 +2199,7 @@ defmodule SesameDvr.SystemMetricsHistory do
 
   defp publish_and_return(state) do
     publish_history_snapshot(state)
-    clear_history_json_cache()
+    clear_history_json_cache(:force)
     state
   end
 
@@ -2332,13 +2334,43 @@ defmodule SesameDvr.SystemMetricsHistory do
     ArgumentError -> :error
   end
 
-  defp clear_history_json_cache do
+  defp clear_history_json_cache(mode \\ :throttled)
+
+  defp clear_history_json_cache(:force) do
     case :ets.whereis(@json_cache_table) do
       :undefined -> :ok
-      _tid -> :ets.delete_all_objects(@json_cache_table)
+      tid -> clear_history_json_cache_now(tid)
     end
   rescue
     ArgumentError -> :ok
+  end
+
+  defp clear_history_json_cache(:throttled) do
+    case :ets.whereis(@json_cache_table) do
+      :undefined ->
+        :ok
+
+      tid ->
+        now_ms = System.monotonic_time(:millisecond)
+
+        case :ets.lookup(tid, @history_json_cache_last_clear_key) do
+          [{@history_json_cache_last_clear_key, last_clear_ms}]
+          when is_integer(last_clear_ms) and
+                 now_ms - last_clear_ms < @history_json_cache_clear_interval_ms ->
+            :ok
+
+          _other ->
+            clear_history_json_cache_now(tid, now_ms)
+        end
+    end
+  rescue
+    ArgumentError -> :ok
+  end
+
+  defp clear_history_json_cache_now(tid, now_ms \\ System.monotonic_time(:millisecond)) do
+    :ets.delete_all_objects(tid)
+    :ets.insert(tid, {@history_json_cache_last_clear_key, now_ms})
+    :ok
   end
 
   defp record_sample(state) do
@@ -3404,10 +3436,14 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp compact_in_memory_samples(samples) when is_list(samples) do
-    samples
-    |> Enum.sort_by(&(map_value(&1, :unixMs) || 0))
-    |> downsample_samples(@max_in_memory_samples)
-    |> Enum.sort_by(&(map_value(&1, :unixMs) || 0), :desc)
+    if length(samples) <= @max_in_memory_samples do
+      samples
+    else
+      samples
+      |> Enum.reverse()
+      |> downsample_samples(@max_in_memory_samples)
+      |> Enum.reverse()
+    end
   end
 
   defp compact_in_memory_samples(_samples), do: []

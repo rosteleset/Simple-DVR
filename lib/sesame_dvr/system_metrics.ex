@@ -47,12 +47,16 @@ defmodule SesameDvr.SystemMetrics do
   @motion_event_range_store_rate_cache_key {__MODULE__, :motion_event_range_store_rate_cache}
   @beam_scheduler_wall_time_cache_key {__MODULE__, :beam_scheduler_wall_time_cache}
   @process_samples_cache_key {__MODULE__, :process_samples_cache}
+  @actual_index_state_stats_cache_key {__MODULE__, :actual_index_state_stats_cache}
+  @ingest_profile_summary_cache_key {__MODULE__, :ingest_profile_summary_cache}
   @usage_cache_key {__MODULE__, :usage_cache}
   @cache_table __MODULE__.Cache
   @snapshot_cache_ttl_ms 5_000
   @snapshot_json_build_wait_ms 2_000
   @snapshot_json_build_wait_poll_ms 50
   @process_samples_cache_ttl_ms 5_000
+  @actual_index_state_stats_cache_ttl_ms 20_000
+  @ingest_profile_summary_cache_ttl_ms 10_000
   @disk_snapshot_cache_ttl_ms 10_000
   @diskstat_sector_bytes 512
   @linux_page_size_bytes 4096
@@ -711,7 +715,7 @@ defmodule SesameDvr.SystemMetrics do
     %{
       retentionCatalog:
         Map.get(retention, :catalogCache) || Map.get(retention, "catalogCache") || %{},
-      actualIndexState: ActualIndexState.stats(),
+      actualIndexState: actual_index_state_stats_snapshot(),
       previewMemory: PreviewMemoryCache.stats(),
       segmentIndex: segment_index_live_head_stats(),
       recordingStatus:
@@ -748,6 +752,16 @@ defmodule SesameDvr.SystemMetrics do
     _error -> %{status: "unavailable"}
   catch
     :exit, _reason -> %{status: "unavailable"}
+  end
+
+  defp actual_index_state_stats_snapshot do
+    cached_expensive_snapshot(
+      @actual_index_state_stats_cache_key,
+      @actual_index_state_stats_cache_ttl_ms,
+      fn ->
+        ActualIndexState.stats()
+      end
+    )
   end
 
   defp native_io_gateway_snapshot(disk_io_scheduler) do
@@ -1449,12 +1463,18 @@ defmodule SesameDvr.SystemMetrics do
   end
 
   defp ingest_profile_summary_snapshot do
-    IngestProfiler.profile(
-      include_cpu: :cached,
-      include_streams: false,
-      cpu_sample_interval_ms: SesameDvr.system_metrics_history_native_cpu_sample_interval_ms()
+    cached_expensive_snapshot(
+      @ingest_profile_summary_cache_key,
+      @ingest_profile_summary_cache_ttl_ms,
+      fn ->
+        IngestProfiler.profile(
+          include_cpu: :cached,
+          include_streams: false,
+          cpu_sample_interval_ms: SesameDvr.system_metrics_history_native_cpu_sample_interval_ms()
+        )
+        |> Map.take([:collectedAt, :intervalMs, :logicalCores, :summary])
+      end
     )
-    |> Map.take([:collectedAt, :intervalMs, :logicalCores, :summary])
   rescue
     _error -> %{status: "unavailable"}
   catch
@@ -3840,6 +3860,24 @@ defmodule SesameDvr.SystemMetrics do
         disks
     end
   end
+
+  defp cached_expensive_snapshot(cache_key, ttl_ms, fun)
+       when is_integer(ttl_ms) and ttl_ms > 0 and is_function(fun, 0) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    case cache_get(cache_key) do
+      %{cached_at_ms: cached_at_ms, value: value}
+      when is_integer(cached_at_ms) and now_ms - cached_at_ms <= ttl_ms ->
+        value
+
+      _other ->
+        value = fun.()
+        cache_put(cache_key, %{cached_at_ms: now_ms, value: value})
+        value
+    end
+  end
+
+  defp cached_expensive_snapshot(_cache_key, _ttl_ms, fun) when is_function(fun, 0), do: fun.()
 
   defp cache_get(key, default \\ nil) do
     case cache_table() do
