@@ -35,6 +35,35 @@ defmodule SesameDvr.Storage.ActualIndexState do
 
   def stats, do: FFmpegIngest.actual_index_state_stats(ttl_config())
 
+  def drain_materializers(timeout_or_opts \\ 60_000)
+
+  def drain_materializers(opts) when is_list(opts) do
+    opts
+    |> Keyword.get(:timeout, 60_000)
+    |> drain_materializers()
+  end
+
+  def drain_materializers(timeout_ms) do
+    result =
+      FFmpegIngest.actual_index_drain_materializers(
+        timeout_ms,
+        Map.merge(hidx_materializer_runtime_config(), cidx_materializer_runtime_config())
+      )
+
+    case string_value(result, "status") do
+      "ok" -> :ok
+      "unavailable" -> :ok
+      "timeout" -> {:error, :timeout}
+      "error" -> {:error, result}
+      status when is_binary(status) -> {:error, status}
+      _other -> {:error, result}
+    end
+  rescue
+    error -> {:error, {:actual_index_drain_failed, Exception.message(error)}}
+  catch
+    :exit, reason -> {:error, {:actual_index_drain_exit, reason}}
+  end
+
   def apply_materializer_runtime_config do
     apply_hidx_materializer_runtime_config()
     apply_cidx_materializer_runtime_config()

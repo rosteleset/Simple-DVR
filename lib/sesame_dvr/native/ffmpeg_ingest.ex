@@ -171,6 +171,24 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> :ok
   end
 
+  def actual_index_drain_materializers(timeout_ms, config \\ %{}) when is_map(config) do
+    case nif_actual_index_drain_materializers(
+           normalize_int(timeout_ms, 60_000),
+           int_value(config, :actual_index_hidx_materializer_limit, 256),
+           int_value(config, :actual_index_hidx_actual_tail_ttl_ms, 0),
+           int_value(config, :actual_index_hidx_disk_mirror_ttl_ms, 0),
+           int_value(config, :actual_index_cidx_actual_ttl_ms, 0),
+           int_value(config, :actual_index_cidx_materializer_limit, 512)
+         ) do
+      %{} = result -> result
+      other -> %{status: "error", reason: inspect(other)}
+    end
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
   def actual_index_segment_committed(
         volume_id,
         camera,
@@ -2646,6 +2664,16 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   defp nif_actual_index_configure_cidx_materializer(_enabled, _interval_ms, _limit),
     do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_drain_materializers(
+         _timeout_ms,
+         _hidx_limit,
+         _hidx_actual_tail_ttl_ms,
+         _hidx_disk_mirror_ttl_ms,
+         _cidx_actual_ttl_ms,
+         _cidx_limit
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_actual_index_segment_committed(
          _volume_id,

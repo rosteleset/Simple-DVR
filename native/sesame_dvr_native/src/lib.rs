@@ -7220,6 +7220,27 @@ fn nif_actual_index_configure_cidx_materializer(
     atoms::ok()
 }
 
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_actual_index_drain_materializers<'a>(
+    env: Env<'a>,
+    timeout_ms: u64,
+    hidx_limit: u64,
+    hidx_actual_tail_ttl_ms: i64,
+    hidx_disk_mirror_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+    cidx_limit: u64,
+) -> NifResult<Term<'a>> {
+    actual_index_state::drain_materializers_term(
+        env,
+        timeout_ms,
+        hidx_limit,
+        hidx_actual_tail_ttl_ms,
+        hidx_disk_mirror_ttl_ms,
+        cidx_actual_ttl_ms,
+        cidx_limit,
+    )
+}
+
 #[rustler::nif]
 fn nif_actual_index_segment_committed(
     volume_id: String,
