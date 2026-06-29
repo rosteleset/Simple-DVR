@@ -2,9 +2,10 @@ use once_cell::sync::Lazy;
 use rustler::{Atom, Encoder, Env, NifResult, Term};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const PIDX_VERSION: u16 = 1;
@@ -63,14 +64,14 @@ mod atoms {
     }
 }
 
-#[derive(Clone, Eq, Hash, PartialEq)]
+#[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
 struct HourKey {
     volume_id: String,
     camera: String,
     hour_key: String,
 }
 
-#[derive(Clone, Eq, Hash, PartialEq)]
+#[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
 struct CameraKey {
     volume_id: String,
     camera: String,
@@ -238,7 +239,38 @@ pub(crate) struct PidxUpsertResult {
     replaced_previews: u64,
 }
 
+struct KeyLockPool<K> {
+    locks: Mutex<HashMap<K, Weak<Mutex<()>>>>,
+}
+
+impl<K> KeyLockPool<K>
+where
+    K: Eq + Hash + Clone,
+{
+    fn new() -> Self {
+        Self {
+            locks: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn lock_for(&self, key: &K) -> Arc<Mutex<()>> {
+        let mut locks = self.locks.lock().unwrap();
+        if locks.len() > 4096 && locks.len() % 1024 == 0 {
+            locks.retain(|_key, lock| lock.strong_count() > 0);
+        }
+
+        if let Some(lock) = locks.get(key).and_then(Weak::upgrade) {
+            return lock;
+        }
+
+        let lock = Arc::new(Mutex::new(()));
+        locks.insert(key.clone(), Arc::downgrade(&lock));
+        lock
+    }
+}
+
 static STATE: Lazy<Mutex<PidxState>> = Lazy::new(|| Mutex::new(PidxState::default()));
+static PIDX_ACTUAL_LOCKS: Lazy<KeyLockPool<CameraKey>> = Lazy::new(KeyLockPool::new);
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 
 #[allow(clippy::too_many_arguments)]
@@ -365,6 +397,8 @@ pub(crate) fn upsert_preview_with_mode(
         volume_id: volume_id.clone(),
         camera: camera.clone(),
     };
+    let pidx_lock = PIDX_ACTUAL_LOCKS.lock_for(&camera_key);
+    let _pidx_guard = pidx_lock.lock().unwrap();
 
     let mut state = STATE.lock().unwrap();
     let hour_loaded = ensure_hour_loaded(
@@ -577,6 +611,13 @@ fn summary_has_format(summary: &PreviewHourSummary, format: &str) -> bool {
     }
 }
 
+fn pidx_summary_before_cutoff(summary: &PreviewHourSummary, cutoff_ms: i64) -> bool {
+    summary
+        .from_unix_ms
+        .map(|from_unix_ms| from_unix_ms < cutoff_ms)
+        .unwrap_or(false)
+}
+
 fn absolute_preview_dir(
     volume_root: &str,
     camera: &str,
@@ -638,6 +679,8 @@ pub fn retention_cleanup<'a>(
         volume_id: volume_id.clone(),
         camera: camera.clone(),
     };
+    let pidx_lock = PIDX_ACTUAL_LOCKS.lock_for(&camera_key);
+    let _pidx_guard = pidx_lock.lock().unwrap();
     let camera_pidx_path = preview_camera_pidx_path(&volume_root, &camera, &writer_id);
     let mut changed = 0_u64;
     let mut deleted = 0_u64;
@@ -731,6 +774,8 @@ pub fn retention_plan<'a>(
         volume_id: volume_id.clone(),
         camera: camera.clone(),
     };
+    let pidx_lock = PIDX_ACTUAL_LOCKS.lock_for(&camera_key);
+    let _pidx_guard = pidx_lock.lock().unwrap();
     let camera_pidx_path = preview_camera_pidx_path(&volume_root, &camera, &writer_id);
     let max = if limit == 0 {
         usize::MAX
@@ -746,17 +791,10 @@ pub fn retention_plan<'a>(
         &writer_id,
         &camera,
         &camera_pidx_path,
+        cutoff_ms,
         now,
         actual_ttl_ms,
-    )
-    .into_iter()
-    .filter(|summary| {
-        summary
-            .from_unix_ms
-            .map(|from_unix_ms| from_unix_ms < cutoff_ms)
-            .unwrap_or(false)
-    })
-    .collect::<Vec<_>>();
+    );
 
     summaries.sort_by(|left, right| {
         left.from_unix_ms
@@ -845,6 +883,7 @@ fn retention_plan_camera_summaries(
     writer_id: &str,
     camera: &str,
     camera_pidx_path: &str,
+    cutoff_ms: i64,
     now: i64,
     actual_ttl_ms: i64,
 ) -> Vec<PreviewHourSummary> {
@@ -864,7 +903,12 @@ fn retention_plan_camera_summaries(
                 .get_mut(key)
                 .map(|camera_state| {
                     camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
-                    camera_state.hours.values().cloned().collect::<Vec<_>>()
+                    camera_state
+                        .hours
+                        .values()
+                        .filter(|summary| pidx_summary_before_cutoff(summary, cutoff_ms))
+                        .cloned()
+                        .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
         }
@@ -897,7 +941,12 @@ fn retention_plan_camera_summaries(
             .get_mut(key)
             .map(|camera_state| {
                 camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
-                camera_state.hours.values().cloned().collect::<Vec<_>>()
+                camera_state
+                    .hours
+                    .values()
+                    .filter(|summary| pidx_summary_before_cutoff(summary, cutoff_ms))
+                    .cloned()
+                    .collect::<Vec<_>>()
             })
             .unwrap_or_default();
     }
@@ -925,7 +974,12 @@ fn retention_plan_camera_summaries(
                 camera_state.disk_synced =
                     !camera_state.dirty && camera_state.disk_generation >= camera_state.generation;
             }
-            let summaries = camera_state.hours.values().cloned().collect::<Vec<_>>();
+            let summaries = camera_state
+                .hours
+                .values()
+                .filter(|summary| pidx_summary_before_cutoff(summary, cutoff_ms))
+                .cloned()
+                .collect::<Vec<_>>();
             state.cameras.insert(key.clone(), camera_state);
             summaries
         }
@@ -934,7 +988,12 @@ fn retention_plan_camera_summaries(
                 camera_state.disk_baseline = PidxDiskBaselineState::KnownMissing;
                 camera_state.disk_synced = !camera_state.dirty;
                 camera_state.expires_at_ms = expires_at(now, actual_ttl_ms);
-                camera_state.hours.values().cloned().collect::<Vec<_>>()
+                camera_state
+                    .hours
+                    .values()
+                    .filter(|summary| pidx_summary_before_cutoff(summary, cutoff_ms))
+                    .cloned()
+                    .collect::<Vec<_>>()
             }
             None => {
                 let camera_state = empty_camera_state(
@@ -1140,6 +1199,12 @@ pub fn hour_snapshot<'a>(
         camera: camera.clone(),
         hour_key: hour_key.clone(),
     };
+    let camera_key = CameraKey {
+        volume_id: volume_id.clone(),
+        camera: camera.clone(),
+    };
+    let pidx_lock = PIDX_ACTUAL_LOCKS.lock_for(&camera_key);
+    let _pidx_guard = pidx_lock.lock().unwrap();
 
     let hour = {
         let mut state = STATE.lock().unwrap();
@@ -1192,6 +1257,8 @@ pub fn camera_snapshot<'a>(
         volume_id: volume_id.clone(),
         camera: camera.clone(),
     };
+    let pidx_lock = PIDX_ACTUAL_LOCKS.lock_for(&camera_key);
+    let _pidx_guard = pidx_lock.lock().unwrap();
 
     let camera_state = {
         let mut state = STATE.lock().unwrap();
@@ -1254,6 +1321,8 @@ pub fn preview_mark_status<'a>(
         volume_id: volume_id.clone(),
         camera: camera.clone(),
     };
+    let pidx_lock = PIDX_ACTUAL_LOCKS.lock_for(&camera_key);
+    let _pidx_guard = pidx_lock.lock().unwrap();
 
     let mut state = STATE.lock().unwrap();
     let hour_loaded = ensure_hour_loaded(
@@ -1367,6 +1436,8 @@ pub fn preview_delete_done<'a>(
         volume_id: volume_id.clone(),
         camera: camera.clone(),
     };
+    let pidx_lock = PIDX_ACTUAL_LOCKS.lock_for(&camera_key);
+    let _pidx_guard = pidx_lock.lock().unwrap();
 
     let mut state = STATE.lock().unwrap();
     let hour_loaded = ensure_hour_loaded(
@@ -1650,10 +1721,16 @@ fn collect_materialize_jobs(state: &PidxState, limit: u64) -> Vec<PidxJob> {
 
 fn ack_materialized(ack: PidxAck, actual_ttl_ms: i64, disk_mirror_ttl_ms: i64) {
     let now = now_ms();
-    let mut state = STATE.lock().unwrap();
 
     match ack {
         PidxAck::Hour(key, generation, header) => {
+            let camera_key = CameraKey {
+                volume_id: key.volume_id.clone(),
+                camera: key.camera.clone(),
+            };
+            let pidx_lock = PIDX_ACTUAL_LOCKS.lock_for(&camera_key);
+            let _pidx_guard = pidx_lock.lock().unwrap();
+            let mut state = STATE.lock().unwrap();
             if let Some(hour) = state.hours.get_mut(&key) {
                 if hour.generation == generation {
                     hour.disk_generation = header.generation;
@@ -1669,6 +1746,9 @@ fn ack_materialized(ack: PidxAck, actual_ttl_ms: i64, disk_mirror_ttl_ms: i64) {
             let _ = disk_mirror_ttl_ms;
         }
         PidxAck::Camera(key, generation, header) => {
+            let pidx_lock = PIDX_ACTUAL_LOCKS.lock_for(&key);
+            let _pidx_guard = pidx_lock.lock().unwrap();
+            let mut state = STATE.lock().unwrap();
             if let Some(camera) = state.cameras.get_mut(&key) {
                 if camera.generation == generation {
                     camera.disk_generation = header.generation;
