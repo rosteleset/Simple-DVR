@@ -3,7 +3,7 @@ use rustler::{Binary, Encoder, Env, LocalPid, NifResult, Term};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::hash::Hash;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1408,9 +1408,6 @@ fn write_cidx_recovery_hint_frames(
         return Ok(());
     }
 
-    let dir = Path::new(volume_root).join(CIDX_RECOVERY_HINT_DIR);
-    fs::create_dir_all(&dir).map_err(|error| format!("cidx_recovery_hint_mkdir_failed:{error}"))?;
-
     let volume_lock = CIDX_RECOVERY_HINT_VOLUME_LOCKS.lock_for(&volume_root.to_string());
     let _volume_guard = volume_lock.lock().unwrap();
     let path = {
@@ -1421,11 +1418,8 @@ fn write_cidx_recovery_hint_frames(
             .clone()
     };
 
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(|error| format!("cidx_recovery_hint_open_failed:{error}"))?;
+    let dir = Path::new(volume_root).join(CIDX_RECOVERY_HINT_DIR);
+    let mut file = open_cidx_recovery_hint_append_file(&path, &dir)?;
 
     let body_len = frames
         .iter()
@@ -1438,6 +1432,22 @@ fn write_cidx_recovery_hint_frames(
         .map_err(|error| format!("cidx_recovery_hint_write_failed:{error}"))?;
 
     Ok(())
+}
+
+fn open_cidx_recovery_hint_append_file(path: &Path, dir: &Path) -> Result<fs::File, String> {
+    match fs::OpenOptions::new().create(true).append(true).open(path) {
+        Ok(file) => Ok(file),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            fs::create_dir_all(dir)
+                .map_err(|error| format!("cidx_recovery_hint_mkdir_failed:{error}"))?;
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .map_err(|error| format!("cidx_recovery_hint_open_failed:{error}"))
+        }
+        Err(error) => Err(format!("cidx_recovery_hint_open_failed:{error}")),
+    }
 }
 
 fn new_cidx_recovery_hint_path(volume_root: &str) -> PathBuf {
