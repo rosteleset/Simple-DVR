@@ -65,6 +65,58 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
              {:ok, preview_path}
   end
 
+  test "latest lookup reads directly from PIDX Actual without configured volume scan", %{
+    root: root
+  } do
+    volume = %Volume{id: "pidx-direct-latest", root: Path.join(root, "a")}
+    camera = "cam-direct-latest"
+    hour_key = "2026/05/09/12"
+    unix_ms = 1_778_342_415_000
+
+    preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
+    segment_path = write_segment(volume.root, camera, hour_key, unix_ms)
+    config = storage_config(volume)
+
+    entry = %{
+      volume_id: volume.id,
+      hour_key: hour_key,
+      unix_ms: unix_ms,
+      full_path: segment_path
+    }
+
+    assert :ok = PreviewActualIndex.upsert_preview(config, camera, entry, :jpg, preview_path)
+
+    config_without_volumes = storage_config(%Volume{id: "unrelated", root: Path.join(root, "x")})
+
+    assert PreviewActualIndex.latest_preview_path(config_without_volumes, camera, :jpg) ==
+             {:ok, preview_path}
+  end
+
+  test "latest lookup trusts PIDX Actual instead of probing filesystem candidates", %{
+    root: root
+  } do
+    volume = %Volume{id: "pidx-direct-trust", root: Path.join(root, "a")}
+    camera = "cam-direct-trust"
+    hour_key = "2026/05/09/12"
+    unix_ms = 1_778_342_416_000
+
+    preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
+    segment_path = write_segment(volume.root, camera, hour_key, unix_ms)
+    config = storage_config(volume)
+
+    entry = %{
+      volume_id: volume.id,
+      hour_key: hour_key,
+      unix_ms: unix_ms,
+      full_path: segment_path
+    }
+
+    assert :ok = PreviewActualIndex.upsert_preview(config, camera, entry, :jpg, preview_path)
+    File.rm!(preview_path)
+
+    assert PreviewActualIndex.latest_preview_path(config, camera, :jpg) == {:ok, preview_path}
+  end
+
   test "cold synced PIDX reads do not retain disk mirror baselines", %{root: root} do
     volume = %Volume{id: "pidx-synced-read", root: Path.join(root, "a")}
     camera = "cam-synced-read"

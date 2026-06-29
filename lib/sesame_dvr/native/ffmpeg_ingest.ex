@@ -917,6 +917,36 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> %{status: "unavailable"}
   end
 
+  def actual_index_pidx_latest_preview(camera, format) do
+    case nif_actual_index_pidx_latest_preview(
+           to_string(camera || ""),
+           to_string(format || "jpg")
+         ) do
+      %{} = result -> result
+      other -> %{status: "unavailable", reason: inspect(other)}
+    end
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
+  def actual_index_pidx_nearest_preview(camera, unix_ms, format, window_ms) do
+    case nif_actual_index_pidx_nearest_preview(
+           to_string(camera || ""),
+           normalize_int(unix_ms, 0),
+           to_string(format || "jpg"),
+           normalize_int(window_ms, 0)
+         ) do
+      %{} = result -> result
+      other -> %{status: "unavailable", reason: inspect(other)}
+    end
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
   def actual_index_pidx_preview_delete_done(
         volume_id,
         volume_root,
@@ -2986,6 +3016,12 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _pidx_disk_mirror_ttl_ms
        ),
        do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_pidx_latest_preview(_camera, _format),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_pidx_nearest_preview(_camera, _unix_ms, _format, _window_ms),
+    do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_actual_index_pidx_preview_delete_done(
          _volume_id,

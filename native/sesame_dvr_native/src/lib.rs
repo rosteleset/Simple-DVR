@@ -8061,6 +8061,26 @@ fn nif_actual_index_pidx_camera_snapshot<'a>(
     )
 }
 
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_actual_index_pidx_latest_preview<'a>(
+    env: Env<'a>,
+    camera: String,
+    format: String,
+) -> NifResult<Term<'a>> {
+    pidx_actual::latest_preview(env, camera, format)
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn nif_actual_index_pidx_nearest_preview<'a>(
+    env: Env<'a>,
+    camera: String,
+    unix_ms: i64,
+    format: String,
+    window_ms: i64,
+) -> NifResult<Term<'a>> {
+    pidx_actual::nearest_preview(env, camera, unix_ms, format, window_ms)
+}
+
 #[rustler::nif(schedule = "DirtyIo")]
 fn nif_actual_index_pidx_preview_delete_done<'a>(
     env: Env<'a>,

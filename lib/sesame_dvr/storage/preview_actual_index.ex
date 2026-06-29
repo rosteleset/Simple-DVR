@@ -7,11 +7,9 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
 
   alias SesameDvr.Config
   alias SesameDvr.Config.Storage.Volume
-  alias SesameDvr.Ingest.LiveBuffer
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
-  alias SesameDvr.Storage.RawFileIO
 
   @source_shard_preview_filename_regex ~r/^(\d+)_preview\.(mp4|jpg)$/
   @default_materializer_limit 128
@@ -269,18 +267,14 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
       when is_binary(camera_name) do
     format = normalize_format(format)
 
-    config
-    |> preview_lookup_volumes(opts)
-    |> Enum.flat_map(fn volume ->
-      case camera_snapshot(volume, camera_name, opts) do
-        {:ok, index} -> latest_candidate_from_camera_index(volume, index, format)
-        _other -> []
-      end
-    end)
-    |> Enum.max_by(fn {unix_ms, _path} -> unix_ms end, fn -> nil end)
-    |> case do
-      {_unix_ms, path} -> {:ok, path}
-      nil -> {:error, :preview_not_found}
+    if format in [:mp4, :jpg] do
+      _ = {config, opts}
+
+      camera_name
+      |> FFmpegIngest.actual_index_pidx_latest_preview(Atom.to_string(format))
+      |> preview_lookup_result()
+    else
+      {:error, :preview_not_found}
     end
   end
 
@@ -301,29 +295,18 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     requested_ms = unix * 1_000
     window_ms = Keyword.get(opts, :window_seconds, 10 * 60) * 1_000
 
-    config
-    |> preview_lookup_volumes(opts)
-    |> Enum.flat_map(fn volume ->
-      case camera_snapshot(volume, camera_name, opts) do
-        {:ok, index} ->
-          index
-          |> camera_hour_summaries()
-          |> Enum.filter(&summary_intersects_window?(&1, requested_ms, window_ms))
-          |> Enum.flat_map(fn summary ->
-            hour_preview_candidates(volume, camera_name, summary, format, opts)
-          end)
+    if format in [:mp4, :jpg] do
+      _ = config
 
-        _other ->
-          []
-      end
-    end)
-    |> Enum.filter(fn {unix_ms, _path} -> abs(unix_ms - requested_ms) <= window_ms end)
-    |> Enum.min_by(fn {unix_ms, _path} -> {abs(unix_ms - requested_ms), -unix_ms} end, fn ->
-      nil
-    end)
-    |> case do
-      {_unix_ms, path} -> {:ok, path}
-      nil -> {:error, :preview_not_found}
+      FFmpegIngest.actual_index_pidx_nearest_preview(
+        camera_name,
+        requested_ms,
+        Atom.to_string(format),
+        window_ms
+      )
+      |> preview_lookup_result()
+    else
+      {:error, :preview_not_found}
     end
   end
 
@@ -709,147 +692,20 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     end
   end
 
-  defp enabled_storage_volumes(volumes) when is_list(volumes) do
-    Enum.filter(volumes, &(&1.enabled != false and is_binary(&1.root)))
-  end
-
-  defp enabled_storage_volumes(_volumes), do: []
-
-  defp preview_lookup_volumes(%Config{} = config, opts) do
-    volumes =
-      config
-      |> Config.storage_volumes()
-      |> enabled_storage_volumes()
-
-    if Keyword.get(opts, :include_live_buffer, false) do
-      volumes
-      |> Enum.flat_map(fn volume -> [volume, LiveBuffer.disk_volume(volume)] end)
-      |> Enum.uniq_by(& &1.id)
-    else
-      volumes
-    end
-  end
-
-  defp latest_candidate_from_camera_index(%Volume{} = volume, %{} = index, format)
-       when format in [:mp4, :jpg] do
-    index
-    |> native_get(:latest_by_format, %{})
-    |> native_get(format)
-    |> then(fn
-      %{} = entry -> if preview_entry_present?(entry), do: entry, else: nil
-      other -> other
-    end)
-    |> preview_entry_candidate(volume)
-    |> List.wrap()
-  end
-
-  defp latest_candidate_from_camera_index(_volume, _index, _format), do: []
-
-  defp preview_entry_candidate(entry, %Volume{} = volume) when is_map(entry) do
-    with unix_ms when is_integer(unix_ms) <- native_get(entry, :unix_ms),
-         path when is_binary(path) <- native_get(entry, :path),
-         absolute_path <- absolute_index_path(volume.root, path),
-         true <- RawFileIO.exists?(absolute_path, source: :preview_actual_index_lookup_exists) do
-      {unix_ms, absolute_path}
-    else
-      _other -> nil
-    end
-  end
-
-  defp preview_entry_candidate(_entry, _volume), do: nil
-
-  defp camera_hour_summaries(%{} = index) do
-    case native_get(index, :hours, %{}) do
-      %{} = hours ->
-        Enum.flat_map(hours, fn {hour_key, value} ->
-          value
-          |> List.wrap()
-          |> Enum.flat_map(fn
-            %{} = summary -> [Map.put_new(summary, :hour_key, to_string(hour_key))]
-            _other -> []
-          end)
-        end)
+  defp preview_lookup_result(%{} = result) do
+    case native_get(result, :status) do
+      status when status in ["ok", :ok] ->
+        case native_get(result, :path) do
+          path when is_binary(path) and path != "" -> {:ok, path}
+          _other -> {:error, :preview_not_found}
+        end
 
       _other ->
-        []
+        {:error, :preview_not_found}
     end
   end
 
-  defp summary_intersects_window?(%{} = summary, requested_ms, window_ms) do
-    from_ms = native_get(summary, :from_unix_ms)
-    to_ms = native_get(summary, :to_unix_ms)
-
-    cond do
-      is_integer(from_ms) and is_integer(to_ms) ->
-        to_ms >= requested_ms - window_ms and from_ms <= requested_ms + window_ms
-
-      is_integer(from_ms) ->
-        abs(from_ms - requested_ms) <= window_ms
-
-      is_integer(to_ms) ->
-        abs(to_ms - requested_ms) <= window_ms
-
-      true ->
-        true
-    end
-  end
-
-  defp summary_intersects_window?(_summary, _requested_ms, _window_ms), do: false
-
-  defp hour_preview_candidates(%Volume{} = volume, camera_name, %{} = summary, format, opts)
-       when format in [:mp4, :jpg] do
-    with hour_key when is_binary(hour_key) <- native_get(summary, :hour_key),
-         preview_dir when is_binary(preview_dir) <- native_get(summary, :preview_dir),
-         preview_dir when preview_dir != "" <- absolute_index_path(volume.root, preview_dir),
-         {:ok, previews} <- hour_previews(volume, camera_name, hour_key, preview_dir, opts) do
-      previews
-      |> Enum.filter(&preview_entry_matches_format?(&1, format))
-      |> Enum.filter(&preview_entry_present?/1)
-      |> Enum.flat_map(fn preview ->
-        preview
-        |> preview_entry_candidate(volume)
-        |> List.wrap()
-      end)
-    else
-      _other ->
-        summary
-        |> native_get(:latest_by_format, %{})
-        |> native_get(format)
-        |> preview_entry_candidate(volume)
-        |> List.wrap()
-    end
-  end
-
-  defp hour_preview_candidates(_volume, _camera_name, _summary, _format, _opts), do: []
-
-  defp preview_entry_matches_format?(%{} = entry, format) do
-    case native_get(entry, :format) do
-      ^format -> true
-      value when is_binary(value) -> normalize_format(value) == format
-      _other -> false
-    end
-  end
-
-  defp preview_entry_matches_format?(_entry, _format), do: false
-
-  defp preview_entry_present?(%{} = entry) do
-    case native_get(entry, :status) do
-      nil -> true
-      :ready -> true
-      :present -> true
-      "ready" -> true
-      "present" -> true
-      _other -> false
-    end
-  end
-
-  defp preview_entry_present?(_entry), do: false
-
-  defp absolute_index_path(root, path) when is_binary(root) and is_binary(path) do
-    if Path.type(path) == :absolute, do: path, else: Path.join(root, path)
-  end
-
-  defp absolute_index_path(_root, path), do: path
+  defp preview_lookup_result(_result), do: {:error, :preview_not_found}
 
   defp normalize_retention_plan_task(%{} = task) do
     type = retention_plan_task_type(native_get(task, :type))

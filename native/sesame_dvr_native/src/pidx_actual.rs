@@ -291,6 +291,12 @@ pub(crate) struct PidxUpsertResult {
     replaced_previews: u64,
 }
 
+#[derive(Clone)]
+struct PidxPreviewLookup {
+    unix_ms: i64,
+    path: String,
+}
+
 struct KeyLockPool<K> {
     locks: Mutex<HashMap<K, Weak<Mutex<()>>>>,
 }
@@ -1509,6 +1515,48 @@ pub fn camera_snapshot<'a>(
             .map_put("status", "missing")?
             .map_put("index", Term::map_new(env))?),
     }
+}
+
+pub fn latest_preview<'a>(env: Env<'a>, camera: String, format: String) -> NifResult<Term<'a>> {
+    let format = normalize_format(&format);
+    let result = {
+        let mut state = STATE.lock().unwrap();
+        state.reads = state.reads.saturating_add(1);
+        let result = latest_preview_from_actual(&state, &camera, &format);
+        if result.is_some() {
+            state.hits = state.hits.saturating_add(1);
+        } else {
+            state.misses = state.misses.saturating_add(1);
+        }
+        result
+    };
+
+    preview_lookup_term(env, result)
+}
+
+pub fn nearest_preview<'a>(
+    env: Env<'a>,
+    camera: String,
+    requested_unix_ms: i64,
+    format: String,
+    window_ms: i64,
+) -> NifResult<Term<'a>> {
+    let format = normalize_format(&format);
+    let window_ms = window_ms.max(0);
+    let result = {
+        let mut state = STATE.lock().unwrap();
+        state.reads = state.reads.saturating_add(1);
+        let result =
+            nearest_preview_from_actual(&state, &camera, requested_unix_ms, &format, window_ms);
+        if result.is_some() {
+            state.hits = state.hits.saturating_add(1);
+        } else {
+            state.misses = state.misses.saturating_add(1);
+        }
+        result
+    };
+
+    preview_lookup_term(env, result)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3486,6 +3534,167 @@ fn latest_camera_by_format_term<'a>(
     latest_by_format_term(env, &summary)
 }
 
+fn latest_preview_from_actual(
+    state: &PidxState,
+    camera: &str,
+    format: &str,
+) -> Option<PidxPreviewLookup> {
+    let mut best: Option<PidxPreviewLookup> = None;
+
+    for (key, camera_state) in state.cameras.iter() {
+        if key.camera != camera {
+            continue;
+        }
+
+        for entry in camera_state
+            .hours
+            .values()
+            .filter_map(|summary| summary_latest_entry(summary, format))
+        {
+            update_latest_preview_candidate(&mut best, &camera_state.volume_root, entry);
+        }
+    }
+
+    for (key, hour) in state.hours.iter() {
+        if key.camera != camera || hour.deleted {
+            continue;
+        }
+
+        for entry in hour
+            .previews
+            .values()
+            .filter(|entry| entry.format == format && preview_entry_present(entry))
+        {
+            update_latest_preview_candidate(&mut best, &hour.volume_root, entry);
+        }
+    }
+
+    best
+}
+
+fn nearest_preview_from_actual(
+    state: &PidxState,
+    camera: &str,
+    requested_unix_ms: i64,
+    format: &str,
+    window_ms: i64,
+) -> Option<PidxPreviewLookup> {
+    let mut best: Option<(PidxPreviewLookup, i64)> = None;
+
+    for (key, camera_state) in state.cameras.iter() {
+        if key.camera != camera {
+            continue;
+        }
+
+        for entry in camera_state
+            .hours
+            .values()
+            .filter_map(|summary| summary_latest_entry(summary, format))
+        {
+            update_nearest_preview_candidate(
+                &mut best,
+                &camera_state.volume_root,
+                entry,
+                requested_unix_ms,
+                window_ms,
+            );
+        }
+    }
+
+    for (key, hour) in state.hours.iter() {
+        if key.camera != camera || hour.deleted {
+            continue;
+        }
+
+        for entry in hour
+            .previews
+            .values()
+            .filter(|entry| entry.format == format && preview_entry_present(entry))
+        {
+            update_nearest_preview_candidate(
+                &mut best,
+                &hour.volume_root,
+                entry,
+                requested_unix_ms,
+                window_ms,
+            );
+        }
+    }
+
+    best.map(|(candidate, _distance)| candidate)
+}
+
+fn summary_latest_entry<'a>(
+    summary: &'a PreviewHourSummary,
+    format: &str,
+) -> Option<&'a PreviewEntry> {
+    let entry = if format == "mp4" {
+        summary.latest_mp4.as_ref()
+    } else {
+        summary.latest_jpg.as_ref()
+    }?;
+
+    if preview_entry_present(entry) {
+        Some(entry)
+    } else {
+        None
+    }
+}
+
+fn update_latest_preview_candidate(
+    best: &mut Option<PidxPreviewLookup>,
+    volume_root: &str,
+    entry: &PreviewEntry,
+) {
+    let replace = best
+        .as_ref()
+        .map(|current| entry.unix_ms >= current.unix_ms)
+        .unwrap_or(true);
+
+    if replace {
+        *best = Some(PidxPreviewLookup {
+            unix_ms: entry.unix_ms,
+            path: absolute_from_root(volume_root, &entry.path),
+        });
+    }
+}
+
+fn update_nearest_preview_candidate(
+    best: &mut Option<(PidxPreviewLookup, i64)>,
+    volume_root: &str,
+    entry: &PreviewEntry,
+    requested_unix_ms: i64,
+    window_ms: i64,
+) {
+    let distance = preview_distance_ms(entry.unix_ms, requested_unix_ms);
+    if distance > window_ms {
+        return;
+    }
+
+    let replace = best
+        .as_ref()
+        .map(|(current, current_distance)| {
+            distance < *current_distance
+                || (distance == *current_distance && entry.unix_ms > current.unix_ms)
+        })
+        .unwrap_or(true);
+
+    if replace {
+        *best = Some((
+            PidxPreviewLookup {
+                unix_ms: entry.unix_ms,
+                path: absolute_from_root(volume_root, &entry.path),
+            },
+            distance,
+        ));
+    }
+}
+
+fn preview_distance_ms(left: i64, right: i64) -> i64 {
+    let distance = (left as i128 - right as i128).abs();
+    distance.min(i64::MAX as i128) as i64
+}
+
 fn hour_summary(hour: &PidxHourState) -> PreviewHourSummary {
     let previews = sorted_previews(&hour.previews)
         .into_iter()
@@ -3587,6 +3796,18 @@ fn materialize_result_term<'a>(
         .map_put("written", result.written)?
         .map_put("failed", result.failed)?
         .map_put("errors", result.errors.clone())
+}
+
+fn preview_lookup_term<'a>(env: Env<'a>, result: Option<PidxPreviewLookup>) -> NifResult<Term<'a>> {
+    match result {
+        Some(result) => Ok(Term::map_new(env)
+            .map_put("status", "ok")?
+            .map_put("path", result.path)?
+            .map_put("unixMs", result.unix_ms)?),
+        None => Ok(Term::map_new(env)
+            .map_put("status", "missing")?
+            .map_put("path", "")?),
+    }
 }
 
 fn record_atom(term: Term<'_>, key: Atom) -> Option<Atom> {
