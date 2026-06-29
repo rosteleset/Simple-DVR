@@ -1376,11 +1376,15 @@ fn write_cidx_recovery_hint_batch(frames: Vec<CidxRecoveryHintFrame>) -> Result<
             .or_default()
             .push(frame);
     }
+    let dedup_keys = frames_by_volume_root
+        .values()
+        .flat_map(|frames| frames.iter().map(|frame| frame.dedup_key.clone()))
+        .collect::<Vec<_>>();
 
     let mut written = 0_u64;
     for (volume_root, frames) in frames_by_volume_root {
         if let Err(reason) = write_cidx_recovery_hint_frames(&volume_root, &frames) {
-            remove_cidx_recovery_hint_dedup_keys(frames.iter().map(|frame| &frame.dedup_key));
+            remove_cidx_recovery_hint_dedup_keys(dedup_keys.iter());
             return Err(reason);
         }
         written = written.saturating_add(frames.len() as u64);
@@ -1423,10 +1427,15 @@ fn write_cidx_recovery_hint_frames(
         .open(&path)
         .map_err(|error| format!("cidx_recovery_hint_open_failed:{error}"))?;
 
+    let body_len = frames
+        .iter()
+        .fold(0_usize, |acc, frame| acc.saturating_add(frame.frame.len()));
+    let mut body = Vec::with_capacity(body_len);
     for frame in frames {
-        file.write_all(&frame.frame)
-            .map_err(|error| format!("cidx_recovery_hint_write_failed:{error}"))?;
+        body.extend_from_slice(&frame.frame);
     }
+    file.write_all(&body)
+        .map_err(|error| format!("cidx_recovery_hint_write_failed:{error}"))?;
 
     Ok(())
 }
