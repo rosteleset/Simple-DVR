@@ -9905,6 +9905,9 @@ fn hidx_materializer_stats<'a>(
         .max()
         .unwrap_or(0);
     let runtime = HIDX_MATERIALIZER_SCHEDULER.runtime.lock().unwrap().clone();
+    let last_timings = hidx_materializer_timings_term(env, &runtime.last_result.timings)?;
+    let last_volume_stats =
+        hidx_materializer_volume_stats_term(env, &runtime.last_result.volume_stats)?;
 
     Term::map_new(env)
         .map_put("running", true)?
@@ -9929,6 +9932,16 @@ fn hidx_materializer_stats<'a>(
         .map_put("lastWritten", runtime.last_result.written)?
         .map_put("lastSkipped", runtime.last_result.skipped)?
         .map_put("lastFailed", runtime.last_result.failed)?
+        .map_put("lastSnapshotMs", runtime.last_result.timings.snapshot_ms)?
+        .map_put(
+            "lastRecoveryHintMs",
+            runtime.last_result.timings.recovery_hint_ms,
+        )?
+        .map_put("lastHidxWriteMs", runtime.last_result.timings.hidx_write_ms)?
+        .map_put("lastAckMs", runtime.last_result.timings.ack_ms)?
+        .map_put("lastLockWaitMs", runtime.last_result.timings.lock_wait_ms)?
+        .map_put("lastTimings", last_timings)?
+        .map_put("lastVolumeStats", last_volume_stats)?
         .map_put("pendingDirtyHours", pending_dirty)?
         .map_put("reads", state.hidx_materializer_reads)?
         .map_put("acks", state.hidx_materializer_acks)?
@@ -9943,6 +9956,43 @@ fn hidx_materializer_stats<'a>(
         )?
         .map_put("lagMs", lag)?
         .map_put("failures", state.hidx_materializer_failures)
+}
+
+fn hidx_materializer_timings_term<'a>(
+    env: Env<'a>,
+    timings: &HidxMaterializeTimings,
+) -> NifResult<Term<'a>> {
+    Term::map_new(env)
+        .map_put("snapshotMs", timings.snapshot_ms)?
+        .map_put("recoveryHintMs", timings.recovery_hint_ms)?
+        .map_put("hidxWriteMs", timings.hidx_write_ms)?
+        .map_put("ackMs", timings.ack_ms)?
+        .map_put("lockWaitMs", timings.lock_wait_ms)
+}
+
+fn hidx_materializer_volume_stats_term<'a>(
+    env: Env<'a>,
+    volume_stats: &HashMap<String, HidxMaterializeVolumeStats>,
+) -> NifResult<Term<'a>> {
+    let mut stats = volume_stats.values().collect::<Vec<_>>();
+    stats.sort_by(|left, right| left.volume_id.cmp(&right.volume_id));
+    let terms = stats
+        .into_iter()
+        .map(|stats| {
+            Term::map_new(env)
+                .map_put("volumeId", stats.volume_id.clone())?
+                .map_put("attempted", stats.attempted)?
+                .map_put("written", stats.written)?
+                .map_put("skipped", stats.skipped)?
+                .map_put("failed", stats.failed)?
+                .map_put(
+                    "timings",
+                    hidx_materializer_timings_term(env, &stats.timings)?,
+                )
+        })
+        .collect::<NifResult<Vec<_>>>()?;
+
+    Ok(terms.encode(env))
 }
 
 fn cidx_actual_stats<'a>(
