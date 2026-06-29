@@ -382,14 +382,21 @@ defmodule SesameDvr.Web.StatusController do
       %{ranges: ranges} = status ->
         bounds = normalized_range_bounds(ranges)
         {archive_start, archive_end} = archive_bounds(bounds)
-        {window_from, window_to} = timeline_window(params, archive_start, archive_end)
+        window = explicit_window(params)
+
+        {window_from, window_to} =
+          case window do
+            {:ok, from, to} -> {from, to}
+            :none -> timeline_window(params, archive_start, archive_end)
+          end
+
         requested_bucket = non_negative_integer_param(params, "bucket")
 
         response_bounds =
-          timeline_response_bounds(config, camera_name, params, bounds, window_from, window_to)
+          timeline_response_bounds(config, camera_name, window, bounds, window_from, window_to)
 
         {archive_start, archive_end} =
-          if match?({:ok, _from, _to}, explicit_window(params)) do
+          if match?({:ok, _from, _to}, window) do
             archive_bounds(response_bounds)
           else
             {response_start, response_end} = archive_bounds(response_bounds)
@@ -468,14 +475,32 @@ defmodule SesameDvr.Web.StatusController do
   defp timeline_response_bounds(
          %Config{storage: %Config.Storage{}} = config,
          camera_name,
-         params,
+         {:ok, window_from, window_to},
          bounds,
          window_from,
          window_to
        )
        when is_integer(window_from) and is_integer(window_to) and window_to > window_from do
-    if explicit_timeline_window?(params) and
-         direct_timeline_fallback?(bounds, window_from, window_to) do
+    case actual_timeline_range_bounds(config, camera_name, window_from, window_to) do
+      {:ok, actual_bounds} ->
+        maybe_direct_timeline_range_bounds(
+          config,
+          camera_name,
+          actual_bounds,
+          window_from,
+          window_to
+        )
+
+      :error ->
+        maybe_direct_timeline_range_bounds(config, camera_name, bounds, window_from, window_to)
+    end
+  end
+
+  defp timeline_response_bounds(_config, _camera_name, _params, bounds, _window_from, _window_to),
+    do: bounds
+
+  defp maybe_direct_timeline_range_bounds(config, camera_name, bounds, window_from, window_to) do
+    if direct_timeline_fallback?(bounds, window_from, window_to) do
       case direct_timeline_range_bounds(config, camera_name, window_from, window_to) do
         {:ok, direct_bounds} -> direct_bounds
         :error -> bounds
@@ -485,23 +510,15 @@ defmodule SesameDvr.Web.StatusController do
     end
   end
 
-  defp timeline_response_bounds(_config, _camera_name, _params, bounds, _window_from, _window_to),
-    do: bounds
-
-  defp explicit_timeline_window?(params) when is_map(params),
-    do: Map.has_key?(params, "from") and Map.has_key?(params, "to")
-
-  defp explicit_timeline_window?(_params), do: false
-
   defp direct_timeline_fallback?(bounds, window_from, window_to)
        when is_list(bounds) and is_integer(window_from) and is_integer(window_to) and
               window_to > window_from do
     cond do
-      clipped_range_count(bounds, window_from, window_to) == 0 ->
-        true
-
       window_to - window_from > @timeline_direct_fallback_max_window_seconds ->
         false
+
+      clipped_range_count(bounds, window_from, window_to) == 0 ->
+        true
 
       true ->
         Enum.any?(bounds, fn {from, to} ->
@@ -511,6 +528,31 @@ defmodule SesameDvr.Web.StatusController do
   end
 
   defp direct_timeline_fallback?(_bounds, _window_from, _window_to), do: false
+
+  defp actual_timeline_range_bounds(%Config{} = config, camera_name, window_from, window_to) do
+    config
+    |> CatalogReader.ranges(camera_name, timeline_actual_reader_opts())
+    |> normalized_range_bounds()
+    |> clip_range_bounds(window_from, window_to)
+    |> then(&{:ok, &1})
+  rescue
+    _error -> :error
+  catch
+    :exit, _reason -> :error
+  end
+
+  defp clip_range_bounds(bounds, window_from, window_to) when is_list(bounds) do
+    bounds
+    |> Enum.flat_map(fn {from, to} ->
+      start = max(from, window_from)
+      finish = min(to, window_to)
+
+      if finish > start, do: [{start, finish}], else: []
+    end)
+    |> Enum.sort_by(fn {from, to} -> {from, to} end)
+    |> Enum.reduce([], &merge_range_bounds/2)
+    |> Enum.reverse()
+  end
 
   defp direct_timeline_range_bounds(%Config{} = config, camera_name, window_from, window_to) do
     cache_key = direct_timeline_cache_key(config, camera_name, window_from, window_to)
@@ -757,6 +799,17 @@ defmodule SesameDvr.Web.StatusController do
 
   defp bounds_to_ranges(bounds) when is_list(bounds) do
     Enum.map(bounds, fn {from, to} -> %{from: from, duration: max(0, to - from)} end)
+  end
+
+  defp timeline_actual_reader_opts do
+    [
+      validate_loaded_placements: false,
+      validate_loaded_segments: false,
+      rebuild_missing_camera_index: false,
+      use_volume_index: true,
+      log_conflicts: false
+    ]
+    |> maybe_put_status_snapshot(timeline_status_snapshot())
   end
 
   defp timeline_catalog_reader_opts do
