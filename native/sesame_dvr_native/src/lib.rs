@@ -172,8 +172,6 @@ const DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENV: &str =
     "SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED";
 const DIRECT_ARCHIVE_MUX_GUARD_ENABLED_ENV: &str =
     "SESAME_DVR_NATIVE_DIRECT_ARCHIVE_MUX_GUARD_ENABLED";
-const DIRECT_ARCHIVE_NATIVE_HIDX_ENABLED_ENV: &str =
-    "SESAME_DVR_NATIVE_DIRECT_ARCHIVE_HIDX_ENABLED";
 const RTSP_INPUT_OPTION_ENV_MAP: &[(&str, &str)] = &[
     ("SESAME_DVR_FFMPEG_NIF_RTSP_BUFFER_SIZE", "buffer_size"),
     (
@@ -256,7 +254,6 @@ static DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE: AtomicUsize =
 static DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED: AtomicBool = AtomicBool::new(false);
 static DIRECT_OUTPUT_WRITE_CPU_PROFILE_RUNTIME_OVERRIDE: AtomicBool = AtomicBool::new(false);
 static DIRECT_ARCHIVE_MUX_GUARD_ENABLED: AtomicBool = AtomicBool::new(true);
-static DIRECT_ARCHIVE_NATIVE_HIDX_ENABLED: AtomicBool = AtomicBool::new(true);
 static DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS: AtomicU64 =
     AtomicU64::new(DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_DEFAULT);
 static NATIVE_IO_GATEWAY: Lazy<NativeIoGateway> = Lazy::new(NativeIoGateway::new);
@@ -6772,10 +6769,6 @@ fn load(env: Env, _term: Term) -> bool {
         env_truthy_default(DIRECT_ARCHIVE_MUX_GUARD_ENABLED_ENV, true),
         Ordering::Relaxed,
     );
-    DIRECT_ARCHIVE_NATIVE_HIDX_ENABLED.store(
-        env_truthy_default(DIRECT_ARCHIVE_NATIVE_HIDX_ENABLED_ENV, true),
-        Ordering::Relaxed,
-    );
     direct_archive_store_segment_close_jitter_ms(env_u64(
         DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_ENV,
         DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_DEFAULT,
@@ -6876,7 +6869,6 @@ fn nif_direct_archive_configure(
     segment_close_jitter_ms: u64,
     direct_write_cpu_profile_enabled: bool,
     direct_archive_mux_guard_enabled: bool,
-    direct_archive_native_hidx_enabled: bool,
 ) -> Atom {
     direct_archive_store_video_timeline_repair_mode(
         direct_archive_video_timeline_repair_mode_from_value(Some(&video_timeline_repair_mode)),
@@ -6884,7 +6876,6 @@ fn nif_direct_archive_configure(
     direct_archive_store_segment_close_jitter_ms(segment_close_jitter_ms);
     direct_output_write_store_cpu_profile_enabled(direct_write_cpu_profile_enabled);
     direct_archive_store_mux_guard_enabled(direct_archive_mux_guard_enabled);
-    direct_archive_store_native_hidx_enabled(direct_archive_native_hidx_enabled);
 
     atoms::ok()
 }
@@ -11811,10 +11802,6 @@ fn native_hidx_enqueue_prefix_trim(
 ) -> Result<HidxHeader, String> {
     if path.contains('\0') {
         return Err("hidx_invalid_nul".to_string());
-    }
-
-    if !direct_archive_native_hidx_enabled() {
-        return Err("hidx_native_disabled".to_string());
     }
 
     if request.deleted_count == 0 {
@@ -23064,14 +23051,6 @@ fn direct_archive_store_mux_guard_enabled(enabled: bool) {
 
 fn direct_archive_mux_guard_enabled() -> bool {
     DIRECT_ARCHIVE_MUX_GUARD_ENABLED.load(Ordering::Relaxed)
-}
-
-fn direct_archive_store_native_hidx_enabled(enabled: bool) {
-    DIRECT_ARCHIVE_NATIVE_HIDX_ENABLED.store(enabled, Ordering::Relaxed);
-}
-
-fn direct_archive_native_hidx_enabled() -> bool {
-    DIRECT_ARCHIVE_NATIVE_HIDX_ENABLED.load(Ordering::Relaxed)
 }
 
 fn direct_archive_store_segment_close_jitter_ms(value: u64) {

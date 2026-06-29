@@ -86,7 +86,8 @@ defmodule SesameDvr.RuntimeTuningTest do
       "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MS",
       "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FORCE_FLUSH_MS",
       "SESAME_DVR_RETENTION_INDEX_MUTATION_FLUSH_MS",
-      "SESAME_DVR_RETENTION_INDEX_MUTATION_FORCE_FLUSH_MS"
+      "SESAME_DVR_RETENTION_INDEX_MUTATION_FORCE_FLUSH_MS",
+      "SESAME_DVR_NATIVE_DIRECT_ARCHIVE_HIDX_ENABLED"
     ]
 
     old_env = Map.new(env_keys, &{&1, System.get_env(&1)})
@@ -279,8 +280,7 @@ defmodule SesameDvr.RuntimeTuningTest do
                  "directArchive" => %{
                    "direct_archive_video_timeline_repair_mode" => "always",
                    "direct_archive_segment_close_jitter_ms" => 8_000,
-                   "native_direct_write_cpu_profile_enabled" => true,
-                   "native_direct_archive_hidx_enabled" => false
+                   "native_direct_write_cpu_profile_enabled" => true
                  }
                }
              })
@@ -288,7 +288,6 @@ defmodule SesameDvr.RuntimeTuningTest do
     assert System.get_env("SESAME_DVR_DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE") == "always"
     assert System.get_env("SESAME_DVR_DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS") == "8000"
     assert System.get_env("SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED") == "1"
-    assert System.get_env("SESAME_DVR_NATIVE_DIRECT_ARCHIVE_HIDX_ENABLED") == "0"
 
     assert %{value: "always", source: "runtime_env"} =
              field(snapshot, "directArchive", "direct_archive_video_timeline_repair_mode")
@@ -298,9 +297,6 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     assert %{value: true, source: "runtime_env"} =
              field(snapshot, "directArchive", "native_direct_write_cpu_profile_enabled")
-
-    assert %{value: false, source: "runtime_env"} =
-             field(snapshot, "directArchive", "native_direct_archive_hidx_enabled")
 
     assert {:error,
             {:invalid_runtime_tuning_value, "directArchive",
@@ -774,6 +770,7 @@ defmodule SesameDvr.RuntimeTuningTest do
     SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS='8000'
     SESAME_DVR_ARCHIVE_CATALOG_QUEUE_ENABLED='1'
     SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_UPDATES='1000'
+    SESAME_DVR_NATIVE_DIRECT_ARCHIVE_HIDX_ENABLED='0'
     SESAME_DVR_RETENTION_MAX_CAMERAS_PER_TICK='99'
     """)
 
@@ -810,8 +807,7 @@ defmodule SesameDvr.RuntimeTuningTest do
                  "directArchive" => %{
                    "direct_archive_video_timeline_repair_mode" => "off",
                    "direct_archive_segment_close_jitter_ms" => 8_000,
-                   "native_direct_write_cpu_profile_enabled" => true,
-                   "native_direct_archive_hidx_enabled" => false
+                   "native_direct_write_cpu_profile_enabled" => true
                  }
                }
              })
@@ -862,6 +858,8 @@ defmodule SesameDvr.RuntimeTuningTest do
 
     assert "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_UPDATES" in result.startupConfig.removedKeys
 
+    assert "SESAME_DVR_NATIVE_DIRECT_ARCHIVE_HIDX_ENABLED" in result.startupConfig.removedKeys
+
     data = File.read!(env_file)
 
     assert data =~ "OTHER_SETTING='1'"
@@ -889,6 +887,7 @@ defmodule SesameDvr.RuntimeTuningTest do
     refute data =~ "SESAME_DVR_ARCHIVE_INDEX_HOUR_FLUSH_DELAY_MS"
     refute data =~ "SESAME_DVR_ARCHIVE_CATALOG_QUEUE_ENABLED"
     refute data =~ "SESAME_DVR_ARCHIVE_INDEX_CATALOG_FLUSH_MAX_UPDATES"
+    refute data =~ "SESAME_DVR_NATIVE_DIRECT_ARCHIVE_HIDX_ENABLED"
     refute data =~ "SESAME_DVR_RECORDING_STATUS_CACHE_MAX_ENTRIES"
   end
 

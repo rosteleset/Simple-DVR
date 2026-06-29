@@ -36,7 +36,8 @@ defmodule SesameDvr.RuntimeTuning do
     "SESAME_DVR_VOLUME_INDEX_MATERIALIZER_MAX_CAMERAS_PER_SLICE",
     "SESAME_DVR_DISK_IO_VOLUME_INDEX_MATERIALIZER_WEIGHT",
     "SESAME_DVR_DISK_IO_VOLUME_INDEX_MATERIALIZER_MAX_ACTIVE",
-    "SESAME_DVR_DISK_IO_VOLUME_INDEX_MATERIALIZER_MAX_PER_VOLUME"
+    "SESAME_DVR_DISK_IO_VOLUME_INDEX_MATERIALIZER_MAX_PER_VOLUME",
+    "SESAME_DVR_NATIVE_DIRECT_ARCHIVE_HIDX_ENABLED"
   ]
 
   @delete_queue_defaults %{
@@ -264,14 +265,6 @@ defmodule SesameDvr.RuntimeTuning do
       type: :boolean,
       default: true,
       env_name: "SESAME_DVR_NATIVE_DIRECT_ARCHIVE_MUX_GUARD_ENABLED",
-      apply: :env
-    },
-    %{
-      key: "native_direct_archive_hidx_enabled",
-      label: "Native direct archive hidx",
-      type: :boolean,
-      default: true,
-      env_name: "SESAME_DVR_NATIVE_DIRECT_ARCHIVE_HIDX_ENABLED",
       apply: :env
     }
   ]
@@ -1066,8 +1059,6 @@ defmodule SesameDvr.RuntimeTuning do
       "Включает thread CPU profiling вокруг native packet.write/movenc path. Использовать кратковременно: это добавляет thread CPU sampling в ingest hotpath, но позволяет отличить CPU burn от ожидания IO/FFmpeg.",
     "directArchive.native_direct_archive_mux_guard_enabled" =>
       "Включает late monotonic DTS guard перед movenc в direct archive path. Выключать только кратковременно для A/B диагностики роста mux/write wall time; базовая защита от отрицательных DTS/duration остаётся включенной.",
-    "directArchive.native_direct_archive_hidx_enabled" =>
-      "Включает синхронную native запись .hidx при закрытии direct archive segment. Выключать кратковременно только для A/B диагностики native hidx append.",
     "liveBuffer.live_buffer_mode" =>
       "Режим live-buffer для камер без архива. disk пишет короткое live-окно на обычные storage volumes; memory держит live-segment payload в памяти SegmentIndex и отдаёт его без tmpfs-файлов.",
     "liveBuffer.live_segment_duration_ms" =>

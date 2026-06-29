@@ -457,12 +457,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
         :ok
 
       true ->
-        case update_prefix_trim_header(path, index, deleted_count, opts) do
-          :ok -> :ok
-          {:error, :missing_hidx} -> rewrite(path, index, opts, :prefixTrimMissingHidx)
-          {:error, _reason} -> fallback_rewrite(path, index, opts, :prefixTrimError)
-          :error -> fallback_rewrite(path, index, opts, :prefixTrimError)
-        end
+        update_prefix_trim_header(path, index, deleted_count, opts)
     end
   end
 
@@ -650,10 +645,10 @@ defmodule SesameDvr.Storage.HourIndexHidx do
         {:error, :missing_hidx}
 
       :unavailable ->
-        sync_update_prefix_trim_header(path, index, deleted_count, opts)
+        {:error, :native_hidx_unavailable}
 
-      {:error, _reason} ->
-        sync_update_prefix_trim_header(path, index, deleted_count, opts)
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -671,49 +666,6 @@ defmodule SesameDvr.Storage.HourIndexHidx do
     )
   end
 
-  defp sync_update_prefix_trim_header(path, index, deleted_count, opts) do
-    with {:ok, previous_header, _cached?} <- patch_header(path),
-         {:ok, deleted_through_seq} <-
-           prefix_trim_deleted_through_seq(previous_header, deleted_count) do
-      header =
-        index
-        |> header_from_index(previous_header.committed_offset, previous_header.record_count,
-          deleted_through_seq: deleted_through_seq
-        )
-        |> Map.put(:slot, next_slot(previous_header.slot))
-
-      header_writes = encode_patch_superblock_writes(header)
-
-      with :ok <-
-             metric_time(:header_patch, pwrite_bytes(header_writes), fn ->
-               RawFileIO.pwrite(
-                 path,
-                 header_writes,
-                 raw_source_opts(opts, :hour_index_hidx_header_patch)
-               )
-             end) do
-        put_header_cache(path, header)
-        :ok
-      else
-        {:error, _reason} = error ->
-          invalidate_header_cache(path)
-          normalize_prefix_trim_header_error(error)
-
-        :error ->
-          invalidate_header_cache(path)
-          :error
-      end
-    else
-      {:error, _reason} = error ->
-        invalidate_header_cache(path)
-        normalize_prefix_trim_header_error(error)
-
-      _other ->
-        invalidate_header_cache(path)
-        :error
-    end
-  end
-
   defp native_volume_id(opts) when is_list(opts) do
     # NativeIoGateway is keyed by physical storage volumes. The hour index
     # writer id can include a root hash, e.g. hdd01-608ec4329739, and must only
@@ -725,9 +677,6 @@ defmodule SesameDvr.Storage.HourIndexHidx do
 
   defp volume_id(%{id: id}) when is_binary(id), do: id
   defp volume_id(_volume), do: nil
-
-  defp normalize_prefix_trim_header_error({:error, :enoent}), do: {:error, :missing_hidx}
-  defp normalize_prefix_trim_header_error(error), do: error
 
   defp patch_header(path) do
     if header_cache_enabled?() do
@@ -792,31 +741,6 @@ defmodule SesameDvr.Storage.HourIndexHidx do
 
     :ok
   end
-
-  defp prefix_trim_deleted_through_seq(previous_header, deleted_count) do
-    previous_live_count = Map.get(previous_header, :live_count, 0)
-    first_live_seq = first_live_seq(previous_header)
-
-    cond do
-      first_live_seq <= 0 ->
-        :error
-
-      deleted_count > previous_live_count ->
-        :error
-
-      true ->
-        {:ok, first_live_seq + deleted_count - 1}
-    end
-  end
-
-  defp first_live_seq(%{live_count: live_count}) when is_integer(live_count) and live_count <= 0,
-    do: 0
-
-  defp first_live_seq(%{deleted_through_seq: deleted_through_seq})
-       when is_integer(deleted_through_seq) and deleted_through_seq > 0,
-       do: deleted_through_seq + 1
-
-  defp first_live_seq(_header), do: 2
 
   defp read_header(file) do
     case :file.pread(file, 0, @records_offset) do
