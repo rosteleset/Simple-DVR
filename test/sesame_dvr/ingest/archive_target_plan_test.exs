@@ -95,17 +95,23 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlanTest do
       archive_enabled: false
     }
 
-    with_live_buffer_app_env("memory", tmpfs_root, fn ->
-      assert %{
-               "mode" => "single",
-               "preview" => %{"mode" => "memory_live_buffer", "format" => "mp4"},
-               "volumes" => [%{"id" => id, "root" => ^tmpfs_root} = volume]
-             } = ArchiveTargetPlan.build(config, camera, "archive_fmp4_live_buffer")
+    with_live_buffer_app_env(
+      "memory",
+      tmpfs_root,
+      fn ->
+        assert %{
+                 "mode" => "single",
+                 "liveBufferSegmentLimit" => 4,
+                 "preview" => %{"mode" => "memory_live_buffer", "format" => "mp4"},
+                 "volumes" => [%{"id" => id, "root" => ^tmpfs_root} = volume]
+               } = ArchiveTargetPlan.build(config, camera, "archive_fmp4_live_buffer")
 
-      assert id == "live-buffer-memory"
-      assert volume["memoryAvio"] == true
-      refute Map.has_key?(volume, "hourIndexWriterId")
-    end)
+        assert id == "live-buffer-memory"
+        assert volume["memoryAvio"] == true
+        refute Map.has_key?(volume, "hourIndexWriterId")
+      end,
+      4
+    )
   end
 
   test "routes live-only disk buffer plan to per-volume live-buffer roots" do
@@ -252,17 +258,24 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlanTest do
     )
   end
 
-  defp with_live_buffer_app_env(mode, tmpfs_root, fun) do
+  defp with_live_buffer_app_env(mode, tmpfs_root, fun, segment_count \\ :unset) do
     previous_mode = Application.fetch_env(:sesame_dvr, :live_buffer_mode)
     previous_root = Application.fetch_env(:sesame_dvr, :live_buffer_tmpfs_root)
+    previous_segment_count = Application.fetch_env(:sesame_dvr, :live_buffer_segment_count)
 
     try do
       Application.put_env(:sesame_dvr, :live_buffer_mode, mode)
       Application.put_env(:sesame_dvr, :live_buffer_tmpfs_root, tmpfs_root)
+
+      if is_integer(segment_count) do
+        Application.put_env(:sesame_dvr, :live_buffer_segment_count, segment_count)
+      end
+
       fun.()
     after
       restore_app_env(:live_buffer_mode, previous_mode)
       restore_app_env(:live_buffer_tmpfs_root, previous_root)
+      restore_app_env(:live_buffer_segment_count, previous_segment_count)
     end
   end
 

@@ -21,6 +21,7 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
     if native_plan_allowed?(camera, output_mode) do
       config
       |> build_from_policy(camera, output_mode)
+      |> maybe_put_live_buffer_segment_limit(config, camera, output_mode)
       |> maybe_put_preview_plan(config, camera, output_mode)
     else
       nil
@@ -221,6 +222,20 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
   end
 
   defp put_disk_live_buffer_volumes(plan), do: plan
+
+  defp maybe_put_live_buffer_segment_limit(nil, _config, _camera, _output_mode), do: nil
+
+  defp maybe_put_live_buffer_segment_limit(
+         plan,
+         %Config{} = config,
+         %Camera{} = camera,
+         output_mode
+       )
+       when is_map(plan) and output_mode == @live_buffer_archive_mode do
+    Map.put(plan, "liveBufferSegmentLimit", LiveBuffer.segment_count(config, camera))
+  end
+
+  defp maybe_put_live_buffer_segment_limit(plan, _config, _camera, _output_mode), do: plan
 
   defp maybe_put_preview_plan(nil, _config, _camera, _output_mode), do: nil
 

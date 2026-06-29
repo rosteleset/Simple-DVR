@@ -725,6 +725,30 @@ struct LiveBufferPayloadHandle {
     bytes: usize,
 }
 
+#[derive(Debug, Clone)]
+struct SegmentCommitActualResult {
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    segment_id: String,
+    payload_ref: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct NativeLiveBufferRingKey {
+    volume_id: String,
+    camera: String,
+}
+
+#[derive(Debug, Clone)]
+struct NativeLiveBufferSegmentSlot {
+    volume_id: String,
+    camera: String,
+    hour_key: String,
+    segment_id: String,
+    payload_ref: String,
+}
+
 #[derive(Debug)]
 struct LiveBufferPayloadEntry {
     data: Vec<u8>,
@@ -985,6 +1009,9 @@ impl LiveBufferPayloadStore {
 
 static LIVE_BUFFER_PAYLOAD_STORE: Lazy<Mutex<LiveBufferPayloadStore>> =
     Lazy::new(|| Mutex::new(LiveBufferPayloadStore::new()));
+static NATIVE_LIVE_BUFFER_SEGMENT_RINGS: Lazy<
+    Mutex<HashMap<NativeLiveBufferRingKey, VecDeque<NativeLiveBufferSegmentSlot>>>,
+> = Lazy::new(|| Mutex::new(HashMap::new()));
 
 #[derive(Default)]
 struct NativeDiskFlowCounters {
@@ -4267,6 +4294,7 @@ struct ArchiveTargetPlan {
     volumes: Vec<ArchiveTargetPlanVolume>,
     preview: Option<ArchivePreviewTargetPlan>,
     jpeg_preview: Option<ArchivePreviewTargetPlan>,
+    live_buffer_segment_limit: usize,
     cursor: Arc<AtomicUsize>,
 }
 
@@ -7480,7 +7508,7 @@ fn nif_segment_commit<'a>(
     );
 
     match commit_result {
-        Ok(()) => Ok(atoms::ok().encode(env)),
+        Ok(_result) => Ok(atoms::ok().encode(env)),
         Err(reason) => Ok((atoms::error(), reason).encode(env)),
     }
 }
@@ -10873,12 +10901,19 @@ fn archive_target_plan_from_json(raw: &str) -> Result<Option<ArchiveTargetPlan>,
             .or_else(|| value.get("jpeg_preview"))
             .or_else(|| value.get("jpg_preview")),
     )?;
+    let live_buffer_segment_limit = value
+        .get("liveBufferSegmentLimit")
+        .or_else(|| value.get("live_buffer_segment_limit"))
+        .and_then(|limit| limit.as_u64())
+        .unwrap_or(0)
+        .min(usize::MAX as u64) as usize;
 
     Ok(Some(ArchiveTargetPlan {
         mode,
         volumes,
         preview,
         jpeg_preview,
+        live_buffer_segment_limit,
         cursor: Arc::new(AtomicUsize::new(initial_cursor)),
     }))
 }
@@ -11621,7 +11656,7 @@ fn segment_commit_archive_target(
     let (init_offset, init_length, segment_offset, segment_length) =
         actual_segment_byteranges(mp4_info);
 
-    if segment_commit_to_actual(
+    let commit_result = match segment_commit_to_actual(
         target.volume_id.clone(),
         config.camera_name.clone(),
         target.hour_key.clone(),
@@ -11665,19 +11700,66 @@ fn segment_commit_archive_target(
         String::new(),
         0,
         memory_payload,
-    )
-    .is_err()
-    {
-        return false;
-    }
+    ) {
+        Ok(result) => result,
+        Err(_reason) => return false,
+    };
 
     if !live_buffer_volume_id(&target.volume_id) {
         native_disk_flow_record_archive_segment(&config.camera_name, bytes, unix_ms as i64);
+    } else if let Some(plan) = config.archive_target_plan.as_ref() {
+        native_live_buffer_segment_ring_insert(&commit_result, plan.live_buffer_segment_limit);
     }
 
     commit_archive_preview_to_pidx(preview_generated);
     enqueue_archive_jpeg_preview_intent(config, target, unix_ms, &target.segment_path);
     true
+}
+
+fn native_live_buffer_segment_ring_insert(commit: &SegmentCommitActualResult, limit: usize) {
+    if limit == 0 || commit.payload_ref.is_empty() || !live_buffer_volume_id(&commit.volume_id) {
+        return;
+    }
+
+    let slot = NativeLiveBufferSegmentSlot {
+        volume_id: commit.volume_id.clone(),
+        camera: commit.camera.clone(),
+        hour_key: commit.hour_key.clone(),
+        segment_id: commit.segment_id.clone(),
+        payload_ref: commit.payload_ref.clone(),
+    };
+    let stale_slots = {
+        let key = NativeLiveBufferRingKey {
+            volume_id: commit.volume_id.clone(),
+            camera: commit.camera.clone(),
+        };
+        let mut rings = match NATIVE_LIVE_BUFFER_SEGMENT_RINGS.lock() {
+            Ok(rings) => rings,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let ring = rings.entry(key).or_default();
+        ring.push_back(slot);
+
+        let mut stale_slots = Vec::new();
+        while ring.len() > limit {
+            if let Some(stale) = ring.pop_front() {
+                stale_slots.push(stale);
+            } else {
+                break;
+            }
+        }
+        stale_slots
+    };
+
+    for stale in stale_slots {
+        actual_index_state::mark_live_buffer_segment_deleted(
+            stale.volume_id,
+            stale.camera,
+            stale.hour_key,
+            stale.segment_id,
+        );
+        let _ = live_buffer_payload_store_release(&stale.payload_ref);
+    }
 }
 
 fn native_segment_commit_supported(config: &IngestConfig, target: &ArchiveTarget) -> bool {
@@ -11726,7 +11808,7 @@ fn segment_commit_to_actual(
     payload_ref: String,
     payload_bytes: u64,
     memory_payload: Option<Vec<u8>>,
-) -> Result<(), String> {
+) -> Result<SegmentCommitActualResult, String> {
     if volume_id.is_empty() || camera.is_empty() || hour_key.is_empty() || path.is_empty() {
         return Err("segment_commit_missing_required_field".to_string());
     }
@@ -11771,14 +11853,14 @@ fn segment_commit_to_actual(
 
     actual_index_state::segment_committed(
         volume_id.clone(),
-        camera,
-        hour_key,
+        camera.clone(),
+        hour_key.clone(),
         volume_root,
         writer_id,
         cidx_path,
         hour_path,
         hidx_path,
-        segment_id,
+        segment_id.clone(),
         path,
         unix_ms,
         duration_ms,
@@ -11803,11 +11885,17 @@ fn segment_commit_to_actual(
         materialized_summary_bytes,
         materialized_summary_ranges,
         durable_indexed && !live_buffer_volume_id(&volume_id),
-        final_payload_ref,
+        final_payload_ref.clone(),
         final_payload_bytes,
     );
 
-    Ok(())
+    Ok(SegmentCommitActualResult {
+        volume_id,
+        camera,
+        hour_key,
+        segment_id,
+        payload_ref: final_payload_ref,
+    })
 }
 
 fn actual_segment_byteranges(mp4_info: Option<&DirectArchiveMp4Info>) -> (i64, i64, i64, i64) {
@@ -24613,6 +24701,77 @@ mod tests {
         assert_eq!(stats.puts, 0);
         assert_eq!(stats.rejected_puts, 1);
         assert_eq!(stats.rejected_bytes, 11);
+    }
+
+    #[test]
+    fn native_live_buffer_ring_releases_evicted_segment_payloads() {
+        let camera = format!("native-live-buffer-ring-{}", unix_epoch_ms());
+        let hour_key = "2026/06/29/14".to_string();
+        let before = live_buffer_payload_store_stats();
+
+        let first = test_memory_live_buffer_segment_commit(&camera, &hour_key, "1.m4s", 1_000);
+        let first_ref = first.payload_ref.clone();
+        native_live_buffer_segment_ring_insert(&first, 2);
+        let second = test_memory_live_buffer_segment_commit(&camera, &hour_key, "2.m4s", 5_000);
+        let second_ref = second.payload_ref.clone();
+        native_live_buffer_segment_ring_insert(&second, 2);
+        let third = test_memory_live_buffer_segment_commit(&camera, &hour_key, "3.m4s", 9_000);
+        let third_ref = third.payload_ref.clone();
+        native_live_buffer_segment_ring_insert(&third, 2);
+
+        assert!(live_buffer_payload_store_get(&first_ref).is_none());
+        assert!(live_buffer_payload_store_get(&second_ref).is_some());
+        assert!(live_buffer_payload_store_get(&third_ref).is_some());
+
+        let after = live_buffer_payload_store_stats();
+        assert!(after.releases >= before.releases.saturating_add(1));
+    }
+
+    fn test_memory_live_buffer_segment_commit(
+        camera: &str,
+        hour_key: &str,
+        filename: &str,
+        unix_ms: i64,
+    ) -> SegmentCommitActualResult {
+        let path = format!("/tmp/sesame-native-live-buffer/{camera}/{hour_key}/{filename}");
+
+        segment_commit_to_actual(
+            LIVE_BUFFER_MEMORY_VOLUME_ID.to_string(),
+            camera.to_string(),
+            hour_key.to_string(),
+            "/tmp/sesame-native-live-buffer".to_string(),
+            String::new(),
+            String::new(),
+            String::new(),
+            path,
+            unix_ms,
+            4_000,
+            0,
+            true,
+            "archive_fmp4".to_string(),
+            -1,
+            -1,
+            -1,
+            -1,
+            -1,
+            1,
+            String::new(),
+            "live_buffer".to_string(),
+            0,
+            None,
+            NATIVE_ACTUAL_HEAD_TTL_MS,
+            NATIVE_ACTUAL_CIDX_TTL_MS,
+            0,
+            -1,
+            -1,
+            0,
+            Vec::new(),
+            false,
+            String::new(),
+            0,
+            Some(vec![42; 16]),
+        )
+        .expect("memory live-buffer segment commit")
     }
 
     #[test]
