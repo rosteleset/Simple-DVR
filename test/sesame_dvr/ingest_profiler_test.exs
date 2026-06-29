@@ -16,6 +16,20 @@ defmodule SesameDvr.IngestProfilerTest do
     :ok
   end
 
+  test "native ingest metrics samples keep camera name and tolerate partial stats" do
+    sample =
+      IngestProfiler.native_ingest_metrics_sample_for_test(%{
+        "cameraName" => "native-cam",
+        "packetsTotal" => 10
+      })
+
+    assert sample.name == "native-cam"
+    assert sample.source_id == "native-ingest-camera:native-cam"
+    assert sample.stats.cameraName == "native-cam"
+
+    assert IngestProfiler.native_ingest_metrics_sample_for_test(%{"packetsTotal" => 10}) == nil
+  end
+
   test "profiles a running stream on the first sample without previous counters" do
     camera = %Camera{
       name: "ingest_profile_cam_#{System.unique_integer([:positive])}",

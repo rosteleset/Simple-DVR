@@ -515,23 +515,25 @@ defmodule SesameDvr.IngestProfiler do
 
   defp native_ingest_metrics_sample(stats) when is_map(stats) do
     stats = normalize_stats(stats)
-    native_thread_id = positive_int(stats.nativeThreadId)
+    native_thread_id = positive_int(Map.get(stats, :nativeThreadId))
+    native_thread_name = Map.get(stats, :nativeThreadName)
+    camera_name = Map.get(stats, :cameraName)
 
     source_id =
       cond do
         is_integer(native_thread_id) -> "native-ingest:#{native_thread_id}"
-        is_binary(stats.nativeThreadName) -> "native-ingest:#{stats.nativeThreadName}"
-        is_binary(stats.cameraName) -> "native-ingest-camera:#{stats.cameraName}"
+        is_binary(native_thread_name) -> "native-ingest:#{native_thread_name}"
+        is_binary(camera_name) -> "native-ingest-camera:#{camera_name}"
         true -> nil
       end
 
     if is_binary(source_id) do
       %{
-        name: stats.cameraName || stats.nativeThreadName || source_id,
+        name: camera_name || native_thread_name || source_id,
         producer: "ffmpeg_nif",
         source_scheme: nil,
         native_thread_id: native_thread_id,
-        native_thread_name: stats.nativeThreadName,
+        native_thread_name: native_thread_name,
         os_pid: nil,
         source_kind: "native_thread",
         source_id: source_id,
@@ -543,6 +545,9 @@ defmodule SesameDvr.IngestProfiler do
   end
 
   defp native_ingest_metrics_sample(_stats), do: nil
+
+  @doc false
+  def native_ingest_metrics_sample_for_test(stats), do: native_ingest_metrics_sample(stats)
 
   defp stream_sample(%Camera{} = camera, runtime, config, include_cpu) when is_map(runtime) do
     if runtime.running == true do
@@ -3965,6 +3970,7 @@ defmodule SesameDvr.IngestProfiler do
     %{
       nativeThreadId: positive_int(get_stat(stats, :nativeThreadId)),
       nativeThreadName: get_stat(stats, :nativeThreadName),
+      cameraName: stats |> get_stat(:cameraName) |> normalize_direct_mux_mode(),
       copyAudio: get_stat(stats, :copyAudio) == true,
       audioCodec: get_stat(stats, :audioCodec),
       rtspTransport: get_stat(stats, :rtspTransport),
