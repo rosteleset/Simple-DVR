@@ -1953,20 +1953,24 @@ fn migrate_legacy_camera_if_needed(
         return;
     };
 
-    let total_hours = summaries.len();
-    let legacy_camera_path_label = legacy_camera_path.as_deref().unwrap_or("-");
-    eprintln!(
-        "PreviewActualIndex legacy migration camera={camera} writer_id={writer_id} path={legacy_camera_path_label} hours={total_hours} started"
-    );
-
     let legacy_camera_hour_keys = legacy_camera
         .as_ref()
         .map(|(_path, summaries)| summaries.keys().cloned().collect::<HashSet<_>>())
         .unwrap_or_default();
 
+    let total_hours = summaries.len();
+    let legacy_camera_path_label = legacy_camera_path.as_deref().unwrap_or("-");
+    let mut logged_migration_start = legacy_camera_path.is_some();
+    if logged_migration_start {
+        eprintln!(
+            "PreviewActualIndex legacy migration camera={camera} writer_id={writer_id} path={legacy_camera_path_label} hours={total_hours} started"
+        );
+    }
+
     let mut grouped: HashMap<String, Vec<PreviewEntry>> = HashMap::new();
     let mut legacy_hours_by_day: HashMap<String, Vec<LegacyMigrationHour>> = HashMap::new();
     let mut read_failures = 0_u64;
+    let mut found_legacy_hour_index = false;
     let mut processed_hours = 0_usize;
     for summary in summaries.values() {
         let preview_dir_abs = absolute_from_root(volume_root, &summary.preview_dir);
@@ -1977,6 +1981,14 @@ fn migrate_legacy_camera_if_needed(
             camera,
         ) {
             Ok(Some((legacy_hour_path, entries))) => {
+                found_legacy_hour_index = true;
+                if !logged_migration_start {
+                    logged_migration_start = true;
+                    eprintln!(
+                        "PreviewActualIndex legacy migration camera={camera} writer_id={writer_id} path={legacy_camera_path_label} hours={total_hours} started"
+                    );
+                }
+
                 if !legacy_hour_entries_complete(summary, &entries) {
                     read_failures = read_failures.saturating_add(1);
                     continue;
@@ -2009,12 +2021,17 @@ fn migrate_legacy_camera_if_needed(
         }
 
         processed_hours = processed_hours.saturating_add(1);
-        if processed_hours % 64 == 0 || processed_hours == total_hours {
+        if logged_migration_start && (processed_hours % 64 == 0 || processed_hours == total_hours) {
             eprintln!(
                 "PreviewActualIndex legacy migration camera={camera} processed={processed_hours}/{total_hours} current_hour={}",
                 summary.hour_key
             );
         }
+    }
+
+    if legacy_camera_path.is_none() && !found_legacy_hour_index && read_failures == 0 {
+        state.legacy_checked_cameras.insert(camera_key.clone());
+        return;
     }
 
     let mut migrated_days = 0_u64;
