@@ -1826,7 +1826,9 @@ fn migrate_legacy_camera_if_needed(
     actual_ttl_ms: i64,
     disk_mirror_ttl_ms: i64,
 ) {
-    if state.legacy_checked_cameras.contains(camera_key) {
+    if state.legacy_checked_cameras.contains(camera_key)
+        && !legacy_camera_index_present(volume_root, camera, writer_id)
+    {
         return;
     }
 
@@ -2057,6 +2059,12 @@ fn load_legacy_camera_summaries_from_candidates(
         }
     }
     None
+}
+
+fn legacy_camera_index_present(volume_root: &str, camera: &str, writer_id: &str) -> bool {
+    legacy_preview_camera_paths(volume_root, camera, writer_id)
+        .iter()
+        .any(|path| fs::metadata(path).is_ok())
 }
 
 fn load_legacy_camera_summaries(
