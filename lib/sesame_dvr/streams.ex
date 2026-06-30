@@ -388,6 +388,7 @@ defmodule SesameDvr.Streams do
     [
       write: true,
       catalog_rebuild_mode: "files",
+      force_camera_index_rebuild: true,
       prefer_existing_hour_indexes: false,
       rebuild_hour_indexes: true,
       include_mp4_info: true

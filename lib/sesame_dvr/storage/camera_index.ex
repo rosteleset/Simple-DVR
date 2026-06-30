@@ -862,6 +862,9 @@ defmodule SesameDvr.Storage.CameraIndex do
 
   defp load_or_ensure_hour_index(volume, camera_name, hour_key, hour_path, opts) do
     cond do
+      force_hour_index_rebuild?(opts) ->
+        ensure_rebuild_or_build_hour_index(camera_name, hour_key, hour_path, opts)
+
       actual_index_hour_read_enabled?(opts) ->
         load_actual_hour_index(volume, camera_name, hour_key, hour_path, opts)
 
@@ -932,6 +935,11 @@ defmodule SesameDvr.Storage.CameraIndex do
     Keyword.get(opts, :prefer_existing_hour_indexes, false) and
       not Keyword.get(opts, :rebuild_hour_indexes, false) and
       not Keyword.get(opts, :force_hour_index_rebuild, false)
+  end
+
+  defp force_hour_index_rebuild?(opts) do
+    Keyword.get(opts, :rebuild_hour_indexes, false) or
+      Keyword.get(opts, :force_hour_index_rebuild, false)
   end
 
   defp hour_index_progress(progress, _camera_name, _hour_key, _hour_index, _hours_total, _totals)
