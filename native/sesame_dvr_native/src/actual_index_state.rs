@@ -1499,6 +1499,31 @@ fn rebuild_camera_retention_index(camera_state: &mut ActualCameraState) {
         .collect();
 }
 
+fn rebuild_hours_by_camera_index_for_camera(state: &mut ActualIndexState, camera_key: &CameraKey) {
+    let hour_keys = state
+        .hours
+        .keys()
+        .filter(|key| key.volume_id == camera_key.volume_id && key.camera == camera_key.camera)
+        .map(|key| key.hour_key.clone())
+        .collect::<BTreeSet<_>>();
+
+    if hour_keys.is_empty() {
+        state.hours_by_camera.remove(camera_key);
+    } else {
+        state.hours_by_camera.insert(camera_key.clone(), hour_keys);
+    }
+}
+
+fn reconcile_retention_plan_candidate_indexes(
+    state: &mut ActualIndexState,
+    camera_key: &CameraKey,
+) {
+    if let Some(camera_state) = state.cameras.get_mut(camera_key) {
+        rebuild_camera_retention_index(camera_state);
+    }
+    rebuild_hours_by_camera_index_for_camera(state, camera_key);
+}
+
 fn remove_cidx_actual_and_mirror(state: &mut ActualIndexState, key: &CameraKey) {
     state.cameras.remove(key);
     state.cidx_disk_mirror.remove(key);
@@ -2835,6 +2860,7 @@ fn retention_plan_candidate_hours(
     {
         let mut state = STATE.lock().unwrap();
         maybe_prune_state(&mut state, now);
+        reconcile_retention_plan_candidate_indexes(&mut state, &camera_key);
         state.hidx_materializer_reads = state.hidx_materializer_reads.saturating_add(1);
 
         if let Some(camera_state) = state.cameras.get(&camera_key) {
@@ -12822,6 +12848,160 @@ mod tests {
 
         let mut state = STATE.lock().unwrap();
         state.cameras.remove(&camera_key);
+    }
+
+    #[test]
+    fn retention_plan_candidate_hours_repairs_stale_secondary_indexes() {
+        let suffix = next_generation();
+        let volume_id = format!("test-volume-{suffix}");
+        let camera = format!("test-camera-{suffix}");
+        let hour_key = "2026/06/26/04".to_string();
+        let segment_id = "1782446410000.fmp4".to_string();
+        let segment_unix_ms = hidx_hour_start_unix(&hour_key)
+            .unwrap()
+            .saturating_mul(1_000)
+            .saturating_add(10_000);
+        let camera_key = CameraKey {
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
+        };
+        let hour_struct_key = HourKey {
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
+            hour_key: hour_key.clone(),
+        };
+
+        let camera_state = ActualCameraState {
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
+            volume_root: "/tmp/test-volume".to_string(),
+            writer_id: "test".to_string(),
+            cidx_path: "/tmp/test-volume/test-camera/.camera_index.test.cidx".to_string(),
+            hours: HashMap::from([(hour_key.clone(), test_cidx_summary(&hour_key, 1, 1, 1_000))]),
+            retention_hour_keys: BTreeSet::new(),
+            deleted_hours: HashSet::new(),
+            generation: 0,
+            dirty_cidx: false,
+            disk_generation: 0,
+            disk_header: None,
+            disk_synced: false,
+            disk_baseline: DiskBaselineState::KnownMissing,
+            last_materialized_at_ms: 0,
+            updated_ms: 0,
+            expires_at_ms: TTL_INFINITY_MS,
+        };
+        let hour = ActualHourState {
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
+            hour_key: hour_key.clone(),
+            volume_root: "/tmp/test-volume".to_string(),
+            hour_path: format!("/tmp/test-volume/test-camera/{hour_key}"),
+            hidx_path: format!("/tmp/test-volume/test-camera/{hour_key}/.hour_index.hidx"),
+            layout: HIDX_LAYOUT_ARCHIVE_FMP4,
+            segments: HashMap::from([(
+                segment_id.clone(),
+                SegmentRecord {
+                    segment_id: segment_id.clone(),
+                    path: format!("/tmp/test-volume/test-camera/{hour_key}/{segment_id}"),
+                    unix_ms: segment_unix_ms,
+                    has_duration: true,
+                    duration_ms: 4_000,
+                    duration_exact: true,
+                    bytes: 1_000,
+                    layout: HIDX_LAYOUT_ARCHIVE_FMP4,
+                    init_byterange: None,
+                    segment_byterange: None,
+                    base_decode_time: None,
+                    fragment_count: None,
+                    init_signature: None,
+                    durable_indexed: true,
+                    payload_ref: None,
+                    payload_bytes: 0,
+                    hidx_seq: 1,
+                    status: SegmentStatus::Present,
+                    delete_task_id: None,
+                    updated_ms: 0,
+                },
+            )]),
+            generation: 1,
+            dirty_hidx: false,
+            disk_generation: 1,
+            disk_header: Some(test_hidx_header(1)),
+            disk_synced: true,
+            disk_baseline: DiskBaselineState::Present,
+            last_materialized_at_ms: 0,
+            loaded_from: "test".to_string(),
+            expires_at_ms: TTL_INFINITY_MS,
+            is_head: false,
+            deleted: false,
+            updated_ms: 0,
+        };
+
+        {
+            let mut state = STATE.lock().unwrap();
+            state.cameras.insert(camera_key.clone(), camera_state);
+            state.hours.insert(hour_struct_key.clone(), hour);
+            state.hours_by_camera.remove(&camera_key);
+        }
+
+        let cutoff_ms = hidx_hour_start_unix("2026/06/26/05")
+            .unwrap()
+            .saturating_mul(1_000)
+            .saturating_add(1_000);
+        let request = RetentionPlanRequestTerm {
+            volume_id: volume_id.clone(),
+            volume_root: "/tmp/test-volume".to_string(),
+            camera: camera.clone(),
+            camera_path: "/tmp/test-volume/test-camera".to_string(),
+            cidx_path: String::new(),
+            hidx_filename: ".hour_index.hidx".to_string(),
+            cutoff_ms,
+            limit: 10,
+            event_archive_enabled: false,
+            event_archive_from_ms: 0,
+            event_archive_max_duration_ms: -1,
+            event_archive_max_bytes: -1,
+            event_archive_padding_before_ms: 0,
+            event_archive_padding_after_ms: 0,
+            event_ranges: Vec::new(),
+            active_paths: Vec::new(),
+        };
+
+        let candidates = retention_plan_candidate_hours(&request, 0, 10);
+        assert_eq!(
+            candidates
+                .iter()
+                .map(|candidate| candidate.hour_key.clone())
+                .collect::<Vec<_>>(),
+            vec![hour_key.clone()]
+        );
+        assert!(candidates[0].fully_expired);
+        assert!(candidates[0].dir_delete_allowed);
+
+        let mut state = STATE.lock().unwrap();
+        assert_eq!(
+            state
+                .cameras
+                .get(&camera_key)
+                .unwrap()
+                .retention_hour_keys
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec![hour_key.clone()]
+        );
+        assert_eq!(
+            state
+                .hours_by_camera
+                .get(&camera_key)
+                .unwrap()
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec![hour_key]
+        );
+        remove_hidx_actual_and_mirror(&mut state, &hour_struct_key);
+        remove_cidx_actual_and_mirror(&mut state, &camera_key);
     }
 
     #[test]
