@@ -3256,6 +3256,10 @@ fn preview_generate_file(
         }
     };
 
+    if wrote_file && intent.overwrite {
+        remove_replaced_disk_live_buffer_preview(&intent.camera, &intent.volume_root, format, path);
+    }
+
     let metadata = fs::metadata(path).map_err(|e| format!("preview_stat_failed:{format}:{e}"))?;
     if wrote_file {
         native_disk_flow_record_preview_file(metadata.len());
@@ -3284,6 +3288,67 @@ fn thread_id_hash() -> u64 {
     hasher.update(format!("{:?}", thread::current().id()).as_bytes());
     let digest = hasher.finalize();
     u64::from_be_bytes(digest[0..8].try_into().unwrap_or([0; 8]))
+}
+
+fn remove_replaced_disk_live_buffer_preview(
+    camera: &str,
+    volume_root: &str,
+    format: &str,
+    new_path: &str,
+) {
+    if !is_live_buffer_volume_root(volume_root)
+        || !live_buffer_preview_path_under_camera_root(new_path, volume_root, camera)
+    {
+        return;
+    }
+
+    let Some(previous_path) = pidx_actual::latest_preview_path_for_camera(camera, format) else {
+        return;
+    };
+
+    if previous_path.is_empty()
+        || Path::new(&previous_path) == Path::new(new_path)
+        || !live_buffer_preview_path_under_camera_root(&previous_path, volume_root, camera)
+    {
+        return;
+    }
+
+    let _ = fs::remove_file(previous_path);
+}
+
+fn is_live_buffer_volume_root(volume_root: &str) -> bool {
+    Path::new(volume_root)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| name == "live-buffer")
+        .unwrap_or(false)
+}
+
+fn live_buffer_preview_path_under_camera_root(path: &str, volume_root: &str, camera: &str) -> bool {
+    let path = Path::new(path);
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+
+    let Some(filename) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if !filename.contains("_preview.") {
+        return false;
+    }
+
+    if !path
+        .components()
+        .any(|component| component.as_os_str() == ".previews")
+    {
+        return false;
+    }
+
+    path.starts_with(Path::new(volume_root).join("segments").join(camera))
 }
 
 fn metadata_modified_unix_seconds(metadata: &fs::Metadata) -> i64 {
@@ -11336,6 +11401,14 @@ fn generate_archive_file_preview(
         let _ = fs::remove_file(&tmp_path);
         format!("preview_rename_failed:mp4:{error}")
     })?;
+    if preview.mode == "disk_live_buffer" {
+        remove_replaced_disk_live_buffer_preview(
+            &config.camera_name,
+            &target.volume_root,
+            &preview.format,
+            &preview.path,
+        );
+    }
 
     let metadata =
         fs::metadata(&preview.path).map_err(|e| format!("preview_stat_failed:mp4:{e}"))?;
@@ -24299,6 +24372,57 @@ mod tests {
                 vec![(epoch_hour as f64 * 3_600.0, 8.0)],
             ),
         )
+    }
+
+    #[test]
+    fn disk_live_buffer_preview_cleanup_only_accepts_live_buffer_roots() {
+        assert!(is_live_buffer_volume_root("/var/dvr/live-buffer"));
+        assert!(is_live_buffer_volume_root("/srv/sesame/live-buffer"));
+        assert!(!is_live_buffer_volume_root("/var/dvr/segments"));
+        assert!(!is_live_buffer_volume_root("/var/dvr/live-buffer-old"));
+        assert!(!is_live_buffer_volume_root(""));
+    }
+
+    #[test]
+    fn disk_live_buffer_preview_cleanup_only_accepts_camera_preview_paths() {
+        let root = "/var/dvr/live-buffer";
+
+        assert!(live_buffer_preview_path_under_camera_root(
+            "/var/dvr/live-buffer/segments/cam1/2026/06/30/07/.previews/123_preview.mp4",
+            root,
+            "cam1"
+        ));
+        assert!(live_buffer_preview_path_under_camera_root(
+            "/var/dvr/live-buffer/segments/cam1/2026/06/30/07/.previews/123_preview.jpg",
+            root,
+            "cam1"
+        ));
+
+        assert!(!live_buffer_preview_path_under_camera_root(
+            "/var/dvr/live-buffer/segments/cam2/2026/06/30/07/.previews/123_preview.mp4",
+            root,
+            "cam1"
+        ));
+        assert!(!live_buffer_preview_path_under_camera_root(
+            "/var/dvr/live-buffer/segments/cam1/2026/06/30/07/.previews/123.fmp4",
+            root,
+            "cam1"
+        ));
+        assert!(!live_buffer_preview_path_under_camera_root(
+            "/var/dvr/archive/segments/cam1/2026/06/30/07/.previews/123_preview.mp4",
+            root,
+            "cam1"
+        ));
+        assert!(!live_buffer_preview_path_under_camera_root(
+            "/var/dvr/live-buffer/segments/cam1/2026/06/30/07/123_preview.mp4",
+            root,
+            "cam1"
+        ));
+        assert!(!live_buffer_preview_path_under_camera_root(
+            "../live-buffer/segments/cam1/2026/06/30/07/.previews/123_preview.mp4",
+            root,
+            "cam1"
+        ));
     }
 
     #[test]

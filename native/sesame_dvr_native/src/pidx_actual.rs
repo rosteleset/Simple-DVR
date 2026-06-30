@@ -827,6 +827,12 @@ pub fn latest_preview<'a>(env: Env<'a>, camera: String, format: String) -> NifRe
     preview_lookup_term(env, result)
 }
 
+pub(crate) fn latest_preview_path_for_camera(camera: &str, format: &str) -> Option<String> {
+    let format = normalize_format(format);
+    let state = STATE.lock().unwrap();
+    latest_preview_from_actual(&state, camera, &format).map(|preview| preview.path)
+}
+
 pub fn nearest_preview<'a>(
     env: Env<'a>,
     camera: String,
