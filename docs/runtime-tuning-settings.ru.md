@@ -60,6 +60,22 @@ Runtime tuning нужен для аккуратной настройки жив�
 | `direct_archive_segment_close_jitter_ms` | `0` | `env`, `SESAME_DVR_DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS` | Размазывает close/rotate direct archive/live-buffer сегментов стабильным offset по имени камеры. `0` выключает. При значении, равном длительности сегмента, первый неполный фазовый кусок пропускается, а дальше закрытия камер распределяются по всему окну. |
 | `native_direct_write_cpu_profile_enabled` | `false` | `env`, `SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED` | Включает thread CPU profiling вокруг native `packet.write()`/movenc path. Использовать кратковременно: sampling добавляет работу в ingest hotpath, но позволяет понять, является ли высокий `Direct ingest archive -> write` реальным CPU burn или ожиданием внутри FFmpeg/kernel/IO. |
 
+### Native FFmpeg log flood protection
+
+Эти параметры читаются native NIF при инициализации FFmpeg callback и не
+являются live Runtime tuning: чтобы изменить их устойчиво, задайте startup env в
+`sesame-dvr.env` и перезапустите сервис. Они ограничивают только низкоуровневый
+FFmpeg stderr/journald поток; in-memory UI журнал потоков управляется отдельным
+`ffmpeg_log_store_enabled`.
+
+| Startup env | Default | Назначение |
+| --- | ---: | --- |
+| `SESAME_DVR_NATIVE_FFMPEG_LOG_LEVEL` | `error` | Уровень FFmpeg log callback: `quiet`, `panic`, `fatal`, `error`, `warning`, `info`, `verbose`, `debug`, `trace`. Для production обычно нужен `error`; `fatal` или `quiet` можно использовать кратковременно, если надо резко убрать шум. |
+| `SESAME_DVR_NATIVE_FFMPEG_LOG_WINDOW_MS` | `60000` | Окно suppress/rate-limit для одинаковых FFmpeg сообщений по ключу `stream + signature`. |
+| `SESAME_DVR_NATIVE_FFMPEG_LOG_BURST` | `5` | Сколько первых одинаковых сообщений в окне писать полностью. Повторы сверх лимита подавляются и затем сворачиваются в summary строку. |
+| `SESAME_DVR_NATIVE_FFMPEG_LOG_GLOBAL_PER_SECOND` | `200` | Глобальный safety cap FFmpeg stderr строк в секунду на весь `beam.smp`; `0` отключает глобальный cap. |
+| `SESAME_DVR_NATIVE_FFMPEG_LOG_SIGNATURE_MAX_ENTRIES` | `8192` | Максимальный размер таблицы `stream + signature` suppress state. При превышении старые окна prune-ятся, а при устойчивом переполнении таблица сбрасывается. |
+
 ## Disk IO Scheduler lanes
 
 `DiskIoScheduler` остаётся BEAM-side adapter'ом перед `NativeIoGateway` для index/materializer/delete/background операций. Preview и timelapse проходят в native gateway как `repair_background`: они остаются низкоприоритетными, но больше не обходят общий archive-write pressure gate. `priority` больше не является strict ordering для очереди: scheduler выбирает следующий grantable waiter по weighted grant counter, а `priority` используется только как tie-breaker. Иначе непрерывная `archive_index_hour` или retention lane могла бы скрывать CIDX materializer ещё до того, как он попадёт в общий native gateway.

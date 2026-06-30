@@ -83,6 +83,17 @@ const DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_ENV: &str =
     "SESAME_DVR_DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS";
 const DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_DEFAULT: u64 = 0;
 const DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_MAX: u64 = 60_000;
+const NATIVE_FFMPEG_LOG_LEVEL_ENV: &str = "SESAME_DVR_NATIVE_FFMPEG_LOG_LEVEL";
+const NATIVE_FFMPEG_LOG_WINDOW_MS_ENV: &str = "SESAME_DVR_NATIVE_FFMPEG_LOG_WINDOW_MS";
+const NATIVE_FFMPEG_LOG_BURST_ENV: &str = "SESAME_DVR_NATIVE_FFMPEG_LOG_BURST";
+const NATIVE_FFMPEG_LOG_GLOBAL_PER_SECOND_ENV: &str =
+    "SESAME_DVR_NATIVE_FFMPEG_LOG_GLOBAL_PER_SECOND";
+const NATIVE_FFMPEG_LOG_SIGNATURE_MAX_ENTRIES_ENV: &str =
+    "SESAME_DVR_NATIVE_FFMPEG_LOG_SIGNATURE_MAX_ENTRIES";
+const NATIVE_FFMPEG_LOG_WINDOW_MS_DEFAULT: u64 = 60_000;
+const NATIVE_FFMPEG_LOG_BURST_DEFAULT: usize = 5;
+const NATIVE_FFMPEG_LOG_GLOBAL_PER_SECOND_DEFAULT: usize = 200;
+const NATIVE_FFMPEG_LOG_SIGNATURE_MAX_ENTRIES_DEFAULT: usize = 8192;
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_ENV: &str = "SESAME_DVR_DIRECT_ARCHIVE_AVIO_BUFFER_SIZE";
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_DEFAULT: usize = 32 * 1024;
 const DIRECT_ARCHIVE_AVIO_BUFFER_SIZE_MIN: usize = 4 * 1024;
@@ -6737,10 +6748,14 @@ static FFMPEG_INIT: Lazy<Result<(), String>> = Lazy::new(|| {
     ffmpeg::format::network::init();
     log::set_level(log::Level::Error);
     unsafe {
+        ffi::av_log_set_level(ffmpeg_log_level_from_env());
         ffi::av_log_set_callback(Some(sesame_ffmpeg_log_callback));
     }
     Ok(())
 });
+
+static FFMPEG_LOG_LIMITER: Lazy<Mutex<FfmpegLogLimiter>> =
+    Lazy::new(|| Mutex::new(FfmpegLogLimiter::from_env()));
 
 thread_local! {
     static FFMPEG_LOG_STREAM_NAME: RefCell<Option<String>> = const { RefCell::new(None) };
@@ -6834,6 +6849,153 @@ impl Drop for FfmpegLogStreamScope {
     }
 }
 
+#[derive(Hash, Eq, PartialEq)]
+struct FfmpegLogKey {
+    stream: String,
+    signature: String,
+}
+
+struct FfmpegLogWindow {
+    started_at: Instant,
+    emitted: usize,
+    suppressed: u64,
+}
+
+struct FfmpegLogLimiter {
+    window_ms: u64,
+    burst: usize,
+    global_per_second: usize,
+    max_entries: usize,
+    entries: HashMap<FfmpegLogKey, FfmpegLogWindow>,
+    global_started_at: Instant,
+    global_emitted: usize,
+    global_suppressed: u64,
+    calls_since_prune: u64,
+}
+
+struct FfmpegLogDecision {
+    emit_current: bool,
+    summaries: Vec<Vec<u8>>,
+}
+
+impl FfmpegLogLimiter {
+    fn from_env() -> Self {
+        Self {
+            window_ms: env_u64(
+                NATIVE_FFMPEG_LOG_WINDOW_MS_ENV,
+                NATIVE_FFMPEG_LOG_WINDOW_MS_DEFAULT,
+            )
+            .clamp(1_000, 10 * 60_000),
+            burst: env_usize(NATIVE_FFMPEG_LOG_BURST_ENV, NATIVE_FFMPEG_LOG_BURST_DEFAULT)
+                .clamp(1, 100),
+            global_per_second: env_usize(
+                NATIVE_FFMPEG_LOG_GLOBAL_PER_SECOND_ENV,
+                NATIVE_FFMPEG_LOG_GLOBAL_PER_SECOND_DEFAULT,
+            )
+            .min(100_000),
+            max_entries: env_usize(
+                NATIVE_FFMPEG_LOG_SIGNATURE_MAX_ENTRIES_ENV,
+                NATIVE_FFMPEG_LOG_SIGNATURE_MAX_ENTRIES_DEFAULT,
+            )
+            .clamp(128, 131_072),
+            entries: HashMap::new(),
+            global_started_at: Instant::now(),
+            global_emitted: 0,
+            global_suppressed: 0,
+            calls_since_prune: 0,
+        }
+    }
+
+    fn observe(&mut self, stream_name: Option<&str>, signature: &str) -> FfmpegLogDecision {
+        let now = Instant::now();
+        let mut summaries = Vec::new();
+        self.calls_since_prune = self.calls_since_prune.saturating_add(1);
+
+        if now.duration_since(self.global_started_at) >= Duration::from_secs(1) {
+            if self.global_suppressed > 0 {
+                summaries.push(
+                    format!(
+                        "ffmpeg global log suppressed count={} window_ms=1000\n",
+                        self.global_suppressed
+                    )
+                    .into_bytes(),
+                );
+            }
+
+            self.global_started_at = now;
+            self.global_emitted = 0;
+            self.global_suppressed = 0;
+        }
+
+        if self.global_per_second > 0 && self.global_emitted >= self.global_per_second {
+            self.global_suppressed = self.global_suppressed.saturating_add(1);
+            return FfmpegLogDecision {
+                emit_current: false,
+                summaries,
+            };
+        }
+
+        if self.entries.len() > self.max_entries && self.calls_since_prune % 1024 == 0 {
+            self.prune(now);
+        }
+
+        let stream = stream_name.unwrap_or("unscoped").to_string();
+        let key = FfmpegLogKey {
+            stream,
+            signature: signature.to_string(),
+        };
+
+        let entry = self.entries.entry(key).or_insert_with(|| FfmpegLogWindow {
+            started_at: now,
+            emitted: 0,
+            suppressed: 0,
+        });
+
+        if now.duration_since(entry.started_at) >= Duration::from_millis(self.window_ms) {
+            if entry.suppressed > 0 {
+                summaries.push(ffmpeg_log_suppressed_summary(
+                    stream_name,
+                    signature,
+                    entry.suppressed,
+                    self.window_ms,
+                ));
+            }
+
+            entry.started_at = now;
+            entry.emitted = 0;
+            entry.suppressed = 0;
+        }
+
+        let emit_current = if entry.emitted < self.burst {
+            entry.emitted = entry.emitted.saturating_add(1);
+            true
+        } else {
+            entry.suppressed = entry.suppressed.saturating_add(1);
+            false
+        };
+
+        self.global_emitted = self
+            .global_emitted
+            .saturating_add(summaries.len())
+            .saturating_add(usize::from(emit_current));
+
+        FfmpegLogDecision {
+            emit_current,
+            summaries,
+        }
+    }
+
+    fn prune(&mut self, now: Instant) {
+        let max_age = Duration::from_millis(self.window_ms.saturating_mul(2));
+        self.entries
+            .retain(|_key, window| now.duration_since(window.started_at) <= max_age);
+
+        if self.entries.len() > self.max_entries {
+            self.entries.clear();
+        }
+    }
+}
+
 unsafe extern "C" fn sesame_ffmpeg_log_callback(
     avcl: *mut libc::c_void,
     level: libc::c_int,
@@ -6843,12 +7005,6 @@ unsafe extern "C" fn sesame_ffmpeg_log_callback(
     if level > ffi::av_log_get_level() {
         return;
     }
-
-    let stream_name = FFMPEG_LOG_STREAM_NAME.with(|slot| slot.borrow().clone());
-    let Some(stream_name) = stream_name else {
-        ffi::av_log_default_callback(avcl, level, fmt, vl);
-        return;
-    };
 
     let mut line = [0 as libc::c_char; 2048];
     let mut print_prefix: libc::c_int = 1;
@@ -6867,17 +7023,159 @@ unsafe extern "C" fn sesame_ffmpeg_log_callback(
     } else {
         b"ffmpeg_log_format_failed\n"
     };
-    let mut output = Vec::with_capacity(stream_name.len() + line.len() + 16);
-    output.extend_from_slice(b"[stream ");
-    output.extend_from_slice(stream_name.as_bytes());
-    output.extend_from_slice(b"] ");
-    output.extend_from_slice(line);
+    let stream_name = FFMPEG_LOG_STREAM_NAME.with(|slot| slot.borrow().clone());
+    let signature = ffmpeg_log_signature(line);
+    let decision = match FFMPEG_LOG_LIMITER.lock() {
+        Ok(mut limiter) => limiter.observe(stream_name.as_deref(), &signature),
+        Err(_) => FfmpegLogDecision {
+            emit_current: true,
+            summaries: Vec::new(),
+        },
+    };
 
-    let _ = libc::write(
-        libc::STDERR_FILENO,
-        output.as_ptr() as *const libc::c_void,
-        output.len(),
+    for summary in decision.summaries {
+        write_stderr(&summary);
+    }
+
+    if decision.emit_current {
+        let output = ffmpeg_log_output(stream_name.as_deref(), line);
+        write_stderr(&output);
+    }
+}
+
+fn ffmpeg_log_level_from_env() -> libc::c_int {
+    let value = std::env::var(NATIVE_FFMPEG_LOG_LEVEL_ENV)
+        .unwrap_or_else(|_| "error".to_string())
+        .trim()
+        .to_ascii_lowercase();
+
+    match value.as_str() {
+        "quiet" | "off" | "none" => -8,
+        "panic" => 0,
+        "fatal" => 8,
+        "error" | "err" => 16,
+        "warning" | "warn" => 24,
+        "info" => 32,
+        "verbose" => 40,
+        "debug" => 48,
+        "trace" => 56,
+        _ => 16,
+    }
+}
+
+fn ffmpeg_log_output(stream_name: Option<&str>, line: &[u8]) -> Vec<u8> {
+    match stream_name {
+        Some(stream_name) => {
+            let mut output = Vec::with_capacity(stream_name.len() + line.len() + 16);
+            output.extend_from_slice(b"[stream ");
+            output.extend_from_slice(stream_name.as_bytes());
+            output.extend_from_slice(b"] ");
+            output.extend_from_slice(line);
+            output
+        }
+        None => line.to_vec(),
+    }
+}
+
+fn ffmpeg_log_suppressed_summary(
+    stream_name: Option<&str>,
+    signature: &str,
+    count: u64,
+    window_ms: u64,
+) -> Vec<u8> {
+    let line = format!(
+        "ffmpeg log suppressed signature=\"{}\" count={} window_ms={}\n",
+        signature, count, window_ms
     );
+    ffmpeg_log_output(stream_name, line.as_bytes())
+}
+
+fn ffmpeg_log_signature(line: &[u8]) -> String {
+    let text = String::from_utf8_lossy(line);
+    let message = strip_ffmpeg_log_prefixes(&text);
+    let lower = message.to_ascii_lowercase();
+
+    if lower.contains("decode_slice_header error") {
+        "decode_slice_header error".to_string()
+    } else if lower.contains("non-existing pps") {
+        "non-existing PPS".to_string()
+    } else if lower.contains("no frame") {
+        "no frame".to_string()
+    } else if lower.contains("error parsing au headers") {
+        "Error parsing AU headers".to_string()
+    } else if lower.contains("a non-intra slice in an idr nal unit") {
+        "A non-intra slice in an IDR NAL unit".to_string()
+    } else if lower.contains("error while decoding mb") {
+        "error while decoding MB".to_string()
+    } else if lower.contains("slice type") && lower.contains("too large") {
+        "slice type too large".to_string()
+    } else {
+        normalize_ffmpeg_log_signature(message)
+    }
+}
+
+fn strip_ffmpeg_log_prefixes(mut text: &str) -> &str {
+    loop {
+        let trimmed = text.trim_start();
+
+        if !trimmed.starts_with('[') {
+            return trimmed.trim_end();
+        }
+
+        let Some(end) = trimmed.find("] ") else {
+            return trimmed.trim();
+        };
+
+        text = &trimmed[end + 2..];
+    }
+}
+
+fn normalize_ffmpeg_log_signature(text: &str) -> String {
+    let mut signature = String::new();
+    let mut previous_space = false;
+    let mut previous_digit = false;
+
+    for ch in text.trim().chars() {
+        if ch.is_ascii_digit() {
+            if !previous_digit {
+                signature.push('#');
+            }
+
+            previous_digit = true;
+            previous_space = false;
+        } else if ch.is_whitespace() {
+            if !previous_space {
+                signature.push(' ');
+            }
+
+            previous_space = true;
+            previous_digit = false;
+        } else {
+            signature.push(ch);
+            previous_space = false;
+            previous_digit = false;
+        }
+
+        if signature.len() >= 160 {
+            break;
+        }
+    }
+
+    if signature.is_empty() {
+        "ffmpeg log".to_string()
+    } else {
+        signature
+    }
+}
+
+fn write_stderr(bytes: &[u8]) {
+    unsafe {
+        let _ = libc::write(
+            libc::STDERR_FILENO,
+            bytes.as_ptr() as *const libc::c_void,
+            bytes.len(),
+        );
+    }
 }
 
 static NATIVE_PANIC_HOOK: Lazy<()> = Lazy::new(|| {
@@ -24348,6 +24646,99 @@ mod tests {
     use super::*;
 
     static NATIVE_IO_GATEWAY_TEST_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+
+    fn test_ffmpeg_log_limiter(
+        burst: usize,
+        window_ms: u64,
+        global_per_second: usize,
+    ) -> FfmpegLogLimiter {
+        FfmpegLogLimiter {
+            window_ms,
+            burst,
+            global_per_second,
+            max_entries: 1024,
+            entries: HashMap::new(),
+            global_started_at: Instant::now(),
+            global_emitted: 0,
+            global_suppressed: 0,
+            calls_since_prune: 0,
+        }
+    }
+
+    #[test]
+    fn ffmpeg_log_signature_groups_noisy_h264_messages() {
+        assert_eq!(
+            ffmpeg_log_signature(b"[h264 @ 0x70de48441200] decode_slice_header error\n"),
+            "decode_slice_header error"
+        );
+        assert_eq!(
+            ffmpeg_log_signature(b"[h264 @ 0x70de48441200] non-existing PPS 9 referenced\n"),
+            "non-existing PPS"
+        );
+        assert_eq!(
+            ffmpeg_log_signature(b"[h264 @ 0x70de48441200] no frame!\n"),
+            "no frame"
+        );
+        assert_eq!(
+            ffmpeg_log_signature(b"[rtsp @ 0x70dedc250500] Error parsing AU headers\n"),
+            "Error parsing AU headers"
+        );
+    }
+
+    #[test]
+    fn ffmpeg_log_signature_normalizes_variable_numbers() {
+        assert_eq!(
+            ffmpeg_log_signature(b"[h264 @ 0xabc] mmco: unref short failure 123 at 45\n"),
+            "mmco: unref short failure # at #"
+        );
+    }
+
+    #[test]
+    fn ffmpeg_log_limiter_suppresses_repeated_signature_until_window_rollover() {
+        let mut limiter = test_ffmpeg_log_limiter(2, 60_000, 0);
+
+        assert!(
+            limiter
+                .observe(Some("cam1"), "decode_slice_header error")
+                .emit_current
+        );
+        assert!(
+            limiter
+                .observe(Some("cam1"), "decode_slice_header error")
+                .emit_current
+        );
+
+        let third = limiter.observe(Some("cam1"), "decode_slice_header error");
+        assert!(!third.emit_current);
+        assert!(third.summaries.is_empty());
+
+        for window in limiter.entries.values_mut() {
+            window.started_at = Instant::now() - Duration::from_millis(61_000);
+        }
+
+        let after_rollover = limiter.observe(Some("cam1"), "decode_slice_header error");
+        assert!(after_rollover.emit_current);
+        assert_eq!(after_rollover.summaries.len(), 1);
+        assert!(String::from_utf8_lossy(&after_rollover.summaries[0])
+            .contains("ffmpeg log suppressed signature=\"decode_slice_header error\" count=1"));
+    }
+
+    #[test]
+    fn ffmpeg_log_limiter_applies_global_safety_cap() {
+        let mut limiter = test_ffmpeg_log_limiter(10, 60_000, 2);
+
+        assert!(limiter.observe(Some("cam1"), "one").emit_current);
+        assert!(limiter.observe(Some("cam1"), "two").emit_current);
+        assert!(!limiter.observe(Some("cam1"), "three").emit_current);
+
+        limiter.global_started_at = Instant::now() - Duration::from_millis(1_100);
+        let after_rollover = limiter.observe(Some("cam1"), "four");
+
+        assert!(after_rollover.emit_current);
+        assert_eq!(after_rollover.summaries.len(), 1);
+        assert!(String::from_utf8_lossy(&after_rollover.summaries[0])
+            .contains("ffmpeg global log suppressed count=1"));
+    }
 
     fn cidx_test_update(
         hour_key: &str,
