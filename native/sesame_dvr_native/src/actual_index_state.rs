@@ -993,10 +993,16 @@ fn env_i64(name: &str, default: i64, min: i64) -> i64 {
         .max(min)
 }
 
+fn duration_ms_i64(value: u64) -> i64 {
+    value.min(i64::MAX as u64) as i64
+}
+
 #[derive(Clone)]
 struct CidxMaterializerRuntime {
     config: CidxMaterializerConfig,
     active: bool,
+    notified: bool,
+    next_run_after_ms: i64,
     runs: u64,
     last_started_ms: i64,
     last_finished_ms: i64,
@@ -1006,9 +1012,13 @@ struct CidxMaterializerRuntime {
 
 impl Default for CidxMaterializerRuntime {
     fn default() -> Self {
+        let config = CidxMaterializerConfig::default();
+        let now = now_ms();
         Self {
-            config: CidxMaterializerConfig::default(),
+            config,
             active: false,
+            notified: false,
+            next_run_after_ms: now.saturating_add(duration_ms_i64(config.interval_ms.max(1))),
             runs: 0,
             last_started_ms: 0,
             last_finished_ms: 0,
@@ -1047,6 +1057,17 @@ impl CidxMaterializerScheduler {
     }
 
     fn notify(&'static self) {
+        self.ensure_started();
+        let mut runtime = self.runtime.lock().unwrap();
+        if !runtime.notified && !runtime.active {
+            let now = now_ms();
+            let next = now.saturating_add(duration_ms_i64(runtime.config.interval_ms.max(1)));
+            runtime.next_run_after_ms = runtime.next_run_after_ms.max(next);
+        }
+        runtime.notified = true;
+    }
+
+    fn wake(&'static self) {
         self.ensure_started();
         self.condvar.notify_all();
     }
@@ -5408,13 +5429,16 @@ pub fn configure_cidx_materializer(enabled: bool, interval_ms: u64, limit: u64) 
         if runtime.config == next {
             false
         } else {
+            let now = now_ms();
             runtime.config = next;
+            runtime.next_run_after_ms =
+                now.saturating_add(duration_ms_i64(next.interval_ms.max(1)));
             true
         }
     };
 
     if changed {
-        CIDX_MATERIALIZER_SCHEDULER.notify();
+        CIDX_MATERIALIZER_SCHEDULER.wake();
     }
 }
 
@@ -5425,24 +5449,36 @@ fn cidx_materializer_thread_loop() {
         let config = {
             let mut runtime = CIDX_MATERIALIZER_SCHEDULER.runtime.lock().unwrap();
 
-            while !runtime.config.enabled {
-                runtime = CIDX_MATERIALIZER_SCHEDULER.condvar.wait(runtime).unwrap();
+            loop {
+                while !runtime.config.enabled {
+                    runtime = CIDX_MATERIALIZER_SCHEDULER.condvar.wait(runtime).unwrap();
+                }
+
+                let now = now_ms();
+                let next_run_after_ms = if runtime.next_run_after_ms <= 0 {
+                    let next =
+                        now.saturating_add(duration_ms_i64(runtime.config.interval_ms.max(1)));
+                    runtime.next_run_after_ms = next;
+                    next
+                } else {
+                    runtime.next_run_after_ms
+                };
+
+                if now < next_run_after_ms {
+                    let wait_ms = next_run_after_ms.saturating_sub(now) as u64;
+                    let (guard, _timeout) = CIDX_MATERIALIZER_SCHEDULER
+                        .condvar
+                        .wait_timeout(runtime, Duration::from_millis(wait_ms.max(1)))
+                        .unwrap();
+                    runtime = guard;
+                    continue;
+                }
+
+                runtime.notified = false;
+                runtime.active = true;
+                runtime.last_started_ms = now;
+                break runtime.config;
             }
-
-            let interval = Duration::from_millis(runtime.config.interval_ms.max(1));
-            let (guard, _timeout) = CIDX_MATERIALIZER_SCHEDULER
-                .condvar
-                .wait_timeout(runtime, interval)
-                .unwrap();
-            runtime = guard;
-
-            if !runtime.config.enabled {
-                continue;
-            }
-
-            runtime.active = true;
-            runtime.last_started_ms = now_ms();
-            runtime.config
         };
 
         let started_ms = now_ms();
@@ -5455,6 +5491,8 @@ fn cidx_materializer_thread_loop() {
         runtime.last_started_ms = started_ms;
         runtime.last_finished_ms = finished_ms;
         runtime.last_duration_ms = finished_ms.saturating_sub(started_ms);
+        runtime.next_run_after_ms =
+            finished_ms.saturating_add(duration_ms_i64(runtime.config.interval_ms.max(1)));
         runtime.last_result = result;
     }
 }
@@ -6046,6 +6084,12 @@ fn cidx_materializer_runtime_to_term<'a>(
         )?
         .map_put("intervalMs", runtime.config.interval_ms)?
         .map_put("limit", runtime.config.limit)?
+        .map_put("notified", runtime.notified)?
+        .map_put("nextRunAfterMs", runtime.next_run_after_ms)?
+        .map_put(
+            "nextRunInMs",
+            runtime.next_run_after_ms.saturating_sub(now_ms()),
+        )?
         .map_put("maxWorkers", ACTUAL_INDEX_MATERIALIZER_MAX_WORKERS as u64)?
         .map_put(
             "maxWorkersPerVolume",
