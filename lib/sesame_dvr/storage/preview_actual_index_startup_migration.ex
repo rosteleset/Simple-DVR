@@ -16,6 +16,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
     ".preview_camera_index.*.term",
     ".preview_camera_index.*.pidx"
   ]
+  @backup_dir Path.join([".sesame-dvr", "pidx-legacy-migration-backups"])
 
   def child_spec(opts) do
     %{
@@ -64,14 +65,27 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
     }
 
     if report.errors == [] do
-      with :ok <- PreviewActualIndex.flush(flush_timeout(opts)) do
-        {:ok, report}
-      else
-        error ->
-          {:error, %{report | errors: [%{reason: inspect(error), step: "flush"}]}}
-      end
+      finalize_successful_migration(report, candidates, opts)
     else
       {:error, report}
+    end
+  end
+
+  defp finalize_successful_migration(report, candidates, opts) do
+    with :ok <- PreviewActualIndex.flush(flush_timeout(opts)) do
+      quarantine = quarantine_residual_legacy_indexes(candidates, opts)
+
+      if quarantine.errors != [] do
+        Logger.warning(
+          "PreviewActualIndex startup migration residual quarantine had " <>
+            "#{length(quarantine.errors)} error(s)"
+        )
+      end
+
+      {:ok, Map.put(report, :quarantine, quarantine)}
+    else
+      error ->
+        {:error, %{report | errors: [%{reason: inspect(error), step: "flush"}]}}
     end
   end
 
@@ -143,6 +157,200 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
     end)
   end
 
+  defp quarantine_residual_legacy_indexes([], _opts) do
+    finalize_quarantine_report(empty_quarantine_report())
+  end
+
+  defp quarantine_residual_legacy_indexes(candidates, opts) do
+    timestamp = Keyword.get_lazy(opts, :backup_timestamp, &timestamp/0)
+
+    candidates
+    |> Enum.flat_map(&residual_legacy_index_paths/1)
+    |> Enum.uniq_by(fn {volume, path} -> {volume.root, path} end)
+    |> Enum.sort_by(fn {volume, path} -> {volume.root, path} end)
+    |> Enum.reduce(empty_quarantine_report(), fn {volume, path}, report ->
+      case quarantine_file(volume, path, timestamp, opts) do
+        {:ok, record} ->
+          report = put_quarantine_record(report, record)
+
+          case append_manifest(record) do
+            :ok ->
+              report
+
+            {:error, error} ->
+              Map.update!(report, :errors, &[error | &1])
+          end
+
+        :skip ->
+          report
+
+        {:error, error} ->
+          Map.update!(report, :errors, &[error | &1])
+      end
+    end)
+    |> finalize_quarantine_report()
+  end
+
+  defp residual_legacy_index_paths(%{
+         volume: %Volume{} = volume,
+         camera: camera,
+         writer_id: writer_id
+       }) do
+    camera_root = Path.join(ArchiveStorage.segments_root(volume), camera)
+
+    (legacy_camera_index_paths(camera_root, writer_id) ++
+       legacy_hour_index_paths(camera_root, writer_id))
+    |> Enum.map(&{volume, &1})
+  end
+
+  defp legacy_camera_index_paths(camera_root, writer_id) do
+    writer_id
+    |> legacy_camera_index_filenames()
+    |> Enum.map(&Path.join(camera_root, &1))
+    |> Enum.filter(&File.regular?/1)
+  end
+
+  defp legacy_hour_index_paths(camera_root, writer_id) do
+    writer_id
+    |> legacy_hour_index_filenames()
+    |> Enum.flat_map(fn filename ->
+      Path.wildcard(Path.join([camera_root, "**", ".previews", filename]), match_dot: true)
+    end)
+    |> Enum.filter(&File.regular?/1)
+  end
+
+  defp legacy_camera_index_filenames(writer_id) do
+    [
+      legacy_index_filename(
+        ".preview_camera_index.term",
+        ".preview_camera_index.",
+        ".term",
+        writer_id
+      ),
+      legacy_index_filename(
+        ".preview_camera_index.pidx",
+        ".preview_camera_index.",
+        ".pidx",
+        writer_id
+      )
+    ]
+    |> Enum.uniq()
+  end
+
+  defp legacy_hour_index_filenames(writer_id) do
+    [
+      legacy_index_filename(".preview_index.term", ".preview_index.", ".term", writer_id),
+      legacy_index_filename(".preview_index.pidx", ".preview_index.", ".pidx", writer_id)
+    ]
+    |> Enum.uniq()
+  end
+
+  defp legacy_index_filename(default, _prefix, _suffix, ""), do: default
+
+  defp legacy_index_filename(_default, prefix, suffix, writer_id),
+    do: prefix <> writer_id <> suffix
+
+  defp quarantine_file(%Volume{} = volume, path, timestamp, opts) do
+    if File.regular?(path) do
+      do_quarantine_file(volume, path, timestamp, opts)
+    else
+      :skip
+    end
+  end
+
+  defp do_quarantine_file(%Volume{} = volume, path, timestamp, opts) do
+    backup_root = backup_root(volume, timestamp, opts)
+    relative = Path.relative_to(path, volume.root)
+    target = Path.join(backup_root, relative)
+
+    with {:ok, stat} <- File.stat(path),
+         {:ok, sha256} <- sha256_file(path),
+         :ok <- File.mkdir_p(Path.dirname(target)),
+         :ok <- File.rename(path, target) do
+      {:ok,
+       %{
+         "backupPath" => target,
+         "backupRoot" => backup_root,
+         "bytes" => stat.size,
+         "originalPath" => path,
+         "quarantinedAt" => timestamp,
+         "reason" => "pidx_legacy_startup_migration_residual",
+         "sha256" => sha256,
+         "volumeId" => volume.id,
+         "volumeRoot" => volume.root
+       }}
+    else
+      {:error, reason} ->
+        {:error,
+         %{
+           path: path,
+           backup_path: target,
+           reason: inspect(reason),
+           step: "quarantine"
+         }}
+    end
+  end
+
+  defp append_manifest(%{"backupRoot" => backup_root} = record) do
+    manifest_path = Path.join(backup_root, "manifest.jsonl")
+
+    case File.write(manifest_path, Jason.encode!(record) <> "\n", [:append]) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        {:error,
+         %{
+           path: manifest_path,
+           reason: inspect(reason),
+           step: "quarantine_manifest"
+         }}
+    end
+  end
+
+  defp backup_root(%Volume{} = volume, timestamp, opts) do
+    case Keyword.get(opts, :backup_root) do
+      nil -> Path.join([volume.root, @backup_dir, timestamp])
+      root -> Path.join([root, timestamp, volume.id])
+    end
+  end
+
+  defp sha256_file(path) do
+    hash =
+      path
+      |> File.stream!([], 64 * 1024)
+      |> Enum.reduce(:crypto.hash_init(:sha256), fn chunk, acc ->
+        :crypto.hash_update(acc, chunk)
+      end)
+      |> :crypto.hash_final()
+      |> Base.encode16(case: :lower)
+
+    {:ok, hash}
+  rescue
+    error -> {:error, Exception.message(error)}
+  end
+
+  defp empty_quarantine_report do
+    %{bytes: 0, errors: [], files: 0, roots: MapSet.new()}
+  end
+
+  defp put_quarantine_record(report, record) do
+    report
+    |> Map.update!(:files, &(&1 + 1))
+    |> Map.update!(:bytes, &(&1 + record["bytes"]))
+    |> Map.update!(:roots, &MapSet.put(&1, record["backupRoot"]))
+  end
+
+  defp finalize_quarantine_report(report) do
+    report
+    |> Map.update!(:roots, fn roots ->
+      roots
+      |> MapSet.to_list()
+      |> Enum.sort()
+    end)
+    |> Map.update!(:errors, &Enum.reverse/1)
+  end
+
   defp migrate_candidate(
          %{volume: volume, camera: camera, writer_id: writer_id} = candidate,
          opts
@@ -205,12 +413,20 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
 
   defp flush_timeout(opts), do: Keyword.get(opts, :flush_timeout, 30_000)
 
+  defp timestamp do
+    DateTime.utc_now()
+    |> Calendar.strftime("%Y%m%dT%H%M%SZ")
+  end
+
   defp log_success(%{candidates: 0}), do: :ok
 
   defp log_success(report) do
+    quarantine = Map.get(report, :quarantine, empty_quarantine_report())
+
     Logger.info(
       "PreviewActualIndex startup migration completed candidates=#{report.candidates} " <>
-        "migrated=#{report.migrated} hours=#{report.hours} duration_ms=#{report.duration_ms}"
+        "migrated=#{report.migrated} hours=#{report.hours} " <>
+        "quarantined=#{quarantine.files} duration_ms=#{report.duration_ms}"
     )
   end
 

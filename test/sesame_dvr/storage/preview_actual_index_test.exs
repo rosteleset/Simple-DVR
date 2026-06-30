@@ -472,6 +472,121 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     assert map_get(map_get(summary, :counts, %{}), :jpg) == 2
   end
 
+  test "startup migration quarantines residual legacy indexes after verified migration", %{
+    root: root
+  } do
+    volume = %Volume{id: "pidx-startup-quarantine", root: Path.join(root, "a")}
+    camera = "cam-startup-quarantine"
+    hour_key = "2026/05/09/12"
+    stale_hour_key = "2026/05/09/13"
+    unix_ms = 1_778_342_417_000
+    writer_id = HourIndex.writer_id_for_volume(volume)
+    config = storage_config(volume)
+    timestamp = "20260630T000000Z"
+
+    preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
+    relative_preview_path = Path.relative_to(preview_path, volume.root)
+    preview_dir = Path.dirname(relative_preview_path)
+    legacy_camera_path = legacy_camera_term_path(volume, camera)
+    legacy_hour_path = legacy_hour_term_path(volume, camera, hour_key)
+
+    stale_preview_dir =
+      Path.join(["segments", camera | String.split(stale_hour_key, "/") ++ [".previews"]])
+
+    legacy_hour_term_name =
+      pidx_filename(volume, ".preview_index.term", ".preview_index.", ".term")
+
+    write_legacy_hour_term(legacy_hour_path, %{
+      version: 1,
+      volume_id: volume.id,
+      writer_id: writer_id,
+      camera: camera,
+      hour_key: hour_key,
+      preview_dir: preview_dir,
+      counts: %{jpg: 1, mp4: 0},
+      previews: [
+        %{
+          unix_ms: unix_ms,
+          format: :jpg,
+          path: relative_preview_path,
+          status: :ready,
+          size: 7,
+          settings_hash: "legacy"
+        }
+      ]
+    })
+
+    write_legacy_camera_term(legacy_camera_path, %{
+      version: 1,
+      volume_id: volume.id,
+      writer_id: writer_id,
+      camera: camera,
+      hours: %{
+        hour_key => [
+          %{
+            hour_key: hour_key,
+            preview_dir: preview_dir,
+            index_file: legacy_hour_term_name,
+            counts: %{jpg: 1, mp4: 0},
+            from_unix_ms: unix_ms,
+            to_unix_ms: unix_ms
+          }
+        ],
+        stale_hour_key => [
+          %{
+            hour_key: stale_hour_key,
+            preview_dir: stale_preview_dir,
+            index_file: legacy_hour_term_name,
+            counts: %{jpg: 1, mp4: 0},
+            from_unix_ms: unix_ms + 3_600_000,
+            to_unix_ms: unix_ms + 3_600_000
+          }
+        ]
+      }
+    })
+
+    assert {:ok,
+            %{
+              candidates: 1,
+              migrated: 1,
+              quarantine: %{files: 2, errors: [], roots: [backup_root]}
+            }} =
+             PreviewActualIndexStartupMigration.run_once(config,
+               flush_timeout: 5_000,
+               backup_timestamp: timestamp
+             )
+
+    assert File.exists?(day_pidx_path(volume, camera, hour_key))
+    refute File.exists?(legacy_camera_path)
+    refute File.exists?(legacy_hour_path)
+
+    assert backup_root ==
+             Path.join([volume.root, ".sesame-dvr", "pidx-legacy-migration-backups", timestamp])
+
+    backup_camera_path = backup_legacy_path(volume, legacy_camera_path, timestamp)
+    backup_hour_path = backup_legacy_path(volume, legacy_hour_path, timestamp)
+
+    assert File.exists?(backup_camera_path)
+    assert File.exists?(backup_hour_path)
+
+    manifest_path = Path.join(backup_root, "manifest.jsonl")
+
+    records =
+      manifest_path
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&Jason.decode!/1)
+
+    assert Enum.map(records, & &1["originalPath"]) |> Enum.sort() ==
+             Enum.sort([legacy_camera_path, legacy_hour_path])
+
+    assert {:ok, %{candidates: 0, quarantine: %{files: 0}}} =
+             PreviewActualIndexStartupMigration.run_once(config,
+               flush_timeout: 5_000,
+               backup_timestamp: timestamp
+             )
+  end
+
   test "legacy migration keeps hourly PIDX when migrated entries do not satisfy summary counts",
        %{
          root: root
@@ -778,6 +893,16 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
       camera
       | String.split(hour_key, "/") ++
           [".previews", pidx_filename(volume, ".preview_index.term", ".preview_index.", ".term")]
+    ])
+  end
+
+  defp backup_legacy_path(volume, path, timestamp) do
+    Path.join([
+      volume.root,
+      ".sesame-dvr",
+      "pidx-legacy-migration-backups",
+      timestamp,
+      Path.relative_to(path, volume.root)
     ])
   end
 
