@@ -52,6 +52,7 @@ UPDATE_PRE_STOP_DRAIN_TIMEOUT_SECONDS="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN_TIMEOU
 UPDATE_PRE_STOP_DRAIN_POLL_SECONDS="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN_POLL_SECONDS:-2}"
 UPDATE_PRE_STOP_DRAIN_FLUSH_TIMEOUT_SECONDS="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN_FLUSH_TIMEOUT_SECONDS:-5}"
 UPDATE_PRE_STOP_RUNTIME_STOP_CONCURRENCY="${SESAME_DVR_UPDATE_PRE_STOP_RUNTIME_STOP_CONCURRENCY:-32}"
+UPDATE_SKIP_SMOKE="${SESAME_DVR_UPDATE_SKIP_SMOKE:-0}"
 INSTALLER_ARGS=()
 PUBLISH_SERVICE_MODE="auto"
 PUBLISH_SERVICE_ARGS_APPENDED=0
@@ -119,6 +120,9 @@ Options:
   --acme-email EMAIL            Email for new Let's Encrypt certificates.
   --acme-staging                Use Let's Encrypt staging ACME endpoint.
   --wait-seconds SECONDS        Default: $WAIT_SECONDS
+  --skip-smoke                  Support/debug only: pass --skip-smoke to the
+                                protected installer. Can also be set with
+                                SESAME_DVR_UPDATE_SKIP_SMOKE=1.
   --no-pre-stop-drain           Do not pause writes/retention queues before restart.
   --pre-stop-drain-timeout SECS Max wait for write/delete/materializer queues before restart.
                                 Default: $UPDATE_PRE_STOP_DRAIN_TIMEOUT_SECONDS
@@ -565,6 +569,10 @@ while [[ $# -gt 0 ]]; do
       INSTALLER_ARGS+=("$1" "$2")
       shift 2
       ;;
+    --skip-smoke)
+      UPDATE_SKIP_SMOKE=1
+      shift
+      ;;
     --no-pre-stop-drain)
       UPDATE_PRE_STOP_DRAIN=0
       shift
@@ -639,6 +647,13 @@ done
 
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "missing required command: $1"
+}
+
+truthy() {
+  case "${1:-}" in
+    1|true|TRUE|yes|YES|on|ON) return 0 ;;
+    *) return 1 ;;
+  esac
 }
 
 check_root() {
@@ -3317,13 +3332,20 @@ run_installer() {
 
   log "running protected artifact ${action[0]}"
   local support_tool_args=()
+  local installer_env=()
   if [[ -n "$SUPPORT_TOOLS_BASE_URL" ]]; then
     support_tool_args+=(--support-tools-base-url "$SUPPORT_TOOLS_BASE_URL")
   elif [[ "$INSTALLER_URL" == http://* || "$INSTALLER_URL" == https://* ]]; then
     support_tool_args+=(--support-tools-base-url "${INSTALLER_URL%/*}")
   fi
 
-  "$DOWNLOADED_INSTALLER" \
+  if truthy "$UPDATE_SKIP_SMOKE"; then
+    warn "installer smoke disabled for this explicit support/debug update"
+    installer_env+=(SESAME_DVR_ALLOW_UNSAFE_INSTALLER_FLAGS=1)
+    INSTALLER_ARGS+=(--skip-smoke)
+  fi
+
+  env "${installer_env[@]}" "$DOWNLOADED_INSTALLER" \
     "${action[@]}" \
     --artifact-dir "$ARTIFACT_DIR" \
     --license "$license" \

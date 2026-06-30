@@ -1,6 +1,8 @@
 defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
   @moduledoc false
 
+  use GenServer
+
   require Logger
 
   alias SesameDvr.Config
@@ -24,33 +26,175 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
   @legacy_pidx_record_magic "PIDXREC1"
   @legacy_pidx_record_header_size 28
   @backup_dir Path.join([".sesame-dvr", "pidx-legacy-migration-backups"])
+  @status_timeout 100
 
   def child_spec(opts) do
     %{
       id: __MODULE__,
       start: {__MODULE__, :start_link, [opts]},
       type: :worker,
-      restart: :transient
+      restart: :permanent
     }
   end
 
   def start_link(opts) do
-    config = Keyword.get_lazy(opts, :config, &Store.get/0)
-
-    case run_once(config, opts) do
-      {:ok, report} ->
-        log_success(report)
-        :ignore
-
-      {:error, report} ->
-        log_failure(report)
-        {:error, {:preview_actual_index_startup_migration_failed, report}}
-    end
+    GenServer.start_link(__MODULE__, opts, name: __MODULE__)
   end
+
+  def status(timeout \\ @status_timeout) do
+    case Process.whereis(__MODULE__) do
+      nil -> %{status: :not_started, phase: :not_started}
+      _pid -> GenServer.call(__MODULE__, :status, timeout)
+    end
+  catch
+    :exit, _reason -> %{status: :unknown, phase: :unavailable}
+  end
+
+  @impl true
+  def init(opts) do
+    state = %{
+      status: :scheduled,
+      phase: :scheduled,
+      opts: opts,
+      worker_pid: nil,
+      worker_ref: nil,
+      started_at_ms: nil,
+      finished_at_ms: nil,
+      updated_at_ms: System.monotonic_time(:millisecond),
+      candidates: 0,
+      migrated: 0,
+      hours: 0,
+      errors: 0,
+      current_volume: nil,
+      current_camera: nil,
+      current_path: nil,
+      scanned_volumes: 0,
+      scanned_legacy_paths: 0,
+      report: nil,
+      worker_error: nil
+    }
+
+    send(self(), :run)
+    {:ok, state}
+  end
+
+  @impl true
+  def handle_call(:status, _from, state) do
+    {:reply, public_status(state), state}
+  end
+
+  @impl true
+  def handle_info(:run, %{worker_pid: nil} = state) do
+    owner = self()
+    config = Keyword.get_lazy(state.opts, :config, &Store.get/0)
+    opts = state.opts
+
+    {pid, ref} =
+      spawn_monitor(fn ->
+        progress = fn event -> send(owner, {__MODULE__, :progress, event}) end
+        result = run_once(config, Keyword.put(opts, :progress, progress))
+        send(owner, {__MODULE__, :done, self(), result})
+      end)
+
+    Logger.info("PreviewActualIndex startup migration worker started pid=#{inspect(pid)}")
+
+    {:noreply,
+     %{
+       state
+       | status: :running,
+         phase: :starting,
+         worker_pid: pid,
+         worker_ref: ref,
+         started_at_ms: System.monotonic_time(:millisecond),
+         updated_at_ms: System.monotonic_time(:millisecond)
+     }}
+  end
+
+  def handle_info({__MODULE__, :progress, event}, state) do
+    {:noreply, apply_progress(state, event)}
+  end
+
+  def handle_info({__MODULE__, :done, pid, {:ok, report}}, %{worker_pid: pid} = state) do
+    log_success(report)
+
+    {:noreply,
+     %{
+       state
+       | status: :ok,
+         phase: :done,
+         worker_pid: nil,
+         worker_ref: nil,
+         finished_at_ms: System.monotonic_time(:millisecond),
+         updated_at_ms: System.monotonic_time(:millisecond),
+         candidates: Map.get(report, :candidates, state.candidates),
+         migrated: Map.get(report, :migrated, state.migrated),
+         hours: Map.get(report, :hours, state.hours),
+         errors: length(Map.get(report, :errors, [])),
+         report: report
+     }}
+  end
+
+  def handle_info({__MODULE__, :done, pid, {:error, report}}, %{worker_pid: pid} = state) do
+    log_failure(report)
+
+    {:noreply,
+     %{
+       state
+       | status: :error,
+         phase: :failed,
+         worker_pid: nil,
+         worker_ref: nil,
+         finished_at_ms: System.monotonic_time(:millisecond),
+         updated_at_ms: System.monotonic_time(:millisecond),
+         candidates: Map.get(report, :candidates, state.candidates),
+         migrated: Map.get(report, :migrated, state.migrated),
+         hours: Map.get(report, :hours, state.hours),
+         errors: length(Map.get(report, :errors, [])),
+         report: report
+     }}
+  end
+
+  def handle_info(
+        {:DOWN, ref, :process, pid, reason},
+        %{worker_ref: ref, worker_pid: pid} = state
+      ) do
+    if reason not in [:normal, :noproc] do
+      Logger.error(
+        "PreviewActualIndex startup migration worker crashed reason=#{inspect(reason)}"
+      )
+    end
+
+    {:noreply,
+     %{
+       state
+       | status: if(reason in [:normal, :noproc], do: state.status, else: :error),
+         phase: if(reason in [:normal, :noproc], do: state.phase, else: :crashed),
+         worker_pid: nil,
+         worker_ref: nil,
+         finished_at_ms: System.monotonic_time(:millisecond),
+         updated_at_ms: System.monotonic_time(:millisecond),
+         worker_error:
+           if(reason in [:normal, :noproc], do: state.worker_error, else: inspect(reason))
+     }}
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
 
   def run_once(%Config{} = config, opts \\ []) do
     started_at_ms = System.monotonic_time(:millisecond)
-    candidates = legacy_camera_index_candidates(config)
+    progress = Keyword.get(opts, :progress, &ignore_progress/1)
+
+    emit_progress(progress, %{phase: :candidate_scan, event: :started})
+    Logger.info("PreviewActualIndex startup migration candidate scan started")
+
+    candidates = legacy_camera_index_candidates(config, progress)
+
+    emit_progress(progress, %{
+      phase: :candidate_scan,
+      event: :completed,
+      candidates: length(candidates),
+      duration_ms: System.monotonic_time(:millisecond) - started_at_ms
+    })
 
     if candidates != [] do
       Logger.info(
@@ -79,7 +223,16 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
   end
 
   defp finalize_successful_migration(report, candidates, opts) do
+    progress = Keyword.get(opts, :progress, &ignore_progress/1)
+
+    emit_progress(progress, %{phase: :flush, event: :started})
+    Logger.info("PreviewActualIndex startup migration flush started")
+
     with :ok <- PreviewActualIndex.flush(flush_timeout(opts)) do
+      emit_progress(progress, %{phase: :flush, event: :completed})
+      emit_progress(progress, %{phase: :quarantine, event: :started})
+      Logger.info("PreviewActualIndex startup migration residual quarantine started")
+
       quarantine = quarantine_residual_legacy_indexes(candidates, opts)
 
       if quarantine.errors != [] do
@@ -89,18 +242,26 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
         )
       end
 
+      emit_progress(progress, %{
+        phase: :quarantine,
+        event: :completed,
+        quarantined: quarantine.files,
+        errors: length(quarantine.errors)
+      })
+
       {:ok, Map.put(report, :quarantine, quarantine)}
     else
       error ->
+        emit_progress(progress, %{phase: :flush, event: :failed, error: inspect(error)})
         {:error, %{report | errors: [%{reason: inspect(error), step: "flush"}]}}
     end
   end
 
-  defp legacy_camera_index_candidates(%Config{} = config) do
+  defp legacy_camera_index_candidates(%Config{} = config, progress) do
     config
     |> ArchiveStorage.volumes()
     |> Enum.filter(&volume_enabled?/1)
-    |> Enum.flat_map(&legacy_camera_index_candidates_for_volume/1)
+    |> Enum.flat_map(&legacy_camera_index_candidates_for_volume(&1, progress))
     |> Enum.uniq_by(fn candidate ->
       {candidate.volume.id, candidate.volume.root, candidate.camera, candidate.writer_id}
     end)
@@ -109,29 +270,86 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
     end)
   end
 
-  defp legacy_camera_index_candidates_for_volume(%Volume{} = volume) do
+  defp legacy_camera_index_candidates_for_volume(%Volume{} = volume, progress) do
     segments_root = ArchiveStorage.segments_root(volume)
+    started_at_ms = System.monotonic_time(:millisecond)
 
-    @legacy_camera_index_patterns
-    |> Enum.flat_map(fn basename ->
-      Path.wildcard(Path.join([segments_root, "*", basename]), match_dot: true)
-    end)
-    |> Enum.uniq()
-    |> Enum.sort()
-    |> Enum.flat_map(&candidate_from_path(volume, segments_root, &1))
+    emit_progress(progress, %{
+      phase: :candidate_scan,
+      event: :volume_started,
+      volume_id: volume.id,
+      root: volume.root,
+      segments_root: segments_root
+    })
+
+    Logger.info(
+      "PreviewActualIndex startup migration candidate scan volume started " <>
+        "volume_id=#{volume.id} segments_root=#{segments_root}"
+    )
+
+    paths =
+      @legacy_camera_index_patterns
+      |> Enum.flat_map(fn basename ->
+        pattern = Path.join([segments_root, "*", basename])
+        matches = Path.wildcard(pattern, match_dot: true)
+
+        emit_progress(progress, %{
+          phase: :candidate_scan,
+          event: :pattern_completed,
+          volume_id: volume.id,
+          pattern: pattern,
+          legacy_paths: length(matches)
+        })
+
+        matches
+      end)
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    candidates = Enum.flat_map(paths, &candidate_from_path(volume, segments_root, &1, progress))
+
+    Logger.info(
+      "PreviewActualIndex startup migration candidate scan volume completed " <>
+        "volume_id=#{volume.id} legacy_paths=#{length(paths)} candidates=#{length(candidates)} " <>
+        "duration_ms=#{System.monotonic_time(:millisecond) - started_at_ms}"
+    )
+
+    emit_progress(progress, %{
+      phase: :candidate_scan,
+      event: :volume_completed,
+      volume_id: volume.id,
+      legacy_paths: length(paths),
+      candidates: length(candidates),
+      duration_ms: System.monotonic_time(:millisecond) - started_at_ms
+    })
+
+    candidates
   end
 
-  defp candidate_from_path(%Volume{} = volume, segments_root, path) do
+  defp candidate_from_path(%Volume{} = volume, segments_root, path, progress) do
     with true <- File.regular?(path),
          {:ok, writer_id} <- writer_id_from_legacy_camera_index_path(path),
          {:ok, camera} <- camera_from_legacy_camera_index_path(segments_root, path) do
       candidate = %{volume: volume, camera: camera, writer_id: writer_id, path: path}
 
+      emit_progress(progress, %{
+        phase: :candidate_scan,
+        event: :candidate_started,
+        volume_id: volume.id,
+        camera: camera,
+        path: path
+      })
+
+      Logger.info(
+        "PreviewActualIndex startup migration candidate started " <>
+          "volume_id=#{volume.id} camera=#{camera} path=#{path}"
+      )
+
       [
         Map.put(
           candidate,
           :residual_paths,
-          residual_legacy_index_paths_from_camera_index(candidate)
+          residual_legacy_index_paths_from_camera_index(candidate, progress)
         )
       ]
     else
@@ -219,23 +437,55 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
     |> Enum.map(&{volume, &1})
   end
 
-  defp residual_legacy_index_paths_from_camera_index(%{
-         volume: %Volume{} = volume,
-         camera: camera,
-         writer_id: writer_id,
-         path: path
-       }) do
+  defp residual_legacy_index_paths_from_camera_index(candidate, progress \\ &ignore_progress/1)
+
+  defp residual_legacy_index_paths_from_camera_index(
+         %{
+           volume: %Volume{} = volume,
+           camera: camera,
+           writer_id: writer_id,
+           path: path
+         },
+         progress
+       ) do
     camera_root = Path.join(ArchiveStorage.segments_root(volume), camera)
     camera_paths = legacy_camera_index_paths(camera_root, writer_id)
 
     hour_paths =
       case load_legacy_camera_hours(path, writer_id) do
         {:ok, hours} ->
+          emit_progress(progress, %{
+            phase: :candidate_scan,
+            event: :legacy_camera_hours_loaded,
+            volume_id: volume.id,
+            camera: camera,
+            path: path,
+            hours: map_size(hours)
+          })
+
+          Logger.info(
+            "PreviewActualIndex startup migration legacy camera hours loaded " <>
+              "volume_id=#{volume.id} camera=#{camera} hours=#{map_size(hours)} path=#{path}"
+          )
+
           hours
           |> Map.values()
           |> Enum.flat_map(&legacy_hour_index_paths_from_summary(volume, camera, writer_id, &1))
 
         :error ->
+          emit_progress(progress, %{
+            phase: :candidate_scan,
+            event: :legacy_camera_hours_failed,
+            volume_id: volume.id,
+            camera: camera,
+            path: path
+          })
+
+          Logger.warning(
+            "PreviewActualIndex startup migration failed to load legacy camera hours " <>
+              "volume_id=#{volume.id} camera=#{camera} path=#{path}"
+          )
+
           []
       end
 
@@ -648,6 +898,21 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
          %{volume: volume, camera: camera, writer_id: writer_id} = candidate,
          opts
        ) do
+    progress = Keyword.get(opts, :progress, &ignore_progress/1)
+
+    emit_progress(progress, %{
+      phase: :migrate,
+      event: :candidate_started,
+      volume_id: volume.id,
+      camera: camera,
+      path: candidate.path
+    })
+
+    Logger.info(
+      "PreviewActualIndex startup migration migrate candidate started " <>
+        "volume_id=#{volume.id} camera=#{camera} path=#{candidate.path}"
+    )
+
     preview_opts =
       opts
       |> Keyword.take([:pidx_actual_ttl_ms, :pidx_disk_mirror_ttl_ms])
@@ -655,6 +920,21 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
 
     case PreviewActualIndex.camera_snapshot(volume, camera, preview_opts) do
       {:ok, index} ->
+        hours = map_size(native_get(index, :hours, %{}))
+
+        emit_progress(progress, %{
+          phase: :migrate,
+          event: :candidate_completed,
+          volume_id: volume.id,
+          camera: camera,
+          hours: hours
+        })
+
+        Logger.info(
+          "PreviewActualIndex startup migration migrate candidate completed " <>
+            "volume_id=#{volume.id} camera=#{camera} hours=#{hours}"
+        )
+
         {:ok,
          %{
            volume_id: volume.id,
@@ -662,7 +942,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
            camera: camera,
            writer_id: writer_id,
            path: candidate.path,
-           hours: map_size(native_get(index, :hours, %{}))
+           hours: hours
          }}
 
       :error ->
@@ -705,6 +985,83 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
   defp native_get(_map, _key, default), do: default
 
   defp flush_timeout(opts), do: Keyword.get(opts, :flush_timeout, 30_000)
+
+  defp public_status(state) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    state
+    |> Map.take([
+      :status,
+      :phase,
+      :candidates,
+      :migrated,
+      :hours,
+      :errors,
+      :current_volume,
+      :current_camera,
+      :current_path,
+      :scanned_volumes,
+      :scanned_legacy_paths,
+      :worker_error
+    ])
+    |> Map.put(:running, is_pid(state.worker_pid))
+    |> Map.put(:elapsedMs, elapsed_ms(state.started_at_ms, state.finished_at_ms || now_ms))
+    |> Map.put(:idleMs, elapsed_ms(state.updated_at_ms, now_ms))
+  end
+
+  defp apply_progress(state, %{phase: phase} = event) do
+    now_ms = System.monotonic_time(:millisecond)
+
+    state
+    |> Map.put(:phase, phase)
+    |> Map.put(:updated_at_ms, now_ms)
+    |> maybe_put_progress_count(event, :candidates)
+    |> maybe_put_progress_count(event, :migrated)
+    |> maybe_put_progress_count(event, :hours)
+    |> maybe_put_progress_count(event, :errors)
+    |> put_current_progress(event)
+    |> apply_progress_event(event)
+  end
+
+  defp apply_progress(state, _event),
+    do: %{state | updated_at_ms: System.monotonic_time(:millisecond)}
+
+  defp apply_progress_event(state, %{event: :volume_completed, legacy_paths: legacy_paths}) do
+    state
+    |> Map.update!(:scanned_volumes, &(&1 + 1))
+    |> Map.update!(:scanned_legacy_paths, &(&1 + legacy_paths))
+  end
+
+  defp apply_progress_event(state, %{event: :candidate_completed}) do
+    Map.update!(state, :migrated, &(&1 + 1))
+  end
+
+  defp apply_progress_event(state, _event), do: state
+
+  defp maybe_put_progress_count(state, event, key) do
+    case Map.fetch(event, key) do
+      {:ok, value} when is_integer(value) -> Map.put(state, key, value)
+      _other -> state
+    end
+  end
+
+  defp put_current_progress(state, event) do
+    state
+    |> maybe_put(:current_volume, Map.get(event, :volume_id))
+    |> maybe_put(:current_camera, Map.get(event, :camera))
+    |> maybe_put(:current_path, Map.get(event, :path))
+  end
+
+  defp maybe_put(map, _key, nil), do: map
+  defp maybe_put(map, key, value), do: Map.put(map, key, value)
+
+  defp elapsed_ms(nil, _finished_ms), do: 0
+  defp elapsed_ms(started_ms, finished_ms), do: max(finished_ms - started_ms, 0)
+
+  defp emit_progress(progress, event) when is_function(progress, 1), do: progress.(event)
+  defp emit_progress(_progress, _event), do: :ok
+
+  defp ignore_progress(_event), do: :ok
 
   defp timestamp do
     DateTime.utc_now()

@@ -3543,6 +3543,10 @@ main() {
     args+=(--wait-seconds "$SESAME_DVR_UPDATE_WAIT_SECONDS")
   fi
 
+  if truthy "${SESAME_DVR_UPDATE_SKIP_SMOKE:-0}"; then
+    args+=(--skip-smoke)
+  fi
+
   args+=(
     --install-dir "$INSTALL_DIR"
     --state-dir "$STATE_DIR"

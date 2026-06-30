@@ -326,6 +326,13 @@ PY
   chmod 0640 "$UPDATE_STATUS_PATH" 2>/dev/null || true
 }
 
+truthy() {
+  case "${1:-}" in
+    1|true|TRUE|yes|YES|on|ON) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 main() {
   prepare_state_dir
   write_status running
@@ -342,6 +349,10 @@ main() {
     printf '[%s] unsupported update action: %s\\n' "$(timestamp)" "$ACTION" >> "$UPDATE_LOG_PATH"
     write_status failed 64
     exit 64
+  fi
+
+  if truthy "${SESAME_DVR_UPDATE_SKIP_SMOKE:-0}"; then
+    args+=(--skip-smoke)
   fi
 
   set +e

@@ -10,6 +10,7 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
   alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Storage.ArchiveStorage
   alias SesameDvr.Storage.HourIndex
+  alias SesameDvr.Storage.PreviewActualIndexStartupMigration
 
   @source_shard_preview_filename_regex ~r/^(\d+)_preview\.(mp4|jpg)$/
   @default_materializer_limit 128
@@ -791,6 +792,7 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     native_stats()
     |> Map.put_new(:status, :ok)
     |> Map.put_new(:running, false)
+    |> Map.put(:startupMigration, PreviewActualIndexStartupMigration.status())
   end
 
   defp stats_snapshot(state) do
@@ -805,6 +807,7 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     |> Map.put(:pendingChangedHours, native_get(actual, :dirtyHours, 0))
     |> Map.put(:pendingDeletedHours, native_get(actual, :deletedHours, 0))
     |> Map.put(:flushWaiters, length(state.flush_waiters))
+    |> Map.put(:startupMigration, PreviewActualIndexStartupMigration.status())
     |> Map.put(:native, native)
   end
 
