@@ -262,6 +262,26 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     end
   end
 
+  def migrate_legacy_camera(%Volume{} = volume, camera_name, opts \\ [])
+      when is_binary(camera_name) do
+    result =
+      FFmpegIngest.actual_index_pidx_migrate_legacy_camera(
+        volume.id,
+        volume.root,
+        writer_id(volume, opts),
+        camera_name,
+        actual_ttl_ms(opts),
+        disk_mirror_ttl_ms(opts)
+      )
+
+    case native_get(result, :status) do
+      "ok" -> {:ok, result}
+      :ok -> {:ok, result}
+      status when not is_nil(status) -> {:error, result}
+      nil -> {:error, result}
+    end
+  end
+
   def latest_preview_path(config, camera_name, format, opts \\ [])
 
   def latest_preview_path(%Config{} = config, camera_name, format, opts)

@@ -917,6 +917,31 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> %{status: "unavailable"}
   end
 
+  def actual_index_pidx_migrate_legacy_camera(
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+        pidx_actual_ttl_ms \\ 0,
+        pidx_disk_mirror_ttl_ms \\ 0
+      ) do
+    case nif_actual_index_pidx_migrate_legacy_camera(
+           to_string(volume_id || ""),
+           to_string(volume_root || ""),
+           to_string(writer_id || ""),
+           to_string(camera || ""),
+           normalize_int(pidx_actual_ttl_ms, 0),
+           normalize_int(pidx_disk_mirror_ttl_ms, 0)
+         ) do
+      %{} = result -> result
+      other -> %{status: "unavailable", reason: inspect(other)}
+    end
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
   def actual_index_pidx_latest_preview(camera, format) do
     case nif_actual_index_pidx_latest_preview(
            to_string(camera || ""),
@@ -3016,6 +3041,16 @@ defmodule SesameDvr.Native.FFmpegIngest do
        do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_actual_index_pidx_camera_snapshot(
+         _volume_id,
+         _volume_root,
+         _writer_id,
+         _camera,
+         _pidx_actual_ttl_ms,
+         _pidx_disk_mirror_ttl_ms
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_pidx_migrate_legacy_camera(
          _volume_id,
          _volume_root,
          _writer_id,

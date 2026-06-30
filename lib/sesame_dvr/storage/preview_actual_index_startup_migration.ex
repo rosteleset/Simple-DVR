@@ -27,6 +27,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
   @legacy_pidx_record_header_size 28
   @backup_dir Path.join([".sesame-dvr", "pidx-legacy-migration-backups"])
   @status_timeout 100
+  @default_migration_concurrency 8
 
   def child_spec(opts) do
     %{
@@ -205,7 +206,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
 
     {migrated, errors} =
       candidates
-      |> Enum.map(&migrate_candidate(&1, opts))
+      |> migrate_candidates(opts)
       |> Enum.split_with(&match?({:ok, _}, &1))
 
     report = %{
@@ -256,6 +257,43 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
         emit_progress(progress, %{phase: :flush, event: :failed, error: inspect(error)})
         {:error, %{report | errors: [%{reason: inspect(error), step: "flush"}]}}
     end
+  end
+
+  defp migrate_candidates(candidates, opts) do
+    max_concurrency = migration_concurrency(opts)
+
+    Logger.info(
+      "PreviewActualIndex startup migration candidate migrate started " <>
+        "candidates=#{length(candidates)} concurrency=#{max_concurrency}"
+    )
+
+    candidates
+    |> Task.async_stream(&migrate_candidate(&1, opts),
+      max_concurrency: max_concurrency,
+      ordered: false,
+      timeout: :infinity
+    )
+    |> Enum.map(fn
+      {:ok, result} ->
+        result
+
+      {:exit, reason} ->
+        {:error, %{reason: inspect(reason)}}
+    end)
+  end
+
+  defp migration_concurrency(opts) do
+    value =
+      case normalize_positive_int(Keyword.get(opts, :migration_concurrency)) do
+        nil ->
+          normalize_positive_int(System.get_env("SESAME_DVR_PIDX_STARTUP_MIGRATION_CONCURRENCY")) ||
+            @default_migration_concurrency
+
+        value ->
+          value
+      end
+
+    max(value, 1)
   end
 
   defp legacy_camera_index_candidates(%Config{} = config, progress) do
@@ -919,21 +957,23 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
       |> Keyword.take([:pidx_actual_ttl_ms, :pidx_disk_mirror_ttl_ms])
       |> Keyword.put(:writer_id, writer_id)
 
-    case PreviewActualIndex.camera_snapshot(volume, camera, preview_opts) do
-      {:ok, index} ->
-        hours = map_size(native_get(index, :hours, %{}))
+    case PreviewActualIndex.migrate_legacy_camera(volume, camera, preview_opts) do
+      {:ok, result} ->
+        hours = native_get(result, :hours, 0)
+        migrated_days = native_get(result, :migratedDays, 0)
 
         emit_progress(progress, %{
           phase: :migrate,
           event: :candidate_completed,
           volume_id: volume.id,
           camera: camera,
-          hours: hours
+          hours: hours,
+          migrated_days: migrated_days
         })
 
         Logger.info(
           "PreviewActualIndex startup migration migrate candidate completed " <>
-            "volume_id=#{volume.id} camera=#{camera} hours=#{hours}"
+            "volume_id=#{volume.id} camera=#{camera} hours=#{hours} days=#{migrated_days}"
         )
 
         {:ok,
@@ -943,11 +983,9 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
            camera: camera,
            writer_id: writer_id,
            path: candidate.path,
-           hours: hours
+           hours: hours,
+           days: migrated_days
          }}
-
-      :error ->
-        {:error, error_report(candidate, :missing)}
 
       {:error, reason} ->
         {:error, error_report(candidate, reason)}
@@ -984,6 +1022,17 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
   end
 
   defp native_get(_map, _key, default), do: default
+
+  defp normalize_positive_int(value) when is_integer(value) and value > 0, do: value
+
+  defp normalize_positive_int(value) when is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {parsed, ""} when parsed > 0 -> parsed
+      _other -> nil
+    end
+  end
+
+  defp normalize_positive_int(_value), do: nil
 
   defp flush_timeout(opts), do: Keyword.get(opts, :flush_timeout, 30_000)
 
