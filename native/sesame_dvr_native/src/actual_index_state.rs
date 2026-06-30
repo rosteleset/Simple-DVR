@@ -1,5 +1,6 @@
 use once_cell::sync::Lazy;
 use rustler::{Binary, Encoder, Env, LocalPid, NifResult, Term};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::hash::Hash;
@@ -7106,6 +7107,11 @@ fn repair_camera_from_files(
             continue;
         }
         infer_segment_durations(&mut segments, segment_duration_ms);
+        for segment in &segments {
+            if let Some(error) = &segment.metadata_error {
+                push_repair_error(report, format!("{}:{error}", segment.path));
+            }
+        }
         let segment_count = segments.len() as u64;
         let bytes = segments
             .iter()
@@ -7202,6 +7208,26 @@ struct RepairFileSegment {
     duration_ms: i64,
     bytes: u64,
     layout: u16,
+    init_byterange: Option<HidxByteRange>,
+    segment_byterange: Option<HidxByteRange>,
+    base_decode_time: Option<u64>,
+    fragment_count: Option<u32>,
+    init_signature: Option<String>,
+    metadata_error: Option<String>,
+}
+
+struct RepairFileMp4Metadata {
+    init_byterange: HidxByteRange,
+    segment_byterange: HidxByteRange,
+    base_decode_time: Option<u64>,
+    fragment_count: Option<u32>,
+    init_signature: Option<String>,
+}
+
+struct RepairMp4BoxHeader {
+    kind: [u8; 4],
+    header_size: u64,
+    end: u64,
 }
 
 fn install_repair_file_hour(
@@ -7239,11 +7265,11 @@ fn install_repair_file_hour(
                 duration_exact: true,
                 bytes: segment.bytes,
                 layout: segment.layout,
-                init_byterange: None,
-                segment_byterange: None,
-                base_decode_time: None,
-                fragment_count: None,
-                init_signature: None,
+                init_byterange: segment.init_byterange,
+                segment_byterange: segment.segment_byterange,
+                base_decode_time: segment.base_decode_time,
+                fragment_count: segment.fragment_count,
+                init_signature: segment.init_signature,
                 durable_indexed: true,
                 payload_ref: None,
                 payload_bytes: 0,
@@ -7408,19 +7434,236 @@ fn list_segment_files(hour_path: &Path) -> Result<Vec<RepairFileSegment>, String
         let bytes = fs::metadata(&path)
             .map(|metadata| metadata.len())
             .unwrap_or(0);
+        let layout = hidx_layout_from_filename(name);
+        let (mp4_metadata, metadata_error) = if layout == HIDX_LAYOUT_ARCHIVE_FMP4 {
+            match read_repair_fmp4_metadata(&path, bytes) {
+                Ok(metadata) => (Some(metadata), None),
+                Err(error) => (None, Some(error)),
+            }
+        } else {
+            (None, None)
+        };
+
         result.push(RepairFileSegment {
             segment_id: name.to_string(),
             path: path_string(&path),
             unix_ms,
             duration_ms: 0,
             bytes,
-            layout: hidx_layout_from_filename(name),
+            layout,
+            init_byterange: mp4_metadata
+                .as_ref()
+                .map(|metadata| metadata.init_byterange.clone()),
+            segment_byterange: mp4_metadata
+                .as_ref()
+                .map(|metadata| metadata.segment_byterange.clone()),
+            base_decode_time: mp4_metadata
+                .as_ref()
+                .and_then(|metadata| metadata.base_decode_time),
+            fragment_count: mp4_metadata
+                .as_ref()
+                .and_then(|metadata| metadata.fragment_count),
+            init_signature: mp4_metadata.and_then(|metadata| metadata.init_signature),
+            metadata_error,
         });
     }
     result.sort_by(|left, right| {
         (left.unix_ms, &left.segment_id).cmp(&(right.unix_ms, &right.segment_id))
     });
     Ok(result)
+}
+
+fn read_repair_fmp4_metadata(path: &Path, file_len: u64) -> Result<RepairFileMp4Metadata, String> {
+    if file_len == 0 {
+        return Err("repair_fmp4_empty_file".to_string());
+    }
+
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .open(path)
+        .map_err(|error| format!("repair_fmp4_open_failed:{error}"))?;
+
+    let mut offset = 0_u64;
+    let mut moov_end = None;
+    let mut base_decode_time = None;
+    let mut fragment_count = 0_u32;
+
+    while offset.saturating_add(8) <= file_len {
+        let Some(header) = read_repair_mp4_box_header(&file, offset, file_len)? else {
+            break;
+        };
+
+        if &header.kind == b"moov" {
+            moov_end = Some(header.end);
+        } else if &header.kind == b"moof" {
+            fragment_count = fragment_count.saturating_add(1);
+            if base_decode_time.is_none() {
+                base_decode_time = read_repair_moof_base_decode_time(
+                    &file,
+                    offset.saturating_add(header.header_size),
+                    header.end,
+                )?;
+            }
+        }
+
+        if header.end <= offset {
+            return Err("repair_fmp4_invalid_box_progress".to_string());
+        }
+        offset = header.end;
+    }
+
+    let moov_end = moov_end
+        .filter(|moov_end| *moov_end < file_len)
+        .ok_or_else(|| "repair_fmp4_missing_self_init_ranges".to_string())?;
+    let init_length =
+        u32::try_from(moov_end).map_err(|_| "repair_fmp4_init_range_too_large".to_string())?;
+    let media_length = u32::try_from(file_len.saturating_sub(moov_end))
+        .map_err(|_| "repair_fmp4_media_range_too_large".to_string())?;
+    let init_signature = repair_sha256_hex_range(&file, 0, moov_end).ok();
+
+    Ok(RepairFileMp4Metadata {
+        init_byterange: HidxByteRange {
+            offset: 0,
+            length: init_length,
+        },
+        segment_byterange: HidxByteRange {
+            offset: moov_end,
+            length: media_length,
+        },
+        base_decode_time,
+        fragment_count: if fragment_count > 0 {
+            Some(fragment_count)
+        } else {
+            None
+        },
+        init_signature,
+    })
+}
+
+fn read_repair_moof_base_decode_time(
+    file: &fs::File,
+    start: u64,
+    end: u64,
+) -> Result<Option<u64>, String> {
+    let mut offset = start;
+
+    while offset.saturating_add(8) <= end {
+        let Some(header) = read_repair_mp4_box_header(file, offset, end)? else {
+            break;
+        };
+
+        if &header.kind == b"traf" {
+            let value = read_repair_traf_base_decode_time(
+                file,
+                offset.saturating_add(header.header_size),
+                header.end,
+            )?;
+            if value.is_some() {
+                return Ok(value);
+            }
+        }
+
+        if header.end <= offset {
+            return Err("repair_fmp4_invalid_moof_progress".to_string());
+        }
+        offset = header.end;
+    }
+
+    Ok(None)
+}
+
+fn read_repair_traf_base_decode_time(
+    file: &fs::File,
+    start: u64,
+    end: u64,
+) -> Result<Option<u64>, String> {
+    let mut offset = start;
+
+    while offset.saturating_add(8) <= end {
+        let Some(header) = read_repair_mp4_box_header(file, offset, end)? else {
+            break;
+        };
+
+        if &header.kind == b"tfdt" {
+            let content_offset = offset.saturating_add(header.header_size);
+            if content_offset.saturating_add(4) > header.end {
+                return Err("repair_fmp4_invalid_tfdt_size".to_string());
+            }
+
+            let mut version = [0_u8; 1];
+            read_exact_at_file(file, content_offset, &mut version)
+                .map_err(|error| format!("repair_fmp4_read_tfdt_failed:{error}"))?;
+            let value_offset = content_offset.saturating_add(4);
+            let value_size = if version[0] == 1 { 8 } else { 4 };
+            if value_offset.saturating_add(value_size) > header.end {
+                return Err("repair_fmp4_invalid_tfdt_value_size".to_string());
+            }
+
+            return read_repair_tfdt_value(file, value_offset, version[0]).map(Some);
+        }
+
+        if header.end <= offset {
+            return Err("repair_fmp4_invalid_traf_progress".to_string());
+        }
+        offset = header.end;
+    }
+
+    Ok(None)
+}
+
+fn read_repair_tfdt_value(file: &fs::File, offset: u64, version: u8) -> Result<u64, String> {
+    if version == 1 {
+        let mut value = [0_u8; 8];
+        read_exact_at_file(file, offset, &mut value)
+            .map_err(|error| format!("repair_fmp4_read_tfdt_value_failed:{error}"))?;
+        Ok(u64::from_be_bytes(value))
+    } else {
+        let mut value = [0_u8; 4];
+        read_exact_at_file(file, offset, &mut value)
+            .map_err(|error| format!("repair_fmp4_read_tfdt_value_failed:{error}"))?;
+        Ok(u64::from(u32::from_be_bytes(value)))
+    }
+}
+
+fn read_repair_mp4_box_header(
+    file: &fs::File,
+    offset: u64,
+    limit: u64,
+) -> Result<Option<RepairMp4BoxHeader>, String> {
+    if offset.saturating_add(8) > limit {
+        return Ok(None);
+    }
+
+    let mut header = [0_u8; 8];
+    read_exact_at_file(file, offset, &mut header)
+        .map_err(|error| format!("repair_fmp4_read_box_header_failed:{error}"))?;
+    let size32 = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+    let kind = [header[4], header[5], header[6], header[7]];
+    let (size, header_size) = if size32 == 1 {
+        let mut largesize = [0_u8; 8];
+        read_exact_at_file(file, offset.saturating_add(8), &mut largesize)
+            .map_err(|error| format!("repair_fmp4_read_large_box_header_failed:{error}"))?;
+        (u64::from_be_bytes(largesize), 16)
+    } else if size32 == 0 {
+        (limit.saturating_sub(offset), 8)
+    } else {
+        (u64::from(size32), 8)
+    };
+
+    if size < header_size {
+        return Err("repair_fmp4_invalid_box_size".to_string());
+    }
+
+    let end = offset.saturating_add(size);
+    if end > limit || end <= offset {
+        return Err("repair_fmp4_box_out_of_bounds".to_string());
+    }
+
+    Ok(Some(RepairMp4BoxHeader {
+        kind,
+        header_size,
+        end,
+    }))
 }
 
 fn infer_segment_durations(segments: &mut [RepairFileSegment], default_duration_ms: i64) {
@@ -9693,6 +9936,38 @@ fn write_all_at(file: &fs::File, mut buf: &[u8], mut offset: u64) -> std::io::Re
     Ok(())
 }
 
+fn read_exact_at_file(file: &fs::File, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+    let mut read = 0_usize;
+    while read < buf.len() {
+        match file.read_at(&mut buf[read..], offset.saturating_add(read as u64))? {
+            0 => return Err(std::io::Error::new(ErrorKind::UnexpectedEof, "short read")),
+            n => read = read.saturating_add(n),
+        }
+    }
+    Ok(())
+}
+
+fn repair_sha256_hex_range(file: &fs::File, offset: u64, length: u64) -> std::io::Result<String> {
+    let mut digest = Sha256::new();
+    let mut remaining = length;
+    let mut cursor = offset;
+    let mut buf = [0_u8; 64 * 1024];
+
+    while remaining > 0 {
+        let read_len = remaining.min(buf.len() as u64) as usize;
+        read_exact_at_file(file, cursor, &mut buf[..read_len])?;
+        digest.update(&buf[..read_len]);
+        cursor = cursor.saturating_add(read_len as u64);
+        remaining = remaining.saturating_sub(read_len as u64);
+    }
+
+    Ok(digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>())
+}
+
 fn push_u16_be(out: &mut Vec<u8>, value: u16) {
     out.extend_from_slice(&value.to_be_bytes());
 }
@@ -11369,6 +11644,38 @@ mod tests {
     }
 
     #[test]
+    fn repair_file_fmp4_metadata_reads_byte_ranges() {
+        let suffix = next_generation();
+        let path = std::env::temp_dir().join(format!("actual-index-repair-fmp4-{suffix}.fmp4"));
+        let base_decode_time = 123_456_789_u64;
+        let mut body = Vec::new();
+        body.extend(test_mp4_box(b"ftyp", &[0, 0, 0, 0]));
+        body.extend(test_mp4_box(b"moov", &[1, 2, 3, 4, 5, 6, 7, 8]));
+        let moov_end = body.len() as u64;
+
+        let mut tfdt = vec![1, 0, 0, 0];
+        tfdt.extend_from_slice(&base_decode_time.to_be_bytes());
+        let traf = test_mp4_box(b"traf", &test_mp4_box(b"tfdt", &tfdt));
+        body.extend(test_mp4_box(b"moof", &traf));
+        body.extend(test_mp4_box(b"mdat", &[9, 10, 11, 12]));
+        std::fs::write(&path, &body).unwrap();
+
+        let metadata = read_repair_fmp4_metadata(&path, body.len() as u64).unwrap();
+        let _ = std::fs::remove_file(path);
+
+        assert_eq!(metadata.init_byterange.offset, 0);
+        assert_eq!(metadata.init_byterange.length, moov_end as u32);
+        assert_eq!(metadata.segment_byterange.offset, moov_end);
+        assert_eq!(
+            metadata.segment_byterange.length,
+            (body.len() as u64 - moov_end) as u32
+        );
+        assert_eq!(metadata.base_decode_time, Some(base_decode_time));
+        assert_eq!(metadata.fragment_count, Some(1));
+        assert_eq!(metadata.init_signature.as_deref().map(str::len), Some(64));
+    }
+
+    #[test]
     fn hidx_file_loader_reads_native_writer_segment_payload_layout() {
         let suffix = next_generation();
         let path = std::env::temp_dir().join(format!("actual-index-hidx-loader-{suffix}.hidx"));
@@ -12829,5 +13136,14 @@ mod tests {
     fn test_push_sized_binary(payload: &mut Vec<u8>, value: &[u8]) {
         push_u16_be(payload, value.len() as u16);
         payload.extend_from_slice(value);
+    }
+
+    fn test_mp4_box(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let size = 8_u32 + payload.len() as u32;
+        let mut out = Vec::new();
+        out.extend_from_slice(&size.to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(payload);
+        out
     }
 }
