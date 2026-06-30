@@ -1826,43 +1826,68 @@ fn migrate_legacy_camera_if_needed(
 
     let legacy_camera =
         load_legacy_camera_summaries_from_candidates(env, volume_root, camera, writer_id);
+    let legacy_camera_path = legacy_camera
+        .as_ref()
+        .map(|(path, _summaries)| path.clone());
     let mut summaries = legacy_camera
         .as_ref()
         .map(|(_path, summaries)| summaries.clone())
         .unwrap_or_default();
-    for (hour_key, summary) in
-        discover_legacy_hour_summaries_from_files(volume_root, camera, writer_id)
-    {
+
+    for (hour_key, summary) in load_cidx_hour_summaries(volume_id, volume_root, camera, writer_id) {
         summaries.entry(hour_key).or_insert(summary);
     }
 
     if summaries.is_empty() {
-        if let Some((legacy_camera_path, _summaries)) = legacy_camera {
-            let _ = fs::remove_file(legacy_camera_path);
-        }
         state.legacy_checked_cameras.insert(camera_key.clone());
         return;
     };
 
     let mut grouped: HashMap<String, Vec<PreviewEntry>> = HashMap::new();
-    let mut legacy_hour_files = Vec::new();
+    let mut legacy_hour_paths_by_day: HashMap<String, Vec<String>> = HashMap::new();
+    let mut read_failures = 0_u64;
     for summary in summaries.values() {
         let preview_dir_abs = absolute_from_root(volume_root, &summary.preview_dir);
-        if let Some((legacy_hour_path, mut entries)) = load_legacy_hour_previews_from_candidates(
+        match load_legacy_hour_previews_from_candidates(
             env,
             legacy_preview_hour_pidx_paths_from_summary(&preview_dir_abs, summary, writer_id),
             volume_root,
             camera,
         ) {
-            if let Some(day_key) = day_key_from_hour_key(&summary.hour_key) {
-                grouped.entry(day_key).or_default().append(&mut entries);
-                legacy_hour_files.push(legacy_hour_path);
+            Ok(Some((legacy_hour_path, mut entries))) => {
+                if let Some(day_key) = day_key_from_hour_key(&summary.hour_key) {
+                    grouped
+                        .entry(day_key.clone())
+                        .or_default()
+                        .append(&mut entries);
+                    legacy_hour_paths_by_day
+                        .entry(day_key)
+                        .or_default()
+                        .push(legacy_hour_path);
+                } else {
+                    read_failures = read_failures.saturating_add(1);
+                }
+            }
+            Ok(None) => {}
+            Err(_reason) => {
+                read_failures = read_failures.saturating_add(1);
             }
         }
     }
 
     let mut migrated_days = 0_u64;
+    let mut write_failures = 0_u64;
+    let mut migrated_legacy_hour_paths = Vec::new();
     for (day_key, mut entries) in grouped {
+        let path = preview_day_pidx_path(volume_root, camera, &day_key, writer_id);
+        if let Ok((existing, _generation, _bytes)) =
+            load_day_from_pidx(&path, volume_id, volume_root, writer_id, camera, &day_key)
+        {
+            for entry in existing.entries {
+                upsert_entry(&mut entries, entry);
+            }
+        }
+
         sort_entries(&mut entries);
         let generation = next_generation();
         let key = DayKey {
@@ -1870,7 +1895,6 @@ fn migrate_legacy_camera_if_needed(
             camera: camera.to_string(),
             day_key: day_key.clone(),
         };
-        let path = preview_day_pidx_path(volume_root, camera, &day_key, writer_id);
         let body = encode_day_file(generation, &entries);
         let snapshot = PidxPreparedSnapshot {
             path: PathBuf::from(&path),
@@ -1884,6 +1908,7 @@ fn migrate_legacy_camera_if_needed(
             ),
         };
         if write_prepared_snapshot(&snapshot).is_err() {
+            write_failures = write_failures.saturating_add(1);
             continue;
         }
         let mut day = empty_day_state(
@@ -1904,102 +1929,80 @@ fn migrate_legacy_camera_if_needed(
         state.days.insert(key.clone(), day);
         state.day_disk_mirror.remove(&key);
         migrated_days = migrated_days.saturating_add(1);
+        if let Some(paths) = legacy_hour_paths_by_day.remove(&day_key) {
+            migrated_legacy_hour_paths.extend(paths);
+        }
+    }
+
+    let cleanup_failures = if read_failures == 0 && write_failures == 0 {
+        cleanup_migrated_legacy_pidx_files(migrated_legacy_hour_paths, legacy_camera_path)
+    } else {
+        0
+    };
+
+    if read_failures == 0 && write_failures == 0 && cleanup_failures == 0 {
+        state.legacy_checked_cameras.insert(camera_key.clone());
     }
 
     if migrated_days > 0 {
-        for path in legacy_hour_files {
-            let _ = fs::remove_file(path);
-        }
-        if let Some((legacy_camera_path, _summaries)) = legacy_camera {
-            let _ = fs::remove_file(legacy_camera_path);
-        }
-        state.legacy_checked_cameras.insert(camera_key.clone());
         state.migrated_legacy_cameras = state.migrated_legacy_cameras.saturating_add(1);
         state.migrated_legacy_days = state.migrated_legacy_days.saturating_add(migrated_days);
     }
 }
 
-fn discover_legacy_hour_summaries_from_files(
+fn load_cidx_hour_summaries(
+    volume_id: &str,
     volume_root: &str,
     camera: &str,
     writer_id: &str,
 ) -> HashMap<String, PreviewHourSummary> {
-    let root = camera_root(volume_root, camera);
     let mut summaries = HashMap::new();
-    discover_legacy_hour_summaries_in_dir(volume_root, &root, &root, writer_id, &mut summaries, 0);
+
+    for entry in crate::actual_index_state::cidx_actual_snapshot_entries(volume_id, camera) {
+        insert_cidx_hour_summary(&mut summaries, volume_root, camera, writer_id, entry);
+    }
+
+    let cidx_path = camera_cidx_path(volume_root, camera, writer_id);
+    let Ok(Some(snapshot)) = crate::cidx_load_snapshot(&cidx_path) else {
+        return summaries;
+    };
+
+    for entry in snapshot.entries {
+        insert_cidx_hour_summary(&mut summaries, volume_root, camera, writer_id, entry);
+    }
+
     summaries
 }
 
-fn discover_legacy_hour_summaries_in_dir(
-    volume_root: &str,
-    camera_root: &Path,
-    dir: &Path,
-    writer_id: &str,
+fn insert_cidx_hour_summary(
     summaries: &mut HashMap<String, PreviewHourSummary>,
-    depth: usize,
+    volume_root: &str,
+    camera: &str,
+    writer_id: &str,
+    entry: crate::CidxSnapshotEntry,
 ) {
-    if depth > 6 {
+    if entry.segment_count == 0 || entry.hour_key.is_empty() {
         return;
     }
 
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-
-    let is_preview_dir = dir
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(|name| name == ".previews")
-        .unwrap_or(false);
-
-    if is_preview_dir {
-        if let Some(hour_key) = legacy_hour_key_from_preview_dir(camera_root, dir) {
-            let preview_dir = relative_to_root(volume_root, &dir.to_string_lossy());
-            for entry in entries.flatten() {
-                let Ok(file_type) = entry.file_type() else {
-                    continue;
-                };
-                if !file_type.is_file() {
-                    continue;
-                }
-                let filename = entry.file_name().to_string_lossy().to_string();
-                if legacy_preview_hour_index_filename(&filename, writer_id) {
-                    summaries
-                        .entry(hour_key.clone())
-                        .or_insert_with(|| PreviewHourSummary {
-                            hour_key: hour_key.clone(),
-                            preview_dir: preview_dir.clone(),
-                            index_file: filename,
-                            counts_mp4: 0,
-                            counts_jpg: 0,
-                            from_unix_ms: None,
-                            to_unix_ms: None,
-                            latest_mp4: None,
-                            latest_jpg: None,
-                            generation: 0,
-                        });
-                    break;
-                }
-            }
-        }
-        return;
-    }
-
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if file_type.is_dir() {
-            discover_legacy_hour_summaries_in_dir(
-                volume_root,
-                camera_root,
-                &entry.path(),
-                writer_id,
-                summaries,
-                depth + 1,
-            );
-        }
-    }
+    let preview_dir_abs = camera_root(volume_root, camera)
+        .join(&entry.hour_key)
+        .join(".previews");
+    let preview_dir = relative_to_root(volume_root, &preview_dir_abs.to_string_lossy());
+    summaries
+        .entry(entry.hour_key.clone())
+        .or_insert(PreviewHourSummary {
+            hour_key: entry.hour_key,
+            preview_dir,
+            index_file: legacy_preview_hour_filename(writer_id),
+            counts_mp4: 0,
+            counts_jpg: 0,
+            from_unix_ms: entry.from_unix_ms,
+            to_unix_ms: entry.to_unix_ms,
+            latest_mp4: None,
+            latest_jpg: None,
+            generation: entry.generation,
+        });
 }
 
 fn load_legacy_camera_summaries_from_candidates(
@@ -2059,13 +2062,54 @@ fn load_legacy_hour_previews_from_candidates(
     paths: Vec<String>,
     volume_root: &str,
     camera: &str,
-) -> Option<(String, Vec<PreviewEntry>)> {
+) -> Result<Option<(String, Vec<PreviewEntry>)>, String> {
+    let mut load_error = None;
     for path in paths {
-        if let Ok(entries) = load_legacy_hour_previews(env, &path, volume_root, camera) {
-            return Some((path, entries));
+        match load_legacy_hour_previews(env, &path, volume_root, camera) {
+            Ok(entries) => return Ok(Some((path, entries))),
+            Err(reason) if reason == "not_found" => {}
+            Err(reason) => {
+                if load_error.is_none() {
+                    load_error = Some(format!("{path}:{reason}"));
+                }
+            }
         }
     }
-    None
+    match load_error {
+        Some(error) => Err(error),
+        None => Ok(None),
+    }
+}
+
+fn cleanup_migrated_legacy_pidx_files(
+    mut hour_paths: Vec<String>,
+    camera_path: Option<String>,
+) -> u64 {
+    hour_paths.sort();
+    hour_paths.dedup();
+
+    let mut failures = 0_u64;
+    for path in hour_paths {
+        if !remove_legacy_pidx_file(&path) {
+            failures = failures.saturating_add(1);
+        }
+    }
+
+    if let Some(path) = camera_path {
+        if !remove_legacy_pidx_file(&path) {
+            failures = failures.saturating_add(1);
+        }
+    }
+
+    failures
+}
+
+fn remove_legacy_pidx_file(path: &str) -> bool {
+    match fs::remove_file(path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == ErrorKind::NotFound => true,
+        Err(_error) => false,
+    }
 }
 
 fn load_legacy_hour_previews(
@@ -3055,6 +3099,10 @@ fn legacy_preview_camera_term_filename(writer_id: &str) -> String {
     )
 }
 
+fn camera_cidx_filename(writer_id: &str) -> String {
+    index_filename(".camera_index.cidx", ".camera_index.", ".cidx", writer_id)
+}
+
 fn index_filename(base: &str, prefix: &str, suffix: &str, writer_id: &str) -> String {
     let writer_id = writer_id.trim();
     if writer_id.is_empty() {
@@ -3100,13 +3148,6 @@ fn legacy_preview_hour_pidx_paths_from_summary(
         .collect()
 }
 
-fn legacy_preview_hour_index_filename(filename: &str, writer_id: &str) -> bool {
-    filename == legacy_preview_hour_filename(writer_id)
-        || filename == legacy_preview_hour_term_filename(writer_id)
-        || (filename.starts_with(".preview_index.")
-            && (filename.ends_with(".pidx") || filename.ends_with(".term")))
-}
-
 fn legacy_preview_camera_paths(volume_root: &str, camera: &str, writer_id: &str) -> Vec<String> {
     let root = camera_root(volume_root, camera);
     let mut filenames = Vec::new();
@@ -3122,6 +3163,13 @@ fn legacy_preview_camera_paths(volume_root: &str, camera: &str, writer_id: &str)
         .collect()
 }
 
+fn camera_cidx_path(volume_root: &str, camera: &str, writer_id: &str) -> String {
+    camera_root(volume_root, camera)
+        .join(camera_cidx_filename(writer_id))
+        .to_string_lossy()
+        .to_string()
+}
+
 fn push_unique(values: &mut Vec<String>, value: String) {
     if !values.iter().any(|existing| existing == &value) {
         values.push(value);
@@ -3132,28 +3180,6 @@ fn day_key_from_hour_key(hour_key: &str) -> Option<String> {
     let parts = hour_key.split('/').collect::<Vec<_>>();
     if parts.len() >= 3 && parts[0].len() == 4 && parts[1].len() == 2 && parts[2].len() == 2 {
         Some(format!("{}/{}/{}", parts[0], parts[1], parts[2]))
-    } else {
-        None
-    }
-}
-
-fn legacy_hour_key_from_preview_dir(camera_root: &Path, preview_dir: &Path) -> Option<String> {
-    let relative = preview_dir.strip_prefix(camera_root).ok()?;
-    let parts = relative
-        .components()
-        .filter_map(|component| component.as_os_str().to_str())
-        .collect::<Vec<_>>();
-    if parts.len() == 5
-        && is_path_component_digits(parts[0], 4)
-        && is_path_component_digits(parts[1], 2)
-        && is_path_component_digits(parts[2], 2)
-        && is_path_component_digits(parts[3], 2)
-        && parts[4] == ".previews"
-    {
-        Some(format!(
-            "{}/{}/{}/{}",
-            parts[0], parts[1], parts[2], parts[3]
-        ))
     } else {
         None
     }

@@ -4390,6 +4390,44 @@ pub fn cidx_latest_segment_unix_ms_by_camera_term<'a>(
     Ok(result)
 }
 
+pub(crate) fn cidx_actual_snapshot_entries(
+    volume_id: &str,
+    camera: &str,
+) -> Vec<CidxSnapshotEntry> {
+    if volume_id.is_empty() || camera.is_empty() {
+        return Vec::new();
+    }
+
+    let state = STATE.lock().unwrap();
+    let key = CameraKey {
+        volume_id: volume_id.to_string(),
+        camera: camera.to_string(),
+    };
+    let Some(camera_state) = state.cameras.get(&key) else {
+        return Vec::new();
+    };
+
+    let mut entries = camera_state
+        .hours
+        .values()
+        .filter(|summary| {
+            summary.durable_indexed
+                && summary.count > 0
+                && !camera_state.deleted_hours.contains(&summary.hour_key)
+        })
+        .map(|summary| CidxSnapshotEntry {
+            hour_key: summary.hour_key.clone(),
+            generation: summary.generation,
+            from_unix_ms: summary.from_unix_ms,
+            to_unix_ms: summary.to_unix_ms,
+            segment_count: summary.count,
+            bytes: summary.bytes,
+        })
+        .collect::<Vec<_>>();
+    entries.sort_by(|left, right| left.hour_key.cmp(&right.hour_key));
+    entries
+}
+
 fn cidx_camera_latest_segment_unix_ms(camera_state: &ActualCameraState) -> Option<i64> {
     camera_state
         .hours

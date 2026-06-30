@@ -4,6 +4,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
   alias SesameDvr.Config
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.PreviewActualIndex
 
@@ -164,13 +165,15 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     assert pidx_disk_mirror_counts() == before_counts
   end
 
-  test "legacy camera term summaries migrate hour pidx files to day pidx", %{root: root} do
+  test "legacy migration uses CIDX hour keys without scanning camera filesystem", %{root: root} do
     volume = %Volume{id: "pidx-legacy-term", root: Path.join(root, "a")}
     camera = "cam-legacy-term"
     hour_key = "2026/05/09/12"
-    stale_term_hour_key = "2026/05/09/13"
+    cidx_only_hour_key = "2026/05/09/13"
+    unindexed_hour_key = "2026/05/10/14"
     unix_ms = 1_778_342_417_000
-    stale_term_unix_ms = unix_ms + 3_600_000
+    cidx_only_unix_ms = unix_ms + 3_600_000
+    unindexed_unix_ms = unix_ms + 93_600_000
     writer_id = HourIndex.writer_id_for_volume(volume)
 
     preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
@@ -179,11 +182,11 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     legacy_camera_path = legacy_camera_term_path(volume, camera)
     legacy_hour_path = legacy_hour_pidx_path(volume, camera, hour_key)
 
-    stale_term_preview_path =
-      write_adjacent_preview(volume.root, camera, stale_term_hour_key, stale_term_unix_ms, "jpg")
+    cidx_only_preview_path =
+      write_adjacent_preview(volume.root, camera, cidx_only_hour_key, cidx_only_unix_ms, "jpg")
 
-    stale_term_relative_preview_path = Path.relative_to(stale_term_preview_path, volume.root)
-    stale_term_legacy_hour_path = legacy_hour_pidx_path(volume, camera, stale_term_hour_key)
+    cidx_only_relative_preview_path = Path.relative_to(cidx_only_preview_path, volume.root)
+    cidx_only_legacy_hour_path = legacy_hour_pidx_path(volume, camera, cidx_only_hour_key)
 
     legacy_hour_term_name =
       pidx_filename(volume, ".preview_index.term", ".preview_index.", ".term")
@@ -204,16 +207,40 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
       }
     })
 
-    write_legacy_hour_pidx(stale_term_legacy_hour_path, %{
+    write_legacy_hour_pidx(cidx_only_legacy_hour_path, %{
       type: :snapshot,
       index: %{
         previews: [
           %{
-            unix_ms: stale_term_unix_ms,
+            unix_ms: cidx_only_unix_ms,
             format: :jpg,
-            path: stale_term_relative_preview_path,
+            path: cidx_only_relative_preview_path,
             status: :ready,
             size: 9,
+            settings_hash: "legacy"
+          }
+        ]
+      }
+    })
+
+    write_cidx_hour(volume, camera, cidx_only_hour_key, cidx_only_unix_ms)
+
+    unindexed_preview_path =
+      write_adjacent_preview(volume.root, camera, unindexed_hour_key, unindexed_unix_ms, "jpg")
+
+    unindexed_relative_preview_path = Path.relative_to(unindexed_preview_path, volume.root)
+    unindexed_legacy_hour_path = legacy_hour_pidx_path(volume, camera, unindexed_hour_key)
+
+    write_legacy_hour_pidx(unindexed_legacy_hour_path, %{
+      type: :snapshot,
+      index: %{
+        previews: [
+          %{
+            unix_ms: unindexed_unix_ms,
+            format: :jpg,
+            path: unindexed_relative_preview_path,
+            status: :ready,
+            size: 11,
             settings_hash: "legacy"
           }
         ]
@@ -245,13 +272,15 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     hours = map_get(camera_index, :hours, %{})
     assert [summary] = Map.fetch!(hours, hour_key)
     assert map_get(map_get(summary, :counts, %{}), :jpg) == 1
-    assert [stale_term_summary] = Map.fetch!(hours, stale_term_hour_key)
-    assert map_get(map_get(stale_term_summary, :counts, %{}), :jpg) == 1
+    assert [cidx_only_summary] = Map.fetch!(hours, cidx_only_hour_key)
+    assert map_get(map_get(cidx_only_summary, :counts, %{}), :jpg) == 1
+    refute Map.has_key?(hours, unindexed_hour_key)
 
     assert File.exists?(day_pidx_path(volume, camera, hour_key))
     refute File.exists?(legacy_camera_path)
     refute File.exists?(legacy_hour_path)
-    refute File.exists?(stale_term_legacy_hour_path)
+    refute File.exists?(cidx_only_legacy_hour_path)
+    assert File.exists?(unindexed_legacy_hour_path)
 
     assert PreviewActualIndex.nearest_preview_path(
              storage_config(volume),
@@ -263,9 +292,16 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     assert PreviewActualIndex.nearest_preview_path(
              storage_config(volume),
              camera,
-             div(stale_term_unix_ms, 1_000),
+             div(cidx_only_unix_ms, 1_000),
              :jpg
-           ) == {:ok, stale_term_preview_path}
+           ) == {:ok, cidx_only_preview_path}
+
+    assert PreviewActualIndex.nearest_preview_path(
+             storage_config(volume),
+             camera,
+             div(unindexed_unix_ms, 1_000),
+             :jpg
+           ) == {:error, :preview_not_found}
 
     stats = PreviewActualIndex.stats()
     actual = map_get(map_get(stats, :native, %{}), :actual, %{})
@@ -415,6 +451,34 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     path = Path.join(hour_path, "#{unix_ms}.fmp4")
     File.write!(path, "segment")
     path
+  end
+
+  defp write_cidx_hour(volume, camera, hour_key, unix_ms) do
+    segment_path = write_segment(volume.root, camera, hour_key, unix_ms)
+    hour_path = Path.dirname(segment_path)
+    bytes = File.stat!(segment_path).size
+
+    hour_index =
+      HourIndex.build(camera, hour_key, hour_path,
+        segment_duration: 4,
+        validate_files?: false
+      )
+
+    ActualIndexState.segment_committed(
+      volume,
+      camera,
+      hour_key,
+      hour_path,
+      segment_path,
+      %{
+        unix_ms: unix_ms,
+        duration_ms: 4_000,
+        bytes: bytes,
+        native_hour_index: hour_index
+      }
+    )
+
+    assert :ok = ActualIndexState.drain_materializers(5_000)
   end
 
   defp day_pidx_path(volume, camera, hour_key) do
