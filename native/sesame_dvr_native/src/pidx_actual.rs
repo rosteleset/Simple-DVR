@@ -127,6 +127,16 @@ enum PidxDiskBaselineState {
     LoadFailed,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum PidxActualDiskState {
+    Synced,
+    Missing,
+    New,
+    Changed,
+    LoadFailed,
+    RepairRequired,
+}
+
 #[derive(Clone)]
 struct PidxDayState {
     volume_id: String,
@@ -1048,7 +1058,56 @@ pub fn stats_term<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
     let actual_memory = pidx_actual_memory_bytes(&state);
     let mirror_memory = pidx_mirror_memory_bytes(&state);
     let dirty_days = state.days.values().filter(|day| day.dirty).count() as u64;
+    let dirty_cameras = state
+        .days
+        .iter()
+        .filter(|(_key, day)| day.dirty)
+        .map(|(key, _day)| (key.volume_id.as_str(), key.camera.as_str()))
+        .collect::<HashSet<_>>()
+        .len() as u64;
     let synced_days = state.days.values().filter(|day| day.disk_synced).count() as u64;
+    let synced_cameras = state
+        .days
+        .iter()
+        .filter(|(_key, day)| day.disk_synced)
+        .map(|(key, _day)| (key.volume_id.as_str(), key.camera.as_str()))
+        .collect::<HashSet<_>>()
+        .len() as u64;
+    let mut pending_days = 0_u64;
+    let mut pending_cameras = HashSet::new();
+    let mut materializer_lag = 0_i64;
+    let mut state_synced_days = 0_u64;
+    let mut state_missing_days = 0_u64;
+    let mut state_new_days = 0_u64;
+    let mut state_changed_days = 0_u64;
+    let mut state_load_failed_days = 0_u64;
+    let mut state_repair_required_days = 0_u64;
+    for (key, day) in state.days.iter() {
+        match pidx_day_actual_disk_state(&state, key, day) {
+            PidxActualDiskState::Synced => state_synced_days = state_synced_days.saturating_add(1),
+            PidxActualDiskState::Missing => {
+                state_missing_days = state_missing_days.saturating_add(1)
+            }
+            PidxActualDiskState::New => state_new_days = state_new_days.saturating_add(1),
+            PidxActualDiskState::Changed => {
+                state_changed_days = state_changed_days.saturating_add(1)
+            }
+            PidxActualDiskState::LoadFailed => {
+                state_load_failed_days = state_load_failed_days.saturating_add(1)
+            }
+            PidxActualDiskState::RepairRequired => {
+                state_repair_required_days = state_repair_required_days.saturating_add(1)
+            }
+        }
+
+        if pidx_day_has_materializable_diff(&state, key, day) {
+            pending_days = pending_days.saturating_add(1);
+            pending_cameras.insert((key.volume_id.as_str(), key.camera.as_str()));
+            materializer_lag = materializer_lag.max(now.saturating_sub(day.updated_ms));
+        }
+    }
+    let pending_cameras = pending_cameras.len() as u64;
+    let blocked_dirty_days = dirty_days.saturating_sub(pending_days);
     let previews = state.days.values().fold(0_u64, |acc, day| {
         acc.saturating_add(day.entries.len() as u64)
     });
@@ -1075,10 +1134,17 @@ pub fn stats_term<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         .map_put("hourSummaries", 0_u64)?
         .map_put("dirtyDays", dirty_days)?
         .map_put("dirtyHours", dirty_days)?
-        .map_put("dirtyCameras", dirty_days)?
+        .map_put("dirtyCameras", dirty_cameras)?
+        .map_put("blockedDirtyDays", blocked_dirty_days)?
         .map_put("syncedDays", synced_days)?
         .map_put("syncedHours", synced_days)?
-        .map_put("syncedCameras", synced_days)?
+        .map_put("syncedCameras", synced_cameras)?
+        .map_put("stateSyncedDays", state_synced_days)?
+        .map_put("stateMissingDays", state_missing_days)?
+        .map_put("stateNewDays", state_new_days)?
+        .map_put("stateChangedDays", state_changed_days)?
+        .map_put("stateLoadFailedDays", state_load_failed_days)?
+        .map_put("stateRepairRequiredDays", state_repair_required_days)?
         .map_put("oldestDirtyAgeMs", oldest_dirty)?
         .map_put("reads", state.reads)?
         .map_put("hits", state.hits)?
@@ -1111,9 +1177,12 @@ pub fn stats_term<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
 
     let materializer = Term::map_new(env)
         .map_put("running", true)?
-        .map_put("pendingDays", dirty_days)?
-        .map_put("pendingHours", dirty_days)?
-        .map_put("pendingCameras", dirty_days)?
+        .map_put("pendingJobs", pending_days)?
+        .map_put("pendingDays", pending_days)?
+        .map_put("pendingHours", pending_days)?
+        .map_put("pendingCameras", pending_cameras)?
+        .map_put("dirtyDays", dirty_days)?
+        .map_put("blockedDirtyDays", blocked_dirty_days)?
         .map_put("reads", state.materializer_reads)?
         .map_put("writes", state.materializer_writes)?
         .map_put("acks", state.materializer_acks)?
@@ -1127,7 +1196,7 @@ pub fn stats_term<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         .map_put("lastAttempted", state.materializer_last_attempted)?
         .map_put("lastWritten", state.materializer_last_written)?
         .map_put("lastFailed", state.materializer_last_failed)?
-        .map_put("lagMs", oldest_dirty)?;
+        .map_put("lagMs", materializer_lag)?;
 
     Term::map_new(env)
         .map_put("running", true)?
@@ -1311,6 +1380,33 @@ fn pidx_day_has_materializable_diff(state: &PidxState, key: &DayKey, day: &PidxD
     day.dirty
         && pidx_day_baseline_materializable(day)
         && pidx_day_changed_from_mirror(day, state.day_disk_mirror.get(key))
+}
+
+fn pidx_day_actual_disk_state(
+    state: &PidxState,
+    key: &DayKey,
+    day: &PidxDayState,
+) -> PidxActualDiskState {
+    match day.disk_baseline {
+        PidxDiskBaselineState::LoadFailed => PidxActualDiskState::LoadFailed,
+        PidxDiskBaselineState::Unknown => PidxActualDiskState::RepairRequired,
+        PidxDiskBaselineState::KnownMissing => {
+            if day.entries.iter().any(preview_entry_present) {
+                PidxActualDiskState::New
+            } else {
+                PidxActualDiskState::Missing
+            }
+        }
+        PidxDiskBaselineState::Present => {
+            if day.disk_synced || !day.dirty {
+                PidxActualDiskState::Synced
+            } else if state.day_disk_mirror.contains_key(key) {
+                PidxActualDiskState::Changed
+            } else {
+                PidxActualDiskState::RepairRequired
+            }
+        }
+    }
 }
 
 fn pidx_day_changed_from_mirror(day: &PidxDayState, mirror: Option<&PidxDayDiskMirror>) -> bool {
