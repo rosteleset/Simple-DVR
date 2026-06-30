@@ -213,6 +213,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
       candidates: length(candidates),
       migrated: length(migrated),
       hours: migrated_hour_count(migrated),
+      candidate_quarantine: migrated_quarantine_report(migrated),
       errors: Enum.map(errors, fn {:error, error} -> error end),
       duration_ms: System.monotonic_time(:millisecond) - started_at_ms
     }
@@ -235,7 +236,13 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
       emit_progress(progress, %{phase: :quarantine, event: :started})
       Logger.info("PreviewActualIndex startup migration residual quarantine started")
 
-      quarantine = quarantine_residual_legacy_indexes(candidates, opts)
+      residual_quarantine = quarantine_residual_legacy_indexes(candidates, opts)
+
+      quarantine =
+        report
+        |> Map.get(:candidate_quarantine, empty_quarantine_report())
+        |> merge_quarantine_report(residual_quarantine)
+        |> finalize_quarantine_report()
 
       if quarantine.errors != [] do
         Logger.warning(
@@ -961,6 +968,21 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
       {:ok, result} ->
         hours = native_get(result, :hours, 0)
         migrated_days = native_get(result, :migratedDays, 0)
+        legacy_paths = native_get(result, :legacyPaths, [])
+
+        quarantine =
+          candidate
+          |> candidate_with_native_legacy_paths(legacy_paths)
+          |> quarantine_candidate_residual_indexes(opts)
+
+        if quarantine.errors != [] do
+          Logger.warning(
+            "PreviewActualIndex startup migration candidate residual quarantine failed " <>
+              "volume_id=#{volume.id} camera=#{camera} errors=#{length(quarantine.errors)}"
+          )
+
+          throw({:candidate_quarantine_failed, quarantine.errors})
+        end
 
         emit_progress(progress, %{
           phase: :migrate,
@@ -968,12 +990,14 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
           volume_id: volume.id,
           camera: camera,
           hours: hours,
-          migrated_days: migrated_days
+          migrated_days: migrated_days,
+          quarantined: quarantine.files
         })
 
         Logger.info(
           "PreviewActualIndex startup migration migrate candidate completed " <>
-            "volume_id=#{volume.id} camera=#{camera} hours=#{hours} days=#{migrated_days}"
+            "volume_id=#{volume.id} camera=#{camera} hours=#{hours} days=#{migrated_days} " <>
+            "quarantined=#{quarantine.files}"
         )
 
         {:ok,
@@ -984,7 +1008,9 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
            writer_id: writer_id,
            path: candidate.path,
            hours: hours,
-           days: migrated_days
+           days: migrated_days,
+           quarantined: quarantine.files,
+           quarantine: quarantine
          }}
 
       {:error, reason} ->
@@ -996,6 +1022,22 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
   catch
     kind, reason ->
       {:error, error_report(candidate, {kind, reason})}
+  end
+
+  defp quarantine_candidate_residual_indexes(candidate, opts) do
+    candidate
+    |> List.wrap()
+    |> quarantine_residual_legacy_indexes(opts)
+  end
+
+  defp candidate_with_native_legacy_paths(candidate, paths) do
+    case paths do
+      paths when is_list(paths) and paths != [] ->
+        Map.put(candidate, :residual_paths, paths)
+
+      _other ->
+        candidate
+    end
   end
 
   defp error_report(%{volume: volume, camera: camera, writer_id: writer_id, path: path}, reason) do
@@ -1012,6 +1054,27 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
   defp migrated_hour_count(migrated) do
     Enum.reduce(migrated, 0, fn {:ok, result}, acc -> acc + Map.get(result, :hours, 0) end)
   end
+
+  defp migrated_quarantine_report(migrated) do
+    migrated
+    |> Enum.map(fn {:ok, result} -> Map.get(result, :quarantine, empty_quarantine_report()) end)
+    |> Enum.reduce(empty_quarantine_report(), &merge_quarantine_report(&2, &1))
+    |> finalize_quarantine_report()
+  end
+
+  defp merge_quarantine_report(left, right) do
+    %{
+      bytes: Map.get(left, :bytes, 0) + Map.get(right, :bytes, 0),
+      errors: Map.get(left, :errors, []) ++ Map.get(right, :errors, []),
+      files: Map.get(left, :files, 0) + Map.get(right, :files, 0),
+      roots: merge_quarantine_roots(Map.get(left, :roots, []), Map.get(right, :roots, []))
+    }
+  end
+
+  defp merge_quarantine_roots(%MapSet{} = left, %MapSet{} = right), do: MapSet.union(left, right)
+  defp merge_quarantine_roots(%MapSet{} = left, right), do: MapSet.union(left, MapSet.new(right))
+  defp merge_quarantine_roots(left, %MapSet{} = right), do: MapSet.union(MapSet.new(left), right)
+  defp merge_quarantine_roots(left, right), do: MapSet.union(MapSet.new(left), MapSet.new(right))
 
   defp volume_enabled?(%Volume{} = volume), do: Map.get(volume, :enabled, true) != false
 

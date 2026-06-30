@@ -324,6 +324,11 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
 
     refute File.exists?(day_pidx_path(volume, camera, hour_key))
 
+    assert {:ok, %{candidates: 1, migrated: 1, errors: []}} =
+             PreviewActualIndexStartupMigration.run_once(storage_config(volume),
+               flush_timeout: 5_000
+             )
+
     assert {:ok, camera_index} = PreviewActualIndex.camera_snapshot(volume, camera)
     hours = map_get(camera_index, :hours, %{})
     assert [summary] = Map.fetch!(hours, hour_key)
@@ -333,6 +338,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     refute Map.has_key?(hours, unindexed_hour_key)
 
     assert File.exists?(day_pidx_path(volume, camera, hour_key))
+    assert File.exists?(day_pidx_path(volume, camera, cidx_only_hour_key))
     refute File.exists?(legacy_camera_path)
     refute File.exists?(legacy_hour_path)
     refute File.exists?(cidx_only_legacy_hour_path)
@@ -423,13 +429,15 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
       }
     })
 
+    assert {:ok, %{"status" => "ok"}} = PreviewActualIndex.migrate_legacy_camera(volume, camera)
+
     assert {:ok, camera_index} = PreviewActualIndex.camera_snapshot(volume, camera)
     hours = map_get(camera_index, :hours, %{})
     assert [summary] = Map.fetch!(hours, hour_key)
     assert map_get(map_get(summary, :counts, %{}), :jpg) == 1
     assert File.exists?(day_pidx_path(volume, camera, hour_key))
-    refute File.exists?(legacy_camera_path)
-    refute File.exists?(legacy_hour_path)
+    assert File.exists?(legacy_camera_path)
+    assert File.exists?(legacy_hour_path)
   end
 
   test "startup migration loads legacy PIDX before native preview upserts", %{root: root} do
@@ -542,6 +550,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     legacy_camera_path = legacy_camera_term_path(volume, camera)
     legacy_hour_path = legacy_hour_term_path(volume, camera, hour_key)
     orphan_legacy_hour_path = legacy_hour_pidx_path(volume, camera, orphan_hour_key)
+    stale_legacy_hour_path = legacy_hour_term_path(volume, camera, stale_hour_key)
 
     stale_preview_dir =
       Path.join(["segments", camera | String.split(stale_hour_key, "/") ++ [".previews"]])
@@ -564,6 +573,26 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
           path: relative_preview_path,
           status: :ready,
           size: 7,
+          settings_hash: "legacy"
+        }
+      ]
+    })
+
+    write_legacy_hour_term(stale_legacy_hour_path, %{
+      version: 1,
+      volume_id: volume.id,
+      writer_id: writer_id,
+      camera: camera,
+      hour_key: stale_hour_key,
+      preview_dir: stale_preview_dir,
+      counts: %{jpg: 1, mp4: 0},
+      previews: [
+        %{
+          unix_ms: unix_ms + 3_600_000,
+          format: :jpg,
+          path: Path.join(stale_preview_dir, "#{unix_ms + 3_600_000}_preview.jpg"),
+          status: :ready,
+          size: 8,
           settings_hash: "legacy"
         }
       ]
@@ -618,7 +647,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
             %{
               candidates: 1,
               migrated: 1,
-              quarantine: %{files: 2, errors: [], roots: [backup_root]}
+              quarantine: %{files: 3, errors: [], roots: [backup_root]}
             }} =
              PreviewActualIndexStartupMigration.run_once(config,
                flush_timeout: 5_000,
@@ -626,8 +655,10 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
              )
 
     assert File.exists?(day_pidx_path(volume, camera, hour_key))
+    assert File.exists?(day_pidx_path(volume, camera, stale_hour_key))
     refute File.exists?(legacy_camera_path)
     refute File.exists?(legacy_hour_path)
+    refute File.exists?(stale_legacy_hour_path)
     assert File.exists?(orphan_legacy_hour_path)
 
     assert backup_root ==
@@ -635,9 +666,11 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
 
     backup_camera_path = backup_legacy_path(volume, legacy_camera_path, timestamp)
     backup_hour_path = backup_legacy_path(volume, legacy_hour_path, timestamp)
+    backup_stale_hour_path = backup_legacy_path(volume, stale_legacy_hour_path, timestamp)
 
     assert File.exists?(backup_camera_path)
     assert File.exists?(backup_hour_path)
+    assert File.exists?(backup_stale_hour_path)
 
     manifest_path = Path.join(backup_root, "manifest.jsonl")
 
@@ -648,7 +681,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
       |> Enum.map(&Jason.decode!/1)
 
     assert Enum.map(records, & &1["originalPath"]) |> Enum.sort() ==
-             Enum.sort([legacy_camera_path, legacy_hour_path])
+             Enum.sort([legacy_camera_path, legacy_hour_path, stale_legacy_hour_path])
 
     assert {:ok, %{candidates: 0, quarantine: %{files: 0}}} =
              PreviewActualIndexStartupMigration.run_once(config,
@@ -695,7 +728,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
             %{
               hour_key: hour_key,
               preview_dir: preview_dir,
-              counts: %{jpg: 2, mp4: 0},
+              counts: %{jpg: 1, mp4: 0},
               from_unix_ms: unix_ms,
               to_unix_ms: unix_ms
             }
@@ -708,7 +741,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
             %{
               candidates: 1,
               migrated: 1,
-              hours: 0,
+              hours: 1,
               quarantine: %{files: 2, errors: [], roots: [backup_root]}
             }} =
              PreviewActualIndexStartupMigration.run_once(config,
@@ -716,7 +749,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
                backup_timestamp: timestamp
              )
 
-    refute File.exists?(day_pidx_path(volume, camera, hour_key))
+    assert File.exists?(day_pidx_path(volume, camera, hour_key))
     refute File.exists?(legacy_camera_path)
     refute File.exists?(legacy_hour_path)
     assert File.exists?(backup_legacy_path(volume, legacy_camera_path, timestamp))

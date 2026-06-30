@@ -114,21 +114,23 @@ struct PreviewHourSummary {
 
 #[derive(Clone)]
 struct LegacyMigrationHour {
-    path: String,
     entries: Vec<PreviewEntry>,
 }
 
+#[derive(Clone)]
 struct PreparedLegacyMigrationDay {
     key: DayKey,
     day: PidxDayState,
+    legacy_entries: Vec<PreviewEntry>,
+    legacy_hours: Vec<LegacyMigrationHour>,
 }
 
 struct PreparedLegacyMigration {
     days: Vec<PreparedLegacyMigrationDay>,
+    legacy_paths: Vec<String>,
     total_hours: u64,
     read_failures: u64,
     write_failures: u64,
-    cleanup_failures: u64,
 }
 
 struct LegacyMigrationReport {
@@ -138,6 +140,8 @@ struct LegacyMigrationReport {
     read_failures: u64,
     write_failures: u64,
     cleanup_failures: u64,
+    verify_failures: u64,
+    legacy_paths: Vec<String>,
 }
 
 #[allow(dead_code)]
@@ -191,7 +195,6 @@ struct PidxDayDiskMirror {
 struct PidxState {
     days: HashMap<DayKey, PidxDayState>,
     day_disk_mirror: HashMap<DayKey, PidxDayDiskMirror>,
-    legacy_checked_cameras: HashSet<CameraKey>,
     reads: u64,
     hits: u64,
     misses: u64,
@@ -307,6 +310,7 @@ struct PidxPreviewLookup {
 
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 static STATE: Lazy<Mutex<PidxState>> = Lazy::new(|| Mutex::new(PidxState::default()));
+static MATERIALIZE_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 static PIDX_ACTUAL_LOCKS: Lazy<KeyLockPool<CameraKey>> = Lazy::new(KeyLockPool::new);
 
 struct KeyLockPool<K: Eq + Hash + Clone> {
@@ -406,7 +410,7 @@ pub fn replace_latest_preview<'a>(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn upsert_preview_with_mode(
-    env: Env<'_>,
+    _env: Env<'_>,
     volume_id: String,
     volume_root: String,
     writer_id: String,
@@ -456,10 +460,8 @@ pub(crate) fn upsert_preview_with_mode(
 
     let mut state = STATE.lock().unwrap();
     if !ensure_day_loaded(
-        env,
         &mut state,
         &day_key_struct,
-        &camera_key,
         &volume_id,
         &volume_root,
         &writer_id,
@@ -540,18 +542,6 @@ pub fn retention_cleanup<'a>(
     let pidx_lock = PIDX_ACTUAL_LOCKS.lock_for(&camera_key);
     let _pidx_guard = pidx_lock.lock().unwrap();
     let mut state = STATE.lock().unwrap();
-    migrate_legacy_camera_if_needed(
-        env,
-        &mut state,
-        &camera_key,
-        &volume_id,
-        &volume_root,
-        &writer_id,
-        &camera,
-        now,
-        actual_ttl_ms,
-        disk_mirror_ttl_ms,
-    );
 
     let generation = next_generation();
     let mut changed = 0_u64;
@@ -570,10 +560,8 @@ pub fn retention_cleanup<'a>(
             day_key: day_key.clone(),
         };
         ensure_day_loaded(
-            env,
             &mut state,
             &key,
-            &camera_key,
             &volume_id,
             &volume_root,
             &writer_id,
@@ -656,18 +644,6 @@ pub fn retention_plan<'a>(
     let pidx_lock = PIDX_ACTUAL_LOCKS.lock_for(&camera_key);
     let _pidx_guard = pidx_lock.lock().unwrap();
     let mut state = STATE.lock().unwrap();
-    migrate_legacy_camera_if_needed(
-        env,
-        &mut state,
-        &camera_key,
-        &volume_id,
-        &volume_root,
-        &writer_id,
-        &camera,
-        now,
-        actual_ttl_ms,
-        disk_mirror_ttl_ms,
-    );
     load_existing_day_files_for_camera(
         &mut state,
         &volume_id,
@@ -759,10 +735,8 @@ pub fn hour_snapshot<'a>(
     let day = {
         let mut state = STATE.lock().unwrap();
         ensure_day_loaded(
-            env,
             &mut state,
             &key,
-            &camera_key,
             &volume_id,
             &volume_root,
             &writer_id,
@@ -806,18 +780,6 @@ pub fn camera_snapshot<'a>(
 
     let days = {
         let mut state = STATE.lock().unwrap();
-        migrate_legacy_camera_if_needed(
-            env,
-            &mut state,
-            &camera_key,
-            &volume_id,
-            &volume_root,
-            &writer_id,
-            &camera,
-            now,
-            actual_ttl_ms,
-            disk_mirror_ttl_ms,
-        );
         load_existing_day_files_for_camera(
             &mut state,
             &volume_id,
@@ -852,7 +814,9 @@ fn legacy_migration_report_term<'a>(
         .map_put("hours", report.hours)?
         .map_put("readFailures", report.read_failures)?
         .map_put("writeFailures", report.write_failures)?
-        .map_put("cleanupFailures", report.cleanup_failures)?)
+        .map_put("cleanupFailures", report.cleanup_failures)?
+        .map_put("verifyFailures", report.verify_failures)?
+        .map_put("legacyPaths", report.legacy_paths)?)
 }
 
 pub fn migrate_legacy_camera_term<'a>(
@@ -874,6 +838,8 @@ pub fn migrate_legacy_camera_term<'a>(
                 read_failures: 0,
                 write_failures: 1,
                 cleanup_failures: 0,
+                verify_failures: 0,
+                legacy_paths: Vec::new(),
             },
         );
     }
@@ -884,32 +850,6 @@ pub fn migrate_legacy_camera_term<'a>(
         volume_id: volume_id.clone(),
         camera: camera.clone(),
     };
-    let pidx_lock = PIDX_ACTUAL_LOCKS.lock_for(&camera_key);
-    let _pidx_guard = pidx_lock.lock().unwrap();
-
-    let existing_days = {
-        let state = STATE.lock().unwrap();
-        if state.legacy_checked_cameras.contains(&camera_key) {
-            return legacy_migration_report_term(
-                env,
-                LegacyMigrationReport {
-                    status: "ok",
-                    migrated_days: 0,
-                    hours: 0,
-                    read_failures: 0,
-                    write_failures: 0,
-                    cleanup_failures: 0,
-                },
-            );
-        }
-
-        state
-            .days
-            .iter()
-            .filter(|(key, _day)| key.volume_id == volume_id && key.camera == camera)
-            .map(|(key, day)| (key.day_key.clone(), day.clone()))
-            .collect::<HashMap<_, _>>()
-    };
 
     let prepared = prepare_legacy_camera_migration(
         env,
@@ -919,26 +859,70 @@ pub fn migrate_legacy_camera_term<'a>(
         &camera,
         now,
         actual_ttl_ms,
-        disk_mirror_ttl_ms,
-        existing_days,
     );
 
+    let mut materialize_failures = 0_u64;
+    let mut verify_failures = 0_u64;
+
     let status = if prepared.read_failures == 0 && prepared.write_failures == 0 {
-        let mut state = STATE.lock().unwrap();
-        for prepared_day in prepared.days.iter() {
-            state
+        let _materialize_guard = MATERIALIZE_LOCK.lock().unwrap();
+        let jobs = {
+            let pidx_lock = PIDX_ACTUAL_LOCKS.lock_for(&camera_key);
+            let _pidx_guard = pidx_lock.lock().unwrap();
+            let mut state = STATE.lock().unwrap();
+            for prepared_day in prepared.days.iter().cloned() {
+                import_prepared_legacy_day(
+                    &mut state,
+                    prepared_day,
+                    now,
+                    actual_ttl_ms,
+                    disk_mirror_ttl_ms,
+                );
+            }
+            if !prepared.days.is_empty() {
+                state.migrated_legacy_cameras = state.migrated_legacy_cameras.saturating_add(1);
+                state.migrated_legacy_days = state
+                    .migrated_legacy_days
+                    .saturating_add(prepared.days.len() as u64);
+            }
+            let keys = prepared
                 .days
-                .insert(prepared_day.key.clone(), prepared_day.day.clone());
-            state.day_disk_mirror.remove(&prepared_day.key);
+                .iter()
+                .map(|prepared_day| prepared_day.key.clone())
+                .collect::<Vec<_>>();
+            collect_materialize_jobs_for_keys(&state, &keys)
+        };
+
+        let mut materialize_result =
+            materialize_prepared_pidx_jobs(jobs, actual_ttl_ms, disk_mirror_ttl_ms);
+        materialize_result.attempted = materialize_result.attempted.saturating_add(
+            materialize_result
+                .written
+                .saturating_add(materialize_result.failed),
+        );
+        materialize_failures = materialize_result.failed;
+
+        if materialize_failures == 0 {
+            for prepared_day in prepared.days.iter() {
+                if !day_file_contains_legacy_hours(
+                    &prepared_day.day.day_pidx_path,
+                    &volume_id,
+                    &volume_root,
+                    &writer_id,
+                    &camera,
+                    &prepared_day.key.day_key,
+                    &prepared_day.legacy_hours,
+                ) {
+                    verify_failures = verify_failures.saturating_add(1);
+                }
+            }
         }
-        state.legacy_checked_cameras.insert(camera_key);
-        if !prepared.days.is_empty() {
-            state.migrated_legacy_cameras = state.migrated_legacy_cameras.saturating_add(1);
-            state.migrated_legacy_days = state
-                .migrated_legacy_days
-                .saturating_add(prepared.days.len() as u64);
+
+        if materialize_failures == 0 && verify_failures == 0 {
+            "ok"
+        } else {
+            "error"
         }
-        "ok"
     } else {
         "error"
     };
@@ -950,8 +934,14 @@ pub fn migrate_legacy_camera_term<'a>(
             migrated_days: prepared.days.len() as u64,
             hours: prepared.total_hours,
             read_failures: prepared.read_failures,
-            write_failures: prepared.write_failures,
-            cleanup_failures: prepared.cleanup_failures,
+            write_failures: prepared.write_failures.saturating_add(materialize_failures),
+            cleanup_failures: 0,
+            verify_failures,
+            legacy_paths: if status == "ok" {
+                prepared.legacy_paths
+            } else {
+                Vec::new()
+            },
         },
     )
 }
@@ -1041,10 +1031,8 @@ pub fn preview_mark_status<'a>(
 
     let mut state = STATE.lock().unwrap();
     ensure_day_loaded(
-        env,
         &mut state,
         &day_key_struct,
-        &camera_key,
         &volume_id,
         &volume_root,
         &writer_id,
@@ -1111,10 +1099,8 @@ pub fn preview_delete_done<'a>(
 
     let mut state = STATE.lock().unwrap();
     ensure_day_loaded(
-        env,
         &mut state,
         &day_key_struct,
-        &camera_key,
         &volume_id,
         &volume_root,
         &writer_id,
@@ -1160,6 +1146,7 @@ pub(crate) fn materialize_pending(
     actual_ttl_ms: i64,
     disk_mirror_ttl_ms: i64,
 ) -> PidxMaterializeResult {
+    let _materialize_guard = MATERIALIZE_LOCK.lock().unwrap();
     let started_ms = now_ms();
     let jobs = {
         let mut state = STATE.lock().unwrap();
@@ -1387,6 +1374,29 @@ fn collect_materialize_jobs(state: &PidxState, limit: u64) -> Vec<PidxPreparedJo
     jobs.into_iter().take(limit).collect()
 }
 
+fn collect_materialize_jobs_for_keys(state: &PidxState, keys: &[DayKey]) -> Vec<PidxPreparedJob> {
+    let mut jobs = keys
+        .iter()
+        .filter_map(|key| {
+            let day = state.days.get(key)?;
+            if pidx_day_has_materializable_diff(state, key, day) {
+                prepare_day_snapshot(key, day).ok()
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+
+    jobs.sort_by(|left, right| {
+        left.key
+            .volume_id
+            .cmp(&right.key.volume_id)
+            .then_with(|| left.key.camera.cmp(&right.key.camera))
+            .then_with(|| left.key.day_key.cmp(&right.key.day_key))
+    });
+    jobs
+}
+
 fn materialize_prepared_pidx_jobs(
     jobs: Vec<PidxPreparedJob>,
     actual_ttl_ms: i64,
@@ -1561,10 +1571,8 @@ fn pidx_day_baseline_materializable(day: &PidxDayState) -> bool {
 
 #[allow(clippy::too_many_arguments)]
 fn ensure_day_loaded(
-    env: Env<'_>,
     state: &mut PidxState,
     key: &DayKey,
-    camera_key: &CameraKey,
     volume_id: &str,
     volume_root: &str,
     writer_id: &str,
@@ -1616,23 +1624,6 @@ fn ensure_day_loaded(
                 state.load_failures = state.load_failures.saturating_add(1);
             }
         }
-    }
-
-    migrate_legacy_camera_if_needed(
-        env,
-        state,
-        camera_key,
-        volume_id,
-        volume_root,
-        writer_id,
-        camera,
-        now,
-        actual_ttl_ms,
-        disk_mirror_ttl_ms,
-    );
-    if let Some(day) = state.days.get_mut(key) {
-        day.expires_at_ms = expires_at(now, actual_ttl_ms);
-        return true;
     }
 
     let mut day = empty_day_state(
@@ -1742,6 +1733,32 @@ fn mark_day_dirty(day: &mut PidxDayState, generation: u64, now: i64, actual_ttl_
     day.updated_ms = now;
     day.expires_at_ms = expires_at(now, actual_ttl_ms);
     sort_entries(&mut day.entries);
+}
+
+fn import_prepared_legacy_day(
+    state: &mut PidxState,
+    prepared: PreparedLegacyMigrationDay,
+    now: i64,
+    actual_ttl_ms: i64,
+    disk_mirror_ttl_ms: i64,
+) {
+    let key = prepared.key;
+    let existing = state.days.remove(&key);
+    let mut day = prepared.day;
+    merge_existing_day_overlay(existing, &mut day);
+    if day.dirty {
+        day.disk_synced = false;
+    }
+    state.days.insert(key.clone(), day);
+
+    ensure_day_mirror_before_mutation(state, &key, now, disk_mirror_ttl_ms);
+
+    if let Some(day) = state.days.get_mut(&key) {
+        for entry in prepared.legacy_entries {
+            upsert_entry(&mut day.entries, entry);
+        }
+        mark_day_dirty(day, next_generation(), now, actual_ttl_ms);
+    }
 }
 
 fn pidx_day_disk_mirror_from_day_state(
@@ -2060,8 +2077,6 @@ fn prepare_legacy_camera_migration(
     camera: &str,
     now: i64,
     actual_ttl_ms: i64,
-    disk_mirror_ttl_ms: i64,
-    existing_days: HashMap<String, PidxDayState>,
 ) -> PreparedLegacyMigration {
     let legacy_camera =
         load_legacy_camera_summaries_from_candidates(env, volume_root, camera, writer_id);
@@ -2082,10 +2097,10 @@ fn prepare_legacy_camera_migration(
     if summaries.is_empty() && legacy_camera_file_present {
         return PreparedLegacyMigration {
             days: Vec::new(),
+            legacy_paths: Vec::new(),
             total_hours: 0,
             read_failures: 1,
             write_failures: 0,
-            cleanup_failures: 0,
         };
     }
 
@@ -2104,6 +2119,10 @@ fn prepare_legacy_camera_migration(
 
     let mut grouped: HashMap<String, Vec<PreviewEntry>> = HashMap::new();
     let mut legacy_hours_by_day: HashMap<String, Vec<LegacyMigrationHour>> = HashMap::new();
+    let mut legacy_paths = Vec::new();
+    if let Some(path) = legacy_camera_path.as_ref() {
+        push_unique(&mut legacy_paths, path.clone());
+    }
     let mut read_failures = 0_u64;
     let mut processed_hours = 0_usize;
     for summary in summaries.values() {
@@ -2128,6 +2147,7 @@ fn prepare_legacy_camera_migration(
                 }
 
                 if let Some(day_key) = day_key_from_hour_key(&summary.hour_key) {
+                    push_unique(&mut legacy_paths, legacy_hour_path.clone());
                     let grouped_entries = grouped.entry(day_key.clone()).or_default();
                     for entry in entries.iter().cloned() {
                         upsert_entry(grouped_entries, entry);
@@ -2135,10 +2155,7 @@ fn prepare_legacy_camera_migration(
                     legacy_hours_by_day
                         .entry(day_key)
                         .or_default()
-                        .push(LegacyMigrationHour {
-                            path: legacy_hour_path,
-                            entries,
-                        });
+                        .push(LegacyMigrationHour { entries });
                 } else {
                     read_failures = read_failures.saturating_add(1);
                 }
@@ -2165,304 +2182,66 @@ fn prepare_legacy_camera_migration(
     }
 
     let mut prepared_days = Vec::new();
-    let mut write_failures = 0_u64;
-    for (day_key, mut entries) in grouped {
+    let write_failures = 0_u64;
+    for (day_key, entries) in grouped {
         let legacy_hours = legacy_hours_by_day.remove(&day_key).unwrap_or_default();
         if legacy_hours.is_empty() {
-            write_failures = write_failures.saturating_add(1);
+            read_failures = read_failures.saturating_add(1);
             continue;
         }
 
-        if let Some(existing) = existing_days.get(&day_key) {
-            for entry in existing
-                .entries
-                .iter()
-                .filter(|entry| preview_entry_present(entry))
-            {
-                upsert_entry(&mut entries, entry.clone());
-            }
-        }
-
         let path = preview_day_pidx_path(volume_root, camera, &day_key, writer_id);
-        if let Ok((existing, _generation, _bytes)) =
-            load_day_from_pidx(&path, volume_id, volume_root, writer_id, camera, &day_key)
-        {
-            for entry in existing.entries {
-                upsert_entry(&mut entries, entry);
-            }
-        }
-
-        sort_entries(&mut entries);
-        let generation = next_generation();
         let key = DayKey {
             volume_id: volume_id.to_string(),
             camera: camera.to_string(),
             day_key: day_key.clone(),
         };
-        let body = encode_day_file(generation, &entries);
-        let snapshot = PidxPreparedSnapshot {
-            path: PathBuf::from(&path),
-            body: Some(body.clone()),
-            mirror: pidx_day_disk_mirror_from_entries(
-                generation,
-                &entries,
-                body.len() as u64,
-                now,
-                disk_mirror_ttl_ms,
-            ),
-        };
-        if write_prepared_snapshot(&snapshot).is_err() {
-            write_failures = write_failures.saturating_add(1);
-            continue;
-        }
-        if !day_file_contains_legacy_hours(
-            &path,
-            volume_id,
-            volume_root,
-            writer_id,
-            camera,
-            &day_key,
-            &legacy_hours,
-        ) {
-            write_failures = write_failures.saturating_add(1);
-            continue;
-        }
 
-        let mut day = empty_day_state(
-            volume_id,
-            volume_root,
-            writer_id,
-            camera,
-            &day_key,
-            PidxDiskBaselineState::Present,
-            now,
-            actual_ttl_ms,
-        );
-        day.entries = entries;
-        day.generation = generation;
-        day.disk_generation = generation;
+        let mut day =
+            match load_day_from_pidx(&path, volume_id, volume_root, writer_id, camera, &day_key) {
+                Ok((mut loaded, generation, _bytes)) => {
+                    loaded.expires_at_ms = expires_at(now, actual_ttl_ms);
+                    loaded.generation = generation;
+                    loaded.disk_generation = generation;
+                    loaded.disk_synced = true;
+                    loaded.disk_baseline = PidxDiskBaselineState::Present;
+                    loaded
+                }
+                Err(reason) if reason == "not_found" => {
+                    let mut missing = empty_day_state(
+                        volume_id,
+                        volume_root,
+                        writer_id,
+                        camera,
+                        &day_key,
+                        PidxDiskBaselineState::KnownMissing,
+                        now,
+                        actual_ttl_ms,
+                    );
+                    missing.disk_synced = true;
+                    missing
+                }
+                Err(_reason) => {
+                    read_failures = read_failures.saturating_add(1);
+                    continue;
+                }
+            };
+        day.dirty = false;
         day.disk_synced = true;
-        day.disk_baseline = PidxDiskBaselineState::Present;
-        prepared_days.push(PreparedLegacyMigrationDay { key, day });
+        prepared_days.push(PreparedLegacyMigrationDay {
+            key,
+            day,
+            legacy_entries: sorted_entry_list(&entries),
+            legacy_hours: legacy_hours.clone(),
+        });
     }
 
     PreparedLegacyMigration {
         days: prepared_days,
+        legacy_paths,
         total_hours,
         read_failures,
         write_failures,
-        cleanup_failures: 0,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn migrate_legacy_camera_if_needed(
-    env: Env<'_>,
-    state: &mut PidxState,
-    camera_key: &CameraKey,
-    volume_id: &str,
-    volume_root: &str,
-    writer_id: &str,
-    camera: &str,
-    now: i64,
-    actual_ttl_ms: i64,
-    disk_mirror_ttl_ms: i64,
-) {
-    if state.legacy_checked_cameras.contains(camera_key)
-        && !legacy_camera_index_present(volume_root, camera, writer_id)
-    {
-        return;
-    }
-
-    let legacy_camera =
-        load_legacy_camera_summaries_from_candidates(env, volume_root, camera, writer_id);
-    let legacy_camera_path = legacy_camera
-        .as_ref()
-        .map(|(path, _summaries)| path.clone());
-    let mut summaries = legacy_camera
-        .as_ref()
-        .map(|(_path, summaries)| summaries.clone())
-        .unwrap_or_default();
-
-    for (hour_key, summary) in load_cidx_hour_summaries(volume_id, volume_root, camera, writer_id) {
-        summaries.entry(hour_key).or_insert(summary);
-    }
-
-    if summaries.is_empty() {
-        state.legacy_checked_cameras.insert(camera_key.clone());
-        return;
-    };
-
-    let legacy_camera_hour_keys = legacy_camera
-        .as_ref()
-        .map(|(_path, summaries)| summaries.keys().cloned().collect::<HashSet<_>>())
-        .unwrap_or_default();
-
-    let total_hours = summaries.len();
-    let legacy_camera_path_label = legacy_camera_path.as_deref().unwrap_or("-");
-    let mut logged_migration_start = legacy_camera_path.is_some();
-    if logged_migration_start {
-        eprintln!(
-            "PreviewActualIndex legacy migration camera={camera} writer_id={writer_id} path={legacy_camera_path_label} hours={total_hours} started"
-        );
-    }
-
-    let mut grouped: HashMap<String, Vec<PreviewEntry>> = HashMap::new();
-    let mut legacy_hours_by_day: HashMap<String, Vec<LegacyMigrationHour>> = HashMap::new();
-    let mut read_failures = 0_u64;
-    let mut found_legacy_hour_index = false;
-    let mut processed_hours = 0_usize;
-    for summary in summaries.values() {
-        let preview_dir_abs = absolute_from_root(volume_root, &summary.preview_dir);
-        match load_legacy_hour_previews_from_candidates(
-            env,
-            legacy_preview_hour_pidx_paths_from_summary(&preview_dir_abs, summary, writer_id),
-            volume_root,
-            camera,
-        ) {
-            Ok(Some((legacy_hour_path, entries))) => {
-                found_legacy_hour_index = true;
-                if !logged_migration_start {
-                    logged_migration_start = true;
-                    eprintln!(
-                        "PreviewActualIndex legacy migration camera={camera} writer_id={writer_id} path={legacy_camera_path_label} hours={total_hours} started"
-                    );
-                }
-
-                if !legacy_hour_entries_complete(summary, &entries) {
-                    read_failures = read_failures.saturating_add(1);
-                    continue;
-                }
-
-                if let Some(day_key) = day_key_from_hour_key(&summary.hour_key) {
-                    let grouped_entries = grouped.entry(day_key.clone()).or_default();
-                    for entry in entries.iter().cloned() {
-                        upsert_entry(grouped_entries, entry);
-                    }
-                    legacy_hours_by_day
-                        .entry(day_key)
-                        .or_default()
-                        .push(LegacyMigrationHour {
-                            path: legacy_hour_path,
-                            entries,
-                        });
-                } else {
-                    read_failures = read_failures.saturating_add(1);
-                }
-            }
-            Ok(None) => {
-                if legacy_camera_hour_keys.contains(&summary.hour_key) {
-                    read_failures = read_failures.saturating_add(1);
-                }
-            }
-            Err(_reason) => {
-                read_failures = read_failures.saturating_add(1);
-            }
-        }
-
-        processed_hours = processed_hours.saturating_add(1);
-        if logged_migration_start && (processed_hours % 64 == 0 || processed_hours == total_hours) {
-            eprintln!(
-                "PreviewActualIndex legacy migration camera={camera} processed={processed_hours}/{total_hours} current_hour={}",
-                summary.hour_key
-            );
-        }
-    }
-
-    if legacy_camera_path.is_none() && !found_legacy_hour_index && read_failures == 0 {
-        state.legacy_checked_cameras.insert(camera_key.clone());
-        return;
-    }
-
-    let mut migrated_days = 0_u64;
-    let mut write_failures = 0_u64;
-    let mut migrated_legacy_hour_paths = Vec::new();
-    for (day_key, mut entries) in grouped {
-        let legacy_hours = legacy_hours_by_day.remove(&day_key).unwrap_or_default();
-        if legacy_hours.is_empty() {
-            write_failures = write_failures.saturating_add(1);
-            continue;
-        }
-
-        let path = preview_day_pidx_path(volume_root, camera, &day_key, writer_id);
-        if let Ok((existing, _generation, _bytes)) =
-            load_day_from_pidx(&path, volume_id, volume_root, writer_id, camera, &day_key)
-        {
-            for entry in existing.entries {
-                upsert_entry(&mut entries, entry);
-            }
-        }
-
-        sort_entries(&mut entries);
-        let generation = next_generation();
-        let key = DayKey {
-            volume_id: volume_id.to_string(),
-            camera: camera.to_string(),
-            day_key: day_key.clone(),
-        };
-        let body = encode_day_file(generation, &entries);
-        let snapshot = PidxPreparedSnapshot {
-            path: PathBuf::from(&path),
-            body: Some(body.clone()),
-            mirror: pidx_day_disk_mirror_from_entries(
-                generation,
-                &entries,
-                body.len() as u64,
-                now,
-                disk_mirror_ttl_ms,
-            ),
-        };
-        if write_prepared_snapshot(&snapshot).is_err() {
-            write_failures = write_failures.saturating_add(1);
-            continue;
-        }
-        if !day_file_contains_legacy_hours(
-            &path,
-            volume_id,
-            volume_root,
-            writer_id,
-            camera,
-            &day_key,
-            &legacy_hours,
-        ) {
-            write_failures = write_failures.saturating_add(1);
-            continue;
-        }
-
-        let mut day = empty_day_state(
-            volume_id,
-            volume_root,
-            writer_id,
-            camera,
-            &day_key,
-            PidxDiskBaselineState::Present,
-            now,
-            actual_ttl_ms,
-        );
-        day.entries = entries;
-        day.generation = generation;
-        day.disk_generation = generation;
-        day.disk_synced = true;
-        day.disk_baseline = PidxDiskBaselineState::Present;
-        state.days.insert(key.clone(), day);
-        state.day_disk_mirror.remove(&key);
-        migrated_days = migrated_days.saturating_add(1);
-        migrated_legacy_hour_paths.extend(legacy_hours.into_iter().map(|hour| hour.path));
-    }
-
-    let cleanup_failures = if read_failures == 0 && write_failures == 0 {
-        cleanup_migrated_legacy_pidx_files(migrated_legacy_hour_paths, legacy_camera_path)
-    } else {
-        0
-    };
-
-    if read_failures == 0 && write_failures == 0 && cleanup_failures == 0 {
-        state.legacy_checked_cameras.insert(camera_key.clone());
-    }
-
-    if migrated_days > 0 {
-        state.migrated_legacy_cameras = state.migrated_legacy_cameras.saturating_add(1);
-        state.migrated_legacy_days = state.migrated_legacy_days.saturating_add(migrated_days);
     }
 }
 
@@ -2648,37 +2427,6 @@ fn day_file_contains_legacy_hours(
                 .iter()
                 .all(|entry| written_keys.contains(&preview_entry_key(entry)))
     })
-}
-
-fn cleanup_migrated_legacy_pidx_files(
-    mut hour_paths: Vec<String>,
-    camera_path: Option<String>,
-) -> u64 {
-    hour_paths.sort();
-    hour_paths.dedup();
-
-    let mut failures = 0_u64;
-    for path in hour_paths {
-        if !remove_legacy_pidx_file(&path) {
-            failures = failures.saturating_add(1);
-        }
-    }
-
-    if let Some(path) = camera_path {
-        if !remove_legacy_pidx_file(&path) {
-            failures = failures.saturating_add(1);
-        }
-    }
-
-    failures
-}
-
-fn remove_legacy_pidx_file(path: &str) -> bool {
-    match fs::remove_file(path) {
-        Ok(()) => true,
-        Err(error) if error.kind() == ErrorKind::NotFound => true,
-        Err(_error) => false,
-    }
 }
 
 fn load_legacy_hour_previews(
