@@ -1851,6 +1851,12 @@ fn migrate_legacy_camera_if_needed(
         return;
     };
 
+    let total_hours = summaries.len();
+    let legacy_camera_path_label = legacy_camera_path.as_deref().unwrap_or("-");
+    eprintln!(
+        "PreviewActualIndex legacy migration camera={camera} writer_id={writer_id} path={legacy_camera_path_label} hours={total_hours} started"
+    );
+
     let legacy_camera_hour_keys = legacy_camera
         .as_ref()
         .map(|(_path, summaries)| summaries.keys().cloned().collect::<HashSet<_>>())
@@ -1859,6 +1865,7 @@ fn migrate_legacy_camera_if_needed(
     let mut grouped: HashMap<String, Vec<PreviewEntry>> = HashMap::new();
     let mut legacy_hours_by_day: HashMap<String, Vec<LegacyMigrationHour>> = HashMap::new();
     let mut read_failures = 0_u64;
+    let mut processed_hours = 0_usize;
     for summary in summaries.values() {
         let preview_dir_abs = absolute_from_root(volume_root, &summary.preview_dir);
         match load_legacy_hour_previews_from_candidates(
@@ -1897,6 +1904,14 @@ fn migrate_legacy_camera_if_needed(
             Err(_reason) => {
                 read_failures = read_failures.saturating_add(1);
             }
+        }
+
+        processed_hours = processed_hours.saturating_add(1);
+        if processed_hours % 64 == 0 || processed_hours == total_hours {
+            eprintln!(
+                "PreviewActualIndex legacy migration camera={camera} processed={processed_hours}/{total_hours} current_hour={}",
+                summary.hour_key
+            );
         }
     }
 
