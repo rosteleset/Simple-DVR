@@ -2205,10 +2205,53 @@ fn load_legacy_hour_previews(
     volume_root: &str,
     camera: &str,
 ) -> Result<Vec<PreviewEntry>, String> {
-    let (_header, terms, _bytes) = load_legacy_pidx_record_terms(env, path, LEGACY_PIDX_KIND_HOUR)?;
+    let (_header, terms, _bytes) =
+        match load_legacy_pidx_record_terms(env, path, LEGACY_PIDX_KIND_HOUR) {
+            Ok(loaded) => loaded,
+            Err(_reason) => return load_legacy_hour_term_previews(env, path, volume_root, camera),
+        };
+
     let mut previews = HashMap::<(i64, String, String), PreviewEntry>::new();
     for term in terms {
         apply_legacy_hour_record(&mut previews, term, volume_root, camera);
+    }
+    Ok(previews.into_values().collect())
+}
+
+fn load_legacy_hour_term_previews(
+    env: Env<'_>,
+    path: &str,
+    volume_root: &str,
+    camera: &str,
+) -> Result<Vec<PreviewEntry>, String> {
+    let body = fs::read(path).map_err(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            "not_found".to_string()
+        } else {
+            error.to_string()
+        }
+    })?;
+    let Some((term, _read)) = env.binary_to_term(&body) else {
+        return Err("bad_legacy_hour_term".to_string());
+    };
+
+    let previews_term = term
+        .map_get(atoms::previews())
+        .or_else(|_| {
+            term.map_get(atoms::index())
+                .and_then(|index| index.map_get(atoms::previews()))
+        })
+        .unwrap_or(term);
+
+    let list = previews_term
+        .decode::<Vec<Term>>()
+        .map_err(|_| "bad_legacy_hour_previews".to_string())?;
+
+    let mut previews = HashMap::<(i64, String, String), PreviewEntry>::new();
+    for term in list {
+        if let Some(entry) = legacy_preview_entry_from_term(term, volume_root, camera) {
+            previews.insert(preview_entry_key(&entry), entry);
+        }
     }
     Ok(previews.into_values().collect())
 }

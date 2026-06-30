@@ -180,7 +180,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     relative_preview_path = Path.relative_to(preview_path, volume.root)
     preview_dir = Path.dirname(relative_preview_path)
     legacy_camera_path = legacy_camera_term_path(volume, camera)
-    legacy_hour_path = legacy_hour_pidx_path(volume, camera, hour_key)
+    legacy_hour_path = legacy_hour_term_path(volume, camera, hour_key)
 
     cidx_only_preview_path =
       write_adjacent_preview(volume.root, camera, cidx_only_hour_key, cidx_only_unix_ms, "jpg")
@@ -191,20 +191,24 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     legacy_hour_term_name =
       pidx_filename(volume, ".preview_index.term", ".preview_index.", ".term")
 
-    write_legacy_hour_pidx(legacy_hour_path, %{
-      type: :snapshot,
-      index: %{
-        previews: [
-          %{
-            unix_ms: unix_ms,
-            format: :jpg,
-            path: relative_preview_path,
-            status: :ready,
-            size: 7,
-            settings_hash: "legacy"
-          }
-        ]
-      }
+    write_legacy_hour_term(legacy_hour_path, %{
+      version: 1,
+      volume_id: volume.id,
+      writer_id: writer_id,
+      camera: camera,
+      hour_key: hour_key,
+      preview_dir: preview_dir,
+      counts: %{jpg: 1, mp4: 0},
+      previews: [
+        %{
+          unix_ms: unix_ms,
+          format: :jpg,
+          path: relative_preview_path,
+          status: :ready,
+          size: 7,
+          settings_hash: "legacy"
+        }
+      ]
     })
 
     write_legacy_hour_pidx(cidx_only_legacy_hour_path, %{
@@ -608,7 +612,22 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     ])
   end
 
+  defp legacy_hour_term_path(volume, camera, hour_key) do
+    Path.join([
+      volume.root,
+      "segments",
+      camera
+      | String.split(hour_key, "/") ++
+          [".previews", pidx_filename(volume, ".preview_index.term", ".preview_index.", ".term")]
+    ])
+  end
+
   defp write_legacy_camera_term(path, term) do
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, :erlang.term_to_binary(term))
+  end
+
+  defp write_legacy_hour_term(path, term) do
     File.mkdir_p!(Path.dirname(path))
     File.write!(path, :erlang.term_to_binary(term))
   end
