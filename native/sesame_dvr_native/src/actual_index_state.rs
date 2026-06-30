@@ -5488,9 +5488,6 @@ fn cidx_materialize_pending(limit: u64) -> CidxMaterializeResult {
         let (Some(camera), mirror) = snapshot else {
             continue;
         };
-        if !camera_has_materializable_cidx_delta_from_mirror(&camera, mirror.as_ref()) {
-            continue;
-        }
 
         match cidx_materialize_job(&key, &camera, mirror.as_ref()) {
             Ok(Some(job)) => jobs.push(job),
@@ -5790,6 +5787,10 @@ fn materializer_pending_counts() -> (u64, u64, u64) {
         .filter(|(key, camera)| cidx_camera_ready_for_materialization(&state, key, camera))
         .count() as u64;
     let pending_cidx_hours = state.cameras.iter().fold(0_u64, |acc, (key, camera)| {
+        if !cidx_camera_ready_for_materialization(&state, key, camera) {
+            return acc;
+        }
+
         let mirror = state.cidx_disk_mirror.get(key);
         acc.saturating_add(
             camera
@@ -10178,12 +10179,17 @@ fn hidx_materializer_stats<'a>(
     state: &ActualIndexState,
     now: i64,
 ) -> NifResult<Term<'a>> {
-    let pending_dirty = state.hours.values().filter(|hour| hour.dirty_hidx).count() as u64;
+    let dirty_hours = state.hours.values().filter(|hour| hour.dirty_hidx).count() as u64;
+    let pending_dirty = state
+        .hours
+        .iter()
+        .filter(|(key, hour)| hidx_hour_ready_for_materialization(state, key, hour))
+        .count() as u64;
     let lag = state
         .hours
-        .values()
-        .filter(|hour| hour.dirty_hidx)
-        .map(|hour| now.saturating_sub(hour.updated_ms))
+        .iter()
+        .filter(|(key, hour)| hidx_hour_ready_for_materialization(state, key, hour))
+        .map(|(_key, hour)| now.saturating_sub(hour.updated_ms))
         .max()
         .unwrap_or(0);
     let runtime = HIDX_MATERIALIZER_SCHEDULER.runtime.lock().unwrap().clone();
@@ -10225,6 +10231,7 @@ fn hidx_materializer_stats<'a>(
         .map_put("lastTimings", last_timings)?
         .map_put("lastVolumeStats", last_volume_stats)?
         .map_put("pendingDirtyHours", pending_dirty)?
+        .map_put("dirtyHours", dirty_hours)?
         .map_put("reads", state.hidx_materializer_reads)?
         .map_put("acks", state.hidx_materializer_acks)?
         .map_put("writes", state.hidx_materializer_writes)?
@@ -10443,30 +10450,34 @@ fn cidx_materializer_stats<'a>(
     state: &ActualIndexState,
     now: i64,
 ) -> NifResult<Term<'a>> {
-    let pending_cameras = state
-        .cameras
-        .iter()
-        .filter(|(key, camera)| camera_has_materializable_cidx_delta(state, key, camera))
-        .count() as u64;
-    let pending_hours = state.cameras.iter().fold(0_u64, |acc, (key, camera)| {
+    let mut pending_cameras = 0_u64;
+    let mut pending_hours = 0_u64;
+    let mut lag = 0_i64;
+
+    for (key, camera) in state.cameras.iter() {
+        if !cidx_camera_ready_for_materialization(state, key, camera) {
+            continue;
+        }
+
+        pending_cameras = pending_cameras.saturating_add(1);
         let mirror = state.cidx_disk_mirror.get(key);
-        acc.saturating_add(
-            camera
-                .hours
-                .values()
-                .filter(|summary| summary_is_materializable_against_mirror(summary, camera, mirror))
-                .count() as u64,
-        )
-    });
-    let lag = state
-        .cameras
-        .iter()
-        .filter(|(key, camera)| camera_has_materializable_cidx_delta(state, key, camera))
-        .map(|(key, camera)| {
-            now.saturating_sub(oldest_camera_materializable_dirty_ms(state, key, camera))
-        })
-        .max()
-        .unwrap_or(0);
+        let mut camera_oldest_dirty_ms = None::<i64>;
+
+        for summary in camera.hours.values() {
+            if summary_is_materializable_against_mirror(summary, camera, mirror) {
+                pending_hours = pending_hours.saturating_add(1);
+                camera_oldest_dirty_ms = Some(
+                    camera_oldest_dirty_ms
+                        .map(|current| current.min(summary.updated_ms))
+                        .unwrap_or(summary.updated_ms),
+                );
+            }
+        }
+
+        let oldest_dirty_ms = camera_oldest_dirty_ms.unwrap_or(camera.updated_ms);
+        lag = lag.max(now.saturating_sub(oldest_dirty_ms));
+    }
+
     let runtime = CIDX_MATERIALIZER_SCHEDULER.runtime.lock().unwrap().clone();
     let runtime_term = cidx_materializer_runtime_to_term(env, &runtime)?;
 
@@ -10624,21 +10635,6 @@ fn flat_stats<'a>(env: Env<'a>, state: &ActualIndexState, now: i64) -> NifResult
         .map_put("deleteFailedTransitions", state.delete_failed_segments)?
         .map_put("duplicatePlannerSkips", state.duplicate_delete_skips)?
         .map_put("missingDeleteMarks", state.missing_delete_marks)
-}
-
-fn oldest_camera_materializable_dirty_ms(
-    state: &ActualIndexState,
-    key: &CameraKey,
-    camera: &ActualCameraState,
-) -> i64 {
-    let mirror = state.cidx_disk_mirror.get(key);
-    camera
-        .hours
-        .values()
-        .filter(|summary| summary_is_materializable_against_mirror(summary, camera, mirror))
-        .map(|summary| summary.updated_ms)
-        .min()
-        .unwrap_or(camera.updated_ms)
 }
 
 fn camera_has_materializable_cidx_delta(
