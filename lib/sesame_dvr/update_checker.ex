@@ -120,7 +120,7 @@ defmodule SesameDvr.UpdateChecker do
             artifact_matches_host?(artifact, host) and
                 artifact_update_channel_allowed?(artifact, allowed_update_channels)
           end)
-          |> Enum.sort_by(&artifact_update_channel_rank(&1, allowed_update_channels))
+          |> Enum.sort(&artifact_preferred?(&1, &2, allowed_update_channels))
           |> List.first() ->
         {:ok, artifact}
 
@@ -295,6 +295,22 @@ defmodule SesameDvr.UpdateChecker do
     case Enum.find_index(allowed_update_channels, &(&1 == channel)) do
       nil -> length(allowed_update_channels)
       index -> index
+    end
+  end
+
+  defp artifact_preferred?(left, right, allowed_update_channels) do
+    left_rank = artifact_update_channel_rank(left, allowed_update_channels)
+    right_rank = artifact_update_channel_rank(right, allowed_update_channels)
+
+    cond do
+      left_rank != right_rank ->
+        left_rank < right_rank
+
+      artifact_sort_key(left) != artifact_sort_key(right) ->
+        artifact_sort_key(left) > artifact_sort_key(right)
+
+      true ->
+        string_value(Map.get(left, "buildId")) > string_value(Map.get(right, "buildId"))
     end
   end
 
@@ -484,6 +500,9 @@ defmodule SesameDvr.UpdateChecker do
       same_source_commit?(version_info, latest) ->
         false
 
+      candidate_not_newer?(version_info, latest) ->
+        false
+
       source_commit_known?(version_info, latest) ->
         true
 
@@ -510,6 +529,9 @@ defmodule SesameDvr.UpdateChecker do
       same_source_commit?(version_info, latest) or same_build?(version_info, latest) ->
         "current"
 
+      candidate_not_newer?(version_info, latest) ->
+        "current"
+
       blank?(current_build_id) ->
         "unknown_current"
 
@@ -534,6 +556,19 @@ defmodule SesameDvr.UpdateChecker do
   end
 
   defp build_id_update_available?(version_info, latest) do
+    cond do
+      candidate_newer?(version_info, latest) ->
+        true
+
+      candidate_not_newer?(version_info, latest) ->
+        false
+
+      true ->
+        build_id_changed?(version_info, latest)
+    end
+  end
+
+  defp build_id_changed?(version_info, latest) do
     current_build_id = map_value(version_info || %{}, :buildId)
     latest_build_id = latest[:buildId]
 
@@ -541,6 +576,97 @@ defmodule SesameDvr.UpdateChecker do
       is_binary(latest_build_id) and latest_build_id != "" and
       current_build_id != latest_build_id
   end
+
+  defp candidate_newer?(version_info, latest) do
+    case candidate_order(version_info, latest) do
+      :newer -> true
+      _other -> false
+    end
+  end
+
+  defp candidate_not_newer?(version_info, latest) do
+    case candidate_order(version_info, latest) do
+      :older -> true
+      :same -> true
+      _other -> false
+    end
+  end
+
+  defp candidate_order(version_info, latest) do
+    with current when is_integer(current) <- current_sort_unix(version_info),
+         candidate when is_integer(candidate) <- latest_sort_unix(latest) do
+      cond do
+        candidate > current -> :newer
+        candidate < current -> :older
+        true -> :same
+      end
+    else
+      _other -> :unknown
+    end
+  end
+
+  defp current_sort_unix(version_info) do
+    version_info
+    |> map_value(:commitDate)
+    |> parse_datetime_unix()
+    |> fallback_nil(build_id_unix(map_value(version_info || %{}, :buildId)))
+  end
+
+  defp latest_sort_unix(latest) do
+    latest[:sourceCommitDate]
+    |> parse_datetime_unix()
+    |> fallback_nil(build_id_unix(latest[:buildId]))
+  end
+
+  defp artifact_sort_key(artifact) do
+    {
+      artifact
+      |> Map.get("sourceCommitDate")
+      |> parse_datetime_unix()
+      |> fallback_nil(build_id_unix(Map.get(artifact, "buildId")))
+      |> case do
+        value when is_integer(value) -> value
+        _other -> 0
+      end,
+      string_value(Map.get(artifact, "buildId"))
+    }
+  end
+
+  defp parse_datetime_unix(value) do
+    value = string_value(value)
+
+    case DateTime.from_iso8601(value) do
+      {:ok, datetime, _offset} -> DateTime.to_unix(datetime)
+      _other -> nil
+    end
+  end
+
+  defp build_id_unix(value) do
+    value = string_value(value)
+
+    case Regex.run(~r/-(\d{14})Z$/, value) do
+      [_, timestamp] ->
+        with {:ok, naive} <- NaiveDateTime.from_iso8601(format_build_timestamp(timestamp)),
+             {:ok, datetime} <- DateTime.from_naive(naive, "Etc/UTC") do
+          DateTime.to_unix(datetime)
+        else
+          _other -> nil
+        end
+
+      _other ->
+        nil
+    end
+  end
+
+  defp format_build_timestamp(
+         <<year::binary-size(4), month::binary-size(2), day::binary-size(2), hour::binary-size(2),
+           minute::binary-size(2), second::binary-size(2)>>
+       ) do
+    "#{year}-#{month}-#{day}T#{hour}:#{minute}:#{second}"
+  end
+
+  defp fallback_nil(nil, fallback), do: fallback
+  defp fallback_nil(value, _fallback), do: value
 
   defp same_source_commit?(version_info, latest) do
     case source_commits(version_info, latest) do

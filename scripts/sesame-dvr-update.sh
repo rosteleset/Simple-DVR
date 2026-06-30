@@ -778,12 +778,13 @@ resolve_artifact_json_url() {
   download_file "$ARTIFACT_INDEX_URL" "$index_path"
   local selected
   selected="$(
-    python3 - "$index_path" "${os_id:-}" "${version_id:-}" "$arch" "$ARTIFACT_PACKAGE_FORMAT" "$desired_build_id" "$UPDATE_CHANNELS" "$STATE_DIR/license-lease.json" "$STATE_DIR/license.json" <<'PY'
+    python3 - "$index_path" "${os_id:-}" "${version_id:-}" "$arch" "$ARTIFACT_PACKAGE_FORMAT" "$desired_build_id" "$UPDATE_CHANNELS" "$STATE_DIR/license-lease.json" "$STATE_DIR/license.json" "$STATE_DIR/installed-artifact-contract.json" <<'PY'
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
-index_path, os_id, version_id, arch, preferred_format, desired_build_id, env_update_channels, lease_path, license_path = sys.argv[1:10]
+index_path, os_id, version_id, arch, preferred_format, desired_build_id, env_update_channels, lease_path, license_path, current_contract_path = sys.argv[1:11]
 try:
     index = json.loads(Path(index_path).read_text())
 except Exception as exc:
@@ -853,6 +854,52 @@ def update_channel_rank(item):
     except ValueError:
         return len(allowed_update_channels)
 
+def parse_datetime(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    value = value.strip()
+    try:
+        return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp())
+    except Exception:
+        return None
+
+def build_id_timestamp(value):
+    if not isinstance(value, str):
+        return None
+    marker = value.rsplit("-", 1)[-1]
+    if len(marker) != 15 or not marker.endswith("Z") or not marker[:14].isdigit():
+        return None
+    try:
+        return int(datetime.strptime(marker[:14], "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc).timestamp())
+    except Exception:
+        return None
+
+def artifact_sort_ts(item):
+    return parse_datetime(item.get("sourceCommitDate")) or build_id_timestamp(item.get("buildId"))
+
+def artifact_sort_key(item):
+    return (
+        update_channel_rank(item),
+        -(artifact_sort_ts(item) or 0),
+        str(item.get("buildId") or ""),
+    )
+
+def read_current_contract(path):
+    try:
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+current_contract = read_current_contract(current_contract_path)
+current_source = current_contract.get("source") if isinstance(current_contract.get("source"), dict) else {}
+current_sort_ts = (
+    parse_datetime(current_contract.get("sourceCommitDate"))
+    or parse_datetime(current_source.get("commitDate"))
+    or build_id_timestamp(current_contract.get("buildId"))
+)
+current_build_id = str(current_contract.get("buildId") or "")
+
 def match(item):
     return (
         item.get("os") == os_id
@@ -864,9 +911,21 @@ def match(item):
     )
 
 matching = [item for item in artifacts if isinstance(item, dict) and match(item)]
-matching.sort(key=update_channel_rank)
-if matching:
-    item = matching[0]
+if desired_build_id:
+    eligible = matching
+elif current_sort_ts:
+    eligible = [
+        item for item in matching
+        if item.get("buildId") == current_build_id
+        or artifact_sort_ts(item) is None
+        or artifact_sort_ts(item) > current_sort_ts
+    ]
+else:
+    eligible = matching
+
+eligible.sort(key=artifact_sort_key)
+if eligible:
+    item = eligible[0]
     print(f"{package_url(item)}\t{item.get('buildId') or ''}")
 else:
     available_items = sorted(
@@ -880,9 +939,14 @@ else:
     available = ", ".join(available_items)
     package_hint = f" packageFormat={preferred_format}" if preferred_format else ""
     build_hint = f" buildId={desired_build_id}" if desired_build_id else ""
-    raise SystemExit(
-        f"no artifact in index for host os={os_id or 'unknown'} version={version_id or 'unknown'} arch={arch}{package_hint}{build_hint}; allowedUpdateChannels={','.join(allowed_update_channels)}; available: {available}"
-    )
+    if matching and current_sort_ts and not desired_build_id:
+        raise SystemExit(
+            f"no newer artifact in index for host os={os_id or 'unknown'} version={version_id or 'unknown'} arch={arch}{package_hint}; currentBuildId={current_build_id or 'unknown'}; allowedUpdateChannels={','.join(allowed_update_channels)}; matching candidates are not newer"
+        )
+    else:
+        raise SystemExit(
+            f"no artifact in index for host os={os_id or 'unknown'} version={version_id or 'unknown'} arch={arch}{package_hint}{build_hint}; allowedUpdateChannels={','.join(allowed_update_channels)}; available: {available}"
+        )
 PY
   )"
   ARTIFACT_JSON_URL="${selected%%$'\t'*}"

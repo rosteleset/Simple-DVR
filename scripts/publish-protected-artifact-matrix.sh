@@ -1233,7 +1233,7 @@ try:
                 item.get("arch"),
                 item.get("profile"),
             )
-            if item_channel != update_channel and key not in published_keys:
+            if key not in published_keys:
                 existing_items.append(item)
     raw_existing_hot_patches = existing_index.get("hotPatches") or existing_index.get("hot_patches") or []
     if isinstance(raw_existing_hot_patches, list):

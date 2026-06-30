@@ -83,6 +83,59 @@ defmodule SesameDvr.UpdateCheckerTest do
     assert status.latest.sourceCommit == "def789"
   end
 
+  test "does not report available when matching artifact is older than current build" do
+    status =
+      UpdateChecker.status(
+        index:
+          index([
+            artifact("5d64fd20d1f2-20260629135018Z",
+              source_commit: "5d64fd20d1f249a16d8c0a4cae0b73d54d2b3d97",
+              source_commit_date: "2026-06-29T17:20:01+04:00"
+            )
+          ]),
+        os_release: @os_release,
+        arch: "amd64",
+        version_info:
+          Map.merge(@current_version, %{
+            buildId: "bf4585e7e7b3-20260630091224Z",
+            commitSha: "bf4585e7e7b374df0f1b35e9eddf31ed66fa2739",
+            commitDate: "2026-06-30T13:00:47+04:00"
+          })
+      )
+
+    assert status.status == "current"
+    assert status.available == false
+    assert status.availableReason == nil
+    assert status.latest.buildId == "5d64fd20d1f2-20260629135018Z"
+  end
+
+  test "selects newest matching artifact inside the same update channel" do
+    status =
+      UpdateChecker.status(
+        index:
+          index([
+            artifact("build-old-20260629135018Z",
+              source_commit: "def789",
+              source_commit_date: "2026-06-29T17:20:01+04:00"
+            ),
+            artifact("build-new-20260630091920Z",
+              source_commit: "fedcba",
+              source_commit_date: "2026-06-30T13:00:47+04:00"
+            )
+          ]),
+        os_release: @os_release,
+        arch: "amd64",
+        version_info:
+          Map.merge(@current_version, %{
+            buildId: "build-current-20260629120000Z",
+            commitDate: "2026-06-29T12:00:00+04:00"
+          })
+      )
+
+    assert status.status == "available"
+    assert status.latest.buildId == "build-new-20260630091920Z"
+  end
+
   test "selects chained hot patch from effective applied build id" do
     :persistent_term.put(
       {HotPatch, :status},
@@ -332,6 +385,7 @@ defmodule SesameDvr.UpdateCheckerTest do
   defp artifact(build_id, opts \\ []) do
     update_channel = Keyword.get(opts, :update_channel)
     source_commit = Keyword.get(opts, :source_commit, "abc123456")
+    source_commit_date = Keyword.get(opts, :source_commit_date)
 
     %{
       "os" => "ubuntu",
@@ -341,6 +395,7 @@ defmodule SesameDvr.UpdateCheckerTest do
       "channel" => "protected",
       "buildId" => build_id,
       "sourceCommit" => source_commit,
+      "sourceCommitDate" => source_commit_date,
       "artifactJsonUrl" => "https://example.test/#{build_id}/artifact.json",
       "artifactSha256" => "sha256",
       "artifactBytes" => 123
