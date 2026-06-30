@@ -262,6 +262,8 @@
     "eventArchiveMaxBytes": "Лимит размера архива событий",
     "eventArchiveMaxDuration": "Максимальная длительность архива событий",
     "eventArchiveMaxAge": "Срок хранения архива событий",
+    "eventArchivePaddingBefore": "Отступ до события, сек",
+    "eventArchivePaddingAfter": "Отступ после события, сек",
     "eventsCapabilityNote": "Для Events ниже доступна подписка PullPoint, пагинация журнала и очистка сохранённых событий.",
     "eventsPullIntervalSeconds": "Интервал опроса событий, сек",
     "eventsPullPointNotFound": "Events/PullPoint не найдены в кеше возможностей",

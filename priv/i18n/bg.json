@@ -77,6 +77,8 @@
     "eventArchiveMaxBytes": "Лимит на размера на архива на събития",
     "eventArchiveMaxDuration": "Лимит на продължителността на архива на събития",
     "eventArchiveMaxAge": "Срок за съхранение на архива на събития",
+    "eventArchivePaddingBefore": "Отстъп преди събитие, сек",
+    "eventArchivePaddingAfter": "Отстъп след събитие, сек",
     "capabilities": "Възможности",
     "back": "Назад",
     "onvifDevice": "ONVIF устройство",

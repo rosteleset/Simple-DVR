@@ -66,6 +66,8 @@
     previewMinIntervalMs: "integer",
     ffprobeMaxConcurrency: "integer",
     onvifEventPullIntervalMs: "seconds-to-ms",
+    eventArchivePaddingBeforeMs: "non-negative-seconds-to-ms",
+    eventArchivePaddingAfterMs: "non-negative-seconds-to-ms",
     segmentDuration: "number",
     liveWindow: "integer",
     ingestProducer: "string",
@@ -633,6 +635,8 @@
     eventArchiveMaxSizeUnit: document.getElementById("stream-event-archive-max-size-unit"),
     eventArchiveMaxDuration: document.getElementById("stream-event-archive-max-duration"),
     eventArchiveMaxAge: document.getElementById("stream-event-archive-max-age"),
+    eventArchivePaddingBefore: document.getElementById("stream-event-archive-padding-before"),
+    eventArchivePaddingAfter: document.getElementById("stream-event-archive-padding-after"),
     disableAudio: document.getElementById("stream-disable-audio"),
     webrtcFastStart: document.getElementById("stream-webrtc-fast-start"),
     timelapseEnabled: document.getElementById("stream-timelapse-enabled"),
@@ -2801,7 +2805,7 @@
         field.checked = PREVIEW_GENERATION_FIELDS.has(key) ? checked && previewGenerationEnabled : checked;
       } else if (type === "optional-password") {
         field.value = "";
-      } else if (type === "seconds-to-ms") {
+      } else if (type === "seconds-to-ms" || type === "non-negative-seconds-to-ms") {
         field.value = value == null ? "" : String(Number(value) / 1000);
       } else {
         field.value = value == null ? "" : String(value);
@@ -3341,6 +3345,12 @@
   function positiveInteger(value, fallback) {
     const parsed = Number(value);
     return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+  }
+
+  function nonNegativeSecondsToMs(value, label) {
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed) || parsed < 0) throw new Error(`${label}: expected non-negative seconds`);
+    return Math.round(parsed * 1000);
   }
 
   function eventArchiveMaxBytesPayload() {
@@ -5082,6 +5092,10 @@
       const parsed = Number(value);
       if (!Number.isFinite(parsed) || parsed <= 0) throw new Error(`${key}: expected positive seconds`);
       return Math.round(parsed * 1000);
+    }
+    if (type === "non-negative-seconds-to-ms") {
+      if (value === "") throw new Error(`${key}: empty value`);
+      return nonNegativeSecondsToMs(value, key);
     }
     return value;
   }
@@ -7266,6 +7280,14 @@
     if (els.eventArchiveMaxAge) {
       els.eventArchiveMaxAge.value = stream && stream.eventArchiveMaxAge != null ? stream.eventArchiveMaxAge : "";
     }
+    if (els.eventArchivePaddingBefore) {
+      els.eventArchivePaddingBefore.value =
+        stream && stream.eventArchivePaddingBeforeMs != null ? String(Number(stream.eventArchivePaddingBeforeMs) / 1000) : "";
+    }
+    if (els.eventArchivePaddingAfter) {
+      els.eventArchivePaddingAfter.value =
+        stream && stream.eventArchivePaddingAfterMs != null ? String(Number(stream.eventArchivePaddingAfterMs) / 1000) : "";
+    }
     els.disableAudio.checked = stream ? Boolean(stream.disableAudio) : false;
     if (els.webrtcFastStart) {
       els.webrtcFastStart.checked = stream ? stream.webrtcFastStart === true : false;
@@ -7968,6 +7990,8 @@
     if (els.eventArchiveMaxSizeUnit) els.eventArchiveMaxSizeUnit.disabled = !enabled;
     if (els.eventArchiveMaxDuration) els.eventArchiveMaxDuration.disabled = !enabled;
     if (els.eventArchiveMaxAge) els.eventArchiveMaxAge.disabled = !enabled;
+    if (els.eventArchivePaddingBefore) els.eventArchivePaddingBefore.disabled = !enabled;
+    if (els.eventArchivePaddingAfter) els.eventArchivePaddingAfter.disabled = !enabled;
   }
 
   function failoverSupportedBySourceType(value = selectedSourceType()) {
@@ -8397,6 +8421,14 @@
     payload.eventArchiveMaxAge =
       eventArchiveEnabled && els.eventArchiveMaxAge && els.eventArchiveMaxAge.value.trim() !== ""
         ? els.eventArchiveMaxAge.value.trim()
+        : null;
+    payload.eventArchivePaddingBeforeMs =
+      eventArchiveEnabled && els.eventArchivePaddingBefore && els.eventArchivePaddingBefore.value.trim() !== ""
+        ? nonNegativeSecondsToMs(els.eventArchivePaddingBefore.value, "eventArchivePaddingBeforeMs")
+        : null;
+    payload.eventArchivePaddingAfterMs =
+      eventArchiveEnabled && els.eventArchivePaddingAfter && els.eventArchivePaddingAfter.value.trim() !== ""
+        ? nonNegativeSecondsToMs(els.eventArchivePaddingAfter.value, "eventArchivePaddingAfterMs")
         : null;
     const timelapseSupported = timelapseSupportedBySourceType(sourceType);
     const timelapseEnabled = timelapseSupported && Boolean(els.timelapseEnabled && els.timelapseEnabled.checked);

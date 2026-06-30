@@ -77,6 +77,8 @@
     "eventArchiveMaxBytes": "Limit rozmiaru archiwum zdarzeń",
     "eventArchiveMaxDuration": "Limit czasu trwania archiwum zdarzeń",
     "eventArchiveMaxAge": "Okres przechowywania archiwum zdarzeń",
+    "eventArchivePaddingBefore": "Margines przed zdarzeniem, s",
+    "eventArchivePaddingAfter": "Margines po zdarzeniu, s",
     "capabilities": "Możliwości",
     "back": "Wstecz",
     "onvifDevice": "Urządzenie ONVIF",

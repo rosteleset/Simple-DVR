@@ -979,6 +979,8 @@ defmodule SesameDvr.Web.StreamControllerTest do
           "eventArchiveMaxBytes" => 10_485_760,
           "eventArchiveMaxDuration" => "12h",
           "eventArchiveMaxAge" => "7d",
+          "eventArchivePaddingBeforeMs" => 3_000,
+          "eventArchivePaddingAfterMs" => 9_000,
           "webrtcFastStart" => true,
           "ingestProducer" => "ffmpeg_nif",
           "directArchiveVideoTimelineRepairMode" => "always",
@@ -1001,6 +1003,8 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "eventArchiveMaxBytes" => 10_485_760,
              "eventArchiveMaxDuration" => "12h",
              "eventArchiveMaxAge" => "7d",
+             "eventArchivePaddingBeforeMs" => 3_000,
+             "eventArchivePaddingAfterMs" => 9_000,
              "webrtcFastStart" => true,
              "supervisorRunning" => false,
              "ingestProducer" => "ffmpeg_nif",
@@ -1019,6 +1023,8 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert added.event_archive_max_bytes == 10_485_760
     assert added.event_archive_max_duration == "12h"
     assert added.event_archive_max_age == "7d"
+    assert added.event_archive_padding_before_ms == 3_000
+    assert added.event_archive_padding_after_ms == 9_000
     assert added.webrtc_fast_start == true
     assert added.ingest_producer == "ffmpeg_nif"
     assert added.direct_archive_video_timeline_repair_mode == "always"
@@ -1038,6 +1044,8 @@ defmodule SesameDvr.Web.StreamControllerTest do
           "eventArchiveMaxBytes" => nil,
           "eventArchiveMaxDuration" => nil,
           "eventArchiveMaxAge" => nil,
+          "eventArchivePaddingBeforeMs" => nil,
+          "eventArchivePaddingAfterMs" => nil,
           "webrtcFastStart" => false,
           "rtmpPushUrl" => "rtmp://127.0.0.1/live/#{name}",
           "ingestProducer" => nil,
@@ -1062,6 +1070,8 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "eventArchiveMaxBytes" => nil,
              "eventArchiveMaxDuration" => nil,
              "eventArchiveMaxAge" => nil,
+             "eventArchivePaddingBeforeMs" => nil,
+             "eventArchivePaddingAfterMs" => nil,
              "webrtcFastStart" => false,
              "ingestProducer" => nil,
              "effectiveIngestProducer" => "ffmpeg_nif",

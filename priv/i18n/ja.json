@@ -77,6 +77,8 @@
     "eventArchiveMaxBytes": "イベントアーカイブのサイズ上限",
     "eventArchiveMaxDuration": "イベントアーカイブの時間上限",
     "eventArchiveMaxAge": "イベントアーカイブの保存期間",
+    "eventArchivePaddingBefore": "イベント前の余白（秒）",
+    "eventArchivePaddingAfter": "イベント後の余白（秒）",
     "capabilities": "機能",
     "back": "戻る",
     "onvifDevice": "ONVIF デバイス",

@@ -77,6 +77,8 @@
     "eventArchiveMaxBytes": "Größenlimit für Ereignisarchiv",
     "eventArchiveMaxDuration": "Dauerlimit für Ereignisarchiv",
     "eventArchiveMaxAge": "Aufbewahrungsfrist für Ereignisarchiv",
+    "eventArchivePaddingBefore": "Puffer vor Ereignis, Sek.",
+    "eventArchivePaddingAfter": "Puffer nach Ereignis, Sek.",
     "capabilities": "Funktionen",
     "back": "Zurück",
     "onvifDevice": "ONVIF-Gerät",

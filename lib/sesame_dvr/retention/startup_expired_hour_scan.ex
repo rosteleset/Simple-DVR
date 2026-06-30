@@ -18,7 +18,6 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
   @day_ms 24 * 60 * 60 * 1_000
   @hour_ms 60 * 60 * 1_000
   @default_enqueue_batch_size 1024
-  @event_archive_padding_ms 5_000
   @event_archive_retention_feature "event_archive_retention"
   @cidx_actual_startup_scan_ttl_ms 5 * 60 * 1_000
 
@@ -72,7 +71,7 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
           retention_days when is_number(retention_days) ->
             cutoff_ms = max(now_ms - trunc(retention_days * @day_ms), 0)
             cutoff = cutoff_datetime(cutoff_ms)
-            event_archive_policy = event_archive_policy(camera, cutoff_ms)
+            event_archive_policy = event_archive_policy(camera, cutoff_ms, config)
 
             Enum.reduce(volumes, %{report | cameras: report.cameras + 1}, fn volume, acc ->
               scan_camera_volume(
@@ -432,7 +431,11 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
 
   defp valid_retention_days?(days), do: is_number(days) and days >= 0
 
-  defp event_archive_policy(%Camera{event_archive_retention_enabled: true} = camera, cutoff_ms) do
+  defp event_archive_policy(
+         %Camera{event_archive_retention_enabled: true} = camera,
+         cutoff_ms,
+         %Config{} = config
+       ) do
     case LicenseGuard.require_feature(@event_archive_retention_feature) do
       :ok ->
         max_age_ms = retention_duration_ms(camera.event_archive_max_age)
@@ -444,9 +447,12 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
             _other -> 0
           end
 
+        padding_before_ms = event_archive_padding_before_ms(camera, config)
+        padding_after_ms = event_archive_padding_after_ms(camera, config)
+
         protected_hour_keys =
           camera.name
-          |> event_archive_ranges(from_ms, cutoff_ms)
+          |> event_archive_ranges(from_ms, cutoff_ms, padding_before_ms, padding_after_ms)
           |> event_archive_apply_duration_budget(max_duration_ms)
           |> event_archive_protected_hour_keys(from_ms, cutoff_ms)
 
@@ -457,18 +463,40 @@ defmodule SesameDvr.Retention.StartupExpiredHourScan do
     end
   end
 
-  defp event_archive_policy(_camera, _cutoff_ms), do: %{protected_hour_keys: MapSet.new()}
+  defp event_archive_policy(_camera, _cutoff_ms, _config),
+    do: %{protected_hour_keys: MapSet.new()}
 
-  defp event_archive_ranges(camera_name, from_ms, cutoff_ms) do
-    read_from_ms = max(from_ms - @event_archive_padding_ms, 0)
-    read_to_ms = cutoff_ms + @event_archive_padding_ms
+  defp event_archive_padding_before_ms(%Camera{} = camera, %Config{} = config) do
+    event_archive_padding_ms(
+      camera.event_archive_padding_before_ms,
+      config.event_archive_padding_before_ms
+    )
+  end
+
+  defp event_archive_padding_after_ms(%Camera{} = camera, %Config{} = config) do
+    event_archive_padding_ms(
+      camera.event_archive_padding_after_ms,
+      config.event_archive_padding_after_ms
+    )
+  end
+
+  defp event_archive_padding_ms(value, _default) when is_integer(value) and value >= 0, do: value
+
+  defp event_archive_padding_ms(_value, default) when is_integer(default) and default >= 0,
+    do: default
+
+  defp event_archive_padding_ms(_value, _default), do: 5_000
+
+  defp event_archive_ranges(camera_name, from_ms, cutoff_ms, padding_before_ms, padding_after_ms) do
+    read_from_ms = max(from_ms - padding_before_ms, 0)
+    read_to_ms = cutoff_ms + padding_after_ms
 
     camera_name
     |> MotionEventRangeStore.ranges(read_from_ms, read_to_ms)
     |> Enum.map(fn range ->
       %{
-        from_ms: max(Map.get(range, :from_ms, 0) - @event_archive_padding_ms, from_ms),
-        to_ms: min(Map.get(range, :to_ms, 0) + @event_archive_padding_ms, cutoff_ms)
+        from_ms: max(Map.get(range, :from_ms, 0) - padding_before_ms, from_ms),
+        to_ms: min(Map.get(range, :to_ms, 0) + padding_after_ms, cutoff_ms)
       }
     end)
     |> Enum.filter(&(&1.to_ms > &1.from_ms))

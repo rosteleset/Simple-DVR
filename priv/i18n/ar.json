@@ -77,6 +77,8 @@
     "eventArchiveMaxBytes": "حد حجم أرشيف الأحداث",
     "eventArchiveMaxDuration": "حد مدة أرشيف الأحداث",
     "eventArchiveMaxAge": "مدة الاحتفاظ بأرشيف الأحداث",
+    "eventArchivePaddingBefore": "هامش قبل الحدث، ثانية",
+    "eventArchivePaddingAfter": "هامش بعد الحدث، ثانية",
     "capabilities": "الإمكانات",
     "back": "رجوع",
     "onvifDevice": "جهاز ONVIF",

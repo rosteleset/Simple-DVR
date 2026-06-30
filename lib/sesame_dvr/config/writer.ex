@@ -49,6 +49,8 @@ defmodule SesameDvr.Config.Writer do
       "previewMinIntervalMs" => config.preview_min_interval_ms,
       "ffprobeMaxConcurrency" => config.ffprobe_max_concurrency,
       "onvifEventPullIntervalMs" => config.onvif_event_pull_interval_ms,
+      "eventArchivePaddingBeforeMs" => config.event_archive_padding_before_ms,
+      "eventArchivePaddingAfterMs" => config.event_archive_padding_after_ms,
       "segmentDuration" => config.segment_duration,
       "liveWindow" => config.live_window,
       "ingestProducer" => config.ingest_producer,
@@ -127,6 +129,8 @@ defmodule SesameDvr.Config.Writer do
     |> put_optional("eventArchiveMaxBytes", camera.event_archive_max_bytes)
     |> put_optional("eventArchiveMaxDuration", camera.event_archive_max_duration)
     |> put_optional("eventArchiveMaxAge", camera.event_archive_max_age)
+    |> put_optional("eventArchivePaddingBeforeMs", camera.event_archive_padding_before_ms)
+    |> put_optional("eventArchivePaddingAfterMs", camera.event_archive_padding_after_ms)
     |> Map.put("timelapseEnabled", camera.timelapse_enabled)
     |> put_optional("timelapseFramesPerHour", camera.timelapse_frames_per_hour)
     |> put_optional("timelapseRetentionDays", camera.timelapse_retention_days)

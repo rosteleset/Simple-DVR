@@ -755,6 +755,8 @@ defmodule SesameDvr.Config.Store do
                          "previewMinIntervalMs",
                          "ffprobeMaxConcurrency",
                          "onvifEventPullIntervalMs",
+                         "eventArchivePaddingBeforeMs",
+                         "eventArchivePaddingAfterMs",
                          "liveWindow",
                          "cleanupIntervalMinutes",
                          "archiveStaleRestartAfterSeconds"

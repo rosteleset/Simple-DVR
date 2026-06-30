@@ -25,6 +25,8 @@ defmodule SesameDvr.Config.WriterTest do
       preview_min_interval_ms: 45_000,
       ffprobe_max_concurrency: 4,
       onvif_event_pull_interval_ms: 7_000,
+      event_archive_padding_before_ms: 8_000,
+      event_archive_padding_after_ms: 12_000,
       whep_external_base_url: "https://whep.example.test/dvr",
       webrtc_udp_port_range: {40_000, 40_100},
       ingest_producer: "ffmpeg_nif",
@@ -59,6 +61,8 @@ defmodule SesameDvr.Config.WriterTest do
           event_archive_max_bytes: 10_485_760,
           event_archive_max_duration: "12h",
           event_archive_max_age: "7d",
+          event_archive_padding_before_ms: 3_000,
+          event_archive_padding_after_ms: 9_000,
           timelapse_enabled: true,
           timelapse_frames_per_hour: 120,
           timelapse_retention_days: "6h",
@@ -87,6 +91,8 @@ defmodule SesameDvr.Config.WriterTest do
     assert encoded["previewMinIntervalMs"] == 45_000
     assert encoded["ffprobeMaxConcurrency"] == 4
     assert encoded["onvifEventPullIntervalMs"] == 7_000
+    assert encoded["eventArchivePaddingBeforeMs"] == 8_000
+    assert encoded["eventArchivePaddingAfterMs"] == 12_000
     assert encoded["whepExternalBaseUrl"] == "https://whep.example.test/dvr"
     assert encoded["webrtcUdpPortRange"] == "40000-40100"
     assert Enum.at(encoded["cameras"], 0)["ingestProducer"] == "ffmpeg_nif"
@@ -101,6 +107,8 @@ defmodule SesameDvr.Config.WriterTest do
     assert Enum.at(encoded["cameras"], 0)["eventArchiveMaxBytes"] == 10_485_760
     assert Enum.at(encoded["cameras"], 0)["eventArchiveMaxDuration"] == "12h"
     assert Enum.at(encoded["cameras"], 0)["eventArchiveMaxAge"] == "7d"
+    assert Enum.at(encoded["cameras"], 0)["eventArchivePaddingBeforeMs"] == 3_000
+    assert Enum.at(encoded["cameras"], 0)["eventArchivePaddingAfterMs"] == 9_000
     assert Enum.at(encoded["cameras"], 0)["timelapseEnabled"] == true
     assert Enum.at(encoded["cameras"], 0)["timelapseFramesPerHour"] == 120
     assert Enum.at(encoded["cameras"], 0)["timelapseRetentionDays"] == "6h"
@@ -141,6 +149,8 @@ defmodule SesameDvr.Config.WriterTest do
     assert global["metricsBasicPasswordConfigured"] == true
     assert global["previewMp4CacheEnabled"] == false
     assert global["previewJpegScale"] == "480p"
+    assert global["eventArchivePaddingBeforeMs"] == 8_000
+    assert global["eventArchivePaddingAfterMs"] == 12_000
     assert global["whepExternalBaseUrl"] == "https://whep.example.test/dvr"
     assert global["webrtcUdpPortRange"] == "40000-40100"
     refute Map.has_key?(encoded, legacy_key("MirrorEnabled"))

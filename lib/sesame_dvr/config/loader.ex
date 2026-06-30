@@ -55,6 +55,20 @@ defmodule SesameDvr.Config.Loader do
          {:ok, agent_cameras} <- build_agent_cameras(Map.get(raw, "agentCameras", [])),
          {:ok, ingest_producer} <- ingest_producer_value(raw, "ingestProducer", "ffmpeg_nif"),
          {:ok, webrtc_udp_port_range} <- webrtc_udp_port_range_value(raw),
+         {:ok, event_archive_padding_before_ms} <-
+           non_negative_int_value(
+             raw,
+             "eventArchivePaddingBeforeMs",
+             5_000,
+             :invalid_event_archive_padding_before_ms
+           ),
+         {:ok, event_archive_padding_after_ms} <-
+           non_negative_int_value(
+             raw,
+             "eventArchivePaddingAfterMs",
+             5_000,
+             :invalid_event_archive_padding_after_ms
+           ),
          {:ok, storage} <- storage_value(raw, dvr_root) do
       {:ok,
        %Config{
@@ -81,6 +95,8 @@ defmodule SesameDvr.Config.Loader do
          preview_min_interval_ms: integer_value(raw, "previewMinIntervalMs", 60_000),
          ffprobe_max_concurrency: integer_value(raw, "ffprobeMaxConcurrency", 3),
          onvif_event_pull_interval_ms: integer_value(raw, "onvifEventPullIntervalMs", 10_000),
+         event_archive_padding_before_ms: event_archive_padding_before_ms,
+         event_archive_padding_after_ms: event_archive_padding_after_ms,
          segment_duration: number_value(raw, "segmentDuration", 4),
          live_window: integer_value(raw, "liveWindow", 6),
          ingest_producer: ingest_producer,
@@ -162,6 +178,10 @@ defmodule SesameDvr.Config.Loader do
              {:ok, event_archive_max_bytes} <- event_archive_max_bytes_value(raw),
              {:ok, event_archive_max_duration} <- event_archive_max_duration_value(raw),
              {:ok, event_archive_max_age} <- event_archive_max_age_value(raw),
+             {:ok, event_archive_padding_before_ms} <-
+               event_archive_padding_before_ms_value(raw),
+             {:ok, event_archive_padding_after_ms} <-
+               event_archive_padding_after_ms_value(raw),
              {:ok, timelapse_retention_days} <- timelapse_retention_days_value(raw),
              {:ok, timelapse_frames_per_hour} <-
                positive_int_value(
@@ -211,6 +231,8 @@ defmodule SesameDvr.Config.Loader do
              event_archive_max_bytes: event_archive_max_bytes,
              event_archive_max_duration: event_archive_max_duration,
              event_archive_max_age: event_archive_max_age,
+             event_archive_padding_before_ms: event_archive_padding_before_ms,
+             event_archive_padding_after_ms: event_archive_padding_after_ms,
              timelapse_enabled:
                source_type not in ["image", "video_file"] and
                  source_type != "multi_bitrate_hls" and
@@ -1036,6 +1058,22 @@ defmodule SesameDvr.Config.Loader do
     |> RetentionDuration.normalize_value()
   end
 
+  defp event_archive_padding_before_ms_value(raw) do
+    optional_non_negative_int(
+      raw,
+      "eventArchivePaddingBeforeMs",
+      :invalid_event_archive_padding_before_ms
+    )
+  end
+
+  defp event_archive_padding_after_ms_value(raw) do
+    optional_non_negative_int(
+      raw,
+      "eventArchivePaddingAfterMs",
+      :invalid_event_archive_padding_after_ms
+    )
+  end
+
   defp timelapse_retention_days_value(raw) do
     raw
     |> Map.get("timelapseRetentionDays")
@@ -1275,6 +1313,13 @@ defmodule SesameDvr.Config.Loader do
 
   defp positive_int_value(raw, key, default, error_reason) do
     case optional_positive_int(raw, key, error_reason) do
+      {:ok, nil} -> {:ok, default}
+      other -> other
+    end
+  end
+
+  defp non_negative_int_value(raw, key, default, error_reason) do
+    case optional_non_negative_int(raw, key, error_reason) do
       {:ok, nil} -> {:ok, default}
       other -> other
     end

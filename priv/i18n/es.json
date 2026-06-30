@@ -84,6 +84,8 @@
     "eventArchiveMaxBytes": "Límite de tamaño del archivo de eventos",
     "eventArchiveMaxDuration": "Límite de duración del archivo de eventos",
     "eventArchiveMaxAge": "Periodo de conservación del archivo de eventos",
+    "eventArchivePaddingBefore": "Margen antes del evento, s",
+    "eventArchivePaddingAfter": "Margen después del evento, s",
     "capabilities": "Capacidades",
     "back": "Atrás",
     "onvifDevice": "Dispositivo ONVIF",

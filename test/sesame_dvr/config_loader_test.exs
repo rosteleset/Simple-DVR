@@ -944,6 +944,8 @@ defmodule SesameDvr.Config.LoaderTest do
         "previewMinIntervalMs" => 45_000,
         "ffprobeMaxConcurrency" => 4,
         "onvifEventPullIntervalMs" => 7_000,
+        "eventArchivePaddingBeforeMs" => 8_000,
+        "eventArchivePaddingAfterMs" => 12_000,
         "segmentDuration" => 6,
         "liveWindow" => 10,
         "ingestProducer" => "ffmpeg_nif",
@@ -993,6 +995,8 @@ defmodule SesameDvr.Config.LoaderTest do
             "eventArchiveMaxBytes" => 10_485_760,
             "eventArchiveMaxDuration" => "12h",
             "eventArchiveMaxAge" => "7d",
+            "eventArchivePaddingBeforeMs" => 3_000,
+            "eventArchivePaddingAfterMs" => 9_000,
             "timelapseEnabled" => true,
             "timelapseFramesPerHour" => 120,
             "timelapseRetentionDays" => "6h",
@@ -1041,6 +1045,8 @@ defmodule SesameDvr.Config.LoaderTest do
     assert config.preview_min_interval_ms == 45_000
     assert config.ffprobe_max_concurrency == 4
     assert config.onvif_event_pull_interval_ms == 7_000
+    assert config.event_archive_padding_before_ms == 8_000
+    assert config.event_archive_padding_after_ms == 12_000
     assert config.segment_duration == 6
     assert config.live_window == 10
     assert config.ingest_producer == "ffmpeg_nif"
@@ -1058,7 +1064,9 @@ defmodule SesameDvr.Config.LoaderTest do
                event_archive_retention_enabled: true,
                event_archive_max_bytes: 10_485_760,
                event_archive_max_duration: "12h",
-               event_archive_max_age: "7d"
+               event_archive_max_age: "7d",
+               event_archive_padding_before_ms: 3_000,
+               event_archive_padding_after_ms: 9_000
              },
              _,
              _

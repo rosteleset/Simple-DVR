@@ -391,12 +391,20 @@
 	                      <span data-i18n="eventArchiveMaxDuration">Максимальная длительность архива событий</span>
 	                      <input id="stream-event-archive-max-duration" placeholder="30m / 12h / 7d" />
 	                    </label>
-	                    <label>
-	                      <span data-i18n="eventArchiveMaxAge">Срок хранения архива событий</span>
-	                      <input id="stream-event-archive-max-age" placeholder="30m / 12h / 7d" />
-	                    </label>
-	                  </div>
-	                </section>
+		                    <label>
+		                      <span data-i18n="eventArchiveMaxAge">Срок хранения архива событий</span>
+		                      <input id="stream-event-archive-max-age" placeholder="30m / 12h / 7d" />
+		                    </label>
+		                    <label>
+		                      <span data-i18n="eventArchivePaddingBefore">Отступ до события, сек</span>
+		                      <input id="stream-event-archive-padding-before" type="number" min="0" step="0.1" placeholder="global" />
+		                    </label>
+		                    <label>
+		                      <span data-i18n="eventArchivePaddingAfter">Отступ после события, сек</span>
+		                      <input id="stream-event-archive-padding-after" type="number" min="0" step="0.1" placeholder="global" />
+		                    </label>
+		                  </div>
+		                </section>
 
 	                <section class="stream-timelapse-panel" id="stream-timelapse-panel" hidden>
 	                  <div class="form-grid compact-grid">
@@ -2482,6 +2490,14 @@
               <label>
                 ONVIF events poll interval default, sec
                 <input data-global-config-field="onvifEventPullIntervalMs" type="number" min="1" step="0.5" />
+              </label>
+              <label>
+                <span data-i18n="eventArchivePaddingBefore">Отступ до события, сек</span>
+                <input data-global-config-field="eventArchivePaddingBeforeMs" type="number" min="0" step="0.1" />
+              </label>
+              <label>
+                <span data-i18n="eventArchivePaddingAfter">Отступ после события, сек</span>
+                <input data-global-config-field="eventArchivePaddingAfterMs" type="number" min="0" step="0.1" />
               </label>
               <label>
                 Cleanup interval minutes

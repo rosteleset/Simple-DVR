@@ -77,6 +77,8 @@
     "eventArchiveMaxBytes": "이벤트 아카이브 크기 제한",
     "eventArchiveMaxDuration": "이벤트 아카이브 기간 제한",
     "eventArchiveMaxAge": "이벤트 아카이브 보관 기간",
+    "eventArchivePaddingBefore": "이벤트 전 여유 시간, 초",
+    "eventArchivePaddingAfter": "이벤트 후 여유 시간, 초",
     "capabilities": "기능",
     "back": "뒤로",
     "onvifDevice": "ONVIF 장치",

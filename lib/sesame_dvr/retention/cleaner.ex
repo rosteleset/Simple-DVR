@@ -29,7 +29,6 @@ defmodule SesameDvr.Retention.Cleaner do
 
   @day_ms 24 * 60 * 60 * 1_000
   @hour_ms 60 * 60 * 1_000
-  @event_archive_padding_ms 5_000
   @event_archive_retention_feature "event_archive_retention"
   @default_max_expired_dirs_per_camera 5
   @default_max_expired_files_per_camera 200
@@ -751,6 +750,7 @@ defmodule SesameDvr.Retention.Cleaner do
 
     opts = Keyword.put_new(opts, :segment_duration, config.segment_duration)
     opts = put_retention_directory_delete_queue_budget(opts, storage_volumes)
+    opts = put_event_archive_padding_opts(opts, config)
 
     {actual_plan_by_camera, actual_plan_report} =
       retention_actual_plan_for_camera_window(
@@ -1443,7 +1443,7 @@ defmodule SesameDvr.Retention.Cleaner do
          active_paths_by_volume_camera
        ) do
     cutoff_ms = max(now_ms - retention_ms, 0)
-    policy = event_archive_retention_policy(camera, now_ms, retention_ms)
+    policy = event_archive_retention_policy(camera, now_ms, retention_ms, opts)
 
     policy =
       case Keyword.get(opts, :retention_actual_event_archive_policy) do
@@ -1456,7 +1456,8 @@ defmodule SesameDvr.Retention.Cleaner do
     |> Keyword.put(:event_archive_from_ms, Map.get(policy, :from_ms, 0))
     |> Keyword.put(:event_archive_max_duration_ms, Map.get(policy, :max_duration_ms))
     |> Keyword.put(:event_archive_max_bytes, Map.get(policy, :max_bytes))
-    |> Keyword.put(:event_archive_padding_ms, @event_archive_padding_ms)
+    |> Keyword.put(:event_archive_padding_before_ms, Map.get(policy, :padding_before_ms, 0))
+    |> Keyword.put(:event_archive_padding_after_ms, Map.get(policy, :padding_after_ms, 0))
     |> Keyword.put(:event_ranges, retention_actual_event_ranges(camera_name, policy, cutoff_ms))
     |> Keyword.put(
       :active_paths_by_volume,
@@ -1466,8 +1467,8 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp retention_actual_event_ranges(camera_name, %{enabled?: true} = policy, cutoff_ms)
        when is_binary(camera_name) and is_integer(cutoff_ms) do
-    from_ms = max(Map.get(policy, :from_ms, 0) - @event_archive_padding_ms, 0)
-    to_ms = cutoff_ms + @event_archive_padding_ms
+    from_ms = max(Map.get(policy, :from_ms, 0) - Map.get(policy, :padding_before_ms, 0), 0)
+    to_ms = cutoff_ms + Map.get(policy, :padding_after_ms, 0)
 
     camera_name
     |> MotionEventRangeStore.ranges_by_hour(from_ms, to_ms)
@@ -2167,7 +2168,7 @@ defmodule SesameDvr.Retention.Cleaner do
        ) do
     base_dir = ArchiveStorage.camera_path(volume, camera_name)
     cutoff_ms = max(now_ms - retention_ms, 0)
-    event_archive_policy = event_archive_retention_policy(camera, now_ms, retention_ms)
+    event_archive_policy = event_archive_retention_policy(camera, now_ms, retention_ms, opts)
 
     initial_result = new_cleanup_result(opts) |> put_cleanup_io_volume(volume)
 
@@ -2420,7 +2421,8 @@ defmodule SesameDvr.Retention.Cleaner do
   defp event_archive_retention_policy(
          %Camera{event_archive_retention_enabled: true} = camera,
          now_ms,
-         retention_ms
+         retention_ms,
+         opts
        )
        when is_integer(retention_ms) and retention_ms > 0 do
     case LicenseGuard.require_feature(@event_archive_retention_feature) do
@@ -2440,7 +2442,9 @@ defmodule SesameDvr.Retention.Cleaner do
           from_ms: from_ms,
           cutoff_ms: cutoff_ms,
           max_duration_ms: max_duration_ms,
-          max_bytes: camera.event_archive_max_bytes
+          max_bytes: camera.event_archive_max_bytes,
+          padding_before_ms: event_archive_padding_before_ms(camera, opts),
+          padding_after_ms: event_archive_padding_after_ms(camera, opts)
         }
 
       {:error, _reason} ->
@@ -2448,8 +2452,20 @@ defmodule SesameDvr.Retention.Cleaner do
     end
   end
 
-  defp event_archive_retention_policy(_camera, _now_ms, _retention_ms) do
+  defp event_archive_retention_policy(_camera, _now_ms, _retention_ms, _opts) do
     %{enabled?: false}
+  end
+
+  defp put_event_archive_padding_opts(opts, %Config{} = config) do
+    opts
+    |> Keyword.put_new(
+      :event_archive_padding_before_ms,
+      event_archive_padding_ms(config.event_archive_padding_before_ms, 5_000)
+    )
+    |> Keyword.put_new(
+      :event_archive_padding_after_ms,
+      event_archive_padding_ms(config.event_archive_padding_after_ms, 5_000)
+    )
   end
 
   defp retention_duration_ms(value) do
@@ -2458,6 +2474,27 @@ defmodule SesameDvr.Retention.Cleaner do
       _other -> nil
     end
   end
+
+  defp event_archive_padding_before_ms(%Camera{} = camera, opts) do
+    event_archive_padding_ms(
+      camera.event_archive_padding_before_ms,
+      Keyword.get(opts, :event_archive_padding_before_ms, 5_000)
+    )
+  end
+
+  defp event_archive_padding_after_ms(%Camera{} = camera, opts) do
+    event_archive_padding_ms(
+      camera.event_archive_padding_after_ms,
+      Keyword.get(opts, :event_archive_padding_after_ms, 5_000)
+    )
+  end
+
+  defp event_archive_padding_ms(value, _default) when is_integer(value) and value >= 0, do: value
+
+  defp event_archive_padding_ms(_value, default) when is_integer(default) and default >= 0,
+    do: default
+
+  defp event_archive_padding_ms(_value, _default), do: 5_000
 
   defp event_archive_policy_with_ranges(
          %{enabled?: true} = policy,
@@ -2478,8 +2515,11 @@ defmodule SesameDvr.Retention.Cleaner do
 
   defp event_archive_ranges_from_motion_store(hour_dirs, %{enabled?: true} = policy, camera_name)
        when is_list(hour_dirs) and is_binary(camera_name) do
+    read_from_ms = max(policy.from_ms - Map.get(policy, :padding_before_ms, 0), 0)
+    read_to_ms = policy.cutoff_ms + Map.get(policy, :padding_after_ms, 0)
+
     ranges_by_hour =
-      MotionEventRangeStore.ranges_by_hour(camera_name, policy.from_ms, policy.cutoff_ms)
+      MotionEventRangeStore.ranges_by_hour(camera_name, read_from_ms, read_to_ms)
 
     if map_size(ranges_by_hour) == 0 do
       []
@@ -2587,8 +2627,8 @@ defmodule SesameDvr.Retention.Cleaner do
     |> normalize_event_archive_ranges()
     |> Enum.map(fn range ->
       %{
-        from_ms: max(range.from_ms - @event_archive_padding_ms, policy.from_ms),
-        to_ms: min(range.to_ms + @event_archive_padding_ms, policy.cutoff_ms)
+        from_ms: max(range.from_ms - Map.get(policy, :padding_before_ms, 0), policy.from_ms),
+        to_ms: min(range.to_ms + Map.get(policy, :padding_after_ms, 0), policy.cutoff_ms)
       }
     end)
     |> Enum.filter(&(&1.to_ms > &1.from_ms))

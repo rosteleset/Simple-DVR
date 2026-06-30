@@ -1884,8 +1884,10 @@ defmodule SesameDvr.Storage.ActualIndexState do
         normalize_optional_limit_ms(Keyword.get(opts, :event_archive_max_duration_ms)),
       event_archive_max_bytes:
         normalize_optional_limit(Keyword.get(opts, :event_archive_max_bytes)),
-      event_archive_padding_ms:
-        normalize_non_negative_ms(Keyword.get(opts, :event_archive_padding_ms, 0)),
+      event_archive_padding_before_ms:
+        normalize_non_negative_ms(Keyword.get(opts, :event_archive_padding_before_ms, 0)),
+      event_archive_padding_after_ms:
+        normalize_non_negative_ms(Keyword.get(opts, :event_archive_padding_after_ms, 0)),
       event_ranges: Keyword.get(opts, :event_ranges, []),
       active_paths:
         opts

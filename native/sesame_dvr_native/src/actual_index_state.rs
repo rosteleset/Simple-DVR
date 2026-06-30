@@ -377,7 +377,8 @@ pub struct RetentionPlanRequestTerm {
     event_archive_from_ms: i64,
     event_archive_max_duration_ms: i64,
     event_archive_max_bytes: i64,
-    event_archive_padding_ms: i64,
+    event_archive_padding_before_ms: i64,
+    event_archive_padding_after_ms: i64,
     event_ranges: Vec<RetentionPlanEventRangeTerm>,
     active_paths: Vec<String>,
 }
@@ -3034,7 +3035,8 @@ fn retention_plan_event_ranges(
         .map(|hour| (hour.hour_key.clone(), hour.hour_path.clone()))
         .collect::<HashMap<_, _>>();
     let candidate_keys = hour_paths.keys().cloned().collect::<HashSet<_>>();
-    let padding_ms = request.event_archive_padding_ms.max(0);
+    let padding_before_ms = request.event_archive_padding_before_ms.max(0);
+    let padding_after_ms = request.event_archive_padding_after_ms.max(0);
     let from_ms = request.event_archive_from_ms.max(0);
     let cutoff_ms = request.cutoff_ms;
 
@@ -3043,8 +3045,8 @@ fn retention_plan_event_ranges(
         .iter()
         .filter(|range| candidate_keys.contains(&range.hour_key))
         .filter_map(|range| {
-            let from_ms = range.from_ms.saturating_sub(padding_ms).max(from_ms);
-            let to_ms = range.to_ms.saturating_add(padding_ms).min(cutoff_ms);
+            let from_ms = range.from_ms.saturating_sub(padding_before_ms).max(from_ms);
+            let to_ms = range.to_ms.saturating_add(padding_after_ms).min(cutoff_ms);
             if to_ms > from_ms {
                 Some(EventRange {
                     hour_key: range.hour_key.clone(),
@@ -12661,7 +12663,8 @@ mod tests {
             event_archive_from_ms: 0,
             event_archive_max_duration_ms: -1,
             event_archive_max_bytes: -1,
-            event_archive_padding_ms: 0,
+            event_archive_padding_before_ms: 0,
+            event_archive_padding_after_ms: 0,
             event_ranges: Vec::new(),
             active_paths: Vec::new(),
         };

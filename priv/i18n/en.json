@@ -262,6 +262,8 @@
     "eventArchiveMaxBytes": "Event archive size limit",
     "eventArchiveMaxDuration": "Event archive duration limit",
     "eventArchiveMaxAge": "Event archive retention period",
+    "eventArchivePaddingBefore": "Padding before event, sec",
+    "eventArchivePaddingAfter": "Padding after event, sec",
     "eventsCapabilityNote": "For Events, PullPoint subscription, log pagination, and saved event cleanup are available below.",
     "eventsPullIntervalSeconds": "Event polling interval, sec",
     "eventsPullPointNotFound": "Events/PullPoint not found in capabilities cache",
