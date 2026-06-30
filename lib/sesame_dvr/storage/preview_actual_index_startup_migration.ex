@@ -27,7 +27,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
   @legacy_pidx_record_header_size 28
   @backup_dir Path.join([".sesame-dvr", "pidx-legacy-migration-backups"])
   @status_timeout 100
-  @default_migration_concurrency 8
+  @default_migration_concurrency 12
 
   def child_spec(opts) do
     %{
