@@ -9,6 +9,27 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
   alias SesameDvr.Storage.PreviewActualIndex
   alias SesameDvr.Storage.PreviewActualIndexStartupMigration
 
+  defmodule StartupMigrationStatusStub do
+    use GenServer
+
+    def start_link(status) do
+      GenServer.start_link(__MODULE__, status, name: PreviewActualIndexStartupMigration)
+    end
+
+    def set_status(status) do
+      GenServer.cast(PreviewActualIndexStartupMigration, {:set_status, status})
+    end
+
+    @impl true
+    def init(status), do: {:ok, status}
+
+    @impl true
+    def handle_call(:status, _from, status), do: {:reply, %{status: status}, status}
+
+    @impl true
+    def handle_cast({:set_status, status}, _state), do: {:noreply, status}
+  end
+
   setup do
     PreviewActualIndex.reset_for_test()
     root = tmp_dir()
@@ -98,6 +119,36 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
 
     assert PreviewActualIndex.latest_preview_path(config_without_volumes, camera, :jpg) ==
              {:ok, preview_path}
+  end
+
+  test "PIDX materialization pauses while startup migration is running", %{root: root} do
+    volume = %Volume{id: "pidx-startup-pause", root: Path.join(root, "a")}
+    camera = "cam-startup-pause"
+    hour_key = "2026/05/09/12"
+    unix_ms = 1_778_342_415_000
+
+    preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
+    segment_path = write_segment(volume.root, camera, hour_key, unix_ms)
+    config = storage_config(volume)
+
+    entry = %{
+      volume_id: volume.id,
+      hour_key: hour_key,
+      unix_ms: unix_ms,
+      full_path: segment_path
+    }
+
+    stop_startup_migration_child()
+    start_supervised!({StartupMigrationStatusStub, :running})
+
+    assert :ok = PreviewActualIndex.upsert_preview(config, camera, entry, :jpg, preview_path)
+    assert {:error, :pidx_startup_migration_running} = PreviewActualIndex.flush()
+    refute File.exists?(day_pidx_path(volume, camera, hour_key))
+
+    StartupMigrationStatusStub.set_status(:ok)
+
+    assert :ok = PreviewActualIndex.flush()
+    assert File.exists?(day_pidx_path(volume, camera, hour_key))
   end
 
   test "latest lookup trusts PIDX Actual instead of probing filesystem candidates", %{
@@ -1048,6 +1099,14 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     do: Map.get(map, key, Map.get(map, Atom.to_string(key), default))
 
   defp map_get(_map, _key, default), do: default
+
+  defp stop_startup_migration_child do
+    case Supervisor.terminate_child(SesameDvr.Supervisor, PreviewActualIndexStartupMigration) do
+      :ok -> :ok
+      {:error, :not_found} -> :ok
+      {:error, :not_running} -> :ok
+    end
+  end
 
   defp pidx_disk_mirror_counts do
     stats = PreviewActualIndex.stats()

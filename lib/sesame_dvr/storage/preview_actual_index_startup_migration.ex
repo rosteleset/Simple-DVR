@@ -116,6 +116,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
 
   def handle_info({__MODULE__, :done, pid, {:ok, report}}, %{worker_pid: pid} = state) do
     log_success(report)
+    PreviewActualIndex.startup_migration_completed()
 
     {:noreply,
      %{
@@ -228,7 +229,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
     emit_progress(progress, %{phase: :flush, event: :started})
     Logger.info("PreviewActualIndex startup migration flush started")
 
-    with :ok <- PreviewActualIndex.flush(flush_timeout(opts)) do
+    with :ok <- PreviewActualIndex.flush(timeout: flush_timeout(opts), startup_migration: true) do
       emit_progress(progress, %{phase: :flush, event: :completed})
       emit_progress(progress, %{phase: :quarantine, event: :started})
       Logger.info("PreviewActualIndex startup migration residual quarantine started")

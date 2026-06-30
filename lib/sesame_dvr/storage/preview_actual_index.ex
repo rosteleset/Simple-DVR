@@ -350,7 +350,12 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     result = materialize_pending(opts)
 
     if native_get(result, :failed, 0) == 0 do
-      {:ok, %{indexed: indexed, materialized: native_get(result, :written, 0)}}
+      {:ok,
+       %{
+         indexed: indexed,
+         materialized: native_get(result, :written, 0),
+         materializationPaused: native_get(result, :paused, false)
+       }}
     else
       {:error, {:pidx_rebuild_failed, native_get(result, :errors, [])}}
     end
@@ -417,10 +422,22 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
           opts
         )
 
-  def flush(timeout \\ 30_000) do
-    GenServer.call(__MODULE__, :flush, timeout)
+  def flush(timeout_or_opts \\ 30_000)
+
+  def flush(opts) when is_list(opts) do
+    timeout = Keyword.get(opts, :timeout, 30_000)
+    GenServer.call(__MODULE__, {:flush, opts}, timeout)
   catch
-    :exit, _reason -> materialize_pending()
+    :exit, _reason -> flush_result(materialize_pending(opts))
+  end
+
+  def flush(timeout), do: flush(timeout: timeout)
+
+  def startup_migration_completed do
+    case Process.whereis(__MODULE__) do
+      pid when is_pid(pid) -> GenServer.cast(pid, :startup_migration_completed)
+      _other -> :ok
+    end
   end
 
   def stats(timeout \\ 100) do
@@ -449,12 +466,14 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
          enqueuedJobs: 0,
          coalescedJobs: 0,
          materializedJobs: 0,
+         materializationPaused: 0,
          changedHours: 0,
          deletedHours: 0,
          failures: 0,
          batches: 0,
          lastBatchMs: 0,
          maxBatchMs: 0,
+         lastPauseReason: nil,
          lastError: nil
        }
      }}
@@ -465,9 +484,13 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     {:reply, stats_snapshot(state), state}
   end
 
-  def handle_call(:flush, from, state) do
-    state = %{state | flush_waiters: [from | state.flush_waiters]}
-    {:noreply, maybe_start_worker(state)}
+  def handle_call({:flush, opts}, from, state) do
+    if materialization_paused?(opts) do
+      {:reply, {:error, :pidx_startup_migration_running}, note_materialization_paused(state)}
+    else
+      state = %{state | flush_waiters: [from | state.flush_waiters]}
+      {:noreply, maybe_start_worker(state, opts)}
+    end
   end
 
   @impl true
@@ -481,12 +504,16 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     state =
       state
       |> merge_fact_result(result, changed_hour_keys, deleted_hour_keys)
-      |> maybe_start_worker()
+      |> maybe_start_worker(opts)
 
     {:noreply, state}
   end
 
   def handle_cast(:materialize, state) do
+    {:noreply, maybe_start_worker(state)}
+  end
+
+  def handle_cast(:startup_migration_completed, state) do
     {:noreply, maybe_start_worker(state)}
   end
 
@@ -578,10 +605,14 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     native_result_to_ok(result)
   end
 
-  defp materialize_pending(opts \\ []) do
-    started = System.monotonic_time(:millisecond)
-    result = do_materialize_pending(materializer_limit(opts), opts, empty_materialize_result())
-    Map.put(result, :batchMs, System.monotonic_time(:millisecond) - started)
+  defp materialize_pending(opts) do
+    if materialization_paused?(opts) do
+      paused_materialize_result()
+    else
+      started = System.monotonic_time(:millisecond)
+      result = do_materialize_pending(materializer_limit(opts), opts, empty_materialize_result())
+      Map.put(result, :batchMs, System.monotonic_time(:millisecond) - started)
+    end
   end
 
   defp do_materialize_pending(limit, opts, acc) do
@@ -601,13 +632,23 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     end
   end
 
-  defp maybe_start_worker(%{running_pid: pid} = state) when is_pid(pid), do: state
+  defp maybe_start_worker(state, opts \\ [])
 
-  defp maybe_start_worker(state) do
+  defp maybe_start_worker(%{running_pid: pid} = state, _opts) when is_pid(pid), do: state
+
+  defp maybe_start_worker(state, opts) do
+    if materialization_paused?(opts) do
+      note_materialization_paused(state)
+    else
+      start_materialize_worker(state, opts)
+    end
+  end
+
+  defp start_materialize_worker(state, opts) do
     parent = self()
 
     case start_worker(fn ->
-           send(parent, {__MODULE__, :worker_done, self(), safe_materialize_pending()})
+           send(parent, {__MODULE__, :worker_done, self(), safe_materialize_pending(opts)})
          end) do
       {:ok, pid} ->
         ref = Process.monitor(pid)
@@ -629,8 +670,8 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     end
   end
 
-  defp safe_materialize_pending do
-    materialize_pending()
+  defp safe_materialize_pending(opts) do
+    materialize_pending(opts)
   rescue
     error ->
       %{
@@ -668,6 +709,14 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
   end
 
   defp merge_materialize_result(state, result) do
+    if native_get(result, :paused, false) do
+      note_materialization_paused(state)
+    else
+      do_merge_materialize_result(state, result)
+    end
+  end
+
+  defp do_merge_materialize_result(state, result) do
     counters =
       state.counters
       |> Map.update!(:materializedJobs, &(&1 + native_get(result, :written, 0)))
@@ -676,6 +725,15 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
       |> Map.put(:lastBatchMs, native_get(result, :batchMs, 0))
       |> Map.update!(:maxBatchMs, &max(&1, native_get(result, :batchMs, 0)))
       |> Map.put(:lastError, result_errors(result))
+
+    %{state | counters: counters}
+  end
+
+  defp note_materialization_paused(state) do
+    counters =
+      state.counters
+      |> Map.update!(:materializationPaused, &(&1 + 1))
+      |> Map.put(:lastPauseReason, "pidx_startup_migration")
 
     %{state | counters: counters}
   end
@@ -698,6 +756,16 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
       _other -> :ok
     end
   end
+
+  defp flush_result(%{} = result) do
+    cond do
+      native_get(result, :paused, false) -> {:error, :pidx_startup_migration_running}
+      native_get(result, :failed, 0) == 0 -> :ok
+      true -> {:error, {:pidx_materialize_failed, native_get(result, :errors, [])}}
+    end
+  end
+
+  defp flush_result(other), do: other
 
   defp preview_lookup_result(%{} = result) do
     case native_get(result, :status) do
@@ -821,6 +889,19 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
 
   defp pending_count(_materializer), do: 0
 
+  defp materialization_paused?(opts) do
+    not Keyword.get(opts, :startup_migration, false) and
+      startup_migration_blocks_materialization?()
+  end
+
+  defp startup_migration_blocks_materialization? do
+    case PreviewActualIndexStartupMigration.status() do
+      %{status: status} when status in [:ok, :not_started, "ok", "not_started"] -> false
+      %{status: _status} -> true
+      _other -> true
+    end
+  end
+
   defp native_result_to_ok(%{} = result) do
     case native_get(result, :status) do
       "ok" -> :ok
@@ -848,6 +929,12 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
 
   defp empty_materialize_result do
     %{attempted: 0, written: 0, failed: 0, errors: [], batchMs: 0}
+  end
+
+  defp paused_materialize_result do
+    empty_materialize_result()
+    |> Map.put(:paused, true)
+    |> Map.put(:pauseReason, "pidx_startup_migration")
   end
 
   defp result_errors(%{} = result) do
