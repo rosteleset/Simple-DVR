@@ -479,6 +479,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     camera = "cam-startup-quarantine"
     hour_key = "2026/05/09/12"
     stale_hour_key = "2026/05/09/13"
+    orphan_hour_key = "2026/05/09/14"
     unix_ms = 1_778_342_417_000
     writer_id = HourIndex.writer_id_for_volume(volume)
     config = storage_config(volume)
@@ -489,6 +490,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     preview_dir = Path.dirname(relative_preview_path)
     legacy_camera_path = legacy_camera_term_path(volume, camera)
     legacy_hour_path = legacy_hour_term_path(volume, camera, hour_key)
+    orphan_legacy_hour_path = legacy_hour_pidx_path(volume, camera, orphan_hour_key)
 
     stale_preview_dir =
       Path.join(["segments", camera | String.split(stale_hour_key, "/") ++ [".previews"]])
@@ -514,6 +516,22 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
           settings_hash: "legacy"
         }
       ]
+    })
+
+    write_legacy_hour_pidx(orphan_legacy_hour_path, %{
+      type: :snapshot,
+      index: %{
+        previews: [
+          %{
+            unix_ms: unix_ms + 7_200_000,
+            format: :jpg,
+            path: "segments/#{camera}/#{orphan_hour_key}/.previews/orphan_preview.jpg",
+            status: :ready,
+            size: 13,
+            settings_hash: "legacy"
+          }
+        ]
+      }
     })
 
     write_legacy_camera_term(legacy_camera_path, %{
@@ -559,6 +577,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     assert File.exists?(day_pidx_path(volume, camera, hour_key))
     refute File.exists?(legacy_camera_path)
     refute File.exists?(legacy_hour_path)
+    assert File.exists?(orphan_legacy_hour_path)
 
     assert backup_root ==
              Path.join([volume.root, ".sesame-dvr", "pidx-legacy-migration-backups", timestamp])
@@ -585,6 +604,75 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
                flush_timeout: 5_000,
                backup_timestamp: timestamp
              )
+  end
+
+  test "startup migration quarantines residual paths listed by legacy camera PIDX", %{root: root} do
+    volume = %Volume{id: "pidx-startup-quarantine-pidx", root: Path.join(root, "a")}
+    camera = "cam-startup-quarantine-pidx"
+    hour_key = "2026/05/09/12"
+    unix_ms = 1_778_342_417_000
+    config = storage_config(volume)
+    timestamp = "20260630T000001Z"
+
+    preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
+    relative_preview_path = Path.relative_to(preview_path, volume.root)
+    preview_dir = Path.dirname(relative_preview_path)
+    legacy_camera_path = camera_pidx_path(volume, camera)
+    legacy_hour_path = legacy_hour_pidx_path(volume, camera, hour_key)
+
+    write_legacy_hour_pidx(legacy_hour_path, %{
+      type: :snapshot,
+      index: %{
+        previews: [
+          %{
+            unix_ms: unix_ms,
+            format: :jpg,
+            path: relative_preview_path,
+            status: :ready,
+            size: 7,
+            settings_hash: "legacy"
+          }
+        ]
+      }
+    })
+
+    write_legacy_camera_pidx(legacy_camera_path, %{
+      type: :snapshot,
+      index: %{
+        hours: %{
+          hour_key => [
+            %{
+              hour_key: hour_key,
+              preview_dir: preview_dir,
+              counts: %{jpg: 2, mp4: 0},
+              from_unix_ms: unix_ms,
+              to_unix_ms: unix_ms
+            }
+          ]
+        }
+      }
+    })
+
+    assert {:ok,
+            %{
+              candidates: 1,
+              migrated: 1,
+              hours: 0,
+              quarantine: %{files: 2, errors: [], roots: [backup_root]}
+            }} =
+             PreviewActualIndexStartupMigration.run_once(config,
+               flush_timeout: 5_000,
+               backup_timestamp: timestamp
+             )
+
+    refute File.exists?(day_pidx_path(volume, camera, hour_key))
+    refute File.exists?(legacy_camera_path)
+    refute File.exists?(legacy_hour_path)
+    assert File.exists?(backup_legacy_path(volume, legacy_camera_path, timestamp))
+    assert File.exists?(backup_legacy_path(volume, legacy_hour_path, timestamp))
+
+    assert backup_root ==
+             Path.join([volume.root, ".sesame-dvr", "pidx-legacy-migration-backups", timestamp])
   end
 
   test "legacy migration keeps hourly PIDX when migrated entries do not satisfy summary counts",
@@ -921,6 +1009,15 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     record_body = legacy_pidx_record(1, payload)
     committed_offset = 8_192 + byte_size(record_body)
     body = legacy_pidx_header(1, committed_offset) <> :binary.copy(<<0>>, 4_096) <> record_body
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, body)
+  end
+
+  defp write_legacy_camera_pidx(path, record) do
+    payload = :erlang.term_to_binary(record)
+    record_body = legacy_pidx_record(2, payload)
+    committed_offset = 8_192 + byte_size(record_body)
+    body = legacy_pidx_header(2, committed_offset) <> :binary.copy(<<0>>, 4_096) <> record_body
     File.mkdir_p!(Path.dirname(path))
     File.write!(path, body)
   end
