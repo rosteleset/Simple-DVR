@@ -2157,7 +2157,7 @@ pub(crate) struct CidxHeader {
     pub(crate) created_at_unix: i64,
     pub(crate) updated_at_unix: i64,
     pub(crate) flags: u32,
-    pub(crate) table: Vec<CidxTableEntry>,
+    pub(crate) table: CidxTable,
 }
 
 #[derive(Clone)]
@@ -2173,6 +2173,98 @@ pub(crate) struct CidxTableEntry {
     pub(crate) segment_count: u32,
     pub(crate) retention_pending: bool,
     pub(crate) bytes: u64,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct CidxTable {
+    entries: Vec<CidxTableSlot>,
+}
+
+#[derive(Clone)]
+pub(crate) struct CidxTableSlot {
+    slot: u32,
+    entry: CidxTableEntry,
+}
+
+impl CidxTable {
+    fn empty() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    fn from_dense(entries: Vec<CidxTableEntry>) -> Self {
+        let mut table = Self::empty();
+        for (slot, entry) in entries.into_iter().enumerate() {
+            let Ok(slot) = u32::try_from(slot) else {
+                continue;
+            };
+            if !cidx_is_canonical_empty_table_entry(slot, &entry) {
+                table.entries.push(CidxTableSlot { slot, entry });
+            }
+        }
+        table.entries.sort_by_key(|entry| entry.slot);
+        table.entries.dedup_by_key(|entry| entry.slot);
+        table
+    }
+
+    pub(crate) fn heap_bytes(&self) -> u64 {
+        (std::mem::size_of::<Self>()
+            + self
+                .entries
+                .capacity()
+                .saturating_mul(std::mem::size_of::<CidxTableSlot>())) as u64
+    }
+
+    fn iter_slots(&self) -> impl Iterator<Item = (u32, &CidxTableEntry)> {
+        self.entries.iter().map(|entry| (entry.slot, &entry.entry))
+    }
+
+    fn iter_entries(&self) -> impl Iterator<Item = &CidxTableEntry> {
+        self.entries.iter().map(|entry| &entry.entry)
+    }
+
+    fn dense_entries(&self, capacity: u32) -> Vec<CidxTableEntry> {
+        let mut dense = Vec::with_capacity(capacity as usize);
+        let mut entries = self.entries.iter().peekable();
+        for slot in 0..capacity {
+            let entry = match entries.peek() {
+                Some(table_slot) if table_slot.slot == slot => {
+                    let entry = table_slot.entry.clone();
+                    entries.next();
+                    entry
+                }
+                _ => cidx_empty_table_entry(slot),
+            };
+            dense.push(entry);
+        }
+        dense
+    }
+
+    fn get(&self, slot: usize) -> Option<&CidxTableEntry> {
+        let slot = u32::try_from(slot).ok()?;
+        self.entries
+            .binary_search_by_key(&slot, |entry| entry.slot)
+            .ok()
+            .and_then(|index| self.entries.get(index).map(|entry| &entry.entry))
+    }
+
+    fn set(&mut self, slot: u32, entry: CidxTableEntry) {
+        match self.entries.binary_search_by_key(&slot, |entry| entry.slot) {
+            Ok(index) => {
+                if cidx_is_canonical_empty_table_entry(slot, &entry) {
+                    self.entries.remove(index);
+                } else if let Some(existing) = self.entries.get_mut(index) {
+                    existing.entry = entry;
+                }
+            }
+            Err(index) => {
+                if !cidx_is_canonical_empty_table_entry(slot, &entry) {
+                    self.entries.insert(index, CidxTableSlot { slot, entry });
+                }
+            }
+        }
+    }
 }
 
 pub(crate) struct CidxSnapshot {
@@ -3405,9 +3497,11 @@ pub(crate) fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPat
     let original_capacity = header.capacity;
 
     let mut by_epoch: HashMap<i64, usize> = HashMap::new();
-    for (slot, entry) in header.table.iter().enumerate() {
+    for (slot, entry) in header.table.iter_slots() {
         if matches!(entry.state, CIDX_STATE_PRESENT | CIDX_STATE_DELETED) && entry.epoch_hour >= 0 {
-            by_epoch.insert(entry.epoch_hour, slot);
+            if let Ok(slot) = usize::try_from(slot) {
+                by_epoch.insert(entry.epoch_hour, slot);
+            }
         }
     }
 
@@ -3454,14 +3548,17 @@ pub(crate) fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPat
                 stats.added_hours += 1;
             }
 
-            header.table[slot] = table_entry.clone();
+            header.table.set(slot as u32, table_entry.clone());
             by_epoch.insert(epoch_hour, slot);
             stats.patched_blocks += 1;
             stats.written_bytes += encoded_block.len() as u64;
             blocks.push((slot as u32, encoded_block));
         } else {
             let slot = cidx_patch_slot(&mut header, existing_slot).ok_or_else(atoms::enospc)?;
-            header.table[slot] = cidx_deleted_table_entry(epoch_hour, slot as u32);
+            header.table.set(
+                slot as u32,
+                cidx_deleted_table_entry(epoch_hour, slot as u32),
+            );
             by_epoch.insert(epoch_hour, slot);
         }
     }
@@ -3561,9 +3658,9 @@ struct CidxSummary {
     latest_segment_unix_ms: i64,
 }
 
-fn cidx_summary_from_table(table: &[CidxTableEntry]) -> CidxSummary {
+fn cidx_summary_from_table(table: &CidxTable) -> CidxSummary {
     let present = table
-        .iter()
+        .iter_entries()
         .filter(|entry| entry.state == CIDX_STATE_PRESENT)
         .collect::<Vec<_>>();
 
@@ -3622,7 +3719,7 @@ pub(crate) fn cidx_load_snapshot(path: &str) -> Result<Option<CidxSnapshot>, Str
 
     let mut entries = header
         .table
-        .iter()
+        .iter_entries()
         .filter(|entry| entry.state == CIDX_STATE_PRESENT && entry.epoch_hour >= 0)
         .filter_map(cidx_snapshot_entry)
         .collect::<Vec<_>>();
@@ -3678,7 +3775,8 @@ pub(crate) fn cidx_header_term<'a>(env: Env<'a>, header: &CidxHeader) -> Term<'a
         (header.created_at_unix, header.updated_at_unix, header.flags),
         header
             .table
-            .iter()
+            .dense_entries(header.capacity)
+            .into_iter()
             .map(|entry| {
                 (
                     (
@@ -3743,7 +3841,7 @@ pub(crate) fn cidx_decode_header_term(term: Term) -> NifResult<CidxHeader> {
         created_at_unix,
         updated_at_unix,
         flags,
-        table,
+        table: CidxTable::from_dense(table),
     })
 }
 
@@ -3771,7 +3869,7 @@ pub(crate) fn cidx_empty_header() -> CidxHeader {
         created_at_unix: now,
         updated_at_unix: now,
         flags: 0,
-        table: (0..capacity).map(cidx_empty_table_entry).collect(),
+        table: CidxTable::empty(),
     }
 }
 
@@ -3830,7 +3928,7 @@ fn cidx_decode_header_slot(input: &[u8]) -> Option<CidxHeader> {
     })
 }
 
-fn cidx_decode_table(table: &[u8]) -> Option<Vec<CidxTableEntry>> {
+fn cidx_decode_table(table: &[u8]) -> Option<CidxTable> {
     if table.len() % CIDX_TABLE_ENTRY_SIZE != 0 {
         return None;
     }
@@ -3853,11 +3951,11 @@ fn cidx_decode_table(table: &[u8]) -> Option<Vec<CidxTableEntry>> {
         });
     }
 
-    Some(entries)
+    Some(CidxTable::from_dense(entries))
 }
 
 fn cidx_encode_header(header: &CidxHeader, summary: &CidxSummary) -> Vec<u8> {
-    let table = cidx_encode_table(&header.table);
+    let table = cidx_encode_table(&header.table, header.capacity);
     let table_crc = crc32fast::hash(&table);
     let mut body = Vec::with_capacity(CIDX_HEADER_PREFIX_BYTES + table.len());
 
@@ -3888,10 +3986,20 @@ fn cidx_encode_header(header: &CidxHeader, summary: &CidxSummary) -> Vec<u8> {
     payload
 }
 
-fn cidx_encode_table(table: &[CidxTableEntry]) -> Vec<u8> {
-    let mut payload = Vec::with_capacity(table.len() * CIDX_TABLE_ENTRY_SIZE);
+fn cidx_encode_table(table: &CidxTable, capacity: u32) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(capacity as usize * CIDX_TABLE_ENTRY_SIZE);
+    let mut entries = table.entries.iter().peekable();
 
-    for entry in table {
+    for slot in 0..capacity {
+        let canonical_empty = cidx_empty_table_entry(slot);
+        let entry = match entries.peek() {
+            Some(table_slot) if table_slot.slot == slot => {
+                let entry = &table_slot.entry;
+                entries.next();
+                entry
+            }
+            _ => &canonical_empty,
+        };
         payload.push(entry.state);
         payload.extend_from_slice(&entry.block_index.to_be_bytes());
         payload.extend_from_slice(&entry.epoch_hour.to_be_bytes());
@@ -3995,6 +4103,20 @@ fn cidx_empty_table_entry(slot: u32) -> CidxTableEntry {
     }
 }
 
+fn cidx_is_canonical_empty_table_entry(slot: u32, entry: &CidxTableEntry) -> bool {
+    entry.state == CIDX_STATE_EMPTY
+        && entry.block_index == slot
+        && entry.epoch_hour == CIDX_NIL_I64
+        && entry.hour_generation == 0
+        && entry.block_crc == 0
+        && entry.from_unix_ms == CIDX_NIL_I64
+        && entry.to_unix_ms == CIDX_NIL_I64
+        && entry.latest_segment_unix_ms == CIDX_NIL_I64
+        && entry.segment_count == 0
+        && !entry.retention_pending
+        && entry.bytes == 0
+}
+
 fn cidx_encode_block(block: &CidxBlock) -> Vec<u8> {
     let mut body = Vec::with_capacity(CIDX_BLOCK_BODY_BYTES);
     body.extend_from_slice(CIDX_BLOCK_MAGIC);
@@ -4019,15 +4141,29 @@ fn cidx_encode_block(block: &CidxBlock) -> Vec<u8> {
     payload
 }
 
-fn cidx_reusable_slot(table: &[CidxTableEntry]) -> Option<usize> {
-    table
-        .iter()
-        .position(|entry| entry.state == CIDX_STATE_EMPTY)
-        .or_else(|| {
-            table
-                .iter()
-                .position(|entry| entry.state == CIDX_STATE_DELETED)
-        })
+fn cidx_reusable_slot(header: &CidxHeader) -> Option<usize> {
+    for slot in 0..header.capacity as usize {
+        if header
+            .table
+            .get(slot)
+            .map(|entry| entry.state == CIDX_STATE_EMPTY)
+            .unwrap_or(true)
+        {
+            return Some(slot);
+        }
+    }
+
+    for slot in 0..header.capacity as usize {
+        if header
+            .table
+            .get(slot)
+            .is_some_and(|entry| entry.state == CIDX_STATE_DELETED)
+        {
+            return Some(slot);
+        }
+    }
+
+    None
 }
 
 fn cidx_patch_slot(header: &mut CidxHeader, existing_slot: Option<usize>) -> Option<usize> {
@@ -4035,7 +4171,7 @@ fn cidx_patch_slot(header: &mut CidxHeader, existing_slot: Option<usize>) -> Opt
         return Some(slot);
     }
 
-    if let Some(slot) = cidx_reusable_slot(&header.table) {
+    if let Some(slot) = cidx_reusable_slot(header) {
         return Some(slot);
     }
 
@@ -4043,7 +4179,7 @@ fn cidx_patch_slot(header: &mut CidxHeader, existing_slot: Option<usize>) -> Opt
 }
 
 fn cidx_grow_slot(header: &mut CidxHeader) -> Option<usize> {
-    let slot = header.table.len();
+    let slot = header.capacity as usize;
 
     if header.capacity as usize != slot || header.capacity >= CIDX_MAX_CAPACITY {
         return None;
@@ -4055,7 +4191,6 @@ fn cidx_grow_slot(header: &mut CidxHeader) -> Option<usize> {
         return None;
     }
 
-    header.table.push(cidx_empty_table_entry(slot_u32));
     header.capacity = header.capacity.checked_add(1)?;
 
     Some(slot)
@@ -24766,6 +24901,66 @@ mod tests {
     }
 
     #[test]
+    fn cidx_compact_table_preserves_dense_header_bytes() {
+        let update = cidx_test_update("2026/05/09/12", 1, 10, 1_000);
+        let epoch_hour = cidx_epoch_hour_for_key(&update.0).unwrap();
+        let block = cidx_block_from_update(epoch_hour, &update);
+        let encoded_block = cidx_encode_block(&block);
+        let present_entry =
+            cidx_table_entry_from_block(CIDX_STATE_PRESENT, 0, &block, &encoded_block);
+        let deleted_entry = cidx_deleted_table_entry(epoch_hour - 1, 2);
+        let mut non_canonical_empty = cidx_empty_table_entry(1);
+        non_canonical_empty.block_index = 99;
+        non_canonical_empty.hour_generation = 7;
+
+        let dense_table = vec![
+            present_entry.clone(),
+            non_canonical_empty.clone(),
+            deleted_entry.clone(),
+            cidx_empty_table_entry(3),
+        ];
+        let compact_table = CidxTable::from_dense(dense_table);
+
+        assert_eq!(compact_table.entries.len(), 3);
+        assert_eq!(compact_table.get(0).unwrap().epoch_hour, epoch_hour);
+        assert_eq!(compact_table.get(1).unwrap().block_index, 99);
+        assert_eq!(compact_table.get(1).unwrap().hour_generation, 7);
+        assert_eq!(compact_table.get(2).unwrap().state, CIDX_STATE_DELETED);
+        assert!(compact_table.get(3).is_none());
+
+        let table_bytes = cidx_encode_table(&compact_table, 4);
+        let decoded_table = cidx_decode_table(&table_bytes).unwrap();
+
+        assert_eq!(decoded_table.entries.len(), 3);
+        assert_eq!(decoded_table.get(1).unwrap().block_index, 99);
+        assert_eq!(cidx_encode_table(&decoded_table, 4), table_bytes);
+
+        let header = CidxHeader {
+            slot: 0,
+            generation: 1,
+            capacity: 4,
+            retention_hours: 1,
+            created_at_unix: unix_now_seconds(),
+            updated_at_unix: unix_now_seconds(),
+            flags: 0,
+            table: compact_table,
+        };
+        let summary = cidx_summary_from_table(&header.table);
+        let encoded_header = cidx_encode_header(&header, &summary);
+        let mut header_slot = vec![0_u8; CIDX_HEADER_SIZE];
+        header_slot[..encoded_header.len()].copy_from_slice(&encoded_header);
+
+        let decoded_header = cidx_decode_header_slot(&header_slot).unwrap();
+        let decoded_summary = cidx_summary_from_table(&decoded_header.table);
+        let reencoded_header = cidx_encode_header(&decoded_header, &decoded_summary);
+
+        assert_eq!(decoded_header.capacity, 4);
+        assert_eq!(decoded_header.table.entries.len(), 3);
+        assert_eq!(decoded_header.table.get(1).unwrap().block_index, 99);
+        assert_eq!(reencoded_header, encoded_header);
+    }
+
+    #[test]
     fn disk_live_buffer_preview_cleanup_only_accepts_live_buffer_roots() {
         assert!(is_live_buffer_volume_root("/var/dvr/live-buffer"));
         assert!(is_live_buffer_volume_root("/srv/sesame/live-buffer"));
@@ -24842,7 +25037,7 @@ mod tests {
             created_at_unix: unix_now_seconds(),
             updated_at_unix: unix_now_seconds(),
             flags: 0,
-            table: vec![first_table_entry],
+            table: CidxTable::from_dense(vec![first_table_entry]),
         };
         let initial_summary = cidx_summary_from_table(&initial_header.table);
         let initial_header_payload = cidx_encode_header(&initial_header, &initial_summary);
@@ -24877,11 +25072,10 @@ mod tests {
 
         let grown_header = cidx_read_header(&path_string).unwrap();
         assert_eq!(grown_header.capacity, 2);
-        assert_eq!(grown_header.table.len(), 2);
         assert_eq!(
             grown_header
                 .table
-                .iter()
+                .iter_entries()
                 .filter(|entry| entry.state == CIDX_STATE_PRESENT)
                 .count(),
             2

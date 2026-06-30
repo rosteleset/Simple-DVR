@@ -10951,9 +10951,12 @@ fn cidx_disk_mirror_heap_bytes(mirror: &CidxDiskMirrorState) -> u64 {
 }
 
 fn cidx_header_heap_bytes(header: &CidxHeader) -> u64 {
-    vec_bytes(&header.table)
-        + (header.table.len() as u64)
-            .saturating_mul(std::mem::size_of::<crate::CidxTableEntry>() as u64)
+    (std::mem::size_of::<crate::CidxHeader>() as u64).saturating_add(
+        header
+            .table
+            .heap_bytes()
+            .saturating_sub(std::mem::size_of::<crate::CidxTable>() as u64),
+    )
 }
 
 fn hour_key_heap_bytes(key: &HourKey) -> u64 {
@@ -11519,6 +11522,8 @@ mod tests {
     use super::*;
     use std::collections::{BTreeSet, HashMap, HashSet};
 
+    static ACTUAL_INDEX_STATE_TEST_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+
     fn test_dirty_hidx_hour(
         volume_id: &str,
         camera: &str,
@@ -11970,7 +11975,9 @@ mod tests {
 
     #[test]
     fn hidx_materializer_processes_dirty_hour_with_same_generation_as_disk() {
+        let _guard = ACTUAL_INDEX_STATE_TEST_LOCK.lock().unwrap();
         let suffix = next_generation();
+        let test_updated_ms = i64::MIN / 2;
         let volume_root_path =
             std::env::temp_dir().join(format!("actual-index-hidx-dirty-same-gen-{suffix}"));
         let camera = format!("test-camera-{suffix}");
@@ -12083,7 +12090,7 @@ mod tests {
                     expires_at_ms: TTL_INFINITY_MS,
                     is_head: false,
                     deleted: false,
-                    updated_ms: 0,
+                    updated_ms: test_updated_ms,
                 },
             );
             index_hour(&mut state, &key);
@@ -12108,7 +12115,9 @@ mod tests {
 
     #[test]
     fn hidx_materializer_acks_all_deleted_hour_without_prefix_trim() {
+        let _guard = ACTUAL_INDEX_STATE_TEST_LOCK.lock().unwrap();
         let suffix = next_generation();
+        let test_updated_ms = i64::MIN / 2;
         let volume_id = format!("test-volume-{suffix}");
         let camera = format!("test-camera-{suffix}");
         let hour_key = "2026/06/26/14".to_string();
@@ -12202,7 +12211,7 @@ mod tests {
                     expires_at_ms: TTL_INFINITY_MS,
                     is_head: false,
                     deleted: false,
-                    updated_ms: 0,
+                    updated_ms: test_updated_ms,
                 },
             );
             index_hour(&mut state, &key);
