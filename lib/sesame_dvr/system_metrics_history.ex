@@ -6,6 +6,7 @@ defmodule SesameDvr.SystemMetricsHistory do
   require Logger
 
   alias SesameDvr.IngestProfiler
+  alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.RawFileIO
   alias SesameDvr.Storage.VolumeIndexMaterializer
   alias SesameDvr.SystemMetrics
@@ -2454,6 +2455,12 @@ defmodule SesameDvr.SystemMetricsHistory do
   end
 
   defp maybe_put_materialization_lag_stats(snapshot) do
+    snapshot
+    |> maybe_put_volume_index_materializer_stats()
+    |> maybe_put_actual_index_state_stats()
+  end
+
+  defp maybe_put_volume_index_materializer_stats(snapshot) do
     retention = map_value(snapshot, :retention)
 
     if map_value(retention, :volumeIndexMaterializer) do
@@ -2474,6 +2481,29 @@ defmodule SesameDvr.SystemMetricsHistory do
 
       Map.put(snapshot, :retention, retention)
     end
+  end
+
+  defp maybe_put_actual_index_state_stats(snapshot) do
+    caches = map_value(snapshot, :caches) || map_value(snapshot, :cache)
+
+    if map_value(caches, :actualIndexState) do
+      snapshot
+    else
+      caches =
+        caches
+        |> ensure_map()
+        |> put_if_missing(:actualIndexState, safe_actual_index_state_stats())
+
+      Map.put(snapshot, :caches, caches)
+    end
+  end
+
+  defp safe_actual_index_state_stats do
+    ActualIndexState.stats()
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
   end
 
   defp safe_materializer_stats(module) do
