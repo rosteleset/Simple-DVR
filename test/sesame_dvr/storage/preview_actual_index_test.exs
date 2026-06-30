@@ -7,6 +7,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
   alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.PreviewActualIndex
+  alias SesameDvr.Storage.PreviewActualIndexStartupMigration
 
   setup do
     PreviewActualIndex.reset_for_test()
@@ -378,6 +379,97 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     assert File.exists?(day_pidx_path(volume, camera, hour_key))
     refute File.exists?(legacy_camera_path)
     refute File.exists?(legacy_hour_path)
+  end
+
+  test "startup migration loads legacy PIDX before native preview upserts", %{root: root} do
+    volume = %Volume{id: "pidx-startup-migration", root: Path.join(root, "a")}
+    camera = "cam-startup-migration"
+    hour_key = "2026/05/09/12"
+    unix_ms = 1_778_342_417_000
+    writer_id = HourIndex.writer_id_for_volume(volume)
+    config = storage_config(volume)
+
+    preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
+    relative_preview_path = Path.relative_to(preview_path, volume.root)
+    preview_dir = Path.dirname(relative_preview_path)
+    legacy_camera_path = legacy_camera_term_path(volume, camera)
+    legacy_hour_path = legacy_hour_term_path(volume, camera, hour_key)
+
+    legacy_hour_term_name =
+      pidx_filename(volume, ".preview_index.term", ".preview_index.", ".term")
+
+    write_legacy_hour_term(legacy_hour_path, %{
+      version: 1,
+      volume_id: volume.id,
+      writer_id: writer_id,
+      camera: camera,
+      hour_key: hour_key,
+      preview_dir: preview_dir,
+      counts: %{jpg: 1, mp4: 0},
+      previews: [
+        %{
+          unix_ms: unix_ms,
+          format: :jpg,
+          path: relative_preview_path,
+          status: :ready,
+          size: 7,
+          settings_hash: "legacy"
+        }
+      ]
+    })
+
+    write_legacy_camera_term(legacy_camera_path, %{
+      version: 1,
+      volume_id: volume.id,
+      writer_id: writer_id,
+      camera: camera,
+      hours: %{
+        hour_key => [
+          %{
+            hour_key: hour_key,
+            preview_dir: preview_dir,
+            index_file: legacy_hour_term_name,
+            counts: %{jpg: 1, mp4: 0},
+            from_unix_ms: unix_ms,
+            to_unix_ms: unix_ms
+          }
+        ]
+      }
+    })
+
+    assert {:ok, %{candidates: 1, migrated: 1, errors: []}} =
+             PreviewActualIndexStartupMigration.run_once(config, flush_timeout: 5_000)
+
+    assert File.exists?(day_pidx_path(volume, camera, hour_key))
+    refute File.exists?(legacy_camera_path)
+    refute File.exists?(legacy_hour_path)
+
+    later_unix_ms = unix_ms + 60_000
+
+    later_preview_path =
+      write_adjacent_preview(volume.root, camera, hour_key, later_unix_ms, "jpg")
+
+    later_segment_path = write_segment(volume.root, camera, hour_key, later_unix_ms)
+
+    assert :ok =
+             PreviewActualIndex.upsert_preview(
+               config,
+               camera,
+               %{
+                 volume_id: volume.id,
+                 hour_key: hour_key,
+                 unix_ms: later_unix_ms,
+                 full_path: later_segment_path
+               },
+               :jpg,
+               later_preview_path
+             )
+
+    assert :ok = PreviewActualIndex.flush()
+    assert {:ok, camera_index} = PreviewActualIndex.camera_snapshot(volume, camera)
+    hours = map_get(camera_index, :hours, %{})
+    assert [summary] = Map.fetch!(hours, hour_key)
+    assert map_get(map_get(summary, :counts, %{}), :jpg) == 2
   end
 
   test "legacy migration keeps hourly PIDX when migrated entries do not satisfy summary counts",

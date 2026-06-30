@@ -72,6 +72,7 @@ defmodule SesameDvr.Application do
       {SesameDvr.Previews.MemoryCache, []},
       {SesameDvr.Storage.PreviewIndexCache, []},
       {SesameDvr.Storage.PreviewActualIndex, []},
+      {SesameDvr.Storage.PreviewActualIndexStartupMigration, []},
       {SesameDvr.Storage.CatalogJobStore, []},
       {SesameDvr.Ingest.ArchiveCommitQueue, []},
       {SesameDvr.Ingest.ArchiveCacheDropQueue, []},
