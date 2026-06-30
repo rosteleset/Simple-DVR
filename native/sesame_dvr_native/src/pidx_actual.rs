@@ -112,6 +112,12 @@ struct PreviewHourSummary {
     generation: u64,
 }
 
+#[derive(Clone)]
+struct LegacyMigrationHour {
+    path: String,
+    entries: Vec<PreviewEntry>,
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum PidxDiskBaselineState {
@@ -1843,8 +1849,13 @@ fn migrate_legacy_camera_if_needed(
         return;
     };
 
+    let legacy_camera_hour_keys = legacy_camera
+        .as_ref()
+        .map(|(_path, summaries)| summaries.keys().cloned().collect::<HashSet<_>>())
+        .unwrap_or_default();
+
     let mut grouped: HashMap<String, Vec<PreviewEntry>> = HashMap::new();
-    let mut legacy_hour_paths_by_day: HashMap<String, Vec<String>> = HashMap::new();
+    let mut legacy_hours_by_day: HashMap<String, Vec<LegacyMigrationHour>> = HashMap::new();
     let mut read_failures = 0_u64;
     for summary in summaries.values() {
         let preview_dir_abs = absolute_from_root(volume_root, &summary.preview_dir);
@@ -1854,21 +1865,33 @@ fn migrate_legacy_camera_if_needed(
             volume_root,
             camera,
         ) {
-            Ok(Some((legacy_hour_path, mut entries))) => {
+            Ok(Some((legacy_hour_path, entries))) => {
+                if !legacy_hour_entries_complete(summary, &entries) {
+                    read_failures = read_failures.saturating_add(1);
+                    continue;
+                }
+
                 if let Some(day_key) = day_key_from_hour_key(&summary.hour_key) {
-                    grouped
-                        .entry(day_key.clone())
-                        .or_default()
-                        .append(&mut entries);
-                    legacy_hour_paths_by_day
+                    let grouped_entries = grouped.entry(day_key.clone()).or_default();
+                    for entry in entries.iter().cloned() {
+                        upsert_entry(grouped_entries, entry);
+                    }
+                    legacy_hours_by_day
                         .entry(day_key)
                         .or_default()
-                        .push(legacy_hour_path);
+                        .push(LegacyMigrationHour {
+                            path: legacy_hour_path,
+                            entries,
+                        });
                 } else {
                     read_failures = read_failures.saturating_add(1);
                 }
             }
-            Ok(None) => {}
+            Ok(None) => {
+                if legacy_camera_hour_keys.contains(&summary.hour_key) {
+                    read_failures = read_failures.saturating_add(1);
+                }
+            }
             Err(_reason) => {
                 read_failures = read_failures.saturating_add(1);
             }
@@ -1879,6 +1902,12 @@ fn migrate_legacy_camera_if_needed(
     let mut write_failures = 0_u64;
     let mut migrated_legacy_hour_paths = Vec::new();
     for (day_key, mut entries) in grouped {
+        let legacy_hours = legacy_hours_by_day.remove(&day_key).unwrap_or_default();
+        if legacy_hours.is_empty() {
+            write_failures = write_failures.saturating_add(1);
+            continue;
+        }
+
         let path = preview_day_pidx_path(volume_root, camera, &day_key, writer_id);
         if let Ok((existing, _generation, _bytes)) =
             load_day_from_pidx(&path, volume_id, volume_root, writer_id, camera, &day_key)
@@ -1911,6 +1940,19 @@ fn migrate_legacy_camera_if_needed(
             write_failures = write_failures.saturating_add(1);
             continue;
         }
+        if !day_file_contains_legacy_hours(
+            &path,
+            volume_id,
+            volume_root,
+            writer_id,
+            camera,
+            &day_key,
+            &legacy_hours,
+        ) {
+            write_failures = write_failures.saturating_add(1);
+            continue;
+        }
+
         let mut day = empty_day_state(
             volume_id,
             volume_root,
@@ -1929,9 +1971,7 @@ fn migrate_legacy_camera_if_needed(
         state.days.insert(key.clone(), day);
         state.day_disk_mirror.remove(&key);
         migrated_days = migrated_days.saturating_add(1);
-        if let Some(paths) = legacy_hour_paths_by_day.remove(&day_key) {
-            migrated_legacy_hour_paths.extend(paths);
-        }
+        migrated_legacy_hour_paths.extend(legacy_hours.into_iter().map(|hour| hour.path));
     }
 
     let cleanup_failures = if read_failures == 0 && write_failures == 0 {
@@ -2079,6 +2119,53 @@ fn load_legacy_hour_previews_from_candidates(
         Some(error) => Err(error),
         None => Ok(None),
     }
+}
+
+fn legacy_hour_entries_complete(summary: &PreviewHourSummary, entries: &[PreviewEntry]) -> bool {
+    let mp4 = entries
+        .iter()
+        .filter(|entry| preview_entry_present(entry) && entry.format == "mp4")
+        .count() as u64;
+    let jpg = entries
+        .iter()
+        .filter(|entry| preview_entry_present(entry) && entry.format == "jpg")
+        .count() as u64;
+
+    if summary.counts_mp4 == 0 && summary.counts_jpg == 0 {
+        return mp4.saturating_add(jpg) > 0;
+    }
+
+    mp4 >= summary.counts_mp4 && jpg >= summary.counts_jpg
+}
+
+fn day_file_contains_legacy_hours(
+    path: &str,
+    volume_id: &str,
+    volume_root: &str,
+    writer_id: &str,
+    camera: &str,
+    day_key: &str,
+    legacy_hours: &[LegacyMigrationHour],
+) -> bool {
+    let Ok((written, _generation, _bytes)) =
+        load_day_from_pidx(path, volume_id, volume_root, writer_id, camera, day_key)
+    else {
+        return false;
+    };
+
+    let written_keys = written
+        .entries
+        .iter()
+        .map(preview_entry_key)
+        .collect::<HashSet<_>>();
+
+    legacy_hours.iter().all(|hour| {
+        !hour.entries.is_empty()
+            && hour
+                .entries
+                .iter()
+                .all(|entry| written_keys.contains(&preview_entry_key(entry)))
+    })
 }
 
 fn cleanup_migrated_legacy_pidx_files(

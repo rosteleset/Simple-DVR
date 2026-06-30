@@ -309,6 +309,71 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     assert map_get(actual, :migratedLegacyDays, 0) >= 1
   end
 
+  test "legacy migration keeps hourly PIDX when migrated entries do not satisfy summary counts",
+       %{
+         root: root
+       } do
+    volume = %Volume{id: "pidx-legacy-partial", root: Path.join(root, "a")}
+    camera = "cam-legacy-partial"
+    hour_key = "2026/05/09/12"
+    unix_ms = 1_778_342_417_000
+    writer_id = HourIndex.writer_id_for_volume(volume)
+
+    preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
+    relative_preview_path = Path.relative_to(preview_path, volume.root)
+    preview_dir = Path.dirname(relative_preview_path)
+    legacy_camera_path = legacy_camera_term_path(volume, camera)
+    legacy_hour_path = legacy_hour_pidx_path(volume, camera, hour_key)
+
+    write_legacy_hour_pidx(legacy_hour_path, %{
+      type: :snapshot,
+      index: %{
+        previews: [
+          %{
+            unix_ms: unix_ms,
+            format: :jpg,
+            path: relative_preview_path,
+            status: :ready,
+            size: 7,
+            settings_hash: "legacy"
+          }
+        ]
+      }
+    })
+
+    write_legacy_camera_term(legacy_camera_path, %{
+      version: 1,
+      volume_id: volume.id,
+      writer_id: writer_id,
+      camera: camera,
+      hours: %{
+        hour_key => [
+          %{
+            hour_key: hour_key,
+            preview_dir: preview_dir,
+            counts: %{jpg: 2, mp4: 0},
+            from_unix_ms: unix_ms,
+            to_unix_ms: unix_ms
+          }
+        ]
+      }
+    })
+
+    assert {:ok, camera_index} = PreviewActualIndex.camera_snapshot(volume, camera)
+    assert map_get(camera_index, :hours, %{}) == %{}
+
+    refute File.exists?(day_pidx_path(volume, camera, hour_key))
+    assert File.exists?(legacy_camera_path)
+    assert File.exists?(legacy_hour_path)
+
+    assert PreviewActualIndex.nearest_preview_path(
+             storage_config(volume),
+             camera,
+             div(unix_ms, 1_000),
+             :jpg
+           ) == {:error, :preview_not_found}
+  end
+
   test "preview lookup does not scan filesystem before explicit PIDX rebuild", %{root: root} do
     volume = %Volume{id: "pidx-miss", root: Path.join(root, "a")}
     camera = "cam-miss"
