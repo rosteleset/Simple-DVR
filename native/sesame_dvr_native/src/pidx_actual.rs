@@ -2080,15 +2080,10 @@ fn prepare_legacy_camera_migration(
 ) -> PreparedLegacyMigration {
     let legacy_camera =
         load_legacy_camera_summaries_from_candidates(env, volume_root, camera, writer_id);
-    let legacy_camera_file_present =
-        legacy_camera.is_none() && legacy_camera_index_present(volume_root, camera, writer_id);
-    let legacy_camera_path = legacy_camera
-        .as_ref()
-        .map(|(path, _summaries)| path.clone());
-    let mut summaries = legacy_camera
-        .as_ref()
-        .map(|(_path, summaries)| summaries.clone())
-        .unwrap_or_default();
+    let legacy_camera_file_present = legacy_camera.paths.is_empty()
+        && legacy_camera_index_present(volume_root, camera, writer_id);
+    let legacy_camera_path = legacy_camera.paths.first().cloned();
+    let mut summaries = legacy_camera.summaries;
 
     for (hour_key, summary) in load_cidx_hour_summaries(volume_id, volume_root, camera, writer_id) {
         summaries.entry(hour_key).or_insert(summary);
@@ -2116,7 +2111,7 @@ fn prepare_legacy_camera_migration(
     let mut grouped: HashMap<String, Vec<PreviewEntry>> = HashMap::new();
     let mut legacy_hours_by_day: HashMap<String, Vec<LegacyMigrationHour>> = HashMap::new();
     let mut legacy_paths = Vec::new();
-    if let Some(path) = legacy_camera_path.as_ref() {
+    for path in legacy_camera.paths.iter() {
         push_unique(&mut legacy_paths, path.clone());
     }
     let mut read_failures = 0_u64;
@@ -2292,18 +2287,33 @@ fn insert_cidx_hour_summary(
         });
 }
 
+struct LegacyCameraSummaries {
+    paths: Vec<String>,
+    summaries: HashMap<String, PreviewHourSummary>,
+}
+
 fn load_legacy_camera_summaries_from_candidates(
     env: Env<'_>,
     volume_root: &str,
     camera: &str,
     writer_id: &str,
-) -> Option<(String, HashMap<String, PreviewHourSummary>)> {
+) -> LegacyCameraSummaries {
+    let mut paths = Vec::new();
+    let mut merged = HashMap::new();
+
     for path in legacy_preview_camera_paths(volume_root, camera, writer_id) {
         if let Ok(summaries) = load_legacy_camera_summaries(env, &path, writer_id) {
-            return Some((path, summaries));
+            push_unique(&mut paths, path);
+            for (hour_key, summary) in summaries {
+                merged.insert(hour_key, summary);
+            }
         }
     }
-    None
+
+    LegacyCameraSummaries {
+        paths,
+        summaries: merged,
+    }
 }
 
 fn legacy_camera_index_present(volume_root: &str, camera: &str, writer_id: &str) -> bool {

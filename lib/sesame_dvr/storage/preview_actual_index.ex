@@ -505,12 +505,8 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
   end
 
   def handle_call({:flush, opts}, from, state) do
-    if materialization_paused?(opts) do
-      {:reply, {:error, :pidx_startup_migration_running}, note_materialization_paused(state)}
-    else
-      state = %{state | flush_waiters: [from | state.flush_waiters]}
-      {:noreply, maybe_start_worker(state, opts)}
-    end
+    state = %{state | flush_waiters: [from | state.flush_waiters]}
+    {:noreply, maybe_start_worker(state, opts)}
   end
 
   @impl true
@@ -626,13 +622,9 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
   end
 
   defp materialize_pending(opts) do
-    if materialization_paused?(opts) do
-      paused_materialize_result()
-    else
-      started = System.monotonic_time(:millisecond)
-      result = do_materialize_pending(materializer_limit(opts), opts, empty_materialize_result())
-      Map.put(result, :batchMs, System.monotonic_time(:millisecond) - started)
-    end
+    started = System.monotonic_time(:millisecond)
+    result = do_materialize_pending(materializer_limit(opts), opts, empty_materialize_result())
+    Map.put(result, :batchMs, System.monotonic_time(:millisecond) - started)
   end
 
   defp do_materialize_pending(limit, opts, acc) do
@@ -656,13 +648,7 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
 
   defp maybe_start_worker(%{running_pid: pid} = state, _opts) when is_pid(pid), do: state
 
-  defp maybe_start_worker(state, opts) do
-    if materialization_paused?(opts) do
-      note_materialization_paused(state)
-    else
-      start_materialize_worker(state, opts)
-    end
-  end
+  defp maybe_start_worker(state, opts), do: start_materialize_worker(state, opts)
 
   defp start_materialize_worker(state, opts) do
     parent = self()
@@ -729,11 +715,7 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
   end
 
   defp merge_materialize_result(state, result) do
-    if native_get(result, :paused, false) do
-      note_materialization_paused(state)
-    else
-      do_merge_materialize_result(state, result)
-    end
+    do_merge_materialize_result(state, result)
   end
 
   defp do_merge_materialize_result(state, result) do
@@ -745,15 +727,6 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
       |> Map.put(:lastBatchMs, native_get(result, :batchMs, 0))
       |> Map.update!(:maxBatchMs, &max(&1, native_get(result, :batchMs, 0)))
       |> Map.put(:lastError, result_errors(result))
-
-    %{state | counters: counters}
-  end
-
-  defp note_materialization_paused(state) do
-    counters =
-      state.counters
-      |> Map.update!(:materializationPaused, &(&1 + 1))
-      |> Map.put(:lastPauseReason, "pidx_startup_migration")
 
     %{state | counters: counters}
   end
@@ -779,7 +752,6 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
 
   defp flush_result(%{} = result) do
     cond do
-      native_get(result, :paused, false) -> {:error, :pidx_startup_migration_running}
       native_get(result, :failed, 0) == 0 -> :ok
       true -> {:error, {:pidx_materialize_failed, native_get(result, :errors, [])}}
     end
@@ -909,19 +881,6 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
 
   defp pending_count(_materializer), do: 0
 
-  defp materialization_paused?(opts) do
-    not Keyword.get(opts, :startup_migration, false) and
-      startup_migration_blocks_materialization?()
-  end
-
-  defp startup_migration_blocks_materialization? do
-    case PreviewActualIndexStartupMigration.status() do
-      %{status: status} when status in [:ok, :not_started, "ok", "not_started"] -> false
-      %{status: _status} -> true
-      _other -> true
-    end
-  end
-
   defp native_result_to_ok(%{} = result) do
     case native_get(result, :status) do
       "ok" -> :ok
@@ -949,12 +908,6 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
 
   defp empty_materialize_result do
     %{attempted: 0, written: 0, failed: 0, errors: [], batchMs: 0}
-  end
-
-  defp paused_materialize_result do
-    empty_materialize_result()
-    |> Map.put(:paused, true)
-    |> Map.put(:pauseReason, "pidx_startup_migration")
   end
 
   defp result_errors(%{} = result) do

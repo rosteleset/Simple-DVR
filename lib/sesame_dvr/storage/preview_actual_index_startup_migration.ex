@@ -308,11 +308,8 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
     |> ArchiveStorage.volumes()
     |> Enum.filter(&volume_enabled?/1)
     |> Enum.flat_map(&legacy_camera_index_candidates_for_volume(&1, progress))
-    |> Enum.uniq_by(fn candidate ->
-      {candidate.volume.id, candidate.volume.root, candidate.camera, candidate.writer_id}
-    end)
     |> Enum.sort_by(fn candidate ->
-      {candidate.volume.id, candidate.camera, candidate.writer_id}
+      {candidate.volume.id, candidate.camera, candidate.path}
     end)
   end
 
@@ -352,7 +349,10 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
       |> Enum.uniq()
       |> Enum.sort()
 
-    candidates = Enum.flat_map(paths, &candidate_from_path(volume, segments_root, &1, progress))
+    candidates =
+      paths
+      |> Enum.flat_map(&candidate_from_path(volume, segments_root, &1, progress))
+      |> group_camera_candidates()
 
     Logger.info(
       "PreviewActualIndex startup migration candidate scan volume completed " <>
@@ -370,6 +370,36 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
     })
 
     candidates
+  end
+
+  defp group_camera_candidates(candidates) do
+    candidates
+    |> Enum.group_by(fn candidate ->
+      {candidate.volume.id, candidate.volume.root, candidate.camera}
+    end)
+    |> Enum.map(fn {_key, grouped} ->
+      grouped = Enum.sort_by(grouped, &{&1.writer_id, &1.path})
+      first = hd(grouped)
+      writer_ids = grouped |> Enum.map(& &1.writer_id) |> Enum.uniq()
+      paths = grouped |> Enum.map(& &1.path) |> Enum.uniq() |> Enum.sort()
+
+      residual_paths =
+        grouped
+        |> Enum.flat_map(&Map.get(&1, :residual_paths, []))
+        |> Enum.uniq()
+        |> Enum.sort()
+
+      %{
+        volume: first.volume,
+        camera: first.camera,
+        writer_id: Enum.join(writer_ids, ","),
+        writer_ids: writer_ids,
+        path: first.path,
+        paths: paths,
+        legacy_indexes: grouped,
+        residual_paths: residual_paths
+      }
+    end)
   end
 
   defp candidate_from_path(%Volume{} = volume, segments_root, path, progress) do
@@ -959,16 +989,13 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
         "volume_id=#{volume.id} camera=#{camera} path=#{candidate.path}"
     )
 
-    preview_opts =
-      opts
-      |> Keyword.take([:pidx_actual_ttl_ms, :pidx_disk_mirror_ttl_ms])
-      |> Keyword.put(:writer_id, writer_id)
+    writer_ids = candidate_writer_ids(candidate)
 
-    case PreviewActualIndex.migrate_legacy_camera(volume, camera, preview_opts) do
-      {:ok, result} ->
-        hours = native_get(result, :hours, 0)
-        migrated_days = native_get(result, :migratedDays, 0)
-        legacy_paths = native_get(result, :legacyPaths, [])
+    case migrate_candidate_writer_ids(volume, camera, writer_ids, opts) do
+      {:ok, native_results} ->
+        hours = Enum.reduce(native_results, 0, &(&2 + native_get(&1, :hours, 0)))
+        migrated_days = Enum.reduce(native_results, 0, &(&2 + native_get(&1, :migratedDays, 0)))
+        legacy_paths = Enum.flat_map(native_results, &native_get(&1, :legacyPaths, []))
 
         quarantine =
           candidate
@@ -996,8 +1023,8 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
 
         Logger.info(
           "PreviewActualIndex startup migration migrate candidate completed " <>
-            "volume_id=#{volume.id} camera=#{camera} hours=#{hours} days=#{migrated_days} " <>
-            "quarantined=#{quarantine.files}"
+            "volume_id=#{volume.id} camera=#{camera} writers=#{length(writer_ids)} " <>
+            "hours=#{hours} days=#{migrated_days} quarantined=#{quarantine.files}"
         )
 
         {:ok,
@@ -1006,7 +1033,9 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
            root: volume.root,
            camera: camera,
            writer_id: writer_id,
+           writer_ids: writer_ids,
            path: candidate.path,
+           paths: Map.get(candidate, :paths, [candidate.path]),
            hours: hours,
            days: migrated_days,
            quarantined: quarantine.files,
@@ -1030,10 +1059,43 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
     |> quarantine_residual_legacy_indexes(opts)
   end
 
+  defp migrate_candidate_writer_ids(volume, camera, writer_ids, opts) do
+    writer_ids
+    |> Enum.reduce_while({:ok, []}, fn writer_id, {:ok, results} ->
+      preview_opts =
+        opts
+        |> Keyword.take([:pidx_actual_ttl_ms, :pidx_disk_mirror_ttl_ms])
+        |> Keyword.put(:writer_id, writer_id)
+
+      case PreviewActualIndex.migrate_legacy_camera(volume, camera, preview_opts) do
+        {:ok, result} -> {:cont, {:ok, [result | results]}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
+    |> case do
+      {:ok, results} -> {:ok, Enum.reverse(results)}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp candidate_writer_ids(%{writer_ids: writer_ids})
+       when is_list(writer_ids) and writer_ids != [] do
+    writer_ids
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq()
+  end
+
+  defp candidate_writer_ids(%{writer_id: writer_id}), do: [writer_id]
+
   defp candidate_with_native_legacy_paths(candidate, paths) do
     case paths do
       paths when is_list(paths) and paths != [] ->
-        Map.put(candidate, :residual_paths, paths)
+        residual_paths =
+          (Map.get(candidate, :residual_paths, []) ++ paths)
+          |> Enum.uniq()
+          |> Enum.sort()
+
+        Map.put(candidate, :residual_paths, residual_paths)
 
       _other ->
         candidate
