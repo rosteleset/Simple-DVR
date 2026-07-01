@@ -14198,6 +14198,10 @@ extern "C" fn ingest_interrupt_callback(opaque: *mut libc::c_void) -> libc::c_in
         return 1;
     }
 
+    if shared.stats.lossy_input {
+        return 0;
+    }
+
     if input_watchdog_timed_out(shared, unix_epoch_ms()) {
         shared.input_watchdog_abort.store(true, Ordering::Relaxed);
         return 1;
@@ -14272,6 +14276,19 @@ fn retry_hls_playlist_eof(config: &IngestConfig, shared: &SharedState) -> Result
     Ok(true)
 }
 
+fn retry_recoverable_lossy_input_eof(config: &IngestConfig, shared: &SharedState) -> bool {
+    if !config.lossy_input || shared.stop.load(Ordering::Relaxed) {
+        return false;
+    }
+
+    shared
+        .stats
+        .input_recoverable_read_errors
+        .fetch_add(1, Ordering::Relaxed);
+    thread::sleep(Duration::from_millis(LOSSY_INPUT_READ_RETRY_DELAY_MS));
+    true
+}
+
 fn read_input_packet(
     ictx: &mut format::context::Input,
 ) -> Result<Option<(usize, Packet)>, ffmpeg::Error> {
@@ -14315,11 +14332,11 @@ fn retry_recoverable_lossy_input_read_error(
         return false;
     }
 
-    if input_watchdog_aborted(shared) || input_watchdog_timed_out(shared, unix_epoch_ms()) {
-        shared.input_watchdog_abort.store(true, Ordering::Relaxed);
+    if shared.stop.load(Ordering::Relaxed) {
         return false;
     }
 
+    shared.input_watchdog_abort.store(false, Ordering::Relaxed);
     shared
         .stats
         .input_recoverable_read_errors
@@ -15176,6 +15193,10 @@ fn run_ingest_once(config: IngestConfig, shared: Arc<SharedState>) -> Result<(),
                 }
             }
 
+            if retry_recoverable_lossy_input_eof(&config, &shared) {
+                continue;
+            }
+
             if let Some(reason) = input_eof_reason(&config, &shared) {
                 ingest_result = Err(reason);
             }
@@ -15302,6 +15323,10 @@ fn probe_output_video_header_before_write(
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(reason) => return Err(reason),
+            }
+
+            if retry_recoverable_lossy_input_eof(config, shared) {
+                continue;
             }
 
             if let Some(reason) = input_eof_reason(config, shared) {
@@ -16385,6 +16410,10 @@ fn run_archive_fmp4_direct(
                 }
             }
 
+            if retry_recoverable_lossy_input_eof(&config, &shared) {
+                continue;
+            }
+
             if let Some(reason) = input_eof_reason(&config, &shared) {
                 ingest_result = Err(reason);
             }
@@ -16613,6 +16642,10 @@ fn run_archive_fmp4_discard(
                     ingest_result = Err(reason);
                     break;
                 }
+            }
+
+            if retry_recoverable_lossy_input_eof(&config, &shared) {
+                continue;
             }
 
             if let Some(reason) = input_eof_reason(&config, &shared) {
@@ -16998,6 +17031,10 @@ fn probe_output_aac_header_before_write(
                 Ok(true) => continue,
                 Ok(false) => {}
                 Err(reason) => return Err(reason),
+            }
+
+            if retry_recoverable_lossy_input_eof(config, shared) {
+                continue;
             }
 
             if let Some(reason) = input_eof_reason(config, shared) {
@@ -27903,6 +27940,44 @@ mod tests {
             &config,
             "write_header_failed:Invalid argument"
         ));
+    }
+
+    #[test]
+    fn lossy_udp_eio_retry_ignores_native_watchdog_timeout() {
+        let config = ingest_config("udp://233.166.192.90:1234", true);
+        let shared = shared_state(&config);
+        let now_ms = unix_epoch_ms();
+
+        shared.stats.started_unix_ms.store(
+            now_ms.saturating_sub(INGEST_NO_PACKET_OPEN_TIMEOUT_MS + 5_000),
+            Ordering::Relaxed,
+        );
+        shared.input_watchdog_reset_unix_ms.store(
+            now_ms.saturating_sub(INGEST_NO_PACKET_OPEN_TIMEOUT_MS + 5_000),
+            Ordering::Relaxed,
+        );
+
+        let error = ffmpeg::Error::Other {
+            errno: ffi::AVERROR(libc::EIO),
+        };
+
+        assert!(config.lossy_input);
+        assert!(input_watchdog_timed_out(&shared, now_ms));
+        assert!(retry_recoverable_lossy_input_read_error(
+            &config, &shared, &error
+        ));
+        assert!(!input_watchdog_aborted(&shared));
+    }
+
+    #[test]
+    fn lossy_udp_eof_retries_until_explicit_stop() {
+        let config = ingest_config("udp://233.166.192.90:1234", true);
+        let shared = shared_state(&config);
+
+        assert!(retry_recoverable_lossy_input_eof(&config, &shared));
+
+        shared.stop.store(true, Ordering::Relaxed);
+        assert!(!retry_recoverable_lossy_input_eof(&config, &shared));
     }
 
     #[test]
