@@ -145,7 +145,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
            int_value(config, :actual_index_hidx_materializer_limit, 256),
            int_value(config, :actual_index_hidx_actual_tail_ttl_ms, 0),
            int_value(config, :actual_index_hidx_disk_mirror_ttl_ms, 0),
-           int_value(config, :actual_index_cidx_actual_ttl_ms, 0)
+           bool_value(config, :actual_index_cidx_recovery_hint_enabled, true)
          ) do
       :ok -> :ok
       other -> {:error, other}
@@ -177,7 +177,6 @@ defmodule SesameDvr.Native.FFmpegIngest do
            int_value(config, :actual_index_hidx_materializer_limit, 256),
            int_value(config, :actual_index_hidx_actual_tail_ttl_ms, 0),
            int_value(config, :actual_index_hidx_disk_mirror_ttl_ms, 0),
-           int_value(config, :actual_index_cidx_actual_ttl_ms, 0),
            int_value(config, :actual_index_cidx_materializer_limit, 512)
          ) do
       %{} = result -> result
@@ -708,8 +707,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
         hour_key,
         generation,
         disk_header \\ nil,
-        hidx_disk_mirror_ttl_ms \\ 0,
-        cidx_actual_ttl_ms \\ 0
+        hidx_disk_mirror_ttl_ms \\ 0
       ) do
     nif_actual_index_hidx_ack_materialized(
       to_string(volume_id || ""),
@@ -717,8 +715,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
       to_string(hour_key || ""),
       normalize_int(generation, 0),
       normalize_hidx_header_context(disk_header),
-      normalize_int(hidx_disk_mirror_ttl_ms, 0),
-      normalize_int(cidx_actual_ttl_ms, 0)
+      normalize_int(hidx_disk_mirror_ttl_ms, 0)
     )
   rescue
     _error -> false
@@ -2730,7 +2727,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _limit,
          _hidx_actual_tail_ttl_ms,
          _hidx_disk_mirror_ttl_ms,
-         _cidx_actual_ttl_ms
+         _cidx_recovery_hint_enabled
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 
@@ -2742,7 +2739,6 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _hidx_limit,
          _hidx_actual_tail_ttl_ms,
          _hidx_disk_mirror_ttl_ms,
-         _cidx_actual_ttl_ms,
          _cidx_limit
        ),
        do: :erlang.nif_error(:nif_not_loaded)
@@ -2965,8 +2961,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _hour_key,
          _generation,
          _disk_header,
-         _hidx_disk_mirror_ttl_ms,
-         _cidx_actual_ttl_ms
+         _hidx_disk_mirror_ttl_ms
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 

@@ -29,6 +29,7 @@ defmodule SesameDvr.Storage.ActualIndexState do
   @default_hidx_materializer_enabled true
   @default_hidx_materializer_interval_ms 2_000
   @default_hidx_materializer_limit 256
+  @default_cidx_recovery_hint_enabled true
   @default_cidx_materializer_enabled true
   @default_cidx_materializer_interval_ms 5_000
   @default_cidx_materializer_limit 512
@@ -84,7 +85,7 @@ defmodule SesameDvr.Storage.ActualIndexState do
       actual_index_hidx_materializer_limit: hidx_materializer_limit(),
       actual_index_hidx_actual_tail_ttl_ms: hidx_actual_tail_ttl_ms(),
       actual_index_hidx_disk_mirror_ttl_ms: hidx_disk_mirror_ttl_ms(),
-      actual_index_cidx_actual_ttl_ms: cidx_actual_ttl_ms()
+      actual_index_cidx_recovery_hint_enabled: cidx_recovery_hint_enabled?()
     }
   end
 
@@ -1020,8 +1021,7 @@ defmodule SesameDvr.Storage.ActualIndexState do
         hour_key,
         generation,
         disk_header,
-        hidx_disk_mirror_ttl_ms(),
-        cidx_actual_ttl_ms()
+        hidx_disk_mirror_ttl_ms()
       )
 
     result
@@ -1286,6 +1286,13 @@ defmodule SesameDvr.Storage.ActualIndexState do
       :actual_index_hidx_materializer_limit,
       @default_hidx_materializer_limit,
       0
+    )
+  end
+
+  defp cidx_recovery_hint_enabled? do
+    RuntimeEnv.app_env_bool(
+      :actual_index_cidx_recovery_hint_enabled,
+      @default_cidx_recovery_hint_enabled
     )
   end
 

@@ -956,6 +956,13 @@ defmodule SesameDvr.RuntimeTuning do
       apply: :app_env
     },
     %{
+      key: "actual_index_cidx_recovery_hint_enabled",
+      label: "CIDX recovery hint journal enabled",
+      type: :boolean,
+      default: true,
+      apply: :app_env
+    },
+    %{
       key: "actual_index_cidx_materializer_enabled",
       label: "CIDX materializer enabled",
       type: :boolean,
@@ -1233,8 +1240,10 @@ defmodule SesameDvr.RuntimeTuning do
       "Минимальная частота wakeup native HIDX materializer scheduler. Он также просыпается раньше по internal notify от Actual.",
     "actualIndexState.actual_index_hidx_materializer_limit" =>
       "Сколько dirty HIDX hours брать за один проход. 0 означает без лимита.",
+    "actualIndexState.actual_index_cidx_recovery_hint_enabled" =>
+      "Включает запись CIDX recovery hint journal из native indexed delete/HIDX writer paths. При выключении новые hint-фреймы не пишутся; существующие recovery files всё ещё могут быть replay/cleanup.",
     "actualIndexState.actual_index_cidx_materializer_enabled" =>
-      "Включает native CIDX materializer scheduler. Выключайте только для диагностики: CIDX disk mirror перестанет догонять HIDX materialized changes.",
+      "Включает native CIDX materializer scheduler. Выключайте только для диагностики: CIDX disk mirror перестанет догонять изменения CIDX Actual.",
     "actualIndexState.actual_index_cidx_materializer_interval_ms" =>
       "Минимальная частота wakeup native CIDX materializer scheduler. Он также может просыпаться раньше по internal notify.",
     "actualIndexState.actual_index_cidx_materializer_limit" =>

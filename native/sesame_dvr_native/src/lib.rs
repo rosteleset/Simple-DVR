@@ -7858,7 +7858,7 @@ fn nif_actual_index_configure_hidx_materializer(
     limit: u64,
     hidx_actual_tail_ttl_ms: i64,
     hidx_disk_mirror_ttl_ms: i64,
-    cidx_actual_ttl_ms: i64,
+    cidx_recovery_hint_enabled: bool,
 ) -> Atom {
     actual_index_state::configure_hidx_materializer(
         enabled,
@@ -7866,7 +7866,7 @@ fn nif_actual_index_configure_hidx_materializer(
         limit,
         hidx_actual_tail_ttl_ms,
         hidx_disk_mirror_ttl_ms,
-        cidx_actual_ttl_ms,
+        cidx_recovery_hint_enabled,
     );
     atoms::ok()
 }
@@ -7888,7 +7888,6 @@ fn nif_actual_index_drain_materializers<'a>(
     hidx_limit: u64,
     hidx_actual_tail_ttl_ms: i64,
     hidx_disk_mirror_ttl_ms: i64,
-    cidx_actual_ttl_ms: i64,
     cidx_limit: u64,
 ) -> NifResult<Term<'a>> {
     actual_index_state::drain_materializers_term(
@@ -7897,7 +7896,6 @@ fn nif_actual_index_drain_materializers<'a>(
         hidx_limit,
         hidx_actual_tail_ttl_ms,
         hidx_disk_mirror_ttl_ms,
-        cidx_actual_ttl_ms,
         cidx_limit,
     )
 }
@@ -8441,7 +8439,6 @@ fn nif_actual_index_hidx_ack_materialized(
     generation: u64,
     disk_header: Term,
     hidx_disk_mirror_ttl_ms: i64,
-    cidx_actual_ttl_ms: i64,
 ) -> bool {
     actual_index_state::hidx_ack_materialized(
         volume_id,
@@ -8450,7 +8447,6 @@ fn nif_actual_index_hidx_ack_materialized(
         generation,
         actual_index_state::hidx_header_from_term(disk_header),
         hidx_disk_mirror_ttl_ms,
-        cidx_actual_ttl_ms,
     )
 }
 
