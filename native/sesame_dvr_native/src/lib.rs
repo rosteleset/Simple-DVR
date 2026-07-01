@@ -7905,6 +7905,11 @@ fn nif_actual_index_drain_materializers<'a>(
     )
 }
 
+// Plain (non-dirty) NIF. The durable-commit path no longer reads any index from disk:
+// both the HIDX and CIDX on-disk baselines are now cold-loaded by their materializers off
+// the BEAM schedulers (see actual_index_state::segment_committed and *_materialize_pending).
+// What remains here is bounded in-memory work under short-held mutexes, so dirty-IO
+// scheduling would only add latency and make every commit contend with real dirty-IO NIFs.
 #[rustler::nif]
 fn nif_actual_index_segment_committed(
     volume_id: String,

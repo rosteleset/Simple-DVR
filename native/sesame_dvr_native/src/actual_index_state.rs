@@ -7,7 +7,7 @@ use std::hash::Hash;
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -152,7 +152,6 @@ struct ActualHourState {
     hour_path: String,
     hidx_path: String,
     layout: u16,
-    segments: HashMap<String, SegmentRecord>,
     generation: u64,
     dirty_hidx: bool,
     disk_generation: u64,
@@ -167,6 +166,35 @@ struct ActualHourState {
     is_head: bool,
     deleted: bool,
     updated_ms: i64,
+    // Behind an Arc so cloning an ActualHourState (e.g. the materializer's per-candidate
+    // snapshot under HIDX_STATE) is O(1) — a refcount bump — instead of deep-copying every
+    // SegmentRecord under the global lock. Mutations go through `Arc::make_mut`, which
+    // copies-on-write only when a snapshot clone is still alive, so the common case stays
+    // allocation-free. Reads use Deref transparently.
+    segments: Arc<HashMap<String, SegmentRecord>>,
+    // Cached present-segment aggregates for `hour_summary`. `None` means "dirty":
+    // the next read recomputes it from `segments`. Maintained incrementally on the
+    // monotonic commit fast-path and invalidated by every segment mutation so the
+    // hottest path (segment_committed) avoids re-sorting the whole hour each commit.
+    summary_cache: Option<HourPresentSummary>,
+}
+
+// Derived aggregates over the Present segments of an hour (plus the whole-hour
+// `durable_any` count). Everything else in `HourSummary` is read live from the hour.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct HourPresentSummary {
+    count: u64,
+    bytes: u64,
+    // Number of segments (any status) whose `durable_indexed` flag is set. Segment
+    // durable flags/bytes/unix are immutable after insert, so this only changes on
+    // insert/remove — both of which are covered by fast-append or cache invalidation.
+    durable_any: u64,
+    from_unix_ms: Option<i64>,
+    to_unix_ms: Option<i64>,
+    ranges: Vec<RangeRecord>,
+    // Largest (unix_ms, segment_id) among Present segments — used to detect whether a
+    // freshly committed segment is a strictly-monotonic append (the O(1) fast-path).
+    max_key: Option<(i64, String)>,
 }
 
 #[derive(Clone)]
@@ -194,7 +222,7 @@ enum HidxMaterializationStatus {
     Materialized,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 struct RangeRecord {
     from: i64,
     duration: i64,
@@ -1209,6 +1237,12 @@ static HIDX_ACTUAL_LOCKS: Lazy<KeyLockPool<HourKey>> = Lazy::new(KeyLockPool::ne
 static CIDX_ACTUAL_LOCKS: Lazy<KeyLockPool<CameraKey>> = Lazy::new(KeyLockPool::new);
 static GENERATION: AtomicU64 = AtomicU64::new(1);
 static CIDX_RECOVERY_HINT_COUNTER: AtomicU64 = AtomicU64::new(1);
+// Live CIDX Actual TTL, captured from the commit path (the authoritative caller) so the HIDX
+// and CIDX materializers' deferred baseline cold-loads reconcile the CIDX summary with the
+// correct TTL instead of borrowing an unrelated TTL. Seeded with the same 2h default the Elixir
+// config uses; the first commit overwrites it, and a cold-load only ever matters once commits
+// (hence dirty cameras/hours) exist, so the value is authoritative by the time it is read.
+static MATERIALIZER_CIDX_ACTUAL_TTL_MS: AtomicI64 = AtomicI64::new(2 * 60 * 60 * 1_000);
 static CIDX_RECOVERY_HINT_KEYS: Lazy<Mutex<HashSet<String>>> =
     Lazy::new(|| Mutex::new(HashSet::new()));
 static CIDX_RECOVERY_HINT_ACTIVE_PATHS: Lazy<Mutex<HashMap<String, PathBuf>>> =
@@ -2050,7 +2084,7 @@ fn assign_missing_hidx_seq(hour: &mut ActualHourState, now: i64) -> bool {
     missing.sort();
     let mut next_seq = hidx_next_seq_for_hour(hour);
     for (_unix_ms, segment_id) in missing {
-        if let Some(segment) = hour.segments.get_mut(&segment_id) {
+        if let Some(segment) = Arc::make_mut(&mut hour.segments).get_mut(&segment_id) {
             if segment.hidx_seq == 0 {
                 segment.hidx_seq = next_seq;
                 segment.updated_ms = now;
@@ -2167,7 +2201,7 @@ fn new_actual_hour_state(
         hour_path,
         hidx_path,
         layout,
-        segments: HashMap::new(),
+        segments: Arc::new(HashMap::new()),
         generation,
         dirty_hidx: false,
         disk_generation: 0,
@@ -2182,6 +2216,7 @@ fn new_actual_hour_state(
         is_head,
         deleted: false,
         updated_ms,
+        summary_cache: None,
     }
 }
 
@@ -2295,6 +2330,10 @@ pub fn segment_committed(
         return;
     }
 
+    // Publish the live CIDX Actual TTL so the HIDX materializer's deferred baseline cold-load
+    // reconciles the CIDX summary with the correct TTL (see MATERIALIZER_CIDX_ACTUAL_TTL_MS).
+    MATERIALIZER_CIDX_ACTUAL_TTL_MS.store(cidx_actual_ttl_ms, Ordering::Relaxed);
+
     let now_ms = now_ms();
     let is_head = is_head_loaded_from(&loaded_from);
     let layout = hidx_layout_code_from_str(&layout);
@@ -2329,34 +2368,12 @@ pub fn segment_committed(
     let hidx_lock = HIDX_ACTUAL_LOCKS.lock_for(&hour_key_struct);
     let _hidx_guard = hidx_lock.lock().unwrap();
 
-    if durable_indexed {
-        ensure_hidx_disk_baseline_known(
-            hour_key_struct.clone(),
-            volume_id.clone(),
-            camera.clone(),
-            hour_key.clone(),
-            volume_root.clone(),
-            hour_path.clone(),
-            hidx_path.clone(),
-            hidx_actual_ttl_ms,
-            TTL_INFINITY_MS,
-            cidx_actual_ttl_ms,
-            now_ms,
-        );
-    }
-    if durable_indexed {
-        ensure_cidx_disk_baseline_known(
-            camera_key.clone(),
-            volume_id.clone(),
-            camera.clone(),
-            volume_root.clone(),
-            camera_path_from_volume_root(&volume_root, &camera),
-            cidx_path.clone(),
-            now_ms,
-            cidx_actual_ttl_ms,
-            TTL_INFINITY_MS,
-        );
-    }
+    // NOTE: neither the HIDX nor the CIDX on-disk baseline is read here. Reading either inline
+    // could block a scheduler on fs::read on the hot commit path. Instead the segment is
+    // recorded into Actual with an Unknown baseline (HIDX seq stays 0 = "pending"), and the
+    // respective materializer cold-loads + reconciles the baseline off the BEAM schedulers
+    // before it diffs the hour/camera (see hidx_materialize_pending / cidx_materialize_pending
+    // and hidx_hour_ready_for_materialization / cidx_camera_ready_for_materialization).
 
     let (mut hour, mut camera_state, mut cidx_mirror) = {
         let mut hidx_state = HIDX_STATE.lock().unwrap();
@@ -2414,11 +2431,13 @@ pub fn segment_committed(
     };
     assign_missing_hidx_seq(&mut hour, now_ms);
     let hidx_seq = hidx_seq_for_committed_segment(&hour, &segment_id, durable_indexed);
-    hour.segments.insert(
-        segment_id.clone(),
-        SegmentRecord {
-            segment_id,
-            path,
+    let commit_segment_id = segment_id.clone();
+    let replaced_existing = Arc::make_mut(&mut hour.segments)
+        .insert(
+            segment_id.clone(),
+            SegmentRecord {
+                segment_id,
+                path,
             unix_ms,
             has_duration: duration_ms > 0,
             duration_ms,
@@ -2439,6 +2458,16 @@ pub fn segment_committed(
             delete_task_id: None,
             updated_ms: now_ms,
         },
+        )
+        .is_some();
+    apply_commit_to_summary_cache(
+        &mut hour,
+        &commit_segment_id,
+        unix_ms,
+        bytes,
+        duration_ms,
+        durable_indexed,
+        replaced_existing,
     );
     if durable_indexed {
         mark_hour_hidx_dirty(&mut hour);
@@ -2446,7 +2475,7 @@ pub fn segment_committed(
         hour.disk_synced = !hour.dirty_hidx;
     }
 
-    let summary = hour_summary(&hour);
+    let summary = hour_summary_cached(&mut hour);
     put_camera_summary_detached(
         &mut camera_state,
         &mut cidx_mirror,
@@ -2551,7 +2580,7 @@ pub fn queue_stale_live_buffer_disk_deletes(
 
         for candidate in candidates {
             let summary = if let Some(hour) = hidx_state.hours.get_mut(&candidate.key) {
-                match hour.segments.get_mut(&candidate.segment_id) {
+                match Arc::make_mut(&mut hour.segments).get_mut(&candidate.segment_id) {
                     Some(segment)
                         if segment.status == SegmentStatus::Present
                             && !segment.durable_indexed
@@ -2563,6 +2592,7 @@ pub fn queue_stale_live_buffer_disk_deletes(
                         segment.updated_ms = now;
                         hour.generation = next_generation();
                         hour.updated_ms = now;
+                        hour.summary_cache = None;
 
                         tasks.push(LiveBufferDeleteTask {
                             volume_id: candidate.key.volume_id.clone(),
@@ -2924,6 +2954,16 @@ fn install_cidx_snapshot(
             camera_state.generation = snapshot.generation;
         }
 
+        // or_insert (not overwrite) is intentional: an existing Actual hour summary may be a
+        // live, more-recent (possibly partial) view published by a concurrent commit, and the
+        // stale disk snapshot must not clobber it. The authoritative full-hour reconciliation
+        // for such hours happens in the HIDX baseline cold-load (see the INVARIANT note at
+        // ensure_cidx_summary_matches_hidx_summary in install_loaded_hidx_hour); CIDX summaries
+        // are a derived rollup of HIDX hours, so CIDX must not try to merge them at this level.
+        // Until that HIDX reconciliation runs, CIDX disk materialization may briefly persist a
+        // partial hour summary. That crash window is an accepted performance tradeoff: Actual
+        // remains the read-path authority, and a later HIDX cold-load/full summary will correct
+        // CIDX Actual and let the CIDX materializer rewrite the disk index.
         for (hour_key, summary) in &snapshot_hours {
             camera_state
                 .hours
@@ -3902,7 +3942,7 @@ pub fn mark_hour_delete_queued(
     let mut hidx_state = HIDX_STATE.lock().unwrap();
 
     if let Some(hour) = hidx_state.hours.get_mut(&key) {
-        for segment in hour.segments.values_mut() {
+        for segment in Arc::make_mut(&mut hour.segments).values_mut() {
             if segment.status == SegmentStatus::Present {
                 segment.status = SegmentStatus::DeleteQueued;
                 segment.delete_task_id = Some(delete_task_id.clone());
@@ -3917,6 +3957,7 @@ pub fn mark_hour_delete_queued(
             hour.generation = generation;
             hour.disk_synced = !hour.dirty_hidx;
             hour.updated_ms = now;
+            hour.summary_cache = None;
         }
     }
 
@@ -3988,7 +4029,7 @@ pub fn mark_delete_queued_batch(
                 let generation = next_generation();
 
                 if let Some(delete_task_id) = group.hour_delete_task_id {
-                    for segment in hour.segments.values_mut() {
+                    for segment in Arc::make_mut(&mut hour.segments).values_mut() {
                         if segment.status == SegmentStatus::Present {
                             segment.status = SegmentStatus::DeleteQueued;
                             segment.delete_task_id = Some(delete_task_id.clone());
@@ -4000,7 +4041,7 @@ pub fn mark_delete_queued_batch(
                     }
                 } else {
                     for (segment_id, delete_task_id) in group.segment_tasks {
-                        match hour.segments.get_mut(&segment_id) {
+                        match Arc::make_mut(&mut hour.segments).get_mut(&segment_id) {
                             Some(segment) if segment.status == SegmentStatus::Present => {
                                 segment.status = SegmentStatus::DeleteQueued;
                                 segment.delete_task_id = Some(delete_task_id);
@@ -4021,6 +4062,7 @@ pub fn mark_delete_queued_batch(
                     hour.generation = generation;
                     hour.disk_synced = !hour.dirty_hidx;
                     hour.updated_ms = now;
+                    hour.summary_cache = None;
                 }
             } else {
                 missing = if group.hour_delete_task_id.is_some() {
@@ -4083,7 +4125,7 @@ pub fn mark_live_buffer_segment_deleted(
         let mut marked = 0_u64;
 
         let summary = if let Some(hour) = hidx_state.hours.get_mut(&key) {
-            if let Some(segment) = hour.segments.get_mut(&segment_id) {
+            if let Some(segment) = Arc::make_mut(&mut hour.segments).get_mut(&segment_id) {
                 if segment.status != SegmentStatus::Deleted {
                     segment.status = SegmentStatus::Deleted;
                     segment.delete_task_id = None;
@@ -4095,6 +4137,7 @@ pub fn mark_live_buffer_segment_deleted(
             if marked > 0 {
                 hour.generation = generation;
                 hour.updated_ms = now;
+                hour.summary_cache = None;
             }
 
             Some((hour.volume_root.clone(), hour_summary(hour)))
@@ -4167,10 +4210,11 @@ pub fn compact_live_buffer_disk_segment_delete_done(task: LiveBufferDeleteTask) 
                                 | SegmentStatus::Deleted
                         ) =>
                 {
-                    hour.segments.remove(&task.segment_id);
+                    Arc::make_mut(&mut hour.segments).remove(&task.segment_id);
                     removed = 1;
                     hour.generation = next_generation();
                     hour.updated_ms = now;
+                    hour.summary_cache = None;
                     remove_hour = hour.segments.is_empty();
 
                     if remove_hour {
@@ -4297,7 +4341,7 @@ pub fn mark_retention_delete_done_batch(
                     let mut durable_marked = 0_u64;
 
                     for (segment_id, delete_task_id) in entries {
-                        match hour.segments.get_mut(&segment_id) {
+                        match Arc::make_mut(&mut hour.segments).get_mut(&segment_id) {
                             Some(segment)
                                 if segment.delete_task_id.as_deref()
                                     == Some(delete_task_id.as_str()) =>
@@ -4324,6 +4368,7 @@ pub fn mark_retention_delete_done_batch(
 
                     if hour_marked > 0 {
                         hour.generation = next_generation();
+                        hour.summary_cache = None;
                         if durable_marked > 0 {
                             mark_hour_hidx_dirty(hour);
                         }
@@ -4468,7 +4513,7 @@ pub fn mark_hour_deleted(
             hour_path: hour_path.clone(),
             hidx_path,
             layout,
-            segments: HashMap::new(),
+            segments: Arc::new(HashMap::new()),
             generation,
             dirty_hidx: false,
             disk_generation: generation,
@@ -4483,11 +4528,12 @@ pub fn mark_hour_deleted(
             is_head: false,
             deleted: true,
             updated_ms: now,
+            summary_cache: None,
         });
         hour.volume_root = volume_root.clone();
         hour.hour_path = hour_path.clone();
         hour.layout = layout;
-        hour.segments = HashMap::new();
+        hour.segments = Arc::new(HashMap::new());
         hour.generation = generation;
         hour.dirty_hidx = false;
         hour.disk_generation = generation;
@@ -5094,7 +5140,7 @@ pub fn hidx_ack_materialized(
 
 fn hidx_materialize_pending(
     limit: u64,
-    _hidx_actual_tail_ttl_ms: i64,
+    hidx_actual_tail_ttl_ms: i64,
     hidx_disk_mirror_ttl_ms: i64,
 ) -> HidxMaterializeResult {
     let limit = if limit == 0 {
@@ -5122,6 +5168,53 @@ fn hidx_materialize_pending(
     let mut failures = 0_u64;
 
     for key in candidate_keys {
+        // Cold-load the on-disk baseline for hours the commit path deferred (Unknown /
+        // LoadFailed). This is the fs::read that used to run inline on the commit NIF; it now
+        // runs on the materializer thread, off the BEAM schedulers.
+        //
+        // We deliberately do NOT hold a per-hour/per-camera ownership lock across the read.
+        // `ensure_hidx_disk_baseline_known` snapshots state under HIDX_STATE, drops it for the
+        // fs::read, then re-locks and re-checks `hidx_needs_disk_read` before installing, and
+        // `install_*` re-reads the live hour under the lock and merges the current committed
+        // segments. Holding the ownership lock would make a concurrent commit for the same
+        // {camera,hour} block on the disk read; without it, the worst case is a redundant load
+        // cycle that self-heals on the next pass — never lost data. The single materializer
+        // thread is the only caller, so no two cold-loads race for the same key.
+        {
+            let params = {
+                let state = HIDX_STATE.lock().unwrap();
+                state
+                    .hours
+                    .get(&key)
+                    .filter(|hour| hidx_needs_disk_read(Some(hour)))
+                    .map(|hour| {
+                        (
+                            hour.volume_id.clone(),
+                            hour.camera.clone(),
+                            hour.hour_key.clone(),
+                            hour.volume_root.clone(),
+                            hour.hour_path.clone(),
+                            hour.hidx_path.clone(),
+                        )
+                    })
+            };
+            if let Some((volume_id, camera, hour_key, volume_root, hour_path, hidx_path)) = params {
+                ensure_hidx_disk_baseline_known(
+                    key.clone(),
+                    volume_id,
+                    camera,
+                    hour_key,
+                    volume_root,
+                    hour_path,
+                    hidx_path,
+                    hidx_actual_tail_ttl_ms,
+                    hidx_disk_mirror_ttl_ms,
+                    MATERIALIZER_CIDX_ACTUAL_TTL_MS.load(Ordering::Relaxed),
+                    now_ms(),
+                );
+            }
+        }
+
         let key_snapshot_started_ms = now_ms();
         let (snapshot, lock_wait_ms) =
             with_actual_ownership_measured(Vec::new(), vec![key.clone()], || {
@@ -5765,7 +5858,16 @@ fn hidx_hour_ready_for_materialization(
     hour.dirty_hidx
         && !hour.hidx_syncing
         && (state.hidx_disk_mirror.contains_key(key)
-            || matches!(hour.disk_baseline, DiskBaselineState::KnownMissing))
+            || matches!(
+                hour.disk_baseline,
+                // Unknown/LoadFailed hours are selected so the materializer can cold-load
+                // their on-disk baseline off the BEAM schedulers (see hidx_materialize_pending).
+                // Previously the commit path did this read inline; deferring it here means
+                // these hours must now be materialization candidates or they would never sync.
+                DiskBaselineState::KnownMissing
+                    | DiskBaselineState::Unknown
+                    | DiskBaselineState::LoadFailed
+            ))
 }
 
 fn hidx_materializer_thread_loop() {
@@ -5959,6 +6061,45 @@ fn cidx_materialize_pending(limit: u64) -> CidxMaterializeResult {
     let mut errors = Vec::new();
 
     for key in candidate_keys {
+        // Cold-load the on-disk CIDX baseline for cameras the commit path deferred (Unknown /
+        // LoadFailed). This is the fs::read the commit used to do inline; it now runs on the
+        // materializer thread, off the BEAM schedulers. As with HIDX we do NOT hold an
+        // ownership lock across the read: `ensure_cidx_disk_baseline_known` snapshots under
+        // CIDX_STATE, drops it for the read, then re-locks and re-checks before installing,
+        // and `install_cidx_*` merge into the existing camera (entry/or_insert) so committed
+        // hour summaries are preserved. Worst case is a redundant load cycle that self-heals.
+        {
+            let params = {
+                let state = CIDX_STATE.lock().unwrap();
+                state
+                    .cameras
+                    .get(&key)
+                    .filter(|camera| cidx_needs_disk_read(Some(camera)))
+                    .map(|camera| {
+                        (
+                            camera.volume_id.clone(),
+                            camera.camera.clone(),
+                            camera.volume_root.clone(),
+                            camera.cidx_path.clone(),
+                        )
+                    })
+            };
+            if let Some((volume_id, camera, volume_root, cidx_path)) = params {
+                let camera_path = camera_path_from_volume_root(&volume_root, &camera);
+                ensure_cidx_disk_baseline_known(
+                    key.clone(),
+                    volume_id,
+                    camera,
+                    volume_root,
+                    camera_path,
+                    cidx_path,
+                    now_ms(),
+                    MATERIALIZER_CIDX_ACTUAL_TTL_MS.load(Ordering::Relaxed),
+                    TTL_INFINITY_MS,
+                );
+            }
+        }
+
         let key_snapshot_started_ms = now_ms();
         let (snapshot, lock_wait_ms) =
             with_actual_ownership_measured(vec![key.clone()], Vec::new(), || {
@@ -6461,7 +6602,18 @@ fn cidx_camera_ready_for_materialization(
     key: &CameraKey,
     camera: &ActualCameraState,
 ) -> bool {
-    camera.dirty_cidx && state.cidx_disk_mirror.contains_key(key)
+    camera.dirty_cidx
+        && (state.cidx_disk_mirror.contains_key(key)
+            || matches!(
+                camera.disk_baseline,
+                // Deferred-baseline cameras (Unknown/LoadFailed) and mirror-less KnownMissing
+                // cameras must be selected so the materializer can cold-load their on-disk
+                // baseline off the BEAM schedulers (see cidx_materialize_pending). The commit
+                // path no longer loads it inline, so without this they would never sync.
+                DiskBaselineState::KnownMissing
+                    | DiskBaselineState::Unknown
+                    | DiskBaselineState::LoadFailed
+            ))
 }
 
 fn cidx_materialize_job(
@@ -7306,7 +7458,8 @@ fn mark_hidx_materialized_job(job: HidxMaterializeJob, output: HidxMaterializedO
                 hour.segments.get(segment_id).map(|segment| segment.status),
                 Some(SegmentStatus::Deleted)
             ) {
-                hour.segments.remove(segment_id);
+                Arc::make_mut(&mut hour.segments).remove(segment_id);
+                hour.summary_cache = None;
             }
         }
     })
@@ -7330,13 +7483,14 @@ fn mark_hidx_full_materialized_job(
         .collect::<HashMap<_, _>>();
     mark_hidx_materialized_detached(job.key, output, move |hour, updated_while_sync| {
         if !updated_while_sync {
-            hour.segments.retain(|segment_id, segment| {
+            Arc::make_mut(&mut hour.segments).retain(|segment_id, segment| {
                 segment.status == SegmentStatus::Present
                     && rewritten_segments.contains_key(segment_id)
             });
+            hour.summary_cache = None;
         }
         for (segment_id, hidx_seq) in &rewritten_segments {
-            if let Some(segment) = hour.segments.get_mut(segment_id) {
+            if let Some(segment) = Arc::make_mut(&mut hour.segments).get_mut(segment_id) {
                 segment.hidx_seq = *hidx_seq;
             }
         }
@@ -7355,19 +7509,38 @@ pub fn stats_term_with_ttl<'a>(
     }
     enforce_actual_index_limits(now, ttl_config);
 
-    let hidx_state = HIDX_STATE.lock().unwrap();
-    let cidx_state = CIDX_STATE.lock().unwrap();
-    let counters = ACTUAL_COUNTERS.lock().unwrap();
-
-    let hidx_actual = hidx_actual_stats(env, &hidx_state, now, ttl_config)?;
-    let hidx_disk = hidx_disk_mirror_stats(env, &hidx_state, now, ttl_config)?;
-    let hidx_materializer = hidx_materializer_stats(env, &hidx_state, now)?;
-    let cidx_actual = cidx_actual_stats(env, &cidx_state, now, ttl_config)?;
-    let cidx_disk = cidx_disk_mirror_stats(env, &cidx_state, now, ttl_config)?;
-    let cidx_materializer = cidx_materializer_stats(env, &cidx_state, now)?;
-    let legacy = legacy_stats(env, &counters)?;
-
-    let flat = flat_stats(env, &hidx_state, &cidx_state, &counters, now)?;
+    // Hold each global lock only for its own section, and all three together only for the
+    // single cross-cutting `flat_stats` pass. Previously all three were held across every
+    // builder (each an O(all-hours/cameras) scan), so a stats poll blocked the materializer
+    // acks and live commits (which need HIDX_STATE + CIDX_STATE) for the whole multi-pass
+    // build. Rustler Terms remain valid after the mutex guard is dropped, so the map is built
+    // lock-free below. Lock order is always HIDX -> CIDX -> COUNTERS, matching the commit path.
+    let (hidx_actual, hidx_disk, hidx_materializer) = {
+        let hidx_state = HIDX_STATE.lock().unwrap();
+        (
+            hidx_actual_stats(env, &hidx_state, now, ttl_config)?,
+            hidx_disk_mirror_stats(env, &hidx_state, now, ttl_config)?,
+            hidx_materializer_stats(env, &hidx_state, now)?,
+        )
+    };
+    let (cidx_actual, cidx_disk, cidx_materializer) = {
+        let cidx_state = CIDX_STATE.lock().unwrap();
+        (
+            cidx_actual_stats(env, &cidx_state, now, ttl_config)?,
+            cidx_disk_mirror_stats(env, &cidx_state, now, ttl_config)?,
+            cidx_materializer_stats(env, &cidx_state, now)?,
+        )
+    };
+    let legacy = {
+        let counters = ACTUAL_COUNTERS.lock().unwrap();
+        legacy_stats(env, &counters)?
+    };
+    let flat = {
+        let hidx_state = HIDX_STATE.lock().unwrap();
+        let cidx_state = CIDX_STATE.lock().unwrap();
+        let counters = ACTUAL_COUNTERS.lock().unwrap();
+        flat_stats(env, &hidx_state, &cidx_state, &counters, now)?
+    };
     flat.map_put("running", true)?
         .map_put("hidxActual", hidx_actual)?
         .map_put("hidxDiskMirror", hidx_disk)?
@@ -7854,7 +8027,7 @@ fn install_repair_file_hour(
         hour_path: path_string(hour_path),
         hidx_path,
         layout,
-        segments: segment_map,
+        segments: Arc::new(segment_map),
         generation,
         dirty_hidx: true,
         disk_generation: 0,
@@ -7869,6 +8042,7 @@ fn install_repair_file_hour(
         is_head: false,
         deleted: false,
         updated_ms: now,
+        summary_cache: None,
     };
     let summary = hour_summary(&hour);
     let mut hidx_state = HIDX_STATE.lock().unwrap();
@@ -8819,7 +8993,7 @@ fn install_loaded_hidx_hour(
         hour_path: hour_path.clone(),
         hidx_path: hidx_path.clone(),
         layout,
-        segments,
+        segments: Arc::new(segments),
         generation: loaded.header.generation,
         dirty_hidx: false,
         disk_generation: loaded.header.generation,
@@ -8834,6 +9008,7 @@ fn install_loaded_hidx_hour(
         is_head: false,
         deleted: false,
         updated_ms: now,
+        summary_cache: None,
     };
     let disk_mirror = hidx_disk_mirror_from_hour(&hour, now, TTL_INFINITY_MS);
 
@@ -8844,9 +9019,9 @@ fn install_loaded_hidx_hour(
         hour.updated_ms = hour.updated_ms.max(existing.updated_ms);
         hour.hidx_syncing = existing.hidx_syncing;
         hour.hidx_updated_while_sync = existing.hidx_updated_while_sync;
-        for (segment_id, segment) in &existing.segments {
+        for (segment_id, segment) in existing.segments.iter() {
             if segment.hidx_seq == 0 || segment.status != SegmentStatus::Present {
-                hour.segments.insert(segment_id.clone(), segment.clone());
+                Arc::make_mut(&mut hour.segments).insert(segment_id.clone(), segment.clone());
             }
         }
         assign_missing_hidx_seq(&mut hour, now);
@@ -8865,6 +9040,16 @@ fn install_loaded_hidx_hour(
     } else {
         hidx_state.hidx_disk_mirror.remove(&key);
     }
+    // INVARIANT (intentional HIDX -> CIDX reconciliation, not a boundary leak):
+    // CIDX Actual per-hour summaries are a *derived* camera-level rollup of HIDX Actual hours.
+    // Only HIDX holds the full per-hour segment set (disk baseline ∪ committed Actual segments),
+    // so only here can the correct, complete summary be computed. This matters because a commit
+    // that lands while the HIDX baseline is still deferred publishes a PARTIAL CIDX summary
+    // (Actual segments only); the disk-side `install_cidx_snapshot` cannot repair it (it
+    // or_inserts summaries, it cannot merge segment sets it doesn't have). This baseline
+    // cold-load is the authoritative point that overwrites that partial summary with the full
+    // one. Removing this call would leave CIDX materializing partial hour summaries after a
+    // restart-with-disk-data — do not decouple without moving full-summary computation here.
     ensure_cidx_summary_matches_hidx_summary(
         cidx_state,
         volume_id,
@@ -8972,7 +9157,7 @@ fn install_known_absent_hidx_hour(
         hour_path,
         hidx_path,
         layout: HIDX_LAYOUT_UNKNOWN,
-        segments: HashMap::new(),
+        segments: Arc::new(HashMap::new()),
         generation,
         dirty_hidx: false,
         disk_generation: generation,
@@ -8987,6 +9172,7 @@ fn install_known_absent_hidx_hour(
         is_head: false,
         deleted: true,
         updated_ms: now,
+        summary_cache: None,
     };
 
     state.hidx_disk_mirror.remove(&key);
@@ -9009,7 +9195,27 @@ fn install_empty_hidx_baseline_hour(
     now: i64,
     loaded_from: &str,
 ) {
-    if !hidx_needs_disk_read(state.hours.get(&key)) {
+    // When the hour already exists it carries committed (Actual) segments that are not yet
+    // on disk — the deferred-baseline commit path inserts them before the materializer
+    // loads the baseline. The on-disk index is empty/missing here, so every committed
+    // segment must be kept; only the baseline bookkeeping is recorded. Rebuilding a fresh
+    // empty hour (the historical behaviour) would silently drop those segments.
+    if let Some(hour) = state.hours.get_mut(&key) {
+        if !hidx_needs_disk_read(Some(hour)) {
+            return;
+        }
+        hour.disk_baseline = disk_baseline;
+        hour.disk_header = None;
+        hour.disk_generation = 0;
+        // KnownMissing lets seq be assigned now; LoadFailed leaves seq==0 for a later retry.
+        assign_missing_hidx_seq(hour, now);
+        hour.dirty_hidx = hour.dirty_hidx || hidx_hour_has_materializable_diff(hour);
+        hour.disk_synced = !hour.dirty_hidx;
+        if hour.dirty_hidx && hour.hidx_syncing {
+            hour.hidx_updated_while_sync = true;
+        }
+        state.hidx_disk_mirror.remove(&key);
+        index_hour(state, &key);
         return;
     }
 
@@ -9021,7 +9227,7 @@ fn install_empty_hidx_baseline_hour(
         hour_path,
         hidx_path,
         layout: HIDX_LAYOUT_UNKNOWN,
-        segments: HashMap::new(),
+        segments: Arc::new(HashMap::new()),
         generation: 0,
         dirty_hidx: false,
         disk_generation: 0,
@@ -9036,6 +9242,7 @@ fn install_empty_hidx_baseline_hour(
         is_head: false,
         deleted: false,
         updated_ms: now,
+        summary_cache: None,
     };
 
     state.hidx_disk_mirror.remove(&key);
@@ -9241,7 +9448,7 @@ fn mark_segments(
     }
     let summary = if let Some(hour) = hidx_state.hours.get_mut(&key) {
         for segment_id in segment_ids {
-            match hour.segments.get_mut(&segment_id) {
+            match Arc::make_mut(&mut hour.segments).get_mut(&segment_id) {
                 Some(segment) if segment.status == SegmentStatus::Present => {
                     segment.status = status;
                     segment.delete_task_id = delete_task_id.clone();
@@ -9262,6 +9469,7 @@ fn mark_segments(
 
         if marked > 0 {
             hour.generation = generation;
+            hour.summary_cache = None;
             if durable_marked > 0 {
                 if status == SegmentStatus::Deleted {
                     mark_hour_hidx_dirty(hour);
@@ -9348,7 +9556,7 @@ fn mark_segments_by_task(delete_task_id: String, status: SegmentStatus) -> u64 {
         let mut hour_changed = false;
         let mut durable_changed = false;
 
-        for segment in hour.segments.values_mut() {
+        for segment in Arc::make_mut(&mut hour.segments).values_mut() {
             if segment.delete_task_id.as_deref() == Some(delete_task_id.as_str()) {
                 segment.status = status;
                 segment.updated_ms = now;
@@ -9362,6 +9570,7 @@ fn mark_segments_by_task(delete_task_id: String, status: SegmentStatus) -> u64 {
 
         if hour_changed {
             hour.generation = next_generation();
+            hour.summary_cache = None;
             if durable_changed {
                 if status == SegmentStatus::Deleted {
                     mark_hour_hidx_dirty(hour);
@@ -9489,7 +9698,9 @@ fn put_camera_summary(
     }
 }
 
-fn hour_summary(hour: &ActualHourState) -> HourSummary {
+/// Full recompute of the present-segment aggregates (the historical `hour_summary`
+/// body). O(n log n); used to (re)populate `summary_cache` when it is dirty.
+fn compute_hour_present_summary(hour: &ActualHourState) -> HourPresentSummary {
     let mut present = hour
         .segments
         .values()
@@ -9499,15 +9710,35 @@ fn hour_summary(hour: &ActualHourState) -> HourSummary {
         (left.unix_ms, &left.segment_id).cmp(&(right.unix_ms, &right.segment_id))
     });
 
-    let count = present.len() as u64;
+    let durable_any = hour
+        .segments
+        .values()
+        .filter(|segment| segment.durable_indexed)
+        .count() as u64;
+
+    HourPresentSummary {
+        count: present.len() as u64,
+        bytes: present
+            .iter()
+            .fold(0_u64, |acc, segment| acc.saturating_add(segment.bytes)),
+        durable_any,
+        from_unix_ms: present.first().map(|segment| segment.unix_ms),
+        to_unix_ms: present.last().map(|segment| segment.unix_ms),
+        ranges: ranges_for_segments(&present),
+        max_key: present
+            .last()
+            .map(|segment| (segment.unix_ms, segment.segment_id.clone())),
+    }
+}
+
+/// Assemble the public `HourSummary` from cached present aggregates plus the hour's
+/// live metadata (generation / hidx sync flags, which are cheap and always current).
+fn assemble_hour_summary(hour: &ActualHourState, present: &HourPresentSummary) -> HourSummary {
     HourSummary {
         hour_key: hour.hour_key.clone(),
         hour_path: hour.hour_path.clone(),
         layout: hour.layout,
-        durable_indexed: hour
-            .segments
-            .values()
-            .any(|segment| segment.durable_indexed),
+        durable_indexed: present.durable_any > 0,
         generation: hour.generation,
         hidx_source_generation: hour.generation,
         hidx_materialized_generation: hour.disk_generation,
@@ -9517,19 +9748,82 @@ fn hour_summary(hour: &ActualHourState) -> HourSummary {
             HidxMaterializationStatus::Pending
         },
         updated_ms: hour.updated_ms,
-        count,
-        from_unix_ms: present.first().map(|segment| segment.unix_ms),
-        to_unix_ms: present.last().map(|segment| segment.unix_ms),
-        bytes: present
-            .iter()
-            .fold(0_u64, |acc, segment| acc.saturating_add(segment.bytes)),
-        ranges: ranges_for_segments(&present),
-        expires_at_ms: if count == 0 {
+        count: present.count,
+        from_unix_ms: present.from_unix_ms,
+        to_unix_ms: present.to_unix_ms,
+        bytes: present.bytes,
+        ranges: present.ranges.clone(),
+        expires_at_ms: if present.count == 0 {
             TTL_INFINITY_MS
         } else {
             hour.expires_at_ms
         },
     }
+}
+
+/// Read-only summary. Uses the cache when warm, otherwise recomputes without storing
+/// (callers here only hold `&hour`). Behaviour is identical to the previous version.
+fn hour_summary(hour: &ActualHourState) -> HourSummary {
+    match &hour.summary_cache {
+        Some(present) => assemble_hour_summary(hour, present),
+        None => assemble_hour_summary(hour, &compute_hour_present_summary(hour)),
+    }
+}
+
+/// Summary on the commit fast-path: populates the cache on first use so subsequent
+/// monotonic commits are O(1) via `apply_commit_to_summary_cache`.
+fn hour_summary_cached(hour: &mut ActualHourState) -> HourSummary {
+    if hour.summary_cache.is_none() {
+        hour.summary_cache = Some(compute_hour_present_summary(hour));
+    }
+    let present = hour.summary_cache.as_ref().unwrap();
+    assemble_hour_summary(hour, present)
+}
+
+/// Fold one just-committed Present segment into the cached aggregates.
+///
+/// Only strictly-monotonic, brand-new appends are updated in place (the overwhelmingly
+/// common realtime-ingest case); anything else drops the cache to `None` so the next
+/// read recomputes it exactly. This keeps the incremental result bit-identical to a
+/// full `compute_hour_present_summary`.
+fn apply_commit_to_summary_cache(
+    hour: &mut ActualHourState,
+    segment_id: &str,
+    unix_ms: i64,
+    bytes: u64,
+    duration_ms: i64,
+    durable_indexed: bool,
+    replaced_existing: bool,
+) {
+    if replaced_existing {
+        // Re-commit of an existing id: byte/duration/status delta is unknown here.
+        hour.summary_cache = None;
+        return;
+    }
+    let Some(present) = hour.summary_cache.as_mut() else {
+        // Cache already dirty; leave it for a lazy recompute on the next read.
+        return;
+    };
+    let key = (unix_ms, segment_id.to_string());
+    let monotonic = match &present.max_key {
+        Some(max) => key > *max,
+        None => true,
+    };
+    if !monotonic {
+        hour.summary_cache = None;
+        return;
+    }
+    present.count = present.count.saturating_add(1);
+    present.bytes = present.bytes.saturating_add(bytes);
+    if durable_indexed {
+        present.durable_any = present.durable_any.saturating_add(1);
+    }
+    if present.from_unix_ms.is_none() {
+        present.from_unix_ms = Some(unix_ms);
+    }
+    present.to_unix_ms = Some(unix_ms);
+    append_range(&mut present.ranges, unix_ms, duration_ms);
+    present.max_key = Some(key);
 }
 
 fn hidx_hour_has_materializable_diff(hour: &ActualHourState) -> bool {
@@ -9629,19 +9923,26 @@ fn cidx_snapshot_ranges(entry: &CidxSnapshotEntry) -> Vec<RangeRecord> {
 fn ranges_for_segments(segments: &[&SegmentRecord]) -> Vec<RangeRecord> {
     let mut ranges: Vec<RangeRecord> = Vec::new();
     for segment in segments {
-        let from = segment.unix_ms.div_euclid(1_000);
-        let duration = ((segment.duration_ms.max(1) + 999) / 1_000).max(1);
-        let to = from.saturating_add(duration);
-
-        match ranges.last_mut() {
-            Some(last) if last.from.saturating_add(last.duration).saturating_add(1) >= from => {
-                let last_to = last.from.saturating_add(last.duration);
-                last.duration = last_to.max(to).saturating_sub(last.from);
-            }
-            _ => ranges.push(RangeRecord { from, duration }),
-        }
+        append_range(&mut ranges, segment.unix_ms, segment.duration_ms);
     }
     ranges
+}
+
+/// Merge a single segment (given in wall-clock ms) into an ordered range list, either
+/// extending the last range or starting a new one. Shared by the full recompute and the
+/// commit fast-path so both produce identical ranges.
+fn append_range(ranges: &mut Vec<RangeRecord>, unix_ms: i64, duration_ms: i64) {
+    let from = unix_ms.div_euclid(1_000);
+    let duration = ((duration_ms.max(1) + 999) / 1_000).max(1);
+    let to = from.saturating_add(duration);
+
+    match ranges.last_mut() {
+        Some(last) if last.from.saturating_add(last.duration).saturating_add(1) >= from => {
+            let last_to = last.from.saturating_add(last.duration);
+            last.duration = last_to.max(to).saturating_sub(last.from);
+        }
+        _ => ranges.push(RangeRecord { from, duration }),
+    }
 }
 
 fn cidx_camera_snapshot_from_state_term<'a>(
@@ -12144,7 +12445,7 @@ mod tests {
             hour_path: format!("/tmp/test-volume/{camera}/{hour_key}"),
             hidx_path: format!("/tmp/test-volume/{camera}/{hour_key}/.hour_index.hidx"),
             layout: HIDX_LAYOUT_ARCHIVE_FMP4,
-            segments: HashMap::new(),
+            segments: Arc::new(HashMap::new()),
             generation: 1,
             dirty_hidx: true,
             disk_generation: 0,
@@ -12159,7 +12460,91 @@ mod tests {
             is_head: false,
             deleted: false,
             updated_ms,
+            summary_cache: None,
         }
+    }
+
+    fn test_present_segment(segment_id: &str, unix_ms: i64, duration_ms: i64, bytes: u64, durable: bool) -> SegmentRecord {
+        SegmentRecord {
+            segment_id: segment_id.to_string(),
+            path: format!("/tmp/test-volume/{segment_id}.fmp4"),
+            unix_ms,
+            has_duration: duration_ms > 0,
+            duration_ms,
+            duration_exact: true,
+            duration_from_wall_clock: false,
+            bytes,
+            layout: HIDX_LAYOUT_ARCHIVE_FMP4,
+            init_byterange: None,
+            segment_byterange: None,
+            base_decode_time: None,
+            fragment_count: None,
+            init_signature: None,
+            durable_indexed: durable,
+            payload_ref: None,
+            payload_bytes: 0,
+            hidx_seq: 0,
+            status: SegmentStatus::Present,
+            delete_task_id: None,
+            updated_ms: unix_ms,
+        }
+    }
+
+    // Mirror one commit: insert the Present record, fold it into the cache incrementally,
+    // then take the summary exactly as `segment_committed` does.
+    fn test_commit_into_hour(hour: &mut ActualHourState, segment: SegmentRecord) {
+        let (id, unix_ms, duration_ms, bytes, durable) = (
+            segment.segment_id.clone(),
+            segment.unix_ms,
+            segment.duration_ms,
+            segment.bytes,
+            segment.durable_indexed,
+        );
+        let replaced = Arc::make_mut(&mut hour.segments).insert(id.clone(), segment).is_some();
+        apply_commit_to_summary_cache(hour, &id, unix_ms, bytes, duration_ms, durable, replaced);
+        let _ = hour_summary_cached(hour);
+    }
+
+    #[test]
+    fn incremental_summary_cache_matches_full_recompute() {
+        let mut hour = test_dirty_hidx_hour("v", "cam", "2026/06/26/18", 0);
+        let base = 1_782_496_800_000_i64;
+
+        // Strictly-monotonic realtime appends: every commit must hit the O(1) fast-path
+        // and leave the cache bit-identical to a from-scratch recompute.
+        for i in 0..8_i64 {
+            let seg = test_present_segment(&format!("s{i}"), base + i * 4_000, 4_000, 100 + i as u64, i % 2 == 0);
+            test_commit_into_hour(&mut hour, seg);
+            assert_eq!(
+                hour.summary_cache.as_ref().unwrap(),
+                &compute_hour_present_summary(&hour),
+                "cache diverged from recompute after appending s{i}"
+            );
+        }
+        let present = hour.summary_cache.clone().unwrap();
+        assert_eq!(present.count, 8);
+        assert_eq!(present.bytes, (0..8_u64).map(|i| 100 + i).sum::<u64>());
+        assert_eq!(present.durable_any, 4);
+        assert_eq!(present.from_unix_ms, Some(base));
+        assert_eq!(present.to_unix_ms, Some(base + 7 * 4_000));
+
+        // Out-of-order commit must drop the cache (not corrupt it), then recompute exactly.
+        let ooo = test_present_segment("ooo", base - 4_000, 4_000, 50, true);
+        let replaced = Arc::make_mut(&mut hour.segments).insert("ooo".to_string(), ooo).is_some();
+        apply_commit_to_summary_cache(&mut hour, "ooo", base - 4_000, 50, 4_000, true, replaced);
+        assert!(hour.summary_cache.is_none(), "out-of-order commit should invalidate the cache");
+        let recomputed = hour_summary_cached(&mut hour);
+        assert_eq!(recomputed.count, 9);
+        assert_eq!(recomputed.from_unix_ms, Some(base - 4_000));
+        assert_eq!(hour.summary_cache.as_ref().unwrap(), &compute_hour_present_summary(&hour));
+
+        // Re-commit of an existing id must invalidate too (byte/status delta unknown to fast-path).
+        let dup = test_present_segment("s0", base, 4_000, 999, true);
+        let replaced = Arc::make_mut(&mut hour.segments).insert("s0".to_string(), dup).is_some();
+        assert!(replaced);
+        apply_commit_to_summary_cache(&mut hour, "s0", base, 999, 4_000, true, replaced);
+        assert!(hour.summary_cache.is_none(), "re-commit of existing id should invalidate the cache");
+        assert_eq!(hour_summary_cached(&mut hour).bytes, compute_hour_present_summary(&hour).bytes);
     }
 
     #[test]
@@ -12433,6 +12818,72 @@ mod tests {
         assert_eq!(selected.len(), 2);
         assert!(selected[0] == oldest);
         assert!(selected[1] == middle);
+    }
+
+    #[test]
+    fn dirty_unknown_baseline_hour_is_materialization_candidate() {
+        // With deferred baseline loading, the commit leaves durable hours with an Unknown
+        // baseline and no disk mirror. The materializer must still select them (so it can
+        // cold-load the baseline and sync), otherwise a committed segment would never reach
+        // disk. Before the change this hour would have been filtered out.
+        let mut state = HidxActualState::default();
+        let key = HourKey {
+            volume_id: "vol".to_string(),
+            camera: "cam".to_string(),
+            hour_key: "2026/06/29/10".to_string(),
+        };
+        let mut hour = test_dirty_hidx_hour(&key.volume_id, &key.camera, &key.hour_key, 1_000);
+        hour.disk_baseline = DiskBaselineState::Unknown;
+        assert!(!state.hidx_disk_mirror.contains_key(&key));
+        state.hours.insert(key.clone(), hour);
+
+        let selected = hidx_dirty_hour_keys_by_oldest_dirty(&state, 8);
+        assert!(
+            selected.contains(&key),
+            "unknown-baseline dirty hour must be a materialization candidate"
+        );
+    }
+
+    #[test]
+    fn dirty_unknown_baseline_camera_is_materialization_candidate() {
+        // CIDX mirror of the HIDX case: with deferred baseline loading the commit leaves dirty
+        // cameras Unknown with no disk mirror. The materializer must still select them so it can
+        // cold-load the baseline and sync; otherwise committed summaries would never reach disk.
+        let mut state = CidxActualState::default();
+        let key = CameraKey {
+            volume_id: "vol".to_string(),
+            camera: "cam".to_string(),
+        };
+        let hour_key = "2026/06/29/10".to_string();
+        state.cameras.insert(
+            key.clone(),
+            ActualCameraState {
+                volume_id: key.volume_id.clone(),
+                camera: key.camera.clone(),
+                volume_root: "/tmp/test-volume".to_string(),
+                writer_id: "test".to_string(),
+                cidx_path: "/tmp/test-volume/cam/.camera_index.test.cidx".to_string(),
+                hours: HashMap::from([(hour_key.clone(), test_cidx_summary(&hour_key, 1, 1, 100))]),
+                retention_hour_keys: BTreeSet::new(),
+                deleted_hours: HashSet::new(),
+                generation: 1,
+                dirty_cidx: true,
+                disk_generation: 0,
+                disk_header: None,
+                disk_synced: false,
+                disk_baseline: DiskBaselineState::Unknown,
+                last_materialized_at_ms: 0,
+                updated_ms: 1_000,
+                expires_at_ms: TTL_INFINITY_MS,
+            },
+        );
+        assert!(!state.cidx_disk_mirror.contains_key(&key));
+
+        let selected = cidx_materializable_camera_keys_by_oldest_dirty(&state, 8);
+        assert!(
+            selected.contains(&key),
+            "unknown-baseline dirty camera must be a materialization candidate"
+        );
     }
 
     #[test]
@@ -12715,7 +13166,7 @@ mod tests {
             hour_path: "/tmp/test/cam/2026/06/26/12".to_string(),
             hidx_path: "/tmp/test/cam/2026/06/26/12/.hour_index.hidx".to_string(),
             layout: HIDX_LAYOUT_ARCHIVE_FMP4,
-            segments,
+            segments: Arc::new(segments),
             generation: 43,
             dirty_hidx: true,
             disk_generation: 42,
@@ -12730,6 +13181,7 @@ mod tests {
             is_head: false,
             deleted: false,
             updated_ms: 0,
+            summary_cache: None,
         };
 
         match hidx_materialize_job(&key, &hour, None) {
@@ -12849,7 +13301,7 @@ mod tests {
                 hour_path: hour_path.to_string_lossy().to_string(),
                 hidx_path: hidx_path.to_string_lossy().to_string(),
                 layout: HIDX_LAYOUT_ARCHIVE_FMP4,
-                segments,
+                segments: Arc::new(segments),
                 generation: 42,
                 dirty_hidx: true,
                 disk_generation: 42,
@@ -12864,6 +13316,7 @@ mod tests {
                 is_head: false,
                 deleted: false,
                 updated_ms: test_updated_ms,
+                summary_cache: None,
             };
             let mirror = hidx_disk_mirror_from_hour(&hour, test_updated_ms, TTL_INFINITY_MS)
                 .expect("hidx disk mirror baseline");
@@ -13197,7 +13650,7 @@ mod tests {
     }
 
     #[test]
-    fn segment_commit_assigns_hidx_seq_inside_actual() {
+    fn segment_commit_defers_hidx_seq_until_baseline_loaded() {
         let suffix = next_generation();
         let volume_id = format!("test-volume-{suffix}");
         let camera = format!("test-camera-{suffix}");
@@ -13255,6 +13708,36 @@ mod tests {
             0,
         );
 
+        // Deferred baseline: the commit records the segment into Actual WITHOUT reading the
+        // on-disk index, so seq is still unassigned (0 = pending) and the baseline is Unknown.
+        {
+            let hidx_state = HIDX_STATE.lock().unwrap();
+            let hour = hidx_state.hours.get(&key).unwrap();
+            let segment = hour.segments.get(&segment_id).unwrap();
+            assert_eq!(segment.hidx_seq, 0);
+            assert!(hour.dirty_hidx);
+            assert!(!hour.disk_synced);
+            assert!(matches!(hour.disk_baseline, DiskBaselineState::Unknown));
+        }
+
+        // The materializer cold-loads the baseline off the hot path (this is the fs read the
+        // commit used to do inline). The .hidx file does not exist here, so the hour resolves
+        // to KnownMissing, the committed segment is preserved, and its seq is finally assigned
+        // (starting at 2, i.e. after an empty disk baseline).
+        ensure_hidx_disk_baseline_known(
+            key.clone(),
+            volume_id.clone(),
+            camera.clone(),
+            hour_key.clone(),
+            format!("/tmp/test-volume-{suffix}"),
+            format!("/tmp/test-volume-{suffix}/{camera}/{hour_key}"),
+            format!("/tmp/test-volume-{suffix}/{camera}/{hour_key}/.hour_index.test.hidx"),
+            TTL_INFINITY_MS,
+            TTL_INFINITY_MS,
+            TTL_INFINITY_MS,
+            now_ms(),
+        );
+
         let mut hidx_state = HIDX_STATE.lock().unwrap();
         let hour = hidx_state.hours.get(&key).unwrap();
         let segment = hour.segments.get(&segment_id).unwrap();
@@ -13262,10 +13745,7 @@ mod tests {
         assert!(hour.dirty_hidx);
         assert!(!hour.disk_synced);
         assert_eq!(hour.disk_generation, 0);
-        assert!(matches!(
-            hour.disk_baseline,
-            DiskBaselineState::KnownMissing
-        ));
+        assert!(matches!(hour.disk_baseline, DiskBaselineState::KnownMissing));
         remove_hidx_actual_and_mirror(&mut hidx_state, &key);
         drop(hidx_state);
         let mut cidx_state = CIDX_STATE.lock().unwrap();
@@ -13340,10 +13820,10 @@ mod tests {
             hour_path: "/tmp/test/cam/2026/06/26/18".to_string(),
             hidx_path: "/tmp/test/cam/2026/06/26/18/.hour_index.hidx".to_string(),
             layout: HIDX_LAYOUT_ARCHIVE_FMP4,
-            segments: HashMap::from([
+            segments: Arc::new(HashMap::from([
                 (segment_a.segment_id.clone(), segment_a),
                 (segment_b.segment_id.clone(), segment_b),
-            ]),
+            ])),
             generation: 43,
             dirty_hidx: true,
             disk_generation: 42,
@@ -13358,6 +13838,7 @@ mod tests {
             is_head: true,
             deleted: false,
             updated_ms: 0,
+            summary_cache: None,
         };
 
         match hidx_materialize_job(&key, &hour, None).unwrap().unwrap() {
@@ -13394,7 +13875,7 @@ mod tests {
             hour_path: "/tmp/test-volume/test-camera/2026/06/26/18".to_string(),
             hidx_path: "/tmp/test-volume/test-camera/2026/06/26/18/.hour_index.hidx".to_string(),
             layout: HIDX_LAYOUT_ARCHIVE_FMP4,
-            segments: HashMap::from([(
+            segments: Arc::new(HashMap::from([(
                 segment_id.clone(),
                 SegmentRecord {
                     segment_id: segment_id.clone(),
@@ -13420,7 +13901,7 @@ mod tests {
                     delete_task_id: None,
                     updated_ms: 0,
                 },
-            )]),
+            )])),
             generation: 42,
             dirty_hidx: false,
             disk_generation: 42,
@@ -13435,6 +13916,7 @@ mod tests {
             is_head: false,
             deleted: false,
             updated_ms: 0,
+            summary_cache: None,
         };
 
         {
@@ -13736,7 +14218,7 @@ mod tests {
             hour_path: format!("/tmp/test-volume/test-camera/{hour_key}"),
             hidx_path: format!("/tmp/test-volume/test-camera/{hour_key}/.hour_index.hidx"),
             layout: HIDX_LAYOUT_ARCHIVE_FMP4,
-            segments: HashMap::from([(
+            segments: Arc::new(HashMap::from([(
                 segment_id.clone(),
                 SegmentRecord {
                     segment_id: segment_id.clone(),
@@ -13761,7 +14243,7 @@ mod tests {
                     delete_task_id: None,
                     updated_ms: 0,
                 },
-            )]),
+            )])),
             generation: 1,
             dirty_hidx: false,
             disk_generation: 1,
@@ -13776,6 +14258,7 @@ mod tests {
             is_head: false,
             deleted: false,
             updated_ms: 0,
+            summary_cache: None,
         };
 
         {
@@ -14098,7 +14581,7 @@ mod tests {
                 key.camera, hour_key
             ),
             layout: HIDX_LAYOUT_ARCHIVE_FMP4,
-            segments: HashMap::from([(
+            segments: Arc::new(HashMap::from([(
                 segment_id.clone(),
                 SegmentRecord {
                     segment_id: segment_id.clone(),
@@ -14123,7 +14606,7 @@ mod tests {
                     delete_task_id: None,
                     updated_ms: 0,
                 },
-            )]),
+            )])),
             generation: 42,
             dirty_hidx: false,
             disk_generation: 42,
@@ -14138,6 +14621,7 @@ mod tests {
             is_head: false,
             deleted: false,
             updated_ms: 0,
+            summary_cache: None,
         };
 
         let mut state = CidxActualState::default();
