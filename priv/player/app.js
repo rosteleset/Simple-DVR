@@ -3443,12 +3443,15 @@
       return playTimelapseArchiveAt(unix, options);
     }
 
-    previewArchiveSeek(availableArchiveTime(unix));
+    const requested = Number(unix);
+    previewArchiveSeek(Number.isFinite(requested) ? requested : availableArchiveTime(unix));
 
-    const exact = await ensureArchiveRangesForUnix(unix);
-    const exactRanges = Array.isArray(exact?.ranges) && exact.ranges.length > 0 ? exact.ranges : null;
+    const exact = await ensureArchiveRangesForUnix(requested);
+    const exactRanges = Array.isArray(exact?.ranges) ? exact.ranges : null;
 
-    const start = availableArchiveTime(unix, exactRanges);
+    const start = exactRanges
+      ? availableExactArchiveTime(requested, exactRanges)
+      : availableArchiveTime(requested);
     if (!start) throw new Error("Нет записи на выбранное время");
 
     const range = findRange(start, exactRanges);
@@ -3647,12 +3650,15 @@
 
   async function playMotionArchiveAt(unix, options = {}) {
     if (!state.dvrEnabled) throw new Error("DVR disabled");
-    previewArchiveSeek(availableArchiveTime(unix));
+    const requested = Number(unix);
+    previewArchiveSeek(Number.isFinite(requested) ? requested : availableArchiveTime(unix));
 
-    const exact = await ensureArchiveRangesForUnix(unix);
-    const exactRanges = Array.isArray(exact?.ranges) && exact.ranges.length > 0 ? exact.ranges : null;
+    const exact = await ensureArchiveRangesForUnix(requested);
+    const exactRanges = Array.isArray(exact?.ranges) ? exact.ranges : null;
 
-    const start = availableArchiveTime(unix, exactRanges);
+    const start = exactRanges
+      ? availableExactArchiveTime(requested, exactRanges)
+      : availableArchiveTime(requested);
     if (!start) throw new Error("Нет записи на выбранное время");
 
     const range = findRange(start, exactRanges);
@@ -6149,6 +6155,13 @@
     }
 
     return nearest;
+  }
+
+  function availableExactArchiveTime(unix, ranges) {
+    const sourceRanges = Array.isArray(ranges) ? ranges : [];
+    const range = findRange(unix, sourceRanges);
+    if (!range) return null;
+    return Math.max(range.from, Math.min(unix, range.from + range.duration - 1));
   }
 
   function findRange(unix, ranges = state.ranges) {
