@@ -277,6 +277,47 @@ defmodule SesameDvr.UpdateCheckerTest do
     assert status.latest.updateChannel == "devel"
   end
 
+  test "prefers newer release over older devel artifact when both channels are allowed" do
+    status =
+      UpdateChecker.status(
+        index:
+          index([
+            artifact("build-devel-20260701075630Z",
+              update_channel: "devel2",
+              source_commit: "abc123456",
+              source_commit_date: "2026-07-01T11:50:15+04:00"
+            ),
+            artifact("build-release-20260701145443Z",
+              update_channel: "release",
+              source_commit: "def789",
+              source_commit_date: "2026-07-01T15:39:34+04:00"
+            )
+          ]),
+        os_release: @os_release,
+        arch: "amd64",
+        version_info:
+          Map.merge(@current_version, %{
+            buildId: "build-devel-20260701075630Z",
+            commitSha: "abc123456",
+            commitDate: "2026-07-01T11:50:15+04:00"
+          }),
+        license_status: %{
+          lease: %{
+            lease: %{
+              artifact: %{
+                updateChannels: ["devel2", "release"]
+              }
+            }
+          }
+        }
+      )
+
+    assert status.status == "available"
+    assert status.current.allowedUpdateChannels == ["devel2", "release"]
+    assert status.latest.buildId == "build-release-20260701145443Z"
+    assert status.latest.updateChannel == "release"
+  end
+
   test "reports available when same build now requires a missing anchor" do
     status =
       UpdateChecker.status(

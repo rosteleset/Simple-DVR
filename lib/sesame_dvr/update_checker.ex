@@ -303,11 +303,11 @@ defmodule SesameDvr.UpdateChecker do
     right_rank = artifact_update_channel_rank(right, allowed_update_channels)
 
     cond do
-      left_rank != right_rank ->
-        left_rank < right_rank
-
       artifact_sort_key(left) != artifact_sort_key(right) ->
         artifact_sort_key(left) > artifact_sort_key(right)
+
+      left_rank != right_rank ->
+        left_rank < right_rank
 
       true ->
         string_value(Map.get(left, "buildId")) > string_value(Map.get(right, "buildId"))
