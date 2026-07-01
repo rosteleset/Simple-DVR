@@ -158,6 +158,8 @@ struct ActualHourState {
     disk_generation: u64,
     disk_header: Option<HidxHeader>,
     disk_synced: bool,
+    hidx_syncing: bool,
+    hidx_updated_while_sync: bool,
     disk_baseline: DiskBaselineState,
     last_materialized_at_ms: i64,
     loaded_from: String,
@@ -694,6 +696,19 @@ impl HidxMaterializePlan {
             HidxMaterializePlan::FullRewrite(job) => &job.volume_id,
         }
     }
+
+    fn key(&self) -> &HourKey {
+        match self {
+            HidxMaterializePlan::Append(job) => &job.key,
+            HidxMaterializePlan::PrefixTrim(job) => &job.key,
+            HidxMaterializePlan::FullRewrite(job) => &job.key,
+        }
+    }
+}
+
+struct HidxMaterializedOutput {
+    header: HidxHeader,
+    written_mirror: HidxDiskMirrorState,
 }
 
 #[derive(Clone)]
@@ -702,9 +717,23 @@ struct HidxMaterializeResult {
     written: u64,
     skipped: u64,
     failed: u64,
+    job_types: HidxMaterializeJobTypes,
     timings: HidxMaterializeTimings,
     volume_stats: HashMap<String, HidxMaterializeVolumeStats>,
     errors: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+struct HidxMaterializeJobTypes {
+    append_attempted: u64,
+    append_written: u64,
+    append_failed: u64,
+    prefix_trim_attempted: u64,
+    prefix_trim_written: u64,
+    prefix_trim_failed: u64,
+    full_rewrite_attempted: u64,
+    full_rewrite_written: u64,
+    full_rewrite_failed: u64,
 }
 
 #[derive(Clone, Default)]
@@ -723,6 +752,7 @@ struct HidxMaterializeVolumeStats {
     written: u64,
     skipped: u64,
     failed: u64,
+    job_types: HidxMaterializeJobTypes,
     timings: HidxMaterializeTimings,
 }
 
@@ -733,6 +763,7 @@ impl Default for HidxMaterializeResult {
             written: 0,
             skipped: 0,
             failed: 0,
+            job_types: HidxMaterializeJobTypes::default(),
             timings: HidxMaterializeTimings::default(),
             volume_stats: HashMap::new(),
             errors: Vec::new(),
@@ -2012,6 +2043,14 @@ fn assign_missing_hidx_seq(hour: &mut ActualHourState, now: i64) -> bool {
     true
 }
 
+fn mark_hour_hidx_dirty(hour: &mut ActualHourState) {
+    hour.dirty_hidx = true;
+    hour.disk_synced = false;
+    if hour.hidx_syncing {
+        hour.hidx_updated_while_sync = true;
+    }
+}
+
 fn writer_id_from_cidx_path(cidx_path: &str) -> String {
     let Some(filename) = Path::new(cidx_path)
         .file_name()
@@ -2112,6 +2151,8 @@ fn new_actual_hour_state(
         disk_generation: 0,
         disk_header: None,
         disk_synced: false,
+        hidx_syncing: false,
+        hidx_updated_while_sync: false,
         disk_baseline: DiskBaselineState::Unknown,
         last_materialized_at_ms: 0,
         loaded_from,
@@ -2378,9 +2419,10 @@ pub fn segment_committed(
         },
     );
     if durable_indexed {
-        hour.dirty_hidx = true;
+        mark_hour_hidx_dirty(&mut hour);
+    } else {
+        hour.disk_synced = !hour.dirty_hidx;
     }
-    hour.disk_synced = !hour.dirty_hidx;
 
     let summary = hour_summary(&hour);
     put_camera_summary_detached(
@@ -4261,8 +4303,7 @@ pub fn mark_retention_delete_done_batch(
                     if hour_marked > 0 {
                         hour.generation = next_generation();
                         if durable_marked > 0 {
-                            hour.dirty_hidx = true;
-                            hour.disk_synced = false;
+                            mark_hour_hidx_dirty(hour);
                         }
                         hour.updated_ms = now;
                         marked = marked.saturating_add(hour_marked);
@@ -4411,6 +4452,8 @@ pub fn mark_hour_deleted(
             disk_generation: generation,
             disk_header: None,
             disk_synced: true,
+            hidx_syncing: false,
+            hidx_updated_while_sync: false,
             disk_baseline: DiskBaselineState::KnownMissing,
             last_materialized_at_ms: now,
             loaded_from: "delete_done".to_string(),
@@ -5073,6 +5116,10 @@ fn hidx_materialize_pending(
                 let mut state = HIDX_STATE.lock().unwrap();
                 if let Some(hour) = state.hours.get_mut(&key) {
                     assign_missing_hidx_seq(hour, now_ms());
+                    if hour.dirty_hidx {
+                        hour.hidx_syncing = true;
+                        hour.hidx_updated_while_sync = false;
+                    }
                 }
                 let hour = state.hours.get(&key).cloned();
                 let mirror = state.hidx_disk_mirror.get(&key).cloned();
@@ -5118,9 +5165,17 @@ fn hidx_materialize_pending(
                 skipped_non_prefix = skipped_non_prefix.saturating_add(1);
             }
             Err(reason) if reason == "hidx_materialize_missing_seq" => {
+                let lock_wait_ms = mark_hidx_materialization_aborted(&key);
+                result.timings.lock_wait_ms =
+                    result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                 skipped_missing_seq = skipped_missing_seq.saturating_add(1)
             }
-            Err(_reason) => failures = failures.saturating_add(1),
+            Err(_reason) => {
+                let lock_wait_ms = mark_hidx_materialization_aborted(&key);
+                result.timings.lock_wait_ms =
+                    result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
+                failures = failures.saturating_add(1);
+            }
         }
     }
 
@@ -5223,6 +5278,7 @@ fn merge_hidx_materialize_result(result: &mut HidxMaterializeResult, next: HidxM
     result.written = result.written.saturating_add(next.written);
     result.skipped = result.skipped.saturating_add(next.skipped);
     result.failed = result.failed.saturating_add(next.failed);
+    merge_hidx_job_types(&mut result.job_types, next.job_types);
     merge_hidx_timings(&mut result.timings, next.timings);
     for (volume_id, stats) in next.volume_stats {
         let target = hidx_volume_stats_mut(result, &volume_id);
@@ -5230,6 +5286,7 @@ fn merge_hidx_materialize_result(result: &mut HidxMaterializeResult, next: HidxM
         target.written = target.written.saturating_add(stats.written);
         target.skipped = target.skipped.saturating_add(stats.skipped);
         target.failed = target.failed.saturating_add(stats.failed);
+        merge_hidx_job_types(&mut target.job_types, stats.job_types);
         merge_hidx_timings(&mut target.timings, stats.timings);
     }
     for error in next.errors {
@@ -5237,6 +5294,89 @@ fn merge_hidx_materialize_result(result: &mut HidxMaterializeResult, next: HidxM
             result.errors.push(error);
         }
     }
+}
+
+fn merge_hidx_job_types(target: &mut HidxMaterializeJobTypes, source: HidxMaterializeJobTypes) {
+    target.append_attempted = target
+        .append_attempted
+        .saturating_add(source.append_attempted);
+    target.append_written = target.append_written.saturating_add(source.append_written);
+    target.append_failed = target.append_failed.saturating_add(source.append_failed);
+    target.prefix_trim_attempted = target
+        .prefix_trim_attempted
+        .saturating_add(source.prefix_trim_attempted);
+    target.prefix_trim_written = target
+        .prefix_trim_written
+        .saturating_add(source.prefix_trim_written);
+    target.prefix_trim_failed = target
+        .prefix_trim_failed
+        .saturating_add(source.prefix_trim_failed);
+    target.full_rewrite_attempted = target
+        .full_rewrite_attempted
+        .saturating_add(source.full_rewrite_attempted);
+    target.full_rewrite_written = target
+        .full_rewrite_written
+        .saturating_add(source.full_rewrite_written);
+    target.full_rewrite_failed = target
+        .full_rewrite_failed
+        .saturating_add(source.full_rewrite_failed);
+}
+
+fn hidx_record_append_attempt(result: &mut HidxMaterializeResult, volume_id: &str) {
+    result.job_types.append_attempted = result.job_types.append_attempted.saturating_add(1);
+    let stats = hidx_volume_stats_mut(result, volume_id);
+    stats.job_types.append_attempted = stats.job_types.append_attempted.saturating_add(1);
+}
+
+fn hidx_record_append_written(result: &mut HidxMaterializeResult, volume_id: &str) {
+    result.job_types.append_written = result.job_types.append_written.saturating_add(1);
+    let stats = hidx_volume_stats_mut(result, volume_id);
+    stats.job_types.append_written = stats.job_types.append_written.saturating_add(1);
+}
+
+fn hidx_record_append_failed(result: &mut HidxMaterializeResult, volume_id: &str) {
+    result.job_types.append_failed = result.job_types.append_failed.saturating_add(1);
+    let stats = hidx_volume_stats_mut(result, volume_id);
+    stats.job_types.append_failed = stats.job_types.append_failed.saturating_add(1);
+}
+
+fn hidx_record_prefix_trim_attempt(result: &mut HidxMaterializeResult, volume_id: &str) {
+    result.job_types.prefix_trim_attempted =
+        result.job_types.prefix_trim_attempted.saturating_add(1);
+    let stats = hidx_volume_stats_mut(result, volume_id);
+    stats.job_types.prefix_trim_attempted = stats.job_types.prefix_trim_attempted.saturating_add(1);
+}
+
+fn hidx_record_prefix_trim_written(result: &mut HidxMaterializeResult, volume_id: &str) {
+    result.job_types.prefix_trim_written = result.job_types.prefix_trim_written.saturating_add(1);
+    let stats = hidx_volume_stats_mut(result, volume_id);
+    stats.job_types.prefix_trim_written = stats.job_types.prefix_trim_written.saturating_add(1);
+}
+
+fn hidx_record_prefix_trim_failed(result: &mut HidxMaterializeResult, volume_id: &str) {
+    result.job_types.prefix_trim_failed = result.job_types.prefix_trim_failed.saturating_add(1);
+    let stats = hidx_volume_stats_mut(result, volume_id);
+    stats.job_types.prefix_trim_failed = stats.job_types.prefix_trim_failed.saturating_add(1);
+}
+
+fn hidx_record_full_rewrite_attempt(result: &mut HidxMaterializeResult, volume_id: &str) {
+    result.job_types.full_rewrite_attempted =
+        result.job_types.full_rewrite_attempted.saturating_add(1);
+    let stats = hidx_volume_stats_mut(result, volume_id);
+    stats.job_types.full_rewrite_attempted =
+        stats.job_types.full_rewrite_attempted.saturating_add(1);
+}
+
+fn hidx_record_full_rewrite_written(result: &mut HidxMaterializeResult, volume_id: &str) {
+    result.job_types.full_rewrite_written = result.job_types.full_rewrite_written.saturating_add(1);
+    let stats = hidx_volume_stats_mut(result, volume_id);
+    stats.job_types.full_rewrite_written = stats.job_types.full_rewrite_written.saturating_add(1);
+}
+
+fn hidx_record_full_rewrite_failed(result: &mut HidxMaterializeResult, volume_id: &str) {
+    result.job_types.full_rewrite_failed = result.job_types.full_rewrite_failed.saturating_add(1);
+    let stats = hidx_volume_stats_mut(result, volume_id);
+    stats.job_types.full_rewrite_failed = stats.job_types.full_rewrite_failed.saturating_add(1);
 }
 
 fn merge_hidx_timings(target: &mut HidxMaterializeTimings, source: HidxMaterializeTimings) {
@@ -5303,6 +5443,9 @@ fn materialize_hidx_plan_batch(
                     ready_plans.push(plan);
                 }
                 Err(reason) => {
+                    let lock_wait_ms = mark_hidx_materialization_aborted(plan.key());
+                    result.timings.lock_wait_ms =
+                        result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                     result.failed = result.failed.saturating_add(1);
                     hidx_volume_stats_mut(&mut result, &volume_id).failed =
                         hidx_volume_stats_mut(&mut result, &volume_id)
@@ -5338,6 +5481,9 @@ fn materialize_hidx_plan_batch(
                 .saturating_add(hint_write_ms);
             for plan in ready_plans {
                 let volume_id = plan.volume_id().to_string();
+                let lock_wait_ms = mark_hidx_materialization_aborted(plan.key());
+                result.timings.lock_wait_ms =
+                    result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                 hidx_volume_stats_mut(&mut result, &volume_id)
                     .timings
                     .recovery_hint_ms = hidx_volume_stats_mut(&mut result, &volume_id)
@@ -5435,8 +5581,9 @@ fn materialize_hidx_plan_after_recovery_hint(
     match plan {
         HidxMaterializePlan::Append(job) => {
             let volume_id = job.volume_id.clone();
+            hidx_record_append_attempt(&mut result, &volume_id);
             let write_started_ms = now_ms();
-            let materialized = materialize_hidx_append(&job);
+            let materialized = materialize_hidx_append(&job, hidx_disk_mirror_ttl_ms);
             let write_ms = elapsed_ms_since(write_started_ms);
             result.timings.hidx_write_ms = result.timings.hidx_write_ms.saturating_add(write_ms);
             hidx_volume_stats_mut(&mut result, &volume_id)
@@ -5447,12 +5594,12 @@ fn materialize_hidx_plan_after_recovery_hint(
                 .saturating_add(write_ms);
 
             match materialized {
-                Ok(header) => {
+                Ok(output) => {
                     let ack_started_ms = now_ms();
-                    let lock_wait_ms =
-                        mark_hidx_append_materialized_job(job, header, hidx_disk_mirror_ttl_ms);
+                    let lock_wait_ms = mark_hidx_append_materialized_job(job, output);
                     let ack_ms = elapsed_ms_since(ack_started_ms);
                     result.written = result.written.saturating_add(1);
+                    hidx_record_append_written(&mut result, &volume_id);
                     result.timings.ack_ms = result.timings.ack_ms.saturating_add(ack_ms);
                     result.timings.lock_wait_ms =
                         result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
@@ -5463,7 +5610,11 @@ fn materialize_hidx_plan_after_recovery_hint(
                         stats.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                 }
                 Err(reason) => {
+                    let lock_wait_ms = mark_hidx_materialization_aborted(&job.key);
+                    result.timings.lock_wait_ms =
+                        result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                     result.failed = result.failed.saturating_add(1);
+                    hidx_record_append_failed(&mut result, &volume_id);
                     hidx_volume_stats_mut(&mut result, &volume_id).failed =
                         hidx_volume_stats_mut(&mut result, &volume_id)
                             .failed
@@ -5476,8 +5627,9 @@ fn materialize_hidx_plan_after_recovery_hint(
         }
         HidxMaterializePlan::PrefixTrim(job) => {
             let volume_id = job.volume_id.clone();
+            hidx_record_prefix_trim_attempt(&mut result, &volume_id);
             let write_started_ms = now_ms();
-            let materialized = materialize_hidx_prefix_trim(&job);
+            let materialized = materialize_hidx_prefix_trim(&job, hidx_disk_mirror_ttl_ms);
             let write_ms = elapsed_ms_since(write_started_ms);
             result.timings.hidx_write_ms = result.timings.hidx_write_ms.saturating_add(write_ms);
             hidx_volume_stats_mut(&mut result, &volume_id)
@@ -5488,12 +5640,12 @@ fn materialize_hidx_plan_after_recovery_hint(
                 .saturating_add(write_ms);
 
             match materialized {
-                Ok(header) => {
+                Ok(output) => {
                     let ack_started_ms = now_ms();
-                    let lock_wait_ms =
-                        mark_hidx_materialized_job(job, header, hidx_disk_mirror_ttl_ms);
+                    let lock_wait_ms = mark_hidx_materialized_job(job, output);
                     let ack_ms = elapsed_ms_since(ack_started_ms);
                     result.written = result.written.saturating_add(1);
+                    hidx_record_prefix_trim_written(&mut result, &volume_id);
                     result.timings.ack_ms = result.timings.ack_ms.saturating_add(ack_ms);
                     result.timings.lock_wait_ms =
                         result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
@@ -5504,7 +5656,11 @@ fn materialize_hidx_plan_after_recovery_hint(
                         stats.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                 }
                 Err(reason) => {
+                    let lock_wait_ms = mark_hidx_materialization_aborted(&job.key);
+                    result.timings.lock_wait_ms =
+                        result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                     result.failed = result.failed.saturating_add(1);
+                    hidx_record_prefix_trim_failed(&mut result, &volume_id);
                     hidx_volume_stats_mut(&mut result, &volume_id).failed =
                         hidx_volume_stats_mut(&mut result, &volume_id)
                             .failed
@@ -5517,8 +5673,9 @@ fn materialize_hidx_plan_after_recovery_hint(
         }
         HidxMaterializePlan::FullRewrite(job) => {
             let volume_id = job.volume_id.clone();
+            hidx_record_full_rewrite_attempt(&mut result, &volume_id);
             let write_started_ms = now_ms();
-            let materialized = materialize_hidx_full_rewrite(&job);
+            let materialized = materialize_hidx_full_rewrite(&job, hidx_disk_mirror_ttl_ms);
             let write_ms = elapsed_ms_since(write_started_ms);
             result.timings.hidx_write_ms = result.timings.hidx_write_ms.saturating_add(write_ms);
             hidx_volume_stats_mut(&mut result, &volume_id)
@@ -5529,12 +5686,12 @@ fn materialize_hidx_plan_after_recovery_hint(
                 .saturating_add(write_ms);
 
             match materialized {
-                Ok(header) => {
+                Ok(output) => {
                     let ack_started_ms = now_ms();
-                    let lock_wait_ms =
-                        mark_hidx_full_materialized_job(job, header, hidx_disk_mirror_ttl_ms);
+                    let lock_wait_ms = mark_hidx_full_materialized_job(job, output);
                     let ack_ms = elapsed_ms_since(ack_started_ms);
                     result.written = result.written.saturating_add(1);
+                    hidx_record_full_rewrite_written(&mut result, &volume_id);
                     result.timings.ack_ms = result.timings.ack_ms.saturating_add(ack_ms);
                     result.timings.lock_wait_ms =
                         result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
@@ -5545,7 +5702,11 @@ fn materialize_hidx_plan_after_recovery_hint(
                         stats.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                 }
                 Err(reason) => {
+                    let lock_wait_ms = mark_hidx_materialization_aborted(&job.key);
+                    result.timings.lock_wait_ms =
+                        result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                     result.failed = result.failed.saturating_add(1);
+                    hidx_record_full_rewrite_failed(&mut result, &volume_id);
                     hidx_volume_stats_mut(&mut result, &volume_id).failed =
                         hidx_volume_stats_mut(&mut result, &volume_id)
                             .failed
@@ -5590,6 +5751,7 @@ fn hidx_hour_ready_for_materialization(
     hour: &ActualHourState,
 ) -> bool {
     hour.dirty_hidx
+        && !hour.hidx_syncing
         && (state.hidx_disk_mirror.contains_key(key)
             || matches!(hour.disk_baseline, DiskBaselineState::KnownMissing))
 }
@@ -6683,7 +6845,10 @@ fn hidx_full_materialize_job(
     )))
 }
 
-fn materialize_hidx_prefix_trim(job: &HidxMaterializeJob) -> Result<HidxHeader, String> {
+fn materialize_hidx_prefix_trim(
+    job: &HidxMaterializeJob,
+    hidx_disk_mirror_ttl_ms: i64,
+) -> Result<HidxMaterializedOutput, String> {
     let file = fs::OpenOptions::new()
         .write(true)
         .open(&job.hidx_path)
@@ -6731,10 +6896,18 @@ fn materialize_hidx_prefix_trim(job: &HidxMaterializeJob) -> Result<HidxHeader, 
     let superblock = encode_hidx_superblock(&header)?;
     write_all_at(&file, &superblock, hidx_superblock_offset(header.slot))
         .map_err(|error| format!("hidx_materialize_patch_failed:{error}"))?;
-    Ok(header)
+    let written_mirror =
+        hidx_disk_mirror_from_prefix_job(job, header.clone(), now_ms(), hidx_disk_mirror_ttl_ms);
+    Ok(HidxMaterializedOutput {
+        header,
+        written_mirror,
+    })
 }
 
-fn materialize_hidx_append(job: &HidxAppendMaterializeJob) -> Result<HidxHeader, String> {
+fn materialize_hidx_append(
+    job: &HidxAppendMaterializeJob,
+    hidx_disk_mirror_ttl_ms: i64,
+) -> Result<HidxMaterializedOutput, String> {
     if job.segments.is_empty() {
         return Err("hidx_append_empty".to_string());
     }
@@ -6785,10 +6958,18 @@ fn materialize_hidx_append(job: &HidxAppendMaterializeJob) -> Result<HidxHeader,
     let superblock = encode_hidx_superblock(&header)?;
     write_all_at(&file, &superblock, hidx_superblock_offset(header.slot))
         .map_err(|error| format!("hidx_append_superblock_failed:{error}"))?;
-    Ok(header)
+    let written_mirror =
+        hidx_disk_mirror_from_append_job(job, header.clone(), now_ms(), hidx_disk_mirror_ttl_ms);
+    Ok(HidxMaterializedOutput {
+        header,
+        written_mirror,
+    })
 }
 
-fn materialize_hidx_full_rewrite(job: &HidxFullMaterializeJob) -> Result<HidxHeader, String> {
+fn materialize_hidx_full_rewrite(
+    job: &HidxFullMaterializeJob,
+    hidx_disk_mirror_ttl_ms: i64,
+) -> Result<HidxMaterializedOutput, String> {
     if job.segments.is_empty() {
         return Err("hidx_full_rewrite_empty".to_string());
     }
@@ -6847,17 +7028,21 @@ fn materialize_hidx_full_rewrite(job: &HidxFullMaterializeJob) -> Result<HidxHea
         return Err(format!("hidx_full_rename_failed:{error}"));
     }
 
-    Ok(header)
+    let written_mirror =
+        hidx_disk_mirror_from_full_job(job, header.clone(), now_ms(), hidx_disk_mirror_ttl_ms);
+    Ok(HidxMaterializedOutput {
+        header,
+        written_mirror,
+    })
 }
 
 fn mark_hidx_materialized_detached<F>(
     key: HourKey,
-    header: HidxHeader,
-    written_mirror: HidxDiskMirrorState,
+    output: HidxMaterializedOutput,
     update_hour: F,
 ) -> u64
 where
-    F: FnOnce(&mut ActualHourState),
+    F: FnOnce(&mut ActualHourState, bool),
 {
     let now = now_ms();
 
@@ -6868,23 +7053,34 @@ where
                 return;
             };
 
-            update_hour(hour);
-            hour.disk_generation = header.generation;
-            hour.disk_header = Some(header);
+            let updated_while_sync = hour.hidx_updated_while_sync;
+            update_hour(hour, updated_while_sync);
+            hour.disk_generation = output.header.generation;
+            hour.disk_header = Some(output.header);
             hour.last_materialized_at_ms = now;
-            hour.dirty_hidx = hidx_hour_has_materializable_diff(hour);
-            hour.disk_synced = !hour.dirty_hidx;
-            hour.updated_ms = now;
+            if updated_while_sync {
+                hour.dirty_hidx = true;
+                hour.disk_synced = false;
+            } else {
+                hour.dirty_hidx = false;
+                hour.disk_synced = true;
+            }
+            hour.hidx_syncing = false;
+            hour.hidx_updated_while_sync = false;
 
             if hour.disk_synced {
                 state.hidx_disk_mirror.remove(&key);
             } else {
-                state.hidx_disk_mirror.insert(key.clone(), written_mirror);
+                state
+                    .hidx_disk_mirror
+                    .insert(key.clone(), output.written_mirror);
             }
             state.hidx_materializer_writes = state.hidx_materializer_writes.saturating_add(1);
             state.hidx_materializer_acks = state.hidx_materializer_acks.saturating_add(1);
             drop(state);
-            notify_hidx_materializer();
+            if updated_while_sync {
+                notify_hidx_materializer();
+            }
         });
     lock_wait_ms
 }
@@ -6895,31 +7091,56 @@ fn mark_hidx_materialized_noop(key: &HourKey) -> u64 {
     let (_result, lock_wait_ms) =
         with_actual_ownership_measured(Vec::new(), vec![key.clone()], || {
             let mut state = HIDX_STATE.lock().unwrap();
-            let Some(hour) = state.hours.get_mut(key) else {
-                return;
-            };
+            let remove_mirror = {
+                let Some(hour) = state.hours.get_mut(key) else {
+                    return;
+                };
 
-            hour.dirty_hidx = false;
-            hour.disk_synced = true;
-            hour.last_materialized_at_ms = now;
-            hour.updated_ms = now;
-            state.hidx_disk_mirror.remove(key);
+                if hour.hidx_updated_while_sync {
+                    hour.dirty_hidx = true;
+                    hour.disk_synced = false;
+                    false
+                } else {
+                    hour.dirty_hidx = false;
+                    hour.disk_synced = true;
+                    true
+                }
+            };
+            if let Some(hour) = state.hours.get_mut(key) {
+                hour.hidx_syncing = false;
+                hour.hidx_updated_while_sync = false;
+                hour.last_materialized_at_ms = now;
+            }
+            if remove_mirror {
+                state.hidx_disk_mirror.remove(key);
+            }
             state.hidx_materializer_acks = state.hidx_materializer_acks.saturating_add(1);
         });
     lock_wait_ms
 }
 
-fn mark_hidx_materialized_job(
-    job: HidxMaterializeJob,
-    header: HidxHeader,
-    hidx_disk_mirror_ttl_ms: i64,
-) -> u64 {
-    let now = now_ms();
-    let written_mirror =
-        hidx_disk_mirror_from_prefix_job(&job, header.clone(), now, hidx_disk_mirror_ttl_ms);
+fn mark_hidx_materialization_aborted(key: &HourKey) -> u64 {
+    let (_result, lock_wait_ms) =
+        with_actual_ownership_measured(Vec::new(), vec![key.clone()], || {
+            let mut state = HIDX_STATE.lock().unwrap();
+            let Some(hour) = state.hours.get_mut(key) else {
+                return;
+            };
+
+            if hour.hidx_updated_while_sync {
+                hour.dirty_hidx = true;
+                hour.disk_synced = false;
+            }
+            hour.hidx_syncing = false;
+            hour.hidx_updated_while_sync = false;
+        });
+    lock_wait_ms
+}
+
+fn mark_hidx_materialized_job(job: HidxMaterializeJob, output: HidxMaterializedOutput) -> u64 {
     let key = job.key.clone();
     let deleted_segment_ids = job.deleted_segment_ids.clone();
-    mark_hidx_materialized_detached(key, header, written_mirror, move |hour| {
+    mark_hidx_materialized_detached(key, output, move |hour, _updated_while_sync| {
         for segment_id in &deleted_segment_ids {
             if matches!(
                 hour.segments.get(segment_id).map(|segment| segment.status),
@@ -6933,31 +7154,23 @@ fn mark_hidx_materialized_job(
 
 fn mark_hidx_append_materialized_job(
     job: HidxAppendMaterializeJob,
-    header: HidxHeader,
-    hidx_disk_mirror_ttl_ms: i64,
+    output: HidxMaterializedOutput,
 ) -> u64 {
-    let now = now_ms();
-    let written_mirror =
-        hidx_disk_mirror_from_append_job(&job, header.clone(), now, hidx_disk_mirror_ttl_ms);
-    mark_hidx_materialized_detached(job.key, header, written_mirror, |_hour| {})
+    mark_hidx_materialized_detached(job.key, output, |_hour, _updated_while_sync| {})
 }
 
 fn mark_hidx_full_materialized_job(
     job: HidxFullMaterializeJob,
-    header: HidxHeader,
-    hidx_disk_mirror_ttl_ms: i64,
+    output: HidxMaterializedOutput,
 ) -> u64 {
-    let now = now_ms();
-    let written_mirror =
-        hidx_disk_mirror_from_full_job(&job, header.clone(), now, hidx_disk_mirror_ttl_ms);
     let rewritten_segments = job
         .segments
         .iter()
         .map(|segment| (segment.segment_id.clone(), segment.seq))
         .collect::<HashMap<_, _>>();
     let snapshot_generation = job.generation;
-    mark_hidx_materialized_detached(job.key, header, written_mirror, move |hour| {
-        let snapshot_unchanged = hour.generation == snapshot_generation;
+    mark_hidx_materialized_detached(job.key, output, move |hour, updated_while_sync| {
+        let snapshot_unchanged = !updated_while_sync && hour.generation == snapshot_generation;
         if snapshot_unchanged {
             hour.segments.retain(|segment_id, segment| {
                 segment.status == SegmentStatus::Present
@@ -6967,7 +7180,6 @@ fn mark_hidx_full_materialized_job(
         for (segment_id, hidx_seq) in &rewritten_segments {
             if let Some(segment) = hour.segments.get_mut(segment_id) {
                 segment.hidx_seq = *hidx_seq;
-                segment.updated_ms = now;
             }
         }
     })
@@ -7490,6 +7702,8 @@ fn install_repair_file_hour(
         disk_generation: 0,
         disk_header: None,
         disk_synced: false,
+        hidx_syncing: false,
+        hidx_updated_while_sync: false,
         disk_baseline: DiskBaselineState::Unknown,
         last_materialized_at_ms: 0,
         loaded_from: "repair_files".to_string(),
@@ -8453,6 +8667,8 @@ fn install_loaded_hidx_hour(
         disk_generation: loaded.header.generation,
         disk_header: Some(loaded.header.clone()),
         disk_synced: true,
+        hidx_syncing: false,
+        hidx_updated_while_sync: false,
         disk_baseline: DiskBaselineState::Present,
         last_materialized_at_ms: now,
         loaded_from: "hidx_file".to_string(),
@@ -8468,6 +8684,8 @@ fn install_loaded_hidx_hour(
         hour.expires_at_ms = hour.expires_at_ms.max(existing.expires_at_ms);
         hour.is_head = existing.is_head;
         hour.updated_ms = hour.updated_ms.max(existing.updated_ms);
+        hour.hidx_syncing = existing.hidx_syncing;
+        hour.hidx_updated_while_sync = existing.hidx_updated_while_sync;
         for (segment_id, segment) in &existing.segments {
             if segment.hidx_seq == 0 || segment.status != SegmentStatus::Present {
                 hour.segments.insert(segment_id.clone(), segment.clone());
@@ -8476,6 +8694,9 @@ fn install_loaded_hidx_hour(
         assign_missing_hidx_seq(&mut hour, now);
         hour.dirty_hidx = existing.dirty_hidx || hidx_hour_has_materializable_diff(&hour);
         hour.disk_synced = !hour.dirty_hidx;
+        if hour.dirty_hidx && hour.hidx_syncing {
+            hour.hidx_updated_while_sync = true;
+        }
     }
 
     let summary = hour_summary(&hour);
@@ -8599,6 +8820,8 @@ fn install_known_absent_hidx_hour(
         disk_generation: generation,
         disk_header: None,
         disk_synced: true,
+        hidx_syncing: false,
+        hidx_updated_while_sync: false,
         disk_baseline: DiskBaselineState::KnownMissing,
         last_materialized_at_ms: now,
         loaded_from: loaded_from.to_string(),
@@ -8646,6 +8869,8 @@ fn install_empty_hidx_baseline_hour(
         disk_generation: 0,
         disk_header: None,
         disk_synced: disk_baseline == DiskBaselineState::KnownMissing,
+        hidx_syncing: false,
+        hidx_updated_while_sync: false,
         disk_baseline,
         last_materialized_at_ms: 0,
         loaded_from: loaded_from.to_string(),
@@ -8881,9 +9106,10 @@ fn mark_segments(
             hour.generation = generation;
             if durable_marked > 0 {
                 if status == SegmentStatus::Deleted {
-                    hour.dirty_hidx = true;
+                    mark_hour_hidx_dirty(hour);
+                } else {
+                    hour.disk_synced = !hour.dirty_hidx;
                 }
-                hour.disk_synced = !hour.dirty_hidx;
             }
             hour.updated_ms = now;
         }
@@ -8980,9 +9206,10 @@ fn mark_segments_by_task(delete_task_id: String, status: SegmentStatus) -> u64 {
             hour.generation = next_generation();
             if durable_changed {
                 if status == SegmentStatus::Deleted {
-                    hour.dirty_hidx = true;
+                    mark_hour_hidx_dirty(hour);
+                } else {
+                    hour.disk_synced = !hour.dirty_hidx;
                 }
-                hour.disk_synced = !hour.dirty_hidx;
             }
             hour.updated_ms = now;
             if durable_projection_changed {
@@ -10414,6 +10641,7 @@ fn hidx_materializer_stats<'a>(
         .unwrap_or(0);
     let runtime = HIDX_MATERIALIZER_SCHEDULER.runtime.lock().unwrap().clone();
     let last_timings = hidx_materializer_timings_term(env, &runtime.last_result.timings)?;
+    let last_job_types = hidx_materializer_job_types_term(env, &runtime.last_result.job_types)?;
     let last_volume_stats =
         hidx_materializer_volume_stats_term(env, &runtime.last_result.volume_stats)?;
 
@@ -10453,6 +10681,7 @@ fn hidx_materializer_stats<'a>(
         .map_put("lastAckMs", runtime.last_result.timings.ack_ms)?
         .map_put("lastLockWaitMs", runtime.last_result.timings.lock_wait_ms)?
         .map_put("lastTimings", last_timings)?
+        .map_put("lastJobTypes", last_job_types)?
         .map_put("lastVolumeStats", last_volume_stats)?
         .map_put("pendingDirtyHours", pending_dirty)?
         .map_put("dirtyHours", dirty_hours)?
@@ -10469,6 +10698,22 @@ fn hidx_materializer_stats<'a>(
         )?
         .map_put("lagMs", lag)?
         .map_put("failures", state.hidx_materializer_failures)
+}
+
+fn hidx_materializer_job_types_term<'a>(
+    env: Env<'a>,
+    job_types: &HidxMaterializeJobTypes,
+) -> NifResult<Term<'a>> {
+    Term::map_new(env)
+        .map_put("appendAttempted", job_types.append_attempted)?
+        .map_put("appendWritten", job_types.append_written)?
+        .map_put("appendFailed", job_types.append_failed)?
+        .map_put("prefixTrimAttempted", job_types.prefix_trim_attempted)?
+        .map_put("prefixTrimWritten", job_types.prefix_trim_written)?
+        .map_put("prefixTrimFailed", job_types.prefix_trim_failed)?
+        .map_put("fullRewriteAttempted", job_types.full_rewrite_attempted)?
+        .map_put("fullRewriteWritten", job_types.full_rewrite_written)?
+        .map_put("fullRewriteFailed", job_types.full_rewrite_failed)
 }
 
 fn hidx_materializer_timings_term<'a>(
@@ -10498,6 +10743,10 @@ fn hidx_materializer_volume_stats_term<'a>(
                 .map_put("written", stats.written)?
                 .map_put("skipped", stats.skipped)?
                 .map_put("failed", stats.failed)?
+                .map_put(
+                    "jobTypes",
+                    hidx_materializer_job_types_term(env, &stats.job_types)?,
+                )?
                 .map_put(
                     "timings",
                     hidx_materializer_timings_term(env, &stats.timings)?,
@@ -11743,6 +11992,8 @@ mod tests {
             disk_generation: 0,
             disk_header: None,
             disk_synced: false,
+            hidx_syncing: false,
+            hidx_updated_while_sync: false,
             disk_baseline: DiskBaselineState::KnownMissing,
             last_materialized_at_ms: 0,
             loaded_from: "test".to_string(),
@@ -12222,15 +12473,16 @@ mod tests {
             expires_at_ms: TTL_INFINITY_MS,
         };
 
-        let updated = materialize_hidx_prefix_trim(&job).unwrap();
-        assert_eq!(updated.deleted_through_seq, 2);
-        assert_eq!(updated.live_count, 2);
-        assert_eq!(updated.slot, 1);
+        let updated = materialize_hidx_prefix_trim(&job, TTL_INFINITY_MS).unwrap();
+        assert_eq!(updated.header.deleted_through_seq, 2);
+        assert_eq!(updated.header.live_count, 2);
+        assert_eq!(updated.header.slot, 1);
+        assert_eq!(updated.written_mirror.header.deleted_through_seq, 2);
 
         let body = std::fs::read(&path).unwrap();
         let decoded =
             decode_hidx_superblock(&body[HIDX_SUPERBLOCK_SIZE..HIDX_SUPERBLOCK_SIZE * 2]).unwrap();
-        assert_eq!(decoded.generation, updated.generation);
+        assert_eq!(decoded.generation, updated.header.generation);
         assert_eq!(decoded.deleted_through_seq, 2);
 
         let _ = std::fs::remove_file(path);
@@ -12311,6 +12563,8 @@ mod tests {
             disk_generation: 42,
             disk_header: None,
             disk_synced: false,
+            hidx_syncing: false,
+            hidx_updated_while_sync: false,
             disk_baseline: DiskBaselineState::Present,
             last_materialized_at_ms: 0,
             loaded_from: "test".to_string(),
@@ -12443,6 +12697,8 @@ mod tests {
                 disk_generation: 42,
                 disk_header: Some(header),
                 disk_synced: false,
+                hidx_syncing: false,
+                hidx_updated_while_sync: false,
                 disk_baseline: DiskBaselineState::Present,
                 last_materialized_at_ms: 0,
                 loaded_from: "test".to_string(),
@@ -12501,6 +12757,10 @@ mod tests {
         let result = hidx_materialize_pending(1, TTL_INFINITY_MS, TTL_INFINITY_MS);
         assert_eq!(result.written, 1);
         assert_eq!(result.failed, 0);
+        assert_eq!(result.job_types.append_attempted, 0);
+        assert_eq!(result.job_types.prefix_trim_attempted, 1);
+        assert_eq!(result.job_types.prefix_trim_written, 1);
+        assert_eq!(result.job_types.full_rewrite_attempted, 0);
 
         let mut hidx_state = HIDX_STATE.lock().unwrap();
         let hour = hidx_state.hours.get(&key).unwrap();
@@ -12529,6 +12789,107 @@ mod tests {
         remove_cidx_actual_and_mirror(&mut cidx_state, &camera_key);
 
         let _ = std::fs::remove_dir_all(volume_root_path);
+    }
+
+    #[test]
+    fn hidx_materialized_ack_uses_sync_flag_for_mirror_decision() {
+        let _guard = ACTUAL_INDEX_STATE_TEST_LOCK.lock().unwrap();
+        let suffix = next_generation();
+        let key = HourKey {
+            volume_id: format!("test-volume-{suffix}"),
+            camera: format!("test-camera-{suffix}"),
+            hour_key: "2026/06/26/14".to_string(),
+        };
+        let mut written_header = test_hidx_header(100);
+        written_header.record_count = 2;
+        written_header.live_count = 1;
+        written_header.committed_offset = HIDX_RECORDS_OFFSET as u64 + 256;
+        let written_mirror = HidxDiskMirrorState {
+            volume_id: key.volume_id.clone(),
+            camera: key.camera.clone(),
+            hour_key: key.hour_key.clone(),
+            hour_path: "/tmp/test/cam/2026/06/26/14".to_string(),
+            hidx_path: "/tmp/test/cam/2026/06/26/14/.hour_index.hidx".to_string(),
+            generation: written_header.generation,
+            header: written_header.clone(),
+            segments: HashMap::new(),
+            bytes: 0,
+            loaded_at_ms: 0,
+            updated_ms: 0,
+            expires_at_ms: TTL_INFINITY_MS,
+            is_head: false,
+        };
+
+        let mut hour = test_dirty_hidx_hour(&key.volume_id, &key.camera, &key.hour_key, 1_000);
+        hour.disk_baseline = DiskBaselineState::Present;
+        hour.disk_header = Some(test_hidx_header(99));
+        hour.disk_generation = 99;
+        hour.hidx_syncing = true;
+        hour.hidx_updated_while_sync = false;
+
+        {
+            let mut state = HIDX_STATE.lock().unwrap();
+            state.hours.insert(key.clone(), hour.clone());
+            state
+                .hidx_disk_mirror
+                .insert(key.clone(), written_mirror.clone());
+            index_hour(&mut state, &key);
+        }
+
+        mark_hidx_materialized_detached(
+            key.clone(),
+            HidxMaterializedOutput {
+                header: written_header.clone(),
+                written_mirror: written_mirror.clone(),
+            },
+            |_hour, _updated_while_sync| {},
+        );
+
+        {
+            let state = HIDX_STATE.lock().unwrap();
+            let hour = state.hours.get(&key).unwrap();
+            assert!(hour.disk_synced);
+            assert!(!hour.dirty_hidx);
+            assert!(!hour.hidx_syncing);
+            assert!(!hour.hidx_updated_while_sync);
+            assert_eq!(hour.updated_ms, 1_000);
+            assert!(state.hidx_disk_mirror.get(&key).is_none());
+        }
+
+        let mut updated_while_sync_hour = hour.clone();
+        updated_while_sync_hour.updated_ms = 2_000;
+        updated_while_sync_hour.hidx_syncing = true;
+        updated_while_sync_hour.hidx_updated_while_sync = true;
+        updated_while_sync_hour.dirty_hidx = true;
+        updated_while_sync_hour.disk_synced = false;
+        {
+            let mut state = HIDX_STATE.lock().unwrap();
+            state.hours.insert(key.clone(), updated_while_sync_hour);
+            state.hidx_disk_mirror.remove(&key);
+            index_hour(&mut state, &key);
+        }
+
+        mark_hidx_materialized_detached(
+            key.clone(),
+            HidxMaterializedOutput {
+                header: written_header,
+                written_mirror: written_mirror.clone(),
+            },
+            |_hour, _updated_while_sync| {},
+        );
+
+        let mut state = HIDX_STATE.lock().unwrap();
+        let hour = state.hours.get(&key).unwrap();
+        assert!(!hour.disk_synced);
+        assert!(hour.dirty_hidx);
+        assert!(!hour.hidx_syncing);
+        assert!(!hour.hidx_updated_while_sync);
+        assert_eq!(hour.updated_ms, 2_000);
+        assert_eq!(
+            state.hidx_disk_mirror.get(&key).unwrap().generation,
+            written_mirror.generation
+        );
+        remove_hidx_actual_and_mirror(&mut state, &key);
     }
 
     #[test]
@@ -12830,6 +13191,8 @@ mod tests {
             disk_generation: 42,
             disk_header: Some(header.clone()),
             disk_synced: false,
+            hidx_syncing: false,
+            hidx_updated_while_sync: false,
             disk_baseline: DiskBaselineState::Present,
             last_materialized_at_ms: 0,
             loaded_from: "test".to_string(),
@@ -12905,6 +13268,8 @@ mod tests {
             disk_generation: 42,
             disk_header: Some(header),
             disk_synced: true,
+            hidx_syncing: false,
+            hidx_updated_while_sync: false,
             disk_baseline: DiskBaselineState::Present,
             last_materialized_at_ms: 0,
             loaded_from: "test".to_string(),
@@ -13244,6 +13609,8 @@ mod tests {
             disk_generation: 1,
             disk_header: Some(test_hidx_header(1)),
             disk_synced: true,
+            hidx_syncing: false,
+            hidx_updated_while_sync: false,
             disk_baseline: DiskBaselineState::Present,
             last_materialized_at_ms: 0,
             loaded_from: "test".to_string(),
@@ -13604,6 +13971,8 @@ mod tests {
             disk_generation: 42,
             disk_header: Some(header),
             disk_synced: true,
+            hidx_syncing: false,
+            hidx_updated_while_sync: false,
             disk_baseline: DiskBaselineState::Present,
             last_materialized_at_ms: 0,
             loaded_from: "test".to_string(),
