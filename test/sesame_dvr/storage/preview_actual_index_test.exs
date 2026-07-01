@@ -4,6 +4,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
   alias SesameDvr.Config
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Storage.ActualIndexState
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.PreviewActualIndex
@@ -94,6 +95,39 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
 
     assert PreviewActualIndex.nearest_preview_path(config, camera, div(unix_ms, 1_000), :jpg) ==
              {:ok, preview_path}
+  end
+
+  test "failed PIDX materialization drops the failed pending day", %{root: root} do
+    File.mkdir_p!(root)
+    volume_root = Path.join(root, "not-a-volume-dir")
+    File.write!(volume_root, "not a directory")
+    volume = %Volume{id: "pidx-materialize-failure", root: volume_root}
+    camera = "cam-pidx-failure"
+    hour_key = "2026/05/09/12"
+    unix_ms = 1_778_342_410_000
+    preview_path = Path.join(root, "preview.jpg")
+    File.write!(preview_path, "preview")
+    config = storage_config(volume)
+
+    entry = %{
+      volume_id: volume.id,
+      hour_key: hour_key,
+      unix_ms: unix_ms,
+      full_path: Path.join(root, "segment.fmp4")
+    }
+
+    assert :ok = PreviewActualIndex.upsert_preview(config, camera, entry, :jpg, preview_path)
+
+    result = FFmpegIngest.actual_index_pidx_materialize_pending(10, 120_000, 120_000)
+    assert map_get(result, :attempted, 0) == 1
+    assert map_get(result, :failed, 0) == 1
+
+    stats = PreviewActualIndex.stats()
+    materializer = stats |> map_get(:native, %{}) |> map_get(:materializer, %{})
+    actual = stats |> map_get(:native, %{}) |> map_get(:actual, %{})
+
+    assert map_get(materializer, :pendingJobs, 0) == 0
+    assert map_get(actual, :dirtyDays, 0) == 0
   end
 
   test "latest lookup reads directly from PIDX Actual without configured volume scan", %{

@@ -1520,6 +1520,8 @@ fn materialize_prepared_pidx_job(
     disk_mirror_ttl_ms: i64,
 ) -> PidxMaterializeResult {
     let mut result = PidxMaterializeResult::default();
+    let failed_key = job.key.clone();
+    let failed_generation = job.snapshot.mirror.generation;
     match write_prepared_snapshot(&job.snapshot) {
         Ok(()) => match ack_materialized(
             job.key,
@@ -1531,16 +1533,41 @@ fn materialize_prepared_pidx_job(
                 result.written = result.written.saturating_add(1);
             }
             Err(error) => {
+                abandon_failed_materialization(&failed_key, failed_generation, &error);
                 result.failed = result.failed.saturating_add(1);
                 result.errors.push(error);
             }
         },
         Err(error) => {
+            abandon_failed_materialization(&failed_key, failed_generation, &error);
             result.failed = result.failed.saturating_add(1);
             result.errors.push(error);
         }
     }
     result
+}
+
+fn abandon_failed_materialization(key: &DayKey, generation: u64, error: &str) {
+    let camera_key = CameraKey {
+        volume_id: key.volume_id.clone(),
+        camera: key.camera.clone(),
+    };
+    let pidx_lock = PIDX_ACTUAL_LOCKS.lock_for(&camera_key);
+    let _pidx_guard = pidx_lock.lock().unwrap();
+    {
+        let mut state = STATE.lock().unwrap();
+        if let Some(day) = state.days.get(key) {
+            if day.generation == generation {
+                state.days.remove(key);
+                state.day_disk_mirror.remove(key);
+            }
+        }
+    }
+
+    eprintln!(
+        "PreviewActualIndex materialization abandoned volume_id={} camera={} day={} generation={} error={error}",
+        key.volume_id, key.camera, key.day_key, generation
+    );
 }
 
 fn ack_materialized(
