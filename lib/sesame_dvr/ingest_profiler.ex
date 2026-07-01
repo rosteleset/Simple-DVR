@@ -950,6 +950,18 @@ defmodule SesameDvr.IngestProfiler do
           Map.get(previous_stats, :skippedPackets),
           elapsed_seconds
         ),
+      audioBitstreamFilterDroppedPacketsPerSecond:
+        counter_rate(
+          stats.audioBitstreamFilterDroppedPackets,
+          Map.get(previous_stats, :audioBitstreamFilterDroppedPackets),
+          elapsed_seconds
+        ),
+      audioTranscodeDroppedPacketsPerSecond:
+        counter_rate(
+          stats.audioTranscodeDroppedPackets,
+          Map.get(previous_stats, :audioTranscodeDroppedPackets),
+          elapsed_seconds
+        ),
       inputReadMsPerSecond: input_read_ms_per_second,
       inputReadCpuMsPerSecond: input_read_cpu_ms_per_second,
       inputReadCpuRatio: ratio_from_rates(input_read_cpu_ms_per_second, input_read_ms_per_second),
@@ -1249,6 +1261,7 @@ defmodule SesameDvr.IngestProfiler do
       archiveWritesSuppressed: Map.get(stats, :archiveWritesSuppressed) == true,
       archiveTempOnly: Map.get(stats, :archiveTempOnly) == true,
       rtspTransport: Map.get(stats, :rtspTransport),
+      lossyInput: Map.get(stats, :lossyInput) == true,
       rtspInputOptions: Map.get(stats, :inputOptions, %{}),
       directReorderFallbacks: Map.get(stats, :directReorderFallbacks),
       directReorderFallbacksPerSecond:
@@ -3974,6 +3987,7 @@ defmodule SesameDvr.IngestProfiler do
       copyAudio: get_stat(stats, :copyAudio) == true,
       audioCodec: get_stat(stats, :audioCodec),
       rtspTransport: get_stat(stats, :rtspTransport),
+      lossyInput: get_stat(stats, :lossyInput) == true,
       inputOptions: normalize_string_map(get_stat(stats, :inputOptions)),
       outputMode: stat_string(stats, :outputMode),
       archiveWritesSuppressed: get_stat(stats, :archiveWritesSuppressed) == true,
@@ -3987,6 +4001,8 @@ defmodule SesameDvr.IngestProfiler do
       videoPackets: stat_int(stats, :videoPackets),
       audioPackets: stat_int(stats, :audioPackets),
       skippedPackets: stat_int(stats, :skippedPackets),
+      audioBitstreamFilterDroppedPackets: stat_int(stats, :audioBitstreamFilterDroppedPackets),
+      audioTranscodeDroppedPackets: stat_int(stats, :audioTranscodeDroppedPackets),
       inputOpenNs: stat_int(stats, :inputOpenNs),
       outputSetupNs: stat_int(stats, :outputSetupNs),
       writeHeaderNs: stat_int(stats, :writeHeaderNs),

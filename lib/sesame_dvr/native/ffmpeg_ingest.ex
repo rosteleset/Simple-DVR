@@ -3766,6 +3766,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
       webrtcFastStart: get_stat(stats, "webrtcFastStart") == true,
       audioCodec: blank_to_nil(get_stat(stats, "audioCodec")),
       rtspTransport: blank_to_nil(get_stat(stats, "rtspTransport")),
+      lossyInput: get_stat(stats, "lossyInput") == true,
       inputOptions: decode_string_map(get_stat(stats, "inputOptions")),
       outputMode: blank_to_nil(get_stat(stats, "outputMode")),
       archiveWritesSuppressed: get_stat(stats, "archiveWritesSuppressed") == true,
@@ -3778,6 +3779,10 @@ defmodule SesameDvr.Native.FFmpegIngest do
       videoPackets: non_negative_int(get_stat(stats, "videoPackets")),
       audioPackets: non_negative_int(get_stat(stats, "audioPackets")),
       skippedPackets: non_negative_int(get_stat(stats, "skippedPackets")),
+      audioBitstreamFilterDroppedPackets:
+        non_negative_int(get_stat(stats, "audioBitstreamFilterDroppedPackets")),
+      audioTranscodeDroppedPackets:
+        non_negative_int(get_stat(stats, "audioTranscodeDroppedPackets")),
       packetSizeBuckets: decode_int_map(get_stat(stats, "packetSizeBuckets")),
       inputOpenNs: non_negative_int(get_stat(stats, "inputOpenNs")),
       outputSetupNs: non_negative_int(get_stat(stats, "outputSetupNs")),

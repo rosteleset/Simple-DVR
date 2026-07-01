@@ -4491,6 +4491,7 @@ struct IngestConfig {
     source: String,
     source_type: String,
     fallback_source: Option<String>,
+    lossy_input: bool,
     playlist_path: String,
     segment_pattern: String,
     init_filename: String,
@@ -6015,6 +6016,7 @@ struct IngestStats {
     webrtc_fast_start: bool,
     audio_codec: String,
     rtsp_transport: String,
+    lossy_input: bool,
     input_options: Vec<(String, String)>,
     source_fallback_configured: bool,
     source_fallback_attempts: AtomicU64,
@@ -6030,6 +6032,8 @@ struct IngestStats {
     video_packets: AtomicU64,
     audio_packets: AtomicU64,
     skipped_packets: AtomicU64,
+    audio_bitstream_filter_dropped_packets: AtomicU64,
+    audio_transcode_dropped_packets: AtomicU64,
     input_open_ns: AtomicU64,
     output_setup_ns: AtomicU64,
     write_header_ns: AtomicU64,
@@ -6168,6 +6172,7 @@ impl IngestStats {
         audio_codec: AudioCodecMode,
         rtsp_transport: RtspTransport,
         is_rtsp_source: bool,
+        lossy_input: bool,
         input_options: Vec<(String, String)>,
         source_fallback_configured: bool,
         output_mode: IngestOutputMode,
@@ -6187,6 +6192,7 @@ impl IngestStats {
             } else {
                 String::new()
             },
+            lossy_input,
             input_options,
             source_fallback_configured,
             source_fallback_attempts: AtomicU64::new(0),
@@ -6202,6 +6208,8 @@ impl IngestStats {
             video_packets: AtomicU64::new(0),
             audio_packets: AtomicU64::new(0),
             skipped_packets: AtomicU64::new(0),
+            audio_bitstream_filter_dropped_packets: AtomicU64::new(0),
+            audio_transcode_dropped_packets: AtomicU64::new(0),
             input_open_ns: AtomicU64::new(0),
             output_setup_ns: AtomicU64::new(0),
             write_header_ns: AtomicU64::new(0),
@@ -6881,6 +6889,43 @@ impl Drop for BitstreamFilter {
             av_bsf_free(&mut self.ctx);
         }
     }
+}
+
+fn recoverable_audio_bitstream_filter_error(
+    config: &IngestConfig,
+    info: &InputStreamInfo,
+    reason: &str,
+) -> bool {
+    config.lossy_input
+        && info.medium == media::Type::Audio
+        && info.codec_id == codec::Id::AAC
+        && (reason.starts_with("aac_bsf_receive_packet_failed:")
+            || reason.starts_with("aac_bsf_send_packet_failed:"))
+}
+
+fn recoverable_audio_transcode_error(
+    config: &IngestConfig,
+    info: &InputStreamInfo,
+    reason: &str,
+) -> bool {
+    config.lossy_input
+        && info.medium == media::Type::Audio
+        && (reason.starts_with("aac_decoder_send_failed:")
+            || reason.starts_with("aac_decoder_receive_failed:"))
+}
+
+fn record_recoverable_audio_bitstream_filter_drop(stats: &IngestStats) {
+    stats
+        .audio_bitstream_filter_dropped_packets
+        .fetch_add(1, Ordering::Relaxed);
+    stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
+}
+
+fn record_recoverable_audio_transcode_drop(stats: &IngestStats) {
+    stats
+        .audio_transcode_dropped_packets
+        .fetch_add(1, Ordering::Relaxed);
+    stats.skipped_packets.fetch_add(1, Ordering::Relaxed);
 }
 
 static FFMPEG_INIT: Lazy<Result<(), String>> = Lazy::new(|| {
@@ -9686,6 +9731,7 @@ fn nif_start<'a>(
     };
     let copy_audio = copy_audio && !matches!(audio_codec, AudioCodecMode::Disabled);
     let fallback_source = normalize_ingest_fallback_source(&source, fallback_source);
+    let lossy_input = config_has_lossy_input(&source, fallback_source.as_deref(), rtsp_transport);
     let timestamp_plan =
         match license_guard::ingest_timestamp_plan(&camera_name, &source, copy_audio) {
             Ok(Some(plan)) => plan,
@@ -9706,6 +9752,7 @@ fn nif_start<'a>(
         source,
         source_type,
         fallback_source,
+        lossy_input,
         playlist_path,
         segment_pattern,
         init_filename,
@@ -9751,6 +9798,7 @@ fn nif_start<'a>(
             config.audio_codec,
             config.rtsp_transport,
             rtsp_source(&config.source),
+            config.lossy_input,
             config.input_options_snapshot.clone(),
             config.fallback_source.is_some(),
             config.output_mode,
@@ -10779,6 +10827,7 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         .map_put("webrtcFastStart", stats.webrtc_fast_start)?
         .map_put("audioCodec", stats.audio_codec.clone())?
         .map_put("rtspTransport", stats.rtsp_transport.clone())?
+        .map_put("lossyInput", stats.lossy_input)?
         .map_put(
             "inputOptions",
             input_options_term(env, &stats.input_options)?,
@@ -10815,6 +10864,18 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         .map_put(
             "skippedPackets",
             stats.skipped_packets.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "audioBitstreamFilterDroppedPackets",
+            stats
+                .audio_bitstream_filter_dropped_packets
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "audioTranscodeDroppedPackets",
+            stats
+                .audio_transcode_dropped_packets
+                .load(Ordering::Relaxed),
         )?
         .map_put("inputOpenNs", stats.input_open_ns.load(Ordering::Relaxed))?
         .map_put(
@@ -14363,6 +14424,21 @@ fn rtsp_source(source: &str) -> bool {
     source_has_scheme(source, "rtsp://") || source_has_scheme(source, "rtsps://")
 }
 
+fn lossy_packet_source(source: &str, rtsp_transport: RtspTransport) -> bool {
+    source_has_scheme(source, "udp://")
+        || source_has_scheme(source, "rtp://")
+        || (rtsp_transport == RtspTransport::Udp && rtsp_source(source))
+}
+
+fn config_has_lossy_input(
+    source: &str,
+    fallback_source: Option<&str>,
+    rtsp_transport: RtspTransport,
+) -> bool {
+    lossy_packet_source(source, rtsp_transport)
+        || fallback_source.is_some_and(|fallback| lossy_packet_source(fallback, rtsp_transport))
+}
+
 fn normalize_ingest_fallback_source(primary: &str, fallback: Option<String>) -> Option<String> {
     fallback
         .and_then(|source| non_empty_value(&source))
@@ -15430,6 +15506,7 @@ fn build_static_image_fmp4_segment(
         false,
         AudioCodecMode::Disabled,
         RtspTransport::Tcp,
+        false,
         false,
         Vec::new(),
         false,
@@ -17288,9 +17365,16 @@ fn process_direct_archive_packet(
     {
         let output_time_base = transcoder.output_time_base;
         let generated_duration = transcoder.generated_duration;
-        let encoded_packets = {
+        let encoded_packets = match {
             let _transcode_timer = elapsed_counter(&shared.stats.audio_transcode_ns);
-            transcoder.transcode_packet(packet, ist_time_bases[ist_index])?
+            transcoder.transcode_packet(packet, ist_time_bases[ist_index])
+        } {
+            Ok(packets) => packets,
+            Err(reason) if recoverable_audio_transcode_error(config, info, &reason) => {
+                record_recoverable_audio_transcode_drop(&shared.stats);
+                return Ok(());
+            }
+            Err(reason) => return Err(reason),
         };
 
         for packet in encoded_packets {
@@ -17327,9 +17411,16 @@ fn process_direct_archive_packet(
         .get_mut(ist_index)
         .and_then(Option::as_mut)
     {
-        let filtered_packets = {
+        let filtered_packets = match {
             let _filter_timer = elapsed_counter(&shared.stats.bitstream_filter_ns);
-            filter.filter_packet(packet)?
+            filter.filter_packet(packet)
+        } {
+            Ok(packets) => packets,
+            Err(reason) if recoverable_audio_bitstream_filter_error(config, info, &reason) => {
+                record_recoverable_audio_bitstream_filter_drop(&shared.stats);
+                return Ok(());
+            }
+            Err(reason) => return Err(reason),
         };
         {
             let _template_repair_timer =
@@ -20513,9 +20604,16 @@ fn process_ingest_packet(
         .get_mut(ist_index)
         .and_then(Option::as_mut)
     {
-        let filtered_packets = {
+        let filtered_packets = match {
             let _filter_timer = elapsed_counter(&shared.stats.bitstream_filter_ns);
-            filter.filter_packet(packet)?
+            filter.filter_packet(packet)
+        } {
+            Ok(packets) => packets,
+            Err(reason) if recoverable_audio_bitstream_filter_error(config, info, &reason) => {
+                record_recoverable_audio_bitstream_filter_drop(&shared.stats);
+                return Ok(());
+            }
+            Err(reason) => return Err(reason),
         };
 
         for packet in filtered_packets {
@@ -21065,6 +21163,7 @@ fn preview_memory_output_stats() -> IngestStats {
         false,
         AudioCodecMode::Disabled,
         RtspTransport::Tcp,
+        false,
         false,
         Vec::new(),
         false,
@@ -27052,6 +27151,7 @@ mod tests {
             AudioCodecMode::Disabled,
             RtspTransport::Tcp,
             false,
+            false,
             Vec::new(),
             false,
             IngestOutputMode::ArchiveFmp4Direct,
@@ -28358,20 +28458,23 @@ mod tests {
     }
 
     fn ingest_config(source: &str, rtsp_transport_tcp: bool) -> IngestConfig {
+        let rtsp_transport = if rtsp_transport_tcp {
+            RtspTransport::Tcp
+        } else {
+            RtspTransport::Udp
+        };
+
         IngestConfig {
             camera_name: "test".to_string(),
             source: source.to_string(),
             source_type: "direct".to_string(),
             fallback_source: None,
+            lossy_input: config_has_lossy_input(source, None, rtsp_transport),
             playlist_path: "/tmp/test.m3u8".to_string(),
             segment_pattern: "/tmp/test-%03d.fmp4".to_string(),
             init_filename: "init.mp4".to_string(),
             segment_duration: 4.0,
-            rtsp_transport: if rtsp_transport_tcp {
-                RtspTransport::Tcp
-            } else {
-                RtspTransport::Udp
-            },
+            rtsp_transport,
             input_options_snapshot: Vec::new(),
             copy_audio: false,
             webrtc_fast_start: false,
@@ -28403,6 +28506,7 @@ mod tests {
                 config.audio_codec,
                 config.rtsp_transport,
                 rtsp_source(&config.source),
+                config.lossy_input,
                 input_options_snapshot_for_config(config),
                 config.fallback_source.is_some(),
                 config.output_mode,
