@@ -10774,22 +10774,14 @@ fn cidx_materializer_stats<'a>(
         }
 
         pending_cameras = pending_cameras.saturating_add(1);
+        lag = lag.max(now.saturating_sub(camera.updated_ms));
         let mirror = state.cidx_disk_mirror.get(key);
-        let mut camera_oldest_dirty_ms = None::<i64>;
 
         for summary in camera.hours.values() {
             if summary_is_materializable_against_mirror(summary, camera, mirror) {
                 pending_hours = pending_hours.saturating_add(1);
-                camera_oldest_dirty_ms = Some(
-                    camera_oldest_dirty_ms
-                        .map(|current| current.min(summary.updated_ms))
-                        .unwrap_or(summary.updated_ms),
-                );
             }
         }
-
-        let oldest_dirty_ms = camera_oldest_dirty_ms.unwrap_or(camera.updated_ms);
-        lag = lag.max(now.saturating_sub(oldest_dirty_ms));
     }
 
     let runtime = CIDX_MATERIALIZER_SCHEDULER.runtime.lock().unwrap().clone();
