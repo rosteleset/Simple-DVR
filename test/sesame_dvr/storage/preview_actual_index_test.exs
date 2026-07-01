@@ -781,6 +781,109 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
              Path.join([volume.root, ".sesame-dvr", "pidx-legacy-migration-backups", timestamp])
   end
 
+  test "startup migration keeps partial legacy candidates when one hour PIDX is corrupt", %{
+    root: root
+  } do
+    volume = %Volume{id: "pidx-startup-corrupt-hour", root: Path.join(root, "a")}
+    camera = "cam-startup-corrupt-hour"
+    good_hour_key = "2026/05/09/12"
+    corrupt_hour_key = "2026/05/09/13"
+    unix_ms = 1_778_342_417_000
+    writer_id = HourIndex.writer_id_for_volume(volume)
+    config = storage_config(volume)
+    timestamp = "20260630T000004Z"
+
+    preview_path = write_adjacent_preview(volume.root, camera, good_hour_key, unix_ms, "jpg")
+    relative_preview_path = Path.relative_to(preview_path, volume.root)
+    preview_dir = Path.dirname(relative_preview_path)
+    corrupt_preview_dir = Path.join(["segments", camera, corrupt_hour_key, ".previews"])
+    legacy_camera_path = legacy_camera_term_path(volume, camera)
+    good_legacy_hour_path = legacy_hour_term_path(volume, camera, good_hour_key)
+    corrupt_legacy_hour_path = legacy_hour_term_path(volume, camera, corrupt_hour_key)
+
+    legacy_hour_term_name =
+      pidx_filename(volume, ".preview_index.term", ".preview_index.", ".term")
+
+    write_legacy_hour_term(good_legacy_hour_path, %{
+      version: 1,
+      volume_id: volume.id,
+      writer_id: writer_id,
+      camera: camera,
+      hour_key: good_hour_key,
+      preview_dir: preview_dir,
+      counts: %{jpg: 1, mp4: 0},
+      previews: [
+        %{
+          unix_ms: unix_ms,
+          format: :jpg,
+          path: relative_preview_path,
+          status: :ready,
+          size: 7,
+          settings_hash: "legacy"
+        }
+      ]
+    })
+
+    File.mkdir_p!(Path.dirname(corrupt_legacy_hour_path))
+    File.write!(corrupt_legacy_hour_path, "not-a-valid-legacy-hour-pidx")
+
+    write_legacy_camera_term(legacy_camera_path, %{
+      version: 1,
+      volume_id: volume.id,
+      writer_id: writer_id,
+      camera: camera,
+      hours: %{
+        good_hour_key => [
+          %{
+            hour_key: good_hour_key,
+            preview_dir: preview_dir,
+            index_file: legacy_hour_term_name,
+            counts: %{jpg: 1, mp4: 0},
+            from_unix_ms: unix_ms,
+            to_unix_ms: unix_ms
+          }
+        ],
+        corrupt_hour_key => [
+          %{
+            hour_key: corrupt_hour_key,
+            preview_dir: corrupt_preview_dir,
+            index_file: legacy_hour_term_name,
+            counts: %{jpg: 1, mp4: 0},
+            from_unix_ms: unix_ms + 3_600_000,
+            to_unix_ms: unix_ms + 3_600_000
+          }
+        ]
+      }
+    })
+
+    assert {:ok,
+            %{
+              candidates: 1,
+              migrated: 1,
+              partial: 1,
+              read_failures: 1,
+              read_failure_paths: [%{"path" => ^corrupt_legacy_hour_path}],
+              quarantine: %{files: 1, errors: [], roots: [backup_root]},
+              errors: []
+            }} =
+             PreviewActualIndexStartupMigration.run_once(config,
+               flush_timeout: 5_000,
+               backup_timestamp: timestamp
+             )
+
+    assert File.exists?(day_pidx_path(volume, camera, good_hour_key))
+    assert File.exists?(legacy_camera_path)
+    refute File.exists?(good_legacy_hour_path)
+    assert File.exists?(corrupt_legacy_hour_path)
+    assert File.exists?(backup_legacy_path(volume, good_legacy_hour_path, timestamp))
+
+    refute File.exists?(backup_legacy_path(volume, legacy_camera_path, timestamp))
+    refute File.exists?(backup_legacy_path(volume, corrupt_legacy_hour_path, timestamp))
+
+    assert backup_root ==
+             Path.join([volume.root, ".sesame-dvr", "pidx-legacy-migration-backups", timestamp])
+  end
+
   test "startup migration quarantines residual paths listed by legacy camera PIDX", %{root: root} do
     volume = %Volume{id: "pidx-startup-quarantine-pidx", root: Path.join(root, "a")}
     camera = "cam-startup-quarantine-pidx"

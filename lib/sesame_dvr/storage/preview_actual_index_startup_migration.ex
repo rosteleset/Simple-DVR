@@ -212,20 +212,23 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
     report = %{
       candidates: length(candidates),
       migrated: length(migrated),
+      partial: migrated_partial_count(migrated),
       hours: migrated_hour_count(migrated),
+      read_failures: migrated_read_failure_count(migrated),
+      read_failure_paths: migrated_read_failure_paths(migrated),
       candidate_quarantine: migrated_quarantine_report(migrated),
       errors: Enum.map(errors, fn {:error, error} -> error end),
       duration_ms: System.monotonic_time(:millisecond) - started_at_ms
     }
 
     if report.errors == [] do
-      finalize_successful_migration(report, candidates, opts)
+      finalize_successful_migration(report, opts)
     else
       {:error, report}
     end
   end
 
-  defp finalize_successful_migration(report, candidates, opts) do
+  defp finalize_successful_migration(report, opts) do
     progress = Keyword.get(opts, :progress, &ignore_progress/1)
 
     emit_progress(progress, %{phase: :flush, event: :started})
@@ -233,20 +236,17 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
 
     with :ok <- PreviewActualIndex.flush(timeout: flush_timeout(opts), startup_migration: true) do
       emit_progress(progress, %{phase: :flush, event: :completed})
-      emit_progress(progress, %{phase: :quarantine, event: :started})
-      Logger.info("PreviewActualIndex startup migration residual quarantine started")
-
-      residual_quarantine = quarantine_residual_legacy_indexes(candidates, opts)
 
       quarantine =
-        report
-        |> Map.get(:candidate_quarantine, empty_quarantine_report())
-        |> merge_quarantine_report(residual_quarantine)
-        |> finalize_quarantine_report()
+        Map.get(
+          report,
+          :candidate_quarantine,
+          finalize_quarantine_report(empty_quarantine_report())
+        )
 
       if quarantine.errors != [] do
         Logger.warning(
-          "PreviewActualIndex startup migration residual quarantine had " <>
+          "PreviewActualIndex startup migration candidate quarantine had " <>
             "#{length(quarantine.errors)} error(s)"
         )
       end
@@ -996,10 +996,12 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
         hours = Enum.reduce(native_results, 0, &(&2 + native_get(&1, :hours, 0)))
         migrated_days = Enum.reduce(native_results, 0, &(&2 + native_get(&1, :migratedDays, 0)))
         legacy_paths = Enum.flat_map(native_results, &native_get(&1, :legacyPaths, []))
+        read_failures = Enum.reduce(native_results, 0, &(&2 + native_get(&1, :readFailures, 0)))
+        read_failure_paths = Enum.flat_map(native_results, &native_get(&1, :readFailurePaths, []))
+        partial? = Enum.any?(native_results, &native_status?(&1, "partial"))
 
         quarantine =
-          candidate
-          |> candidate_with_native_legacy_paths(legacy_paths)
+          candidate_for_quarantine(candidate, legacy_paths, partial?)
           |> quarantine_candidate_residual_indexes(opts)
 
         if quarantine.errors != [] do
@@ -1011,6 +1013,15 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
           throw({:candidate_quarantine_failed, quarantine.errors})
         end
 
+        if partial? do
+          Logger.warning(
+            "PreviewActualIndex startup migration migrate candidate partially completed " <>
+              "volume_id=#{volume.id} camera=#{camera} writers=#{length(writer_ids)} " <>
+              "hours=#{hours} days=#{migrated_days} read_failures=#{read_failures} " <>
+              "first_read_failure=#{inspect(List.first(read_failure_paths))}"
+          )
+        end
+
         emit_progress(progress, %{
           phase: :migrate,
           event: :candidate_completed,
@@ -1018,17 +1029,20 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
           camera: camera,
           hours: hours,
           migrated_days: migrated_days,
+          read_failures: read_failures,
           quarantined: quarantine.files
         })
 
         Logger.info(
           "PreviewActualIndex startup migration migrate candidate completed " <>
             "volume_id=#{volume.id} camera=#{camera} writers=#{length(writer_ids)} " <>
-            "hours=#{hours} days=#{migrated_days} quarantined=#{quarantine.files}"
+            "hours=#{hours} days=#{migrated_days} read_failures=#{read_failures} " <>
+            "status=#{if(partial?, do: "partial", else: "ok")} quarantined=#{quarantine.files}"
         )
 
         {:ok,
          %{
+           status: if(partial?, do: "partial", else: "ok"),
            volume_id: volume.id,
            root: volume.root,
            camera: camera,
@@ -1038,6 +1052,8 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
            paths: Map.get(candidate, :paths, [candidate.path]),
            hours: hours,
            days: migrated_days,
+           read_failures: read_failures,
+           read_failure_paths: read_failure_paths,
            quarantined: quarantine.files,
            quarantine: quarantine
          }}
@@ -1102,6 +1118,14 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
     end
   end
 
+  defp candidate_for_quarantine(candidate, legacy_paths, true = _partial?) do
+    Map.put(candidate, :residual_paths, Enum.uniq(legacy_paths || []))
+  end
+
+  defp candidate_for_quarantine(candidate, legacy_paths, false = _partial?) do
+    candidate_with_native_legacy_paths(candidate, legacy_paths)
+  end
+
   defp error_report(%{volume: volume, camera: camera, writer_id: writer_id, path: path}, reason) do
     %{
       volume_id: volume.id,
@@ -1115,6 +1139,22 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
 
   defp migrated_hour_count(migrated) do
     Enum.reduce(migrated, 0, fn {:ok, result}, acc -> acc + Map.get(result, :hours, 0) end)
+  end
+
+  defp migrated_partial_count(migrated) do
+    Enum.count(migrated, fn {:ok, result} -> Map.get(result, :status) == "partial" end)
+  end
+
+  defp migrated_read_failure_count(migrated) do
+    Enum.reduce(migrated, 0, fn {:ok, result}, acc ->
+      acc + Map.get(result, :read_failures, 0)
+    end)
+  end
+
+  defp migrated_read_failure_paths(migrated) do
+    migrated
+    |> Enum.flat_map(fn {:ok, result} -> Map.get(result, :read_failure_paths, []) end)
+    |> Enum.take(500)
   end
 
   defp migrated_quarantine_report(migrated) do
@@ -1147,6 +1187,9 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
   end
 
   defp native_get(_map, _key, default), do: default
+
+  defp native_status?(%{} = map, expected), do: native_get(map, :status, nil) == expected
+  defp native_status?(_map, _expected), do: false
 
   defp normalize_positive_int(value) when is_integer(value) and value > 0, do: value
 
@@ -1250,7 +1293,8 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
 
     Logger.info(
       "PreviewActualIndex startup migration completed candidates=#{report.candidates} " <>
-        "migrated=#{report.migrated} hours=#{report.hours} " <>
+        "migrated=#{report.migrated} partial=#{Map.get(report, :partial, 0)} " <>
+        "hours=#{report.hours} read_failures=#{Map.get(report, :read_failures, 0)} " <>
         "quarantined=#{quarantine.files} duration_ms=#{report.duration_ms}"
     )
   end

@@ -277,6 +277,8 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     case native_get(result, :status) do
       "ok" -> {:ok, result}
       :ok -> {:ok, result}
+      "partial" -> {:ok, result}
+      :partial -> {:ok, result}
       status when not is_nil(status) -> {:error, result}
       nil -> {:error, result}
     end

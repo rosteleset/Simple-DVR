@@ -118,6 +118,12 @@ struct LegacyMigrationHour {
 }
 
 #[derive(Clone)]
+struct LegacyReadFailure {
+    path: String,
+    reason: String,
+}
+
+#[derive(Clone)]
 struct PreparedLegacyMigrationDay {
     key: DayKey,
     day: PidxDayState,
@@ -127,7 +133,9 @@ struct PreparedLegacyMigrationDay {
 
 struct PreparedLegacyMigration {
     days: Vec<PreparedLegacyMigrationDay>,
+    camera_paths: Vec<String>,
     legacy_paths: Vec<String>,
+    read_failure_paths: Vec<LegacyReadFailure>,
     total_hours: u64,
     read_failures: u64,
     write_failures: u64,
@@ -142,6 +150,7 @@ struct LegacyMigrationReport {
     cleanup_failures: u64,
     verify_failures: u64,
     legacy_paths: Vec<String>,
+    read_failure_paths: Vec<LegacyReadFailure>,
 }
 
 #[allow(dead_code)]
@@ -808,6 +817,16 @@ fn legacy_migration_report_term<'a>(
     env: Env<'a>,
     report: LegacyMigrationReport,
 ) -> NifResult<Term<'a>> {
+    let read_failure_paths = report
+        .read_failure_paths
+        .into_iter()
+        .map(|failure| {
+            Term::map_new(env)
+                .map_put("path", failure.path)?
+                .map_put("reason", failure.reason)
+        })
+        .collect::<NifResult<Vec<_>>>()?;
+
     Ok(Term::map_new(env)
         .map_put("status", report.status)?
         .map_put("migratedDays", report.migrated_days)?
@@ -816,7 +835,8 @@ fn legacy_migration_report_term<'a>(
         .map_put("writeFailures", report.write_failures)?
         .map_put("cleanupFailures", report.cleanup_failures)?
         .map_put("verifyFailures", report.verify_failures)?
-        .map_put("legacyPaths", report.legacy_paths)?)
+        .map_put("legacyPaths", report.legacy_paths)?
+        .map_put("readFailurePaths", read_failure_paths)?)
 }
 
 pub fn migrate_legacy_camera_term<'a>(
@@ -840,6 +860,7 @@ pub fn migrate_legacy_camera_term<'a>(
                 cleanup_failures: 0,
                 verify_failures: 0,
                 legacy_paths: Vec::new(),
+                read_failure_paths: Vec::new(),
             },
         );
     }
@@ -864,7 +885,7 @@ pub fn migrate_legacy_camera_term<'a>(
     let mut materialize_failures = 0_u64;
     let mut verify_failures = 0_u64;
 
-    let status = if prepared.read_failures == 0 && prepared.write_failures == 0 {
+    if prepared.write_failures == 0 && !prepared.days.is_empty() {
         let _materialize_guard = MATERIALIZE_LOCK.lock().unwrap();
         let jobs = {
             let pidx_lock = PIDX_ACTUAL_LOCKS.lock_for(&camera_key);
@@ -917,14 +938,26 @@ pub fn migrate_legacy_camera_term<'a>(
                 }
             }
         }
+    }
 
-        if materialize_failures == 0 && verify_failures == 0 {
-            "ok"
-        } else {
-            "error"
-        }
-    } else {
+    let status = if prepared.write_failures > 0 || materialize_failures > 0 || verify_failures > 0 {
         "error"
+    } else if prepared.read_failures > 0 {
+        "partial"
+    } else {
+        "ok"
+    };
+
+    let legacy_paths = if status == "ok" {
+        let mut paths = prepared.camera_paths.clone();
+        for path in prepared.legacy_paths.iter().cloned() {
+            push_unique(&mut paths, path);
+        }
+        paths
+    } else if status == "partial" {
+        prepared.legacy_paths.clone()
+    } else {
+        Vec::new()
     };
 
     legacy_migration_report_term(
@@ -937,11 +970,8 @@ pub fn migrate_legacy_camera_term<'a>(
             write_failures: prepared.write_failures.saturating_add(materialize_failures),
             cleanup_failures: 0,
             verify_failures,
-            legacy_paths: if status == "ok" {
-                prepared.legacy_paths
-            } else {
-                Vec::new()
-            },
+            legacy_paths,
+            read_failure_paths: prepared.read_failure_paths,
         },
     )
 }
@@ -2080,6 +2110,7 @@ fn prepare_legacy_camera_migration(
 ) -> PreparedLegacyMigration {
     let legacy_camera =
         load_legacy_camera_summaries_from_candidates(env, volume_root, camera, writer_id);
+    let legacy_camera_paths = legacy_camera.paths.clone();
     let legacy_camera_file_present = legacy_camera.paths.is_empty()
         && legacy_camera_index_present(volume_root, camera, writer_id);
     let legacy_camera_path = legacy_camera.paths.first().cloned();
@@ -2090,9 +2121,19 @@ fn prepare_legacy_camera_migration(
     }
 
     if summaries.is_empty() && legacy_camera_file_present {
+        let camera_paths = present_legacy_camera_paths(volume_root, camera, writer_id);
         return PreparedLegacyMigration {
             days: Vec::new(),
+            camera_paths: camera_paths.clone(),
             legacy_paths: Vec::new(),
+            read_failure_paths: camera_paths
+                .iter()
+                .cloned()
+                .map(|path| LegacyReadFailure {
+                    path,
+                    reason: "bad_legacy_camera_index".to_string(),
+                })
+                .collect(),
             total_hours: 0,
             read_failures: 1,
             write_failures: 0,
@@ -2111,9 +2152,7 @@ fn prepare_legacy_camera_migration(
     let mut grouped: HashMap<String, Vec<PreviewEntry>> = HashMap::new();
     let mut legacy_hours_by_day: HashMap<String, Vec<LegacyMigrationHour>> = HashMap::new();
     let mut legacy_paths = Vec::new();
-    for path in legacy_camera.paths.iter() {
-        push_unique(&mut legacy_paths, path.clone());
-    }
+    let mut read_failure_paths = Vec::new();
     let mut read_failures = 0_u64;
     let mut processed_hours = 0_usize;
     for summary in summaries.values() {
@@ -2134,6 +2173,10 @@ fn prepare_legacy_camera_migration(
 
                 if !legacy_hour_entries_complete(summary, &entries) {
                     read_failures = read_failures.saturating_add(1);
+                    read_failure_paths.push(LegacyReadFailure {
+                        path: legacy_hour_path,
+                        reason: "incomplete_legacy_hour_index".to_string(),
+                    });
                     continue;
                 }
 
@@ -2149,11 +2192,19 @@ fn prepare_legacy_camera_migration(
                         .push(LegacyMigrationHour { entries });
                 } else {
                     read_failures = read_failures.saturating_add(1);
+                    read_failure_paths.push(LegacyReadFailure {
+                        path: legacy_hour_path,
+                        reason: "invalid_hour_key".to_string(),
+                    });
                 }
             }
             Ok(None) => {}
             Err(_reason) => {
                 read_failures = read_failures.saturating_add(1);
+                read_failure_paths.push(LegacyReadFailure {
+                    path: read_failure_path_from_reason(&_reason),
+                    reason: _reason,
+                });
             }
         }
 
@@ -2171,13 +2222,17 @@ fn prepare_legacy_camera_migration(
     let mut prepared_days = Vec::new();
     let write_failures = 0_u64;
     for (day_key, entries) in grouped {
+        let path = preview_day_pidx_path(volume_root, camera, &day_key, writer_id);
         let legacy_hours = legacy_hours_by_day.remove(&day_key).unwrap_or_default();
         if legacy_hours.is_empty() {
             read_failures = read_failures.saturating_add(1);
+            read_failure_paths.push(LegacyReadFailure {
+                path: path.clone(),
+                reason: "missing_prepared_legacy_hours".to_string(),
+            });
             continue;
         }
 
-        let path = preview_day_pidx_path(volume_root, camera, &day_key, writer_id);
         let key = DayKey {
             volume_id: volume_id.to_string(),
             camera: camera.to_string(),
@@ -2210,6 +2265,10 @@ fn prepare_legacy_camera_migration(
                 }
                 Err(_reason) => {
                     read_failures = read_failures.saturating_add(1);
+                    read_failure_paths.push(LegacyReadFailure {
+                        path: path.clone(),
+                        reason: format!("day_pidx_load_failed:{_reason}"),
+                    });
                     continue;
                 }
             };
@@ -2225,7 +2284,9 @@ fn prepare_legacy_camera_migration(
 
     PreparedLegacyMigration {
         days: prepared_days,
+        camera_paths: legacy_camera_paths,
         legacy_paths,
+        read_failure_paths,
         total_hours,
         read_failures,
         write_failures,
@@ -2320,6 +2381,20 @@ fn legacy_camera_index_present(volume_root: &str, camera: &str, writer_id: &str)
     legacy_preview_camera_paths(volume_root, camera, writer_id)
         .iter()
         .any(|path| fs::metadata(path).is_ok())
+}
+
+fn present_legacy_camera_paths(volume_root: &str, camera: &str, writer_id: &str) -> Vec<String> {
+    legacy_preview_camera_paths(volume_root, camera, writer_id)
+        .into_iter()
+        .filter(|path| fs::metadata(path).is_ok())
+        .collect()
+}
+
+fn read_failure_path_from_reason(reason: &str) -> String {
+    reason
+        .split_once(':')
+        .map(|(path, _reason)| path.to_string())
+        .unwrap_or_else(|| "-".to_string())
 }
 
 fn load_legacy_camera_summaries(
