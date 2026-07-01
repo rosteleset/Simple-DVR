@@ -34,6 +34,7 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   @flag_has_base_decode_time 0x10
   @flag_has_init_signature 0x20
   @flag_has_fragment_count 0x40
+  @flag_duration_from_wall_clock 0x80
   @header_flag_has_deleted_filenames 0x01
   @nil_i64 -1
   @metrics_table __MODULE__.Metrics
@@ -1299,9 +1300,20 @@ defmodule SesameDvr.Storage.HourIndexHidx do
         segment
         |> Map.put(:duration, duration_us / 1_000_000)
         |> Map.put(:duration_exact, true)
+        |> maybe_put_duration_from_wall_clock(flags)
 
       true ->
-        Map.put(segment, :duration, duration_us / 1_000_000)
+        segment
+        |> Map.put(:duration, duration_us / 1_000_000)
+        |> maybe_put_duration_from_wall_clock(flags)
+    end
+  end
+
+  defp maybe_put_duration_from_wall_clock(segment, flags) do
+    if (flags &&& @flag_duration_from_wall_clock) != 0 do
+      Map.put(segment, :duration_from_wall_clock, true)
+    else
+      segment
     end
   end
 
@@ -1749,6 +1761,10 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   defp segment_flags(segment) do
     0
     |> put_flag(Map.get(segment, :duration_exact) == true, @flag_duration_exact)
+    |> put_flag(
+      Map.get(segment, :duration_from_wall_clock) == true,
+      @flag_duration_from_wall_clock
+    )
     |> put_flag(is_number(Map.get(segment, :duration)), @flag_has_duration)
     |> put_flag(is_map(Map.get(segment, :init_byterange)), @flag_has_init_byterange)
     |> put_flag(is_map(Map.get(segment, :segment_byterange)), @flag_has_segment_byterange)

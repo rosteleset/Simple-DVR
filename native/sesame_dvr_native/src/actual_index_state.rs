@@ -46,6 +46,7 @@ const HIDX_FLAG_HAS_SEGMENT_BYTERANGE: u32 = 0x08;
 const HIDX_FLAG_HAS_BASE_DECODE_TIME: u32 = 0x10;
 const HIDX_FLAG_HAS_INIT_SIGNATURE: u32 = 0x20;
 const HIDX_FLAG_HAS_FRAGMENT_COUNT: u32 = 0x40;
+const HIDX_FLAG_DURATION_FROM_WALL_CLOCK: u32 = 0x80;
 const TTL_INFINITY_MS: i64 = 0;
 const TTL_PRESERVE_MS: i64 = -1;
 const TTL_INFINITY_STATS_MS: i64 = -1;
@@ -84,6 +85,7 @@ struct SegmentRecord {
     has_duration: bool,
     duration_ms: i64,
     duration_exact: bool,
+    duration_from_wall_clock: bool,
     bytes: u64,
     layout: u16,
     init_byterange: Option<HidxByteRange>,
@@ -572,6 +574,7 @@ struct LoadedHidxSegment {
     has_duration: bool,
     duration_ms: i64,
     duration_exact: bool,
+    duration_from_wall_clock: bool,
     bytes: u64,
     layout: u16,
     init_byterange: Option<HidxByteRange>,
@@ -621,6 +624,7 @@ struct HidxFullSegment {
     has_duration: bool,
     duration_ms: i64,
     duration_exact: bool,
+    duration_from_wall_clock: bool,
     bytes: u64,
     layout: u16,
     init_byterange: Option<HidxByteRange>,
@@ -2201,6 +2205,7 @@ pub fn segment_committed(
     duration_ms: i64,
     bytes: u64,
     duration_exact: bool,
+    duration_from_wall_clock: bool,
     layout: String,
     init_byterange_offset: i64,
     init_byterange_length: i64,
@@ -2355,6 +2360,7 @@ pub fn segment_committed(
             has_duration: duration_ms > 0,
             duration_ms,
             duration_exact,
+            duration_from_wall_clock,
             bytes,
             layout,
             init_byterange,
@@ -6583,6 +6589,7 @@ fn hidx_full_segment_from_record(segment: &SegmentRecord) -> HidxFullSegment {
         has_duration: segment.has_duration,
         duration_ms: segment.duration_ms,
         duration_exact: segment.duration_exact,
+        duration_from_wall_clock: segment.duration_from_wall_clock,
         bytes: segment.bytes,
         layout: segment.layout,
         init_byterange: segment.init_byterange.clone(),
@@ -6641,6 +6648,7 @@ fn hidx_full_materialize_job(
             has_duration: segment.has_duration,
             duration_ms: segment.duration_ms,
             duration_exact: segment.duration_exact,
+            duration_from_wall_clock: segment.duration_from_wall_clock,
             bytes: segment.bytes,
             layout: segment.layout,
             init_byterange: segment.init_byterange.clone(),
@@ -7448,6 +7456,7 @@ fn install_repair_file_hour(
                 has_duration: segment.duration_ms > 0,
                 duration_ms: segment.duration_ms,
                 duration_exact: true,
+                duration_from_wall_clock: false,
                 bytes: segment.bytes,
                 layout: segment.layout,
                 init_byterange: segment.init_byterange,
@@ -8411,6 +8420,7 @@ fn install_loaded_hidx_hour(
                 has_duration: segment.has_duration,
                 duration_ms: segment.duration_ms,
                 duration_exact: segment.duration_exact,
+                duration_from_wall_clock: segment.duration_from_wall_clock,
                 bytes: segment.bytes,
                 layout: segment.layout,
                 init_byterange: segment.init_byterange.clone(),
@@ -9374,6 +9384,9 @@ fn segment_term<'a>(env: Env<'a>, segment: &SegmentRecord) -> NifResult<Term<'a>
         term = term
             .map_put("duration", segment.duration_ms as f64 / 1_000.0)?
             .map_put("duration_exact", segment.duration_exact)?;
+        if segment.duration_from_wall_clock {
+            term = term.map_put("duration_from_wall_clock", true)?;
+        }
     }
     if let Some(range) = &segment.init_byterange {
         term = term.map_put("init_byterange", hidx_byterange_term(env, range)?)?;
@@ -9610,6 +9623,7 @@ fn decode_segment(seq: u64, payload: &[u8]) -> Result<LoadedHidxSegment, String>
         has_duration,
         duration_ms,
         duration_exact: (flags & HIDX_FLAG_DURATION_EXACT) != 0,
+        duration_from_wall_clock: (flags & HIDX_FLAG_DURATION_FROM_WALL_CLOCK) != 0,
         bytes,
         layout,
         init_byterange,
@@ -9963,6 +9977,9 @@ fn encode_hidx_segment_frame(segment: &HidxFullSegment) -> Result<Vec<u8>, Strin
     }
     if segment.duration_exact {
         flags |= HIDX_FLAG_DURATION_EXACT;
+    }
+    if segment.duration_from_wall_clock {
+        flags |= HIDX_FLAG_DURATION_FROM_WALL_CLOCK;
     }
     if segment.init_byterange.is_some() {
         flags |= HIDX_FLAG_HAS_INIT_BYTERANGE;
@@ -11946,6 +11963,7 @@ mod tests {
             4_000,
             123,
             true,
+            false,
             "archive_fmp4".to_string(),
             -1,
             -1,
@@ -12053,8 +12071,15 @@ mod tests {
         let init_signature = "init-signature";
 
         let metadata_frame = test_hidx_metadata_frame(1, camera, hour_key, unix_ms / 1_000);
-        let segment_frame =
-            test_hidx_segment_frame(2, filename, unix_ms, duration_us, bytes, init_signature);
+        let segment_frame = test_hidx_segment_frame(
+            2,
+            filename,
+            unix_ms,
+            duration_us,
+            bytes,
+            init_signature,
+            HIDX_FLAG_DURATION_FROM_WALL_CLOCK,
+        );
         let committed_offset = HIDX_RECORDS_OFFSET + metadata_frame.len() + segment_frame.len();
         let mut coverage_bitmap = [0_u8; HIDX_COVERAGE_BITMAP_BYTES];
         hidx_set_coverage_bit(&mut coverage_bitmap, 60);
@@ -12096,6 +12121,7 @@ mod tests {
         assert!(loaded.segments[0].has_duration);
         assert_eq!(loaded.segments[0].duration_ms, 4_000);
         assert!(loaded.segments[0].duration_exact);
+        assert!(loaded.segments[0].duration_from_wall_clock);
         assert_eq!(loaded.segments[0].bytes, bytes);
         assert_eq!(loaded.segments[0].layout, HIDX_LAYOUT_ARCHIVE_FMP4);
         assert_eq!(
@@ -12228,6 +12254,7 @@ mod tests {
                 has_duration: true,
                 duration_ms: 4_000,
                 duration_exact: true,
+                duration_from_wall_clock: false,
                 bytes: 100,
                 layout: HIDX_LAYOUT_ARCHIVE_FMP4,
                 init_byterange: None,
@@ -12253,6 +12280,7 @@ mod tests {
                 has_duration: true,
                 duration_ms: 4_000,
                 duration_exact: true,
+                duration_from_wall_clock: false,
                 bytes: 100,
                 layout: HIDX_LAYOUT_ARCHIVE_FMP4,
                 init_byterange: None,
@@ -12350,6 +12378,7 @@ mod tests {
                     has_duration: true,
                     duration_ms: 4_000,
                     duration_exact: true,
+                    duration_from_wall_clock: false,
                     bytes: 100,
                     layout: HIDX_LAYOUT_ARCHIVE_FMP4,
                     init_byterange: None,
@@ -12378,6 +12407,7 @@ mod tests {
                     has_duration: true,
                     duration_ms: 4_000,
                     duration_exact: true,
+                    duration_from_wall_clock: false,
                     bytes: 100,
                     layout: HIDX_LAYOUT_ARCHIVE_FMP4,
                     init_byterange: None,
@@ -12682,6 +12712,7 @@ mod tests {
             4_000,
             123,
             true,
+            false,
             "archive_fmp4".to_string(),
             -1,
             -1,
@@ -12743,6 +12774,7 @@ mod tests {
             has_duration: true,
             duration_ms: 4_000,
             duration_exact: true,
+            duration_from_wall_clock: false,
             bytes: 123,
             layout: HIDX_LAYOUT_ARCHIVE_FMP4,
             init_byterange: None,
@@ -12765,6 +12797,7 @@ mod tests {
             has_duration: true,
             duration_ms: 4_000,
             duration_exact: true,
+            duration_from_wall_clock: false,
             bytes: 456,
             layout: HIDX_LAYOUT_ARCHIVE_FMP4,
             init_byterange: None,
@@ -12850,6 +12883,7 @@ mod tests {
                     has_duration: true,
                     duration_ms: 4_000,
                     duration_exact: true,
+                    duration_from_wall_clock: false,
                     bytes: 123,
                     layout: HIDX_LAYOUT_ARCHIVE_FMP4,
                     init_byterange: None,
@@ -13188,6 +13222,7 @@ mod tests {
                     has_duration: true,
                     duration_ms: 4_000,
                     duration_exact: true,
+                    duration_from_wall_clock: false,
                     bytes: 1_000,
                     layout: HIDX_LAYOUT_ARCHIVE_FMP4,
                     init_byterange: None,
@@ -13320,6 +13355,7 @@ mod tests {
             60_000,
             1024,
             true,
+            false,
             "archive_fmp4".to_string(),
             -1,
             -1,
@@ -13546,6 +13582,7 @@ mod tests {
                     has_duration: true,
                     duration_ms: 4_000,
                     duration_exact: true,
+                    duration_from_wall_clock: false,
                     bytes: 123,
                     layout: HIDX_LAYOUT_ARCHIVE_FMP4,
                     init_byterange: None,
@@ -13687,6 +13724,7 @@ mod tests {
         duration_us: i64,
         bytes: u64,
         init_signature: &str,
+        extra_flags: u32,
     ) -> Vec<u8> {
         let mut payload = Vec::new();
         push_i64_be(&mut payload, unix_ms);
@@ -13702,7 +13740,8 @@ mod tests {
                 | HIDX_FLAG_HAS_SEGMENT_BYTERANGE
                 | HIDX_FLAG_HAS_BASE_DECODE_TIME
                 | HIDX_FLAG_HAS_INIT_SIGNATURE
-                | HIDX_FLAG_HAS_FRAGMENT_COUNT,
+                | HIDX_FLAG_HAS_FRAGMENT_COUNT
+                | extra_flags,
         );
         push_u64_be(&mut payload, 0);
         push_u32_be(&mut payload, 128);

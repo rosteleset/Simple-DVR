@@ -72,6 +72,7 @@ defmodule SesameDvr.Ingest.SegmentCommit do
       duration_ms(metadata),
       bytes(metadata),
       duration_exact(metadata),
+      duration_from_wall_clock(metadata),
       layout_string(metadata),
       byterange_offset(metadata, :init_byterange),
       byterange_length(metadata, :init_byterange),
@@ -199,6 +200,14 @@ defmodule SesameDvr.Ingest.SegmentCommit do
       false -> false
       "false" -> false
       _other -> duration_ms(metadata) > 0
+    end
+  end
+
+  defp duration_from_wall_clock(metadata) do
+    case map_get(metadata, :duration_from_wall_clock) do
+      true -> true
+      "true" -> true
+      _other -> false
     end
   end
 

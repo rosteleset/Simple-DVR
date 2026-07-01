@@ -240,6 +240,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
     |> Map.take([
       :duration,
       :duration_exact,
+      :duration_from_wall_clock,
       :relative,
       :volume_id,
       :layout,
@@ -283,6 +284,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
        when is_number(duration) and duration > 0 do
     %{duration: duration * 1.0}
     |> maybe_put_duration_exact(metadata)
+    |> maybe_put_duration_from_wall_clock(metadata)
   end
 
   defp normalize_duration_metadata(_metadata), do: %{}
@@ -290,6 +292,14 @@ defmodule SesameDvr.DVR.SegmentIndex do
   defp maybe_put_duration_exact(normalized, raw_metadata) do
     if Map.get(raw_metadata, :duration_exact) == true do
       Map.put(normalized, :duration_exact, true)
+    else
+      normalized
+    end
+  end
+
+  defp maybe_put_duration_from_wall_clock(normalized, raw_metadata) do
+    if Map.get(raw_metadata, :duration_from_wall_clock) == true do
+      Map.put(normalized, :duration_from_wall_clock, true)
     else
       normalized
     end
@@ -4740,6 +4750,7 @@ defmodule SesameDvr.DVR.SegmentIndex do
         replacement
         |> Map.put(:duration, duration)
         |> maybe_carry_duration_exact(existing)
+        |> maybe_carry_duration_from_wall_clock(existing)
 
       _other ->
         replacement
@@ -4751,6 +4762,12 @@ defmodule SesameDvr.DVR.SegmentIndex do
   end
 
   defp maybe_carry_duration_exact(replacement, _existing), do: replacement
+
+  defp maybe_carry_duration_from_wall_clock(replacement, %{duration_from_wall_clock: true}) do
+    Map.put(replacement, :duration_from_wall_clock, true)
+  end
+
+  defp maybe_carry_duration_from_wall_clock(replacement, _existing), do: replacement
 
   defp replace_historical_entry(state, index, existing, replacement) do
     historical_entries =

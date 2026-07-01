@@ -814,6 +814,7 @@ defmodule SesameDvr.Storage.HourIndex do
   defp segment_metadata_score(segment) do
     map_size(segment) +
       if(Map.get(segment, :duration_exact) == true, do: 4, else: 0) +
+      if(Map.get(segment, :duration_from_wall_clock) == true, do: 1, else: 0) +
       if(
         Map.has_key?(segment, :init_byterange) and
           Map.has_key?(segment, :segment_byterange),
@@ -1938,6 +1939,7 @@ defmodule SesameDvr.Storage.HourIndex do
          unix_ms: Map.get(attrs, :unix_ms, Map.get(entry, :unix_ms, entry.unix * 1_000)),
          duration: Map.get(attrs, :duration),
          duration_exact: Map.get(attrs, :duration_exact) == true,
+         duration_from_wall_clock: Map.get(attrs, :duration_from_wall_clock) == true,
          codecs: Map.get(attrs, :codecs),
          size: size,
          layout: Map.get(attrs, :layout, entry.layout),

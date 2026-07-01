@@ -730,6 +730,7 @@ defmodule SesameDvr.Storage.ActualIndexState do
         duration_ms(metadata),
         bytes(metadata),
         duration_exact(metadata),
+        duration_from_wall_clock(metadata),
         layout_string(metadata),
         byterange_offset(metadata, :init_byterange),
         byterange_length(metadata, :init_byterange),
@@ -1772,6 +1773,7 @@ defmodule SesameDvr.Storage.ActualIndexState do
       unix_ms: int_value(segment, "unix_ms"),
       duration: number_value(segment, "duration"),
       duration_exact: bool_value(segment, "duration_exact"),
+      duration_from_wall_clock: bool_value(segment, "duration_from_wall_clock"),
       size: int_value(segment, "size"),
       layout: layout_atom(string_value(segment, "layout")),
       status: string_value(segment, "status"),
@@ -1980,6 +1982,14 @@ defmodule SesameDvr.Storage.ActualIndexState do
       false -> false
       "false" -> false
       _other -> duration_ms(metadata) > 0
+    end
+  end
+
+  defp duration_from_wall_clock(metadata) do
+    case map_get(metadata, :duration_from_wall_clock) do
+      true -> true
+      "true" -> true
+      _other -> false
     end
   end
 
