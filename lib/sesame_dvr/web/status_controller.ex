@@ -16,11 +16,6 @@ defmodule SesameDvr.Web.StatusController do
 
   @timeline_ranges_max_exact 2_000
   @timeline_ranges_max_bucket 4_000
-  @timeline_direct_cache_table __MODULE__.TimelineDirectCache
-  @timeline_direct_cache_stats_table __MODULE__.TimelineDirectCacheStats
-  @timeline_direct_cache_ttl_ms 10_000
-  @timeline_direct_cache_max_entries 4_096
-  @timeline_direct_fallback_max_window_seconds 2 * 60 * 60
   @hidx_actual_timeline_ttl_ms 2 * 60 * 1_000
   @recording_status_stale_ttl_ms 30 * 60 * 1_000
   @timelapse_segments_default_window_seconds 24 * 60 * 60
@@ -146,34 +141,6 @@ defmodule SesameDvr.Web.StatusController do
   end
 
   def normalize_ranges_for_response(ranges), do: ranges
-
-  @doc false
-  def timeline_direct_cache_stats do
-    hits = direct_timeline_cache_counter(:hits)
-    misses = direct_timeline_cache_counter(:misses)
-    sync_builds = direct_timeline_cache_counter(:syncBuilds)
-    sync_build_ms_total = direct_timeline_cache_counter(:syncBuildMsTotal)
-
-    %{
-      running: :ets.whereis(@timeline_direct_cache_table) != :undefined,
-      cacheEntries: ets_table_size(@timeline_direct_cache_table),
-      memoryBytes: ets_table_memory_bytes(@timeline_direct_cache_table),
-      ttlMs: @timeline_direct_cache_ttl_ms,
-      maxEntries: @timeline_direct_cache_max_entries,
-      hits: hits,
-      misses: misses,
-      expired: direct_timeline_cache_counter(:expired),
-      writes: direct_timeline_cache_counter(:writes),
-      lookups: hits + misses,
-      syncBuilds: sync_builds,
-      syncBuildMsLast: direct_timeline_cache_optional_counter(:syncBuildMsLast),
-      syncBuildMsMin: direct_timeline_cache_optional_counter(:syncBuildMsMin),
-      syncBuildMsAvg: average_ms(sync_build_ms_total, sync_builds),
-      syncBuildMsMax: direct_timeline_cache_optional_counter(:syncBuildMsMax),
-      syncBuildMsTotal: sync_build_ms_total,
-      failures: direct_timeline_cache_counter(:failures)
-    }
-  end
 
   defp storage_archive_ranges_for_response(
          %Config{} = config,
@@ -433,8 +400,7 @@ defmodule SesameDvr.Web.StatusController do
 
         requested_bucket = non_negative_integer_param(params, "bucket")
 
-        response_bounds =
-          timeline_response_bounds(config, camera_name, window, bounds, window_from, window_to)
+        response_bounds = bounds
 
         {archive_start, archive_end} =
           if match?({:ok, _from, _to}, window) do
@@ -513,33 +479,6 @@ defmodule SesameDvr.Web.StatusController do
   defp max_present_archive_bound(value, nil), do: value
   defp max_present_archive_bound(left, right), do: max(left, right)
 
-  defp timeline_response_bounds(
-         %Config{storage: %Config.Storage{}} = config,
-         camera_name,
-         {:ok, window_from, window_to},
-         bounds,
-         window_from,
-         window_to
-       )
-       when is_integer(window_from) and is_integer(window_to) and window_to > window_from do
-    case actual_timeline_range_bounds(config, camera_name, window_from, window_to) do
-      {:ok, actual_bounds} ->
-        maybe_direct_timeline_range_bounds(
-          config,
-          camera_name,
-          actual_bounds,
-          window_from,
-          window_to
-        )
-
-      :error ->
-        maybe_direct_timeline_range_bounds(config, camera_name, bounds, window_from, window_to)
-    end
-  end
-
-  defp timeline_response_bounds(_config, _camera_name, _params, bounds, _window_from, _window_to),
-    do: bounds
-
   defp storage_timeline_response_bounds(
          %Config{} = config,
          camera_name,
@@ -547,7 +486,7 @@ defmodule SesameDvr.Web.StatusController do
        )
        when is_integer(window_from) and is_integer(window_to) and window_to > window_from do
     if single_utc_hour_window?(window_from, window_to) do
-      case direct_timeline_range_bounds_uncached(config, camera_name, window_from, window_to) do
+      case hidx_timeline_range_bounds(config, camera_name, window_from, window_to) do
         {:ok, bounds} -> bounds
         :error -> cidx_timeline_range_bounds(config, camera_name, window_from, window_to)
       end
@@ -580,48 +519,6 @@ defmodule SesameDvr.Web.StatusController do
     |> clip_range_bounds(window_from, window_to)
   end
 
-  defp maybe_direct_timeline_range_bounds(config, camera_name, bounds, window_from, window_to) do
-    if direct_timeline_fallback?(bounds, window_from, window_to) do
-      case direct_timeline_range_bounds(config, camera_name, window_from, window_to) do
-        {:ok, direct_bounds} -> direct_bounds
-        :error -> bounds
-      end
-    else
-      bounds
-    end
-  end
-
-  defp direct_timeline_fallback?(bounds, window_from, window_to)
-       when is_list(bounds) and is_integer(window_from) and is_integer(window_to) and
-              window_to > window_from do
-    cond do
-      window_to - window_from > @timeline_direct_fallback_max_window_seconds ->
-        false
-
-      clipped_range_count(bounds, window_from, window_to) == 0 ->
-        true
-
-      true ->
-        Enum.any?(bounds, fn {from, to} ->
-          (from > window_from and from < window_to) or (to > window_from and to < window_to)
-        end)
-    end
-  end
-
-  defp direct_timeline_fallback?(_bounds, _window_from, _window_to), do: false
-
-  defp actual_timeline_range_bounds(%Config{} = config, camera_name, window_from, window_to) do
-    config
-    |> CatalogReader.ranges(camera_name, timeline_actual_reader_opts())
-    |> normalized_range_bounds()
-    |> clip_range_bounds(window_from, window_to)
-    |> then(&{:ok, &1})
-  rescue
-    _error -> :error
-  catch
-    :exit, _reason -> :error
-  end
-
   defp clip_range_bounds(bounds, window_from, window_to) when is_list(bounds) do
     bounds
     |> Enum.flat_map(fn {from, to} ->
@@ -635,35 +532,7 @@ defmodule SesameDvr.Web.StatusController do
     |> Enum.reverse()
   end
 
-  defp direct_timeline_range_bounds(%Config{} = config, camera_name, window_from, window_to) do
-    cache_key = direct_timeline_cache_key(config, camera_name, window_from, window_to)
-
-    case direct_timeline_cache_get(cache_key) do
-      {:ok, bounds} ->
-        {:ok, bounds}
-
-      :miss ->
-        started_at = System.monotonic_time(:millisecond)
-
-        result =
-          direct_timeline_range_bounds_uncached(config, camera_name, window_from, window_to)
-
-        elapsed_ms = max(0, System.monotonic_time(:millisecond) - started_at)
-
-        case result do
-          {:ok, bounds} ->
-            direct_timeline_cache_record_build_ms(elapsed_ms)
-            direct_timeline_cache_put(cache_key, bounds)
-            result
-
-          :error ->
-            direct_timeline_cache_bump(:failures)
-            :error
-        end
-    end
-  end
-
-  defp direct_timeline_range_bounds_uncached(
+  defp hidx_timeline_range_bounds(
          %Config{} = config,
          camera_name,
          window_from,
@@ -675,7 +544,7 @@ defmodule SesameDvr.Web.StatusController do
         camera_name,
         window_from,
         window_to,
-        timeline_catalog_reader_opts()
+        hidx_timeline_reader_opts()
       )
 
     entries
@@ -688,191 +557,8 @@ defmodule SesameDvr.Web.StatusController do
     :exit, _reason -> :error
   end
 
-  defp direct_timeline_cache_key(%Config{} = config, camera_name, window_from, window_to) do
-    {
-      camera_name,
-      window_from,
-      window_to,
-      config.segment_duration,
-      :erlang.phash2(Config.storage_volumes(config))
-    }
-  end
-
-  defp direct_timeline_cache_get(key) do
-    now_ms = System.monotonic_time(:millisecond)
-
-    case :ets.whereis(@timeline_direct_cache_table) do
-      :undefined ->
-        direct_timeline_cache_bump(:misses)
-        :miss
-
-      table ->
-        case :ets.lookup(table, key) do
-          [{^key, %{cached_at_ms: cached_at_ms, bounds: bounds}}]
-          when now_ms - cached_at_ms <= @timeline_direct_cache_ttl_ms ->
-            direct_timeline_cache_bump(:hits)
-            {:ok, bounds}
-
-          [{^key, _value}] ->
-            :ets.delete(table, key)
-            direct_timeline_cache_bump(:expired)
-            direct_timeline_cache_bump(:misses)
-            :miss
-
-          [] ->
-            direct_timeline_cache_bump(:misses)
-            :miss
-        end
-    end
-  end
-
-  defp direct_timeline_cache_put(key, bounds) when is_list(bounds) do
-    now_ms = System.monotonic_time(:millisecond)
-
-    case ensure_direct_timeline_cache_table() do
-      :undefined ->
-        :ok
-
-      table ->
-        if :ets.info(table, :size) >= @timeline_direct_cache_max_entries do
-          :ets.delete_all_objects(table)
-        end
-
-        :ets.insert(table, {key, %{cached_at_ms: now_ms, bounds: bounds}})
-        direct_timeline_cache_bump(:writes)
-    end
-
-    bounds
-  end
-
-  defp ensure_direct_timeline_cache_table do
-    case :ets.whereis(@timeline_direct_cache_table) do
-      :undefined ->
-        try do
-          :ets.new(@timeline_direct_cache_table, [
-            :named_table,
-            :public,
-            read_concurrency: true,
-            write_concurrency: true
-          ])
-        rescue
-          ArgumentError -> :ets.whereis(@timeline_direct_cache_table)
-        end
-
-      table ->
-        table
-    end
-  end
-
-  defp ensure_direct_timeline_cache_stats_table do
-    case :ets.whereis(@timeline_direct_cache_stats_table) do
-      :undefined ->
-        try do
-          :ets.new(@timeline_direct_cache_stats_table, [
-            :named_table,
-            :public,
-            read_concurrency: true,
-            write_concurrency: true
-          ])
-        rescue
-          ArgumentError -> :ets.whereis(@timeline_direct_cache_stats_table)
-        end
-
-      table ->
-        table
-    end
-  end
-
-  defp direct_timeline_cache_bump(key, amount \\ 1) when is_atom(key) and is_integer(amount) do
-    case ensure_direct_timeline_cache_stats_table() do
-      :undefined -> :ok
-      table -> :ets.update_counter(table, key, amount, {key, 0})
-    end
-
-    :ok
-  end
-
-  defp direct_timeline_cache_record_build_ms(elapsed_ms) when is_integer(elapsed_ms) do
-    direct_timeline_cache_bump(:syncBuilds)
-    direct_timeline_cache_bump(:syncBuildMsTotal, elapsed_ms)
-
-    case ensure_direct_timeline_cache_stats_table() do
-      :undefined ->
-        :ok
-
-      table ->
-        :ets.insert(table, {:syncBuildMsLast, elapsed_ms})
-        direct_timeline_cache_update_min(table, :syncBuildMsMin, elapsed_ms)
-        direct_timeline_cache_update_max(table, :syncBuildMsMax, elapsed_ms)
-    end
-
-    :ok
-  end
-
-  defp direct_timeline_cache_update_min(table, key, value) do
-    case :ets.lookup(table, key) do
-      [] -> :ets.insert(table, {key, value})
-      [{^key, current}] when value < current -> :ets.insert(table, {key, value})
-      _other -> :ok
-    end
-  end
-
-  defp direct_timeline_cache_update_max(table, key, value) do
-    case :ets.lookup(table, key) do
-      [] -> :ets.insert(table, {key, value})
-      [{^key, current}] when value > current -> :ets.insert(table, {key, value})
-      _other -> :ok
-    end
-  end
-
-  defp direct_timeline_cache_counter(key) do
-    case :ets.whereis(@timeline_direct_cache_stats_table) do
-      :undefined ->
-        0
-
-      table ->
-        case :ets.lookup(table, key) do
-          [{^key, value}] when is_integer(value) -> value
-          _other -> 0
-        end
-    end
-  end
-
-  defp direct_timeline_cache_optional_counter(key) do
-    case :ets.whereis(@timeline_direct_cache_stats_table) do
-      :undefined ->
-        nil
-
-      table ->
-        case :ets.lookup(table, key) do
-          [{^key, value}] when is_integer(value) -> value
-          _other -> nil
-        end
-    end
-  end
-
-  defp ets_table_size(table_name) do
-    case :ets.whereis(table_name) do
-      :undefined -> 0
-      table -> :ets.info(table, :size) || 0
-    end
-  end
-
-  defp ets_table_memory_bytes(table_name) do
-    case :ets.whereis(table_name) do
-      :undefined ->
-        0
-
-      table ->
-        (:ets.info(table, :memory) || 0) * :erlang.system_info(:wordsize)
-    end
-  end
-
-  defp average_ms(_total, builds) when builds in [nil, 0], do: nil
-  defp average_ms(total, builds), do: round(total / builds)
-
   defp direct_archive_ranges(%Config{} = config, camera_name, window_from, window_to) do
-    case direct_timeline_range_bounds(config, camera_name, window_from, window_to) do
+    case hidx_timeline_range_bounds(config, camera_name, window_from, window_to) do
       {:ok, bounds} -> {:ok, bounds_to_ranges(bounds)}
       :error -> :error
     end
@@ -893,7 +579,7 @@ defmodule SesameDvr.Web.StatusController do
     |> maybe_put_status_snapshot(timeline_status_snapshot())
   end
 
-  defp timeline_catalog_reader_opts do
+  defp hidx_timeline_reader_opts do
     [
       validate_loaded_placements: false,
       validate_loaded_segments: false,
