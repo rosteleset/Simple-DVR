@@ -188,11 +188,7 @@ defmodule SesameDvr.Web.StatusController do
     storage_ranges =
       case window do
         {:ok, window_from, window_to} ->
-          if direct_timeline_fallback?(
-               normalized_range_bounds(base_ranges),
-               window_from,
-               window_to
-             ) do
+          if single_utc_hour_window?(window_from, window_to) do
             case direct_archive_ranges(config, camera_name, window_from, window_to) do
               {:ok, ranges} -> merge_ranges(ranges, [])
               :error -> base_ranges
@@ -374,6 +370,51 @@ defmodule SesameDvr.Web.StatusController do
     empty_timeline_ranges(camera_name, false)
   end
 
+  defp timeline_archive_status(
+         %Config{storage: %Config.Storage{}} = config,
+         camera_name,
+         _camera,
+         params
+       ) do
+    status_snapshot = storage_status_snapshot(config)
+    unavailable_volumes = storage_unavailable_volumes(config, status_snapshot)
+    window = explicit_window(params)
+    response_bounds = storage_timeline_response_bounds(config, camera_name, window)
+    {archive_start, archive_end} = archive_bounds(response_bounds)
+
+    {window_from, window_to} =
+      case window do
+        {:ok, from, to} -> {from, to}
+        :none -> timeline_window(params, archive_start, archive_end)
+      end
+
+    requested_bucket = non_negative_integer_param(params, "bucket")
+    bucket = timeline_bucket_seconds(response_bounds, window_from, window_to, requested_bucket)
+
+    %{
+      stream: camera_name,
+      archiveEnabled: true,
+      ranges:
+        timeline_ranges_for_response(
+          response_bounds,
+          window_from,
+          window_to,
+          bucket,
+          config.segment_duration
+        ),
+      archiveStart: archive_start,
+      archiveEnd: archive_end,
+      rangeCount: length(response_bounds),
+      bucketSeconds: bucket,
+      gapReasons: storage_gap_reasons(unavailable_volumes, camera_name),
+      unavailableVolumes: unavailable_volumes
+    }
+  rescue
+    _error -> empty_timeline_ranges(camera_name)
+  catch
+    :exit, _reason -> empty_timeline_ranges(camera_name)
+  end
+
   defp timeline_archive_status(%Config{} = config, camera_name, camera, params) do
     case archive_status(config, camera_name, camera) do
       nil ->
@@ -498,6 +539,46 @@ defmodule SesameDvr.Web.StatusController do
 
   defp timeline_response_bounds(_config, _camera_name, _params, bounds, _window_from, _window_to),
     do: bounds
+
+  defp storage_timeline_response_bounds(
+         %Config{} = config,
+         camera_name,
+         {:ok, window_from, window_to}
+       )
+       when is_integer(window_from) and is_integer(window_to) and window_to > window_from do
+    if single_utc_hour_window?(window_from, window_to) do
+      case direct_timeline_range_bounds_uncached(config, camera_name, window_from, window_to) do
+        {:ok, bounds} -> bounds
+        :error -> cidx_timeline_range_bounds(config, camera_name, window_from, window_to)
+      end
+    else
+      cidx_timeline_range_bounds(config, camera_name, window_from, window_to)
+    end
+  end
+
+  defp storage_timeline_response_bounds(%Config{} = config, camera_name, _window),
+    do: cidx_timeline_range_bounds(config, camera_name)
+
+  defp single_utc_hour_window?(window_from, window_to)
+       when is_integer(window_from) and is_integer(window_to) and window_to > window_from do
+    div(window_from, 3_600) == div(window_to - 1, 3_600)
+  end
+
+  defp cidx_timeline_range_bounds(%Config{} = config, camera_name) do
+    config
+    |> CatalogReader.ranges(camera_name, timeline_actual_reader_opts())
+    |> normalized_range_bounds()
+  rescue
+    _error -> []
+  catch
+    :exit, _reason -> []
+  end
+
+  defp cidx_timeline_range_bounds(%Config{} = config, camera_name, window_from, window_to) do
+    config
+    |> cidx_timeline_range_bounds(camera_name)
+    |> clip_range_bounds(window_from, window_to)
+  end
 
   defp maybe_direct_timeline_range_bounds(config, camera_name, bounds, window_from, window_to) do
     if direct_timeline_fallback?(bounds, window_from, window_to) do
