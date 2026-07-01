@@ -14,6 +14,10 @@ const PIDX_DAY_VERSION: u16 = 2;
 const PIDX_DAY_MAGIC: &[u8; 16] = b"SESAME_PIDX_DY02";
 const PIDX_DAY_HEADER_SIZE: usize = 48;
 const PIDX_DAY_ENTRY_FIXED_SIZE: usize = 8 + 1 + 1 + 8 + 4 + 2;
+const PIDX_CAMERA_VERSION: u16 = 2;
+const PIDX_CAMERA_MAGIC: &[u8; 16] = b"SESAME_PIDX_CM02";
+const PIDX_CAMERA_HEADER_SIZE: usize = 48;
+const PIDX_CAMERA_ENTRY_FIXED_SIZE: usize = 2;
 const PIDX_FORMAT_MP4: u8 = 1;
 const PIDX_FORMAT_JPG: u8 = 2;
 const PIDX_STATUS_READY: u8 = 1;
@@ -652,50 +656,57 @@ pub fn retention_plan<'a>(
     };
     let pidx_lock = PIDX_ACTUAL_LOCKS.lock_for(&camera_key);
     let _pidx_guard = pidx_lock.lock().unwrap();
-    let mut state = STATE.lock().unwrap();
-    load_existing_day_files_for_camera(
-        &mut state,
-        &volume_id,
-        &volume_root,
-        &writer_id,
-        &camera,
-        now,
-        actual_ttl_ms,
-        disk_mirror_ttl_ms,
-    );
-
-    let mut tasks = Vec::new();
     let max = if limit == 0 {
         usize::MAX
     } else {
         limit as usize
     };
 
-    for (key, day) in state.days.iter() {
-        if key.volume_id != volume_id || key.camera != camera {
-            continue;
-        }
-        for entry in day
-            .entries
-            .iter()
-            .filter(|entry| preview_entry_present(entry))
-            .filter(|entry| entry.unix_ms < cutoff_ms)
-        {
-            if tasks.len() >= max {
-                break;
+    let (mut tasks, camera_catalog_backfill) = {
+        let mut state = STATE.lock().unwrap();
+        let camera_catalog_backfill = load_camera_catalog_days_for_camera(
+            &mut state,
+            &volume_id,
+            &volume_root,
+            &writer_id,
+            &camera,
+            now,
+            actual_ttl_ms,
+            disk_mirror_ttl_ms,
+        );
+
+        let mut tasks = Vec::new();
+        for (key, day) in state.days.iter() {
+            if key.volume_id != volume_id || key.camera != camera {
+                continue;
             }
-            tasks.push(PidxRetentionPlanTask {
-                path: absolute_from_camera_root(&volume_root, &camera, &entry.path),
-                bytes: entry.size,
-                volume_id: volume_id.clone(),
-                volume_root: volume_root.clone(),
-                writer_id: writer_id.clone(),
-                camera: camera.clone(),
-                hour_key: hour_key_from_entry(entry),
-                format: entry.format.clone(),
-                unix_ms: entry.unix_ms,
-            });
+            for entry in day
+                .entries
+                .iter()
+                .filter(|entry| preview_entry_present(entry))
+                .filter(|entry| entry.unix_ms < cutoff_ms)
+            {
+                if tasks.len() >= max {
+                    break;
+                }
+                tasks.push(PidxRetentionPlanTask {
+                    path: absolute_from_camera_root(&volume_root, &camera, &entry.path),
+                    bytes: entry.size,
+                    volume_id: volume_id.clone(),
+                    volume_root: volume_root.clone(),
+                    writer_id: writer_id.clone(),
+                    camera: camera.clone(),
+                    hour_key: hour_key_from_entry(entry),
+                    format: entry.format.clone(),
+                    unix_ms: entry.unix_ms,
+                });
+            }
         }
+        (tasks, camera_catalog_backfill)
+    };
+
+    if let Some(snapshot) = camera_catalog_backfill {
+        write_camera_catalog_backfill(snapshot);
     }
 
     tasks.sort_by(|left, right| {
@@ -787,9 +798,9 @@ pub fn camera_snapshot<'a>(
     let pidx_lock = PIDX_ACTUAL_LOCKS.lock_for(&camera_key);
     let _pidx_guard = pidx_lock.lock().unwrap();
 
-    let days = {
+    let (days, camera_catalog_backfill) = {
         let mut state = STATE.lock().unwrap();
-        load_existing_day_files_for_camera(
+        let camera_catalog_backfill = load_camera_catalog_days_for_camera(
             &mut state,
             &volume_id,
             &volume_root,
@@ -799,13 +810,18 @@ pub fn camera_snapshot<'a>(
             actual_ttl_ms,
             disk_mirror_ttl_ms,
         );
-        state
+        let days = state
             .days
             .iter()
             .filter(|(key, _day)| key.volume_id == volume_id && key.camera == camera)
             .map(|(_key, day)| day.clone())
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        (days, camera_catalog_backfill)
     };
+
+    if let Some(snapshot) = camera_catalog_backfill {
+        write_camera_catalog_backfill(snapshot);
+    }
 
     Ok(Term::map_new(env).map_put("status", "ok")?.map_put(
         "index",
@@ -1370,6 +1386,11 @@ struct PidxPreparedSnapshot {
     mirror: PidxDayDiskMirror,
 }
 
+struct PidxCameraCatalogSnapshot {
+    path: PathBuf,
+    body: Option<Vec<u8>>,
+}
+
 struct PidxPreparedJob {
     volume_id: String,
     key: DayKey,
@@ -1500,15 +1521,20 @@ fn materialize_prepared_pidx_job(
 ) -> PidxMaterializeResult {
     let mut result = PidxMaterializeResult::default();
     match write_prepared_snapshot(&job.snapshot) {
-        Ok(()) => {
-            ack_materialized(
-                job.key,
-                job.snapshot.mirror,
-                actual_ttl_ms,
-                disk_mirror_ttl_ms,
-            );
-            result.written = result.written.saturating_add(1);
-        }
+        Ok(()) => match ack_materialized(
+            job.key,
+            job.snapshot.mirror,
+            actual_ttl_ms,
+            disk_mirror_ttl_ms,
+        ) {
+            Ok(()) => {
+                result.written = result.written.saturating_add(1);
+            }
+            Err(error) => {
+                result.failed = result.failed.saturating_add(1);
+                result.errors.push(error);
+            }
+        },
         Err(error) => {
             result.failed = result.failed.saturating_add(1);
             result.errors.push(error);
@@ -1522,7 +1548,7 @@ fn ack_materialized(
     mut written_mirror: PidxDayDiskMirror,
     actual_ttl_ms: i64,
     disk_mirror_ttl_ms: i64,
-) {
+) -> Result<(), String> {
     let now = now_ms();
     let camera_key = CameraKey {
         volume_id: key.volume_id.clone(),
@@ -1530,25 +1556,122 @@ fn ack_materialized(
     };
     let pidx_lock = PIDX_ACTUAL_LOCKS.lock_for(&camera_key);
     let _pidx_guard = pidx_lock.lock().unwrap();
-    let mut state = STATE.lock().unwrap();
-    if let Some(day) = state.days.get_mut(&key) {
-        day.disk_generation = written_mirror.generation;
-        day.disk_baseline = if written_mirror.entries.is_empty() {
-            PidxDiskBaselineState::KnownMissing
-        } else {
-            PidxDiskBaselineState::Present
-        };
-        day.expires_at_ms = expires_at(now, actual_ttl_ms);
-        day.dirty = pidx_day_changed_from_mirror(day, Some(&written_mirror));
-        day.disk_synced = !day.dirty;
-        if day.disk_synced {
-            state.day_disk_mirror.remove(&key);
-        } else {
-            written_mirror.expires_at_ms = expires_at(now, disk_mirror_ttl_ms);
-            state.day_disk_mirror.insert(key.clone(), written_mirror);
+    let catalog = {
+        let mut state = STATE.lock().unwrap();
+        if let Some(day) = state.days.get_mut(&key) {
+            day.disk_generation = written_mirror.generation;
+            day.disk_baseline = if written_mirror.entries.is_empty() {
+                PidxDiskBaselineState::KnownMissing
+            } else {
+                PidxDiskBaselineState::Present
+            };
+            day.expires_at_ms = expires_at(now, actual_ttl_ms);
+            day.dirty = pidx_day_changed_from_mirror(day, Some(&written_mirror));
+            day.disk_synced = !day.dirty;
+            if day.disk_synced {
+                state.day_disk_mirror.remove(&key);
+            } else {
+                written_mirror.expires_at_ms = expires_at(now, disk_mirror_ttl_ms);
+                state.day_disk_mirror.insert(key.clone(), written_mirror);
+            }
+            state.materializer_acks = state.materializer_acks.saturating_add(1);
+            state.materializer_writes = state.materializer_writes.saturating_add(1);
         }
-        state.materializer_acks = state.materializer_acks.saturating_add(1);
-        state.materializer_writes = state.materializer_writes.saturating_add(1);
+        prepare_camera_catalog_snapshot(&state, &key)
+    };
+
+    if let Some(catalog) = catalog {
+        write_camera_catalog_snapshot(&catalog)?;
+    }
+
+    Ok(())
+}
+
+fn prepare_camera_catalog_snapshot(
+    state: &PidxState,
+    key: &DayKey,
+) -> Option<PidxCameraCatalogSnapshot> {
+    prepare_camera_catalog_snapshot_for_camera(state, &key.volume_id, &key.camera)
+}
+
+fn prepare_camera_catalog_snapshot_for_camera(
+    state: &PidxState,
+    volume_id: &str,
+    camera: &str,
+) -> Option<PidxCameraCatalogSnapshot> {
+    let sample = state
+        .days
+        .values()
+        .find(|day| day.volume_id == volume_id && day.camera == camera)?;
+
+    let mut day_keys = state
+        .days
+        .values()
+        .filter(|day| day.volume_id == volume_id && day.camera == camera)
+        .filter(|day| !disk_entries(day).is_empty())
+        .map(|day| day.day_key.clone())
+        .collect::<Vec<_>>();
+    day_keys.sort();
+    day_keys.dedup();
+
+    let path = PathBuf::from(preview_camera_pidx_path(
+        &sample.volume_root,
+        &sample.camera,
+        &sample.writer_id,
+    ));
+
+    let body = if day_keys.is_empty() {
+        None
+    } else {
+        let generation = state
+            .days
+            .values()
+            .filter(|day| day.volume_id == volume_id && day.camera == camera)
+            .map(|day| day.disk_generation.max(day.generation))
+            .max()
+            .unwrap_or(0);
+        Some(encode_camera_file(generation, &day_keys))
+    };
+
+    Some(PidxCameraCatalogSnapshot { path, body })
+}
+
+fn write_camera_catalog_snapshot(snapshot: &PidxCameraCatalogSnapshot) -> Result<(), String> {
+    match &snapshot.body {
+        Some(body) => {
+            if let Some(parent) = snapshot.path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("pidx_camera_mkdir:{}:{error}", parent.display()))?;
+            }
+            let tmp_path = tmp_path(&snapshot.path);
+            fs::write(&tmp_path, body)
+                .map_err(|error| format!("pidx_camera_write:{}:{error}", tmp_path.display()))?;
+            fs::rename(&tmp_path, &snapshot.path).map_err(|error| {
+                format!(
+                    "pidx_camera_rename:{}->{}:{error}",
+                    tmp_path.display(),
+                    snapshot.path.display()
+                )
+            })
+        }
+        None => match fs::remove_file(&snapshot.path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.to_string()),
+        },
+    }
+}
+
+fn write_camera_catalog_backfill(snapshot: PidxCameraCatalogSnapshot) {
+    if let Err(error) = write_camera_catalog_snapshot(&snapshot) {
+        {
+            let mut state = STATE.lock().unwrap();
+            state.materializer_failures = state.materializer_failures.saturating_add(1);
+        }
+        eprintln!(
+            "PreviewActualIndex camera catalog backfill failed path={} error={error}",
+            snapshot.path.display()
+        );
     }
 }
 
@@ -2017,8 +2140,87 @@ fn decode_day_file(body: &[u8]) -> Result<(u64, Vec<PreviewEntry>), String> {
     Ok((generation, entries))
 }
 
+fn load_camera_day_keys_from_pidx(path: &str) -> Result<(u64, Vec<String>, u64), String> {
+    let body = fs::read(path).map_err(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            "not_found".to_string()
+        } else {
+            error.to_string()
+        }
+    })?;
+    let (generation, day_keys) = decode_camera_file(&body)?;
+    Ok((generation, day_keys, body.len() as u64))
+}
+
+fn encode_camera_file(generation: u64, day_keys: &[String]) -> Vec<u8> {
+    let mut keys = day_keys
+        .iter()
+        .filter(|day_key| valid_day_key(day_key))
+        .cloned()
+        .collect::<Vec<_>>();
+    keys.sort();
+    keys.dedup();
+
+    let mut payload = Vec::new();
+    for day_key in keys.iter() {
+        let bytes = day_key.as_bytes();
+        push_u16_be(&mut payload, bytes.len().min(u16::MAX as usize) as u16);
+        payload.extend_from_slice(bytes);
+    }
+
+    let mut body = Vec::with_capacity(PIDX_CAMERA_HEADER_SIZE + payload.len());
+    body.extend_from_slice(PIDX_CAMERA_MAGIC);
+    push_u16_be(&mut body, PIDX_CAMERA_VERSION);
+    push_u16_be(&mut body, 0);
+    push_u32_be(&mut body, keys.len().min(u32::MAX as usize) as u32);
+    push_u64_be(&mut body, generation);
+    push_i64_be(&mut body, now_unix());
+    push_u32_be(&mut body, crc32fast::hash(&payload));
+    push_u32_be(&mut body, 0);
+    debug_assert_eq!(body.len(), PIDX_CAMERA_HEADER_SIZE);
+    body.extend_from_slice(&payload);
+    body
+}
+
+fn decode_camera_file(body: &[u8]) -> Result<(u64, Vec<String>), String> {
+    if body.len() < PIDX_CAMERA_HEADER_SIZE || &body[0..16] != PIDX_CAMERA_MAGIC {
+        return Err("bad_pidx_camera_magic".to_string());
+    }
+    let version = read_u16_be(body, 16).ok_or("bad_pidx_camera_version")?;
+    if version != PIDX_CAMERA_VERSION {
+        return Err("unsupported_pidx_camera_version".to_string());
+    }
+    let count = read_u32_be(body, 20).ok_or("bad_pidx_camera_count")? as usize;
+    let generation = read_u64_be(body, 24).ok_or("bad_pidx_camera_generation")?;
+    let expected_crc = read_u32_be(body, 40).ok_or("bad_pidx_camera_crc")?;
+    let payload = &body[PIDX_CAMERA_HEADER_SIZE..];
+    if crc32fast::hash(payload) != expected_crc {
+        return Err("bad_pidx_camera_payload_crc".to_string());
+    }
+
+    let mut day_keys = Vec::with_capacity(count);
+    let mut offset = 0_usize;
+    for _index in 0..count {
+        if offset + PIDX_CAMERA_ENTRY_FIXED_SIZE > payload.len() {
+            return Err("truncated_pidx_camera_entry".to_string());
+        }
+        let len = read_u16_be(payload, offset).ok_or("bad_pidx_camera_day_len")? as usize;
+        offset += 2;
+        if offset + len > payload.len() {
+            return Err("truncated_pidx_camera_day".to_string());
+        }
+        let day_key = String::from_utf8_lossy(&payload[offset..offset + len]).to_string();
+        offset += len;
+        if valid_day_key(&day_key) {
+            push_unique(&mut day_keys, day_key);
+        }
+    }
+    day_keys.sort();
+    Ok((generation, day_keys))
+}
+
 #[allow(clippy::too_many_arguments)]
-fn load_existing_day_files_for_camera(
+fn load_camera_catalog_days_for_camera(
     state: &mut PidxState,
     volume_id: &str,
     volume_root: &str,
@@ -2027,74 +2229,65 @@ fn load_existing_day_files_for_camera(
     now: i64,
     actual_ttl_ms: i64,
     disk_mirror_ttl_ms: i64,
-) {
-    let camera_root = camera_root(volume_root, camera);
-    let Ok(years) = fs::read_dir(&camera_root) else {
-        return;
-    };
-    let expected_filename = preview_day_filename(writer_id);
-    for year in years.flatten() {
-        let year_path = year.path();
-        if !year_path.is_dir() {
+) -> Option<PidxCameraCatalogSnapshot> {
+    let mut should_backfill_catalog = false;
+    let mut day_keys = state
+        .days
+        .keys()
+        .filter(|key| key.volume_id == volume_id && key.camera == camera)
+        .map(|key| key.day_key.clone())
+        .collect::<Vec<_>>();
+
+    let path = preview_camera_pidx_path(volume_root, camera, writer_id);
+    match load_camera_day_keys_from_pidx(&path) {
+        Ok((_generation, loaded_day_keys, _bytes)) => {
+            for day_key in loaded_day_keys {
+                push_unique(&mut day_keys, day_key);
+            }
+        }
+        Err(reason) if reason == "not_found" => {
+            should_backfill_catalog = true;
+            for hour_key in
+                load_cidx_hour_summaries(volume_id, volume_root, camera, writer_id).into_keys()
+            {
+                if let Some(day_key) = day_key_from_hour_key(&hour_key) {
+                    push_unique(&mut day_keys, day_key);
+                }
+            }
+        }
+        Err(_reason) => {
+            state.load_failures = state.load_failures.saturating_add(1);
+        }
+    }
+
+    day_keys.sort();
+    for day_key in day_keys {
+        if !valid_day_key(&day_key) {
             continue;
         }
-        let Ok(months) = fs::read_dir(&year_path) else {
-            continue;
+        let key = DayKey {
+            volume_id: volume_id.to_string(),
+            camera: camera.to_string(),
+            day_key: day_key.clone(),
         };
-        for month in months.flatten() {
-            let month_path = month.path();
-            if !month_path.is_dir() {
-                continue;
-            }
-            let Ok(days) = fs::read_dir(&month_path) else {
-                continue;
-            };
-            for day in days.flatten() {
-                let day_path = day.path();
-                if !day_path.is_dir() {
-                    continue;
-                }
-                let pidx_path = day_path.join(&expected_filename);
-                if !pidx_path.exists() {
-                    continue;
-                }
-                let Ok(day_key) = day_path
-                    .strip_prefix(&camera_root)
-                    .map(|path| path.to_string_lossy().replace('\\', "/"))
-                else {
-                    continue;
-                };
-                let key = DayKey {
-                    volume_id: volume_id.to_string(),
-                    camera: camera.to_string(),
-                    day_key: day_key.clone(),
-                };
-                if state.days.contains_key(&key) {
-                    continue;
-                }
-                if let Ok((mut loaded, generation, bytes)) = load_day_from_pidx(
-                    &pidx_path.to_string_lossy(),
-                    volume_id,
-                    volume_root,
-                    writer_id,
-                    camera,
-                    &day_key,
-                ) {
-                    loaded.expires_at_ms = expires_at(now, actual_ttl_ms);
-                    let mirror = pidx_day_disk_mirror_from_entries(
-                        generation,
-                        &disk_entries(&loaded),
-                        bytes,
-                        now,
-                        disk_mirror_ttl_ms,
-                    );
-                    loaded.disk_synced = true;
-                    state.day_disk_mirror.remove(&key);
-                    state.days.insert(key, loaded);
-                    drop(mirror);
-                }
-            }
-        }
+        ensure_day_loaded(
+            state,
+            &key,
+            volume_id,
+            volume_root,
+            writer_id,
+            camera,
+            &day_key,
+            now,
+            actual_ttl_ms,
+            disk_mirror_ttl_ms,
+        );
+    }
+
+    if should_backfill_catalog {
+        prepare_camera_catalog_snapshot_for_camera(state, volume_id, camera)
+    } else {
+        None
     }
 }
 
@@ -2362,7 +2555,10 @@ fn load_legacy_camera_summaries_from_candidates(
     let mut paths = Vec::new();
     let mut merged = HashMap::new();
 
-    for path in legacy_preview_camera_paths(volume_root, camera, writer_id) {
+    for path in legacy_preview_camera_read_paths(volume_root, camera, writer_id) {
+        if !is_legacy_camera_index_path(&path) {
+            continue;
+        }
         if let Ok(summaries) = load_legacy_camera_summaries(env, &path, writer_id) {
             push_unique(&mut paths, path);
             for (hour_key, summary) in summaries {
@@ -2380,14 +2576,71 @@ fn load_legacy_camera_summaries_from_candidates(
 fn legacy_camera_index_present(volume_root: &str, camera: &str, writer_id: &str) -> bool {
     legacy_preview_camera_paths(volume_root, camera, writer_id)
         .iter()
-        .any(|path| fs::metadata(path).is_ok())
+        .any(|path| is_legacy_camera_index_path(path))
 }
 
 fn present_legacy_camera_paths(volume_root: &str, camera: &str, writer_id: &str) -> Vec<String> {
     legacy_preview_camera_paths(volume_root, camera, writer_id)
         .into_iter()
-        .filter(|path| fs::metadata(path).is_ok())
+        .filter(|path| is_legacy_camera_index_path(path))
         .collect()
+}
+
+fn legacy_preview_camera_read_paths(
+    volume_root: &str,
+    camera: &str,
+    writer_id: &str,
+) -> Vec<String> {
+    legacy_preview_camera_paths(volume_root, camera, writer_id)
+        .into_iter()
+        .filter_map(|path| {
+            if path.ends_with(".pidx") {
+                relocate_legacy_camera_pidx_for_migration(&path)
+            } else if is_legacy_camera_index_path(&path) {
+                Some(path)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn relocate_legacy_camera_pidx_for_migration(path: &str) -> Option<String> {
+    let body = fs::read(path).ok()?;
+    decode_legacy_best_header(&body, LEGACY_PIDX_KIND_CAMERA)?;
+
+    let path_buf = Path::new(path);
+    let filename = path_buf.file_name()?.to_string_lossy();
+    let parent = path_buf.parent().unwrap_or_else(|| Path::new(""));
+    let stamp = now_ms();
+
+    for attempt in 0..16 {
+        let renamed = parent.join(format!("{filename}.legacy-v1-{stamp}-{attempt}"));
+        match fs::rename(path_buf, &renamed) {
+            Ok(()) => return Some(renamed.to_string_lossy().to_string()),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) if error.kind() == ErrorKind::NotFound => return None,
+            Err(error) => {
+                eprintln!(
+                    "PreviewActualIndex legacy migration failed to rename legacy camera PIDX path={path} error={error}"
+                );
+                return Some(path.to_string());
+            }
+        }
+    }
+
+    Some(path.to_string())
+}
+
+fn is_legacy_camera_index_path(path: &str) -> bool {
+    if path.ends_with(".term") {
+        return fs::metadata(path).is_ok();
+    }
+
+    let Ok(body) = fs::read(path) else {
+        return false;
+    };
+    decode_legacy_best_header(&body, LEGACY_PIDX_KIND_CAMERA).is_some()
 }
 
 fn read_failure_path_from_reason(reason: &str) -> String {
@@ -3510,6 +3763,22 @@ fn preview_day_filename(writer_id: &str) -> String {
     index_filename(".preview_index.pidx", ".preview_index.", ".pidx", writer_id)
 }
 
+fn preview_camera_pidx_path(volume_root: &str, camera: &str, writer_id: &str) -> String {
+    camera_root(volume_root, camera)
+        .join(preview_camera_filename(writer_id))
+        .to_string_lossy()
+        .to_string()
+}
+
+fn preview_camera_filename(writer_id: &str) -> String {
+    index_filename(
+        ".preview_camera_index.pidx",
+        ".preview_camera_index.",
+        ".pidx",
+        writer_id,
+    )
+}
+
 fn legacy_preview_hour_filename(writer_id: &str) -> String {
     index_filename(".preview_index.pidx", ".preview_index.", ".pidx", writer_id)
 }
@@ -3519,12 +3788,7 @@ fn legacy_preview_hour_term_filename(writer_id: &str) -> String {
 }
 
 fn legacy_preview_camera_filename(writer_id: &str) -> String {
-    index_filename(
-        ".preview_camera_index.pidx",
-        ".preview_camera_index.",
-        ".pidx",
-        writer_id,
-    )
+    preview_camera_filename(writer_id)
 }
 
 fn legacy_preview_camera_term_filename(writer_id: &str) -> String {
@@ -3620,6 +3884,14 @@ fn day_key_from_hour_key(hour_key: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+fn valid_day_key(day_key: &str) -> bool {
+    let parts = day_key.split('/').collect::<Vec<_>>();
+    parts.len() == 3
+        && is_path_component_digits(parts[0], 4)
+        && is_path_component_digits(parts[1], 2)
+        && is_path_component_digits(parts[2], 2)
 }
 
 fn day_key_from_unix_ms(unix_ms: i64) -> String {

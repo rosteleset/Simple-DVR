@@ -9,6 +9,8 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
   alias SesameDvr.Storage.PreviewActualIndex
   alias SesameDvr.Storage.PreviewActualIndexStartupMigration
 
+  @current_camera_pidx_magic "SESAME_PIDX_CM02"
+
   defmodule StartupMigrationStatusStub do
     use GenServer
 
@@ -56,7 +58,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
 
     assert {:ok, %{indexed: 1}} = PreviewActualIndex.rebuild_camera(volume, camera)
     assert File.exists?(day_pidx_path(volume, camera, hour_key))
-    refute File.exists?(camera_pidx_path(volume, camera))
+    assert_current_camera_pidx(volume, camera)
 
     assert PreviewActualIndex.nearest_preview_path(config, camera, div(unix_ms, 1_000), :jpg) ==
              {:ok, preview_path}
@@ -88,7 +90,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     assert :ok = PreviewActualIndex.flush()
 
     assert File.exists?(day_pidx_path(volume, camera, hour_key))
-    refute File.exists?(camera_pidx_path(volume, camera))
+    assert_current_camera_pidx(volume, camera)
 
     assert PreviewActualIndex.nearest_preview_path(config, camera, div(unix_ms, 1_000), :jpg) ==
              {:ok, preview_path}
@@ -191,7 +193,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     assert :ok = PreviewActualIndex.upsert_preview(config, camera, entry, :jpg, preview_path)
     assert :ok = PreviewActualIndex.flush()
     assert File.exists?(day_pidx_path(volume, camera, hour_key))
-    refute File.exists?(camera_pidx_path(volume, camera))
+    assert_current_camera_pidx(volume, camera)
 
     before_counts = pidx_disk_mirror_counts()
     writer_id = HourIndex.writer_id_for_volume(volume)
@@ -210,6 +212,49 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
              )
 
     assert pidx_disk_mirror_counts() == before_counts
+  end
+
+  test "missing camera PIDX catalog is rebuilt from CIDX hour keys without filesystem scan", %{
+    root: root
+  } do
+    volume = %Volume{id: "pidx-camera-catalog-recovery", root: Path.join(root, "a")}
+    camera = "cam-camera-catalog-recovery"
+    hour_key = "2026/05/09/12"
+    unix_ms = 1_778_342_415_000
+    config = storage_config(volume)
+
+    preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
+    segment_path = write_segment(volume.root, camera, hour_key, unix_ms)
+
+    assert :ok =
+             PreviewActualIndex.upsert_preview(
+               config,
+               camera,
+               %{
+                 volume_id: volume.id,
+                 hour_key: hour_key,
+                 unix_ms: unix_ms,
+                 full_path: segment_path
+               },
+               :jpg,
+               preview_path
+             )
+
+    assert :ok = PreviewActualIndex.flush()
+    assert File.exists?(day_pidx_path(volume, camera, hour_key))
+    camera_catalog_path = assert_current_camera_pidx(volume, camera)
+
+    File.rm!(camera_catalog_path)
+    PreviewActualIndex.reset_for_test()
+    write_cidx_hour(volume, camera, hour_key, unix_ms)
+
+    refute File.exists?(camera_catalog_path)
+
+    assert {:ok, camera_index} = PreviewActualIndex.camera_snapshot(volume, camera)
+    hours = map_get(camera_index, :hours, %{})
+    assert [summary] = Map.fetch!(hours, hour_key)
+    assert map_get(map_get(summary, :counts, %{}), :jpg) == 1
+    assert_current_camera_pidx(volume, camera)
   end
 
   test "legacy migration uses CIDX hour keys without scanning camera filesystem", %{root: root} do
@@ -334,6 +379,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
 
     assert File.exists?(day_pidx_path(volume, camera, hour_key))
     assert File.exists?(day_pidx_path(volume, camera, cidx_only_hour_key))
+    assert_current_camera_pidx(volume, camera)
     refute File.exists?(legacy_camera_path)
     refute File.exists?(legacy_hour_path)
     refute File.exists?(cidx_only_legacy_hour_path)
@@ -944,9 +990,9 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
              )
 
     assert File.exists?(day_pidx_path(volume, camera, hour_key))
-    refute File.exists?(legacy_camera_path)
+    assert_current_camera_pidx(volume, camera)
     refute File.exists?(legacy_hour_path)
-    assert File.exists?(backup_legacy_path(volume, legacy_camera_path, timestamp))
+    refute File.exists?(backup_legacy_path(volume, legacy_camera_path, timestamp))
     assert File.exists?(backup_legacy_path(volume, legacy_hour_path, timestamp))
 
     assert backup_root ==
@@ -1071,12 +1117,12 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
 
     assert File.exists?(day_pidx_path(volume, camera, pidx_hour_key))
     assert File.exists?(day_pidx_path(volume, camera, term_hour_key))
-    refute File.exists?(pidx_camera_path)
+    assert_current_camera_pidx(volume, camera)
     refute File.exists?(term_camera_path)
     refute File.exists?(pidx_hour_path)
     refute File.exists?(term_hour_path)
 
-    assert File.exists?(backup_legacy_path(volume, pidx_camera_path, timestamp))
+    refute File.exists?(backup_legacy_path(volume, pidx_camera_path, timestamp))
     assert File.exists?(backup_legacy_path(volume, term_camera_path, timestamp))
     assert File.exists?(backup_legacy_path(volume, pidx_hour_path, timestamp))
     assert File.exists?(backup_legacy_path(volume, term_hour_path, timestamp))
@@ -1181,6 +1227,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     refute File.exists?(camera_pidx_path(volume, camera))
 
     assert {:ok, %{indexed: 1}} = PreviewActualIndex.rebuild_camera(volume, camera)
+    assert_current_camera_pidx(volume, camera)
 
     assert PreviewActualIndex.nearest_preview_path(config, camera, div(unix_ms, 1_000), :jpg) ==
              {:ok, preview_path}
@@ -1357,6 +1404,12 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
       camera,
       pidx_filename(volume, ".preview_camera_index.pidx", ".preview_camera_index.")
     ])
+  end
+
+  defp assert_current_camera_pidx(volume, camera) do
+    path = camera_pidx_path(volume, camera)
+    assert {:ok, <<@current_camera_pidx_magic, _rest::binary>>} = File.read(path)
+    path
   end
 
   defp pidx_filename(volume, default, prefix) do

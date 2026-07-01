@@ -23,6 +23,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
   @legacy_pidx_header_size 4_096
   @legacy_pidx_data_offset @legacy_pidx_header_size * 2
   @legacy_pidx_header_magic "SESAME_PIDX_HDR1"
+  @current_camera_pidx_magic "SESAME_PIDX_CM02"
   @legacy_pidx_record_magic "PIDXREC1"
   @legacy_pidx_record_header_size 28
   @backup_dir Path.join([".sesame-dvr", "pidx-legacy-migration-backups"])
@@ -334,7 +335,11 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
       @legacy_camera_index_patterns
       |> Enum.flat_map(fn basename ->
         pattern = Path.join([segments_root, "*", basename])
-        matches = Path.wildcard(pattern, match_dot: true)
+
+        matches =
+          pattern
+          |> Path.wildcard(match_dot: true)
+          |> Enum.filter(&legacy_camera_index_file?/1)
 
         emit_progress(progress, %{
           phase: :candidate_scan,
@@ -404,6 +409,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
 
   defp candidate_from_path(%Volume{} = volume, segments_root, path, progress) do
     with true <- File.regular?(path),
+         true <- legacy_camera_index_file?(path),
          {:ok, writer_id} <- writer_id_from_legacy_camera_index_path(path),
          {:ok, camera} <- camera_from_legacy_camera_index_path(segments_root, path) do
       candidate = %{volume: volume, camera: camera, writer_id: writer_id, path: path}
@@ -430,6 +436,32 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
       ]
     else
       _other -> []
+    end
+  end
+
+  defp legacy_camera_index_file?(path) when is_binary(path) do
+    cond do
+      String.ends_with?(path, ".term") ->
+        true
+
+      String.ends_with?(path, ".pidx") ->
+        case File.open(path, [:read, :binary]) do
+          {:ok, file} ->
+            try do
+              case IO.binread(file, 16) do
+                @current_camera_pidx_magic -> false
+                _other -> true
+              end
+            after
+              File.close(file)
+            end
+
+          {:error, _reason} ->
+            false
+        end
+
+      true ->
+        false
     end
   end
 
@@ -504,13 +536,32 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
          volume: %Volume{} = volume,
          residual_paths: paths
        }) do
-    Enum.map(paths, &{volume, &1})
+    paths
+    |> Enum.filter(&legacy_quarantine_candidate?/1)
+    |> Enum.map(&{volume, &1})
   end
 
   defp residual_legacy_index_paths(%{volume: %Volume{} = volume} = candidate) do
     candidate
     |> residual_legacy_index_paths_from_camera_index()
+    |> Enum.filter(&legacy_quarantine_candidate?/1)
     |> Enum.map(&{volume, &1})
+  end
+
+  defp legacy_quarantine_candidate?(path) when is_binary(path) do
+    cond do
+      String.ends_with?(path, ".term") ->
+        true
+
+      String.contains?(Path.basename(path), ".pidx.legacy-v1-") ->
+        true
+
+      String.contains?(Path.basename(path), ".preview_camera_index") ->
+        legacy_camera_index_file?(path)
+
+      true ->
+        true
+    end
   end
 
   defp residual_legacy_index_paths_from_camera_index(candidate, progress \\ &ignore_progress/1)
