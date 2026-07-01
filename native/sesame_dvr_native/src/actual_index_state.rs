@@ -4569,16 +4569,6 @@ pub fn cidx_restore_entries(entries: Vec<CidxRestoreEntryTerm>) -> u64 {
                     expires_at_ms: TTL_INFINITY_MS,
                 });
 
-        let existing_generation = camera_state
-            .hours
-            .get(&entry.hour_key)
-            .map(|summary| summary.generation)
-            .unwrap_or(0);
-
-        if existing_generation > entry.generation {
-            continue;
-        }
-
         let summary = HourSummary {
             hour_key: entry.hour_key.clone(),
             hour_path: entry.hour_path.clone(),
@@ -7338,10 +7328,8 @@ fn mark_hidx_full_materialized_job(
         .iter()
         .map(|segment| (segment.segment_id.clone(), segment.seq))
         .collect::<HashMap<_, _>>();
-    let snapshot_generation = job.generation;
     mark_hidx_materialized_detached(job.key, output, move |hour, updated_while_sync| {
-        let snapshot_unchanged = !updated_while_sync && hour.generation == snapshot_generation;
-        if snapshot_unchanged {
+        if !updated_while_sync {
             hour.segments.retain(|segment_id, segment| {
                 segment.status == SegmentStatus::Present
                     && rewritten_segments.contains_key(segment_id)
