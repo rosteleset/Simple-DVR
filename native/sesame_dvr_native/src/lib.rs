@@ -63,6 +63,8 @@ const SANE_DURATION_MAX_MULTIPLIER: i64 = 10_000;
 // timestamp glitches even when the absolute muxer timebase cap is imprecise.
 const DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER: i64 = 20;
 const DIRECT_ARCHIVE_VIDEO_MAX_SAMPLE_SECONDS: i64 = 1;
+const DIRECT_ARCHIVE_WALL_DURATION_MIN_RATIO: f64 = 0.8;
+const DIRECT_ARCHIVE_WALL_DURATION_MAX_RATIO: f64 = 1.2;
 const DIRECT_ARCHIVE_MOVENC_MAX_DURATION_TICKS: i64 = i32::MAX as i64;
 const DIRECT_ARCHIVE_REORDER_MAX_PACKETS: usize = 512;
 const DIRECT_ARCHIVE_REORDER_FALLBACK_GAP_US: i64 = 500_000;
@@ -5675,6 +5677,7 @@ struct DirectArchiveTimelineState {
     next_fragment_sequence: u32,
     next_decode_time_by_stream: Vec<Option<u64>>,
     mux_mode: DirectArchiveMuxMode,
+    last_segment_received_at: Option<Instant>,
 }
 
 impl DirectArchiveTimelineState {
@@ -5683,6 +5686,7 @@ impl DirectArchiveTimelineState {
             next_fragment_sequence: 0,
             next_decode_time_by_stream: vec![None; stream_count],
             mux_mode: DirectArchiveMuxMode::Fast,
+            last_segment_received_at: None,
         }
     }
 }
@@ -5725,6 +5729,7 @@ struct Mp4TrunInfo {
 struct Mp4DurationRepair {
     replacement_duration: u32,
     min_duration: u32,
+    force_replacement: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -18406,6 +18411,7 @@ fn close_direct_archive_segment(
     mut segment: DirectArchiveSegment,
     timeline_state: &mut DirectArchiveTimelineState,
 ) -> Result<(), String> {
+    let segment_received_at = Instant::now();
     let _close_timer = elapsed_counter(&shared.stats.direct_segment_close_ns);
     if should_discard_direct_archive_segment(shared) {
         discard_direct_archive_segment(segment);
@@ -18487,6 +18493,19 @@ fn close_direct_archive_segment(
         return Err(reason);
     }
 
+    let (repair_mode, _) = direct_archive_effective_video_timeline_repair_mode(
+        config.direct_video_timeline_repair_mode_override,
+    );
+    if let Some(wall_duration_seconds) = direct_archive_wall_duration_override_seconds(
+        timeline_state,
+        repair_mode,
+        segment_received_at,
+        segment.duration_seconds,
+    ) {
+        segment.duration_seconds = wall_duration_seconds;
+        segment.video_timeline_repair_observed = true;
+    }
+
     let trailer_start = Instant::now();
     segment
         .output
@@ -18516,9 +18535,6 @@ fn close_direct_archive_segment(
             .output
             .take_memory_payload()
             .ok_or_else(|| "direct_memory_payload_unavailable".to_string())?;
-        let (repair_mode, _) = direct_archive_effective_video_timeline_repair_mode(
-            config.direct_video_timeline_repair_mode_override,
-        );
         if direct_archive_video_timeline_repair_needed(
             repair_mode,
             &segment.max_sample_durations,
@@ -18573,9 +18589,6 @@ fn close_direct_archive_segment(
                 .direct_video_timeline_repair_signals
                 .fetch_add(1, Ordering::Relaxed);
         }
-        let (repair_mode, _) = direct_archive_effective_video_timeline_repair_mode(
-            config.direct_video_timeline_repair_mode_override,
-        );
         let repair_video_timeline = direct_archive_video_timeline_repair_needed(
             repair_mode,
             &segment.max_sample_durations,
@@ -18720,6 +18733,38 @@ fn close_direct_archive_segment(
 
 fn should_discard_direct_archive_segment(shared: &SharedState) -> bool {
     shared.stop.load(Ordering::Relaxed) || input_watchdog_aborted(shared)
+}
+
+fn direct_archive_wall_duration_override_seconds(
+    timeline_state: &mut DirectArchiveTimelineState,
+    repair_mode: DirectArchiveVideoTimelineRepairMode,
+    received_at: Instant,
+    media_duration_seconds: f64,
+) -> Option<f64> {
+    let previous_received_at = timeline_state
+        .last_segment_received_at
+        .replace(received_at)?;
+    if repair_mode == DirectArchiveVideoTimelineRepairMode::Off {
+        return None;
+    }
+
+    let wall_duration_seconds = received_at
+        .checked_duration_since(previous_received_at)?
+        .as_secs_f64();
+    if !wall_duration_seconds.is_finite() || wall_duration_seconds <= 0.0 {
+        return None;
+    }
+    if !media_duration_seconds.is_finite() || media_duration_seconds <= 0.0 {
+        return None;
+    }
+
+    if media_duration_seconds > wall_duration_seconds * DIRECT_ARCHIVE_WALL_DURATION_MAX_RATIO
+        || media_duration_seconds < wall_duration_seconds * DIRECT_ARCHIVE_WALL_DURATION_MIN_RATIO
+    {
+        Some(wall_duration_seconds.max(0.001))
+    } else {
+        None
+    }
 }
 
 fn direct_archive_video_timeline_has_caps(max_sample_durations: &[Option<i64>]) -> bool {
@@ -19877,6 +19922,9 @@ fn patch_traf_video_timeline(
     let cap = mp4_sample_duration_cap(max_duration);
     let duration_repair = duration_repairs.get(stream_index).copied().flatten();
     let mut replacement_duration = duration_repair.map(|repair| repair.replacement_duration);
+    let force_replacement = duration_repair
+        .map(|repair| repair.force_replacement)
+        .unwrap_or(false);
     if replacement_duration.is_none() {
         for trun in &truns {
             if let Some(duration) = find_sane_trun_duration(
@@ -19896,7 +19944,11 @@ fn patch_traf_video_timeline(
         .unwrap_or(1);
 
     if let Some((offset, default_duration)) = tfhd.default_sample_duration {
-        if default_duration > cap || default_duration == 0 || default_duration < min_duration {
+        if force_replacement
+            || default_duration > cap
+            || default_duration == 0
+            || default_duration < min_duration
+        {
             write_u32_at(file, offset, replacement_duration)?;
         }
     }
@@ -19925,6 +19977,7 @@ fn patch_traf_video_timeline(
             replacement_duration,
             cap,
             min_duration,
+            force_replacement,
         )?);
     }
 
@@ -20035,21 +20088,28 @@ fn mp4_duration_repairs_for_tiny_tracks(
             / DIRECT_ARCHIVE_VIDEO_MAX_SAMPLE_SECONDS as f64)
             .round()
             .clamp(1.0, u64::MAX as f64) as u64;
-        if target_ticks == 0 || stat.duration_sum.saturating_mul(5) >= target_ticks {
+        if target_ticks == 0 {
+            continue;
+        }
+        let duration_sum_x5 = u128::from(stat.duration_sum).saturating_mul(5);
+        let target_ticks = u128::from(target_ticks);
+        let force_replacement = duration_sum_x5 < target_ticks.saturating_mul(4)
+            || duration_sum_x5 > target_ticks.saturating_mul(6);
+        if !force_replacement {
             continue;
         }
 
-        let replacement = ((u128::from(target_ticks) + u128::from(stat.sample_count / 2))
+        let replacement = ((target_ticks + u128::from(stat.sample_count / 2))
             / u128::from(stat.sample_count))
         .clamp(1, u128::from(max_duration)) as u32;
         if replacement <= 1 {
             continue;
         }
 
-        let min_duration = (replacement / 4).max(2);
         repairs[stream_index] = Some(Mp4DurationRepair {
             replacement_duration: replacement,
-            min_duration,
+            min_duration: 1,
+            force_replacement,
         });
     }
 
@@ -20213,15 +20273,25 @@ fn patch_trun_sample_durations(
     replacement_duration: u32,
     cap: u32,
     min_duration: u32,
+    force_replacement: bool,
 ) -> Result<u64, String> {
-    let default_duration = default_sample_duration
-        .filter(|duration| *duration >= min_duration && *duration <= cap)
-        .unwrap_or(replacement_duration);
+    let default_duration = if force_replacement {
+        replacement_duration
+    } else {
+        default_sample_duration
+            .filter(|duration| *duration >= min_duration && *duration <= cap)
+            .unwrap_or(replacement_duration)
+    };
     scan_trun_durations(
         file,
         trun,
         cap,
-        Some((default_duration, replacement_duration, min_duration)),
+        Some((
+            default_duration,
+            replacement_duration,
+            min_duration,
+            force_replacement,
+        )),
     )
     .map(|(duration_sum, _)| duration_sum)
 }
@@ -20230,7 +20300,7 @@ fn scan_trun_durations(
     file: &mut dyn Mp4ReadWrite,
     trun: Mp4TrunInfo,
     cap: u32,
-    patch: Option<(u32, u32, u32)>,
+    patch: Option<(u32, u32, u32, bool)>,
 ) -> Result<(u64, Option<u32>), String> {
     let content_offset = trun.content_offset;
     if content_offset.saturating_add(8) > trun.end {
@@ -20264,24 +20334,40 @@ fn scan_trun_durations(
             let duration = read_u32_at(file, duration_offset)?;
             offset = offset.saturating_add(4);
 
-            let patched_duration =
-                if let Some((_default_duration, replacement_duration, min_duration)) = patch {
-                    if duration == 0 || duration > cap || duration < min_duration {
+            let patched_duration = if let Some((
+                _default_duration,
+                replacement_duration,
+                min_duration,
+                force_replacement,
+            )) = patch
+            {
+                if force_replacement {
+                    if duration != replacement_duration {
                         write_u32_at(file, duration_offset, replacement_duration)?;
-                        replacement_duration
-                    } else {
-                        duration
                     }
+                    replacement_duration
+                } else if duration == 0 || duration > cap || duration < min_duration {
+                    write_u32_at(file, duration_offset, replacement_duration)?;
+                    replacement_duration
                 } else {
                     duration
-                };
+                }
+            } else {
+                duration
+            };
 
             if first_sane_duration.is_none() && patched_duration > 0 && patched_duration <= cap {
                 first_sane_duration = Some(patched_duration);
             }
 
             patched_duration
-        } else if let Some((default_duration, _replacement_duration, _min_duration)) = patch {
+        } else if let Some((
+            default_duration,
+            _replacement_duration,
+            _min_duration,
+            _force_replacement,
+        )) = patch
+        {
             default_duration
         } else {
             0
@@ -26816,6 +26902,48 @@ mod tests {
     }
 
     #[test]
+    fn direct_archive_wall_duration_override_uses_received_segment_spacing() {
+        let mut state = DirectArchiveTimelineState::new(1);
+        let first_received = Instant::now();
+
+        assert!(direct_archive_wall_duration_override_seconds(
+            &mut state,
+            DirectArchiveVideoTimelineRepairMode::Auto,
+            first_received,
+            3.9,
+        )
+        .is_none());
+
+        let second_received = first_received + Duration::from_millis(7_800);
+        let override_seconds = direct_archive_wall_duration_override_seconds(
+            &mut state,
+            DirectArchiveVideoTimelineRepairMode::Auto,
+            second_received,
+            3.9,
+        )
+        .unwrap();
+        assert!((override_seconds - 7.8).abs() < 0.000_001);
+
+        let third_received = second_received + Duration::from_millis(8_000);
+        assert!(direct_archive_wall_duration_override_seconds(
+            &mut state,
+            DirectArchiveVideoTimelineRepairMode::Always,
+            third_received,
+            8.4,
+        )
+        .is_none());
+
+        let fourth_received = third_received + Duration::from_millis(8_000);
+        assert!(direct_archive_wall_duration_override_seconds(
+            &mut state,
+            DirectArchiveVideoTimelineRepairMode::Off,
+            fourth_received,
+            3.9,
+        )
+        .is_none());
+    }
+
+    #[test]
     fn direct_archive_rebases_mux_timestamps_to_segment_start() {
         let stream_start_ticks = vec![Some(90_000)];
         let mut packet = Packet::empty();
@@ -27158,6 +27286,38 @@ mod tests {
     }
 
     #[test]
+    fn patch_direct_archive_video_timeline_repairs_wall_duration_mismatch() {
+        let sample_durations = vec![1_800_u32; 195];
+        let mut bytes = Vec::new();
+        bytes.extend(mp4_box_for_test(b"ftyp", &[0, 0, 0, 0]));
+        bytes.extend(video_timeline_moof_for_test(1, 0, 1_800, &sample_durations));
+
+        let path = std::env::temp_dir().join(format!(
+            "sesame-dvr-video-wall-duration-test-{}-{}.mp4",
+            std::process::id(),
+            unix_epoch_ms()
+        ));
+        fs::write(&path, bytes).unwrap();
+
+        let patched_fragments = patch_direct_archive_video_timeline_inner(
+            path.to_str().unwrap(),
+            &[Some(90_000)],
+            7.8,
+            false,
+        )
+        .unwrap();
+        let patched = fs::read(&path).unwrap();
+        let _ = fs::remove_file(&path);
+
+        assert_eq!(patched_fragments, 1);
+        assert_eq!(tfhd_default_durations_for_test(&patched), vec![3_600]);
+        assert_eq!(
+            trun_sample_durations_for_test(&patched),
+            vec![vec![3_600; 195]]
+        );
+    }
+
+    #[test]
     fn mp4_metadata_capture_skips_mdat_and_records_patch_writes() {
         let mut bytes = Vec::new();
         bytes.extend(mp4_box_for_test(b"ftyp", &[0, 0, 0, 0]));
@@ -27182,6 +27342,7 @@ mod tests {
             next_fragment_sequence: 42,
             next_decode_time_by_stream: vec![Some(1_000)],
             mux_mode: DirectArchiveMuxMode::Fast,
+            last_segment_received_at: None,
         };
 
         let info =
