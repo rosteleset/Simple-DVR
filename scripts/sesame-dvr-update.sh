@@ -25,6 +25,7 @@ UPDATE_STATUS_PATH="${SESAME_DVR_UPDATE_STATUS_PATH:-}"
 UPDATE_LOG_PATH="${SESAME_DVR_UPDATE_LOG_PATH:-}"
 UPDATE_PLAN_PATH="${SESAME_DVR_UPDATE_PLAN_PATH:-}"
 UPDATE_LOCK_PATH="${SESAME_DVR_UPDATE_LOCK_PATH:-}"
+UPDATE_REQUEST_PATH="${SESAME_DVR_UPDATE_REQUEST_PATH:-}"
 ROLLBACK_STATE_PATH="${SESAME_DVR_ROLLBACK_STATE_PATH:-}"
 
 INSTALL_DIR="/opt/sesame-dvr"
@@ -667,6 +668,45 @@ resolve_update_state_paths() {
   [[ -n "$UPDATE_LOG_PATH" ]] || UPDATE_LOG_PATH="$STATE_DIR/update/update.log"
   [[ -n "$UPDATE_PLAN_PATH" ]] || UPDATE_PLAN_PATH="$STATE_DIR/update/plan.json"
   [[ -n "$ROLLBACK_STATE_PATH" ]] || ROLLBACK_STATE_PATH="$STATE_DIR/update/rollback.json"
+  [[ -n "$UPDATE_REQUEST_PATH" ]] || UPDATE_REQUEST_PATH="$STATE_DIR/update/request.json"
+}
+
+apply_update_request_file() {
+  [[ -n "$UPDATE_REQUEST_PATH" && -f "$UPDATE_REQUEST_PATH" ]] || return 0
+
+  local parsed skip_pre_stop_drain
+  skip_pre_stop_drain=0
+
+  if parsed="$(python3 - "$UPDATE_REQUEST_PATH" 2>&1 <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+
+try:
+    doc = json.loads(path.read_text())
+except Exception as exc:
+    raise SystemExit(f"invalid update request {path}: {exc}")
+
+if not isinstance(doc, dict):
+    raise SystemExit(f"invalid update request {path}: expected object")
+
+skip = doc.get("skipPreStopDrain") is True
+print(f"skip_pre_stop_drain={1 if skip else 0}")
+PY
+  )"; then
+    eval "$parsed"
+  else
+    warn "$parsed"
+  fi
+
+  rm -f "$UPDATE_REQUEST_PATH" || warn "failed to remove update request: $UPDATE_REQUEST_PATH"
+
+  if [[ "$skip_pre_stop_drain" == "1" ]]; then
+    UPDATE_PRE_STOP_DRAIN=0
+    log "update request: pre-stop storage drain disabled for this run"
+  fi
 }
 
 preserve_instance_publication_scope() {
@@ -2041,7 +2081,10 @@ log_storage_pipeline_progress() {
 
 drain_storage_pipeline_before_restart() {
   [[ "$PREFLIGHT_ONLY" != "1" ]] || return 0
-  truthy_setting "$UPDATE_PRE_STOP_DRAIN" || return 0
+  if ! truthy_setting "$UPDATE_PRE_STOP_DRAIN"; then
+    log "pre-stop storage drain skipped"
+    return 0
+  fi
 
   if ! current_release_bin >/dev/null 2>&1; then
     warn "pre-stop storage drain skipped: current release command was not found"
@@ -3368,6 +3411,8 @@ main() {
     rollback_previous_release
     return 0
   fi
+
+  apply_update_request_file
 
   need_cmd curl
   need_cmd tar

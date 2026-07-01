@@ -2190,6 +2190,10 @@
                 <button type="button" id="update-check-now">Проверить</button>
                 <button type="button" id="update-hot-patch-start">Обновить без перезапуска</button>
                 <button type="button" id="update-rollback" class="danger">Откатить</button>
+                <label class="inline-check update-skip-drain-option" title="Запустить обновление без ожидания разгрузки write/delete/materializer очередей">
+                  <input type="checkbox" id="update-skip-pre-stop-drain" />
+                  <span>Не ждать разгрузку очередей</span>
+                </label>
                 <button type="button" id="update-start">Обновить</button>
               </div>
             </div>

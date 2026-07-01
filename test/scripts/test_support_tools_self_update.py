@@ -117,6 +117,10 @@ class SupportToolsSelfUpdateTest(unittest.TestCase):
         script = UPDATER.read_text(encoding="utf-8")
 
         self.assertIn('UPDATE_PRE_STOP_DRAIN="${SESAME_DVR_UPDATE_PRE_STOP_DRAIN:-1}"', script)
+        self.assertIn('UPDATE_REQUEST_PATH="${SESAME_DVR_UPDATE_REQUEST_PATH:-}"', script)
+        self.assertIn("apply_update_request_file()", script)
+        self.assertIn('"skipPreStopDrain"', script)
+        self.assertIn("pre-stop storage drain disabled for this run", script)
         self.assertIn("UPDATE_PRE_STOP_RUNTIME_STOP_CONCURRENCY", script)
         self.assertIn('"draining",', script)
         self.assertIn("suspend_runtime_reconciler()", script)

@@ -375,6 +375,7 @@
     updateCheckNow: document.getElementById("update-check-now"),
     updateHotPatchStart: document.getElementById("update-hot-patch-start"),
     updateStart: document.getElementById("update-start"),
+    updateSkipPreStopDrain: document.getElementById("update-skip-pre-stop-drain"),
     updateRollback: document.getElementById("update-rollback"),
     updateDetailsToggle: document.getElementById("update-details-toggle"),
     updateLogPanel: document.getElementById("update-log-panel"),
@@ -1254,7 +1255,10 @@
     renderUpdateStatus();
 
     try {
-      const data = await jsonApi("/api/system/update/start", "POST", {});
+      const payload = els.updateSkipPreStopDrain && els.updateSkipPreStopDrain.checked
+        ? { skipPreStopDrain: true }
+        : {};
+      const data = await jsonApi("/api/system/update/start", "POST", payload);
       state.updateStatus = data && data.update ? data.update : {};
       state.updateReconnectError = null;
       state.updateReconnectCount = 0;
@@ -1494,6 +1498,10 @@
       els.updateCheckNow.textContent = state.updateChecking
         ? tr("checkingEllipsis", "Проверка...")
         : tr("check", "Проверить");
+    }
+
+    if (els.updateSkipPreStopDrain) {
+      els.updateSkipPreStopDrain.disabled = startDisabled || polling;
     }
 
     if (els.updateRollback) {

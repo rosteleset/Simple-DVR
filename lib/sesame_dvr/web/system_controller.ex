@@ -122,7 +122,7 @@ defmodule SesameDvr.Web.SystemController do
         if hot_patch_mode?(params) do
           do_start_hot_patch(conn, params)
         else
-          do_start_update(conn)
+          do_start_update(conn, params)
         end
 
       {:error, _reason, conn} ->
@@ -144,8 +144,8 @@ defmodule SesameDvr.Web.SystemController do
     end
   end
 
-  defp do_start_update(conn) do
-    case UpdateLauncher.start() do
+  defp do_start_update(conn, params) do
+    case UpdateLauncher.start(update_start_opts(params)) do
       {:ok, status} ->
         ControllerHelpers.send_json(conn, 202, %{update: status})
 
@@ -196,6 +196,20 @@ defmodule SesameDvr.Web.SystemController do
       Map.put(params, "source", "available")
     end
   end
+
+  defp update_start_opts(params) do
+    if truthy_json_param?(params["skipPreStopDrain"]) do
+      [skip_pre_stop_drain: true]
+    else
+      []
+    end
+  end
+
+  defp truthy_json_param?(value)
+       when value in [true, 1, "1", "true", "TRUE", "yes", "YES", "on", "ON"],
+       do: true
+
+  defp truthy_json_param?(_value), do: false
 
   def rollback_update(conn) do
     case UpdateLauncher.rollback() do

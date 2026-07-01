@@ -194,6 +194,31 @@ defmodule SesameDvr.UpdateLauncherTest do
     assert status.launcher.start.noBlock == true
   end
 
+  test "start writes one-shot request for skipping pre-stop drain" do
+    dir = tmp_dir()
+    request_path = Path.join(dir, "request.json")
+    test_pid = self()
+
+    assert {:ok, status} =
+             UpdateLauncher.start(
+               @opts ++
+                 [
+                   systemd: %{loadState: "loaded", activeState: "inactive", result: "success"},
+                   request_path: request_path,
+                   skip_pre_stop_drain: true,
+                   start_command: fn unit ->
+                     send(test_pid, {:started, unit, File.read!(request_path)})
+                     {:ok, %{exitStatus: 0, output: ""}}
+                   end
+                 ]
+             )
+
+    assert_receive {:started, "sesame-dvr-update.service", raw}
+    assert %{"skipPreStopDrain" => true, "requestedAt" => requested_at} = Jason.decode!(raw)
+    assert is_binary(requested_at)
+    assert status.launcher.running == true
+  end
+
   test "start rejects already running launcher" do
     assert {:error, :already_running, status} =
              UpdateLauncher.start(

@@ -3656,6 +3656,14 @@ label {
   font-size: 11px;
 }
 
+.settings-update-actions .update-skip-drain-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  font-size: 11px;
+}
+
 .settings-multibitrate-head h4,
 .settings-runtime-tuning-head h4,
 .settings-runtime-tuning-head p,

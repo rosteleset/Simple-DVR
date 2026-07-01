@@ -48,7 +48,12 @@ defmodule SesameDvr.UpdateLauncher do
         {:error, :not_configured, current}
 
       true ->
-        case start_unit(unit_name(opts), opts) do
+        start_result =
+          with :ok <- maybe_write_start_request(opts) do
+            start_unit(unit_name(opts), opts)
+          end
+
+        case start_result do
           {:ok, result} ->
             clear_status_cache()
 
@@ -58,6 +63,7 @@ defmodule SesameDvr.UpdateLauncher do
              |> put_in([:launcher, :running], true)}
 
           {:error, reason} ->
+            maybe_clear_start_request(opts)
             {:error, reason, put_in(current, [:launcher, :startError], start_error(reason))}
         end
     end
@@ -278,6 +284,13 @@ defmodule SesameDvr.UpdateLauncher do
       Path.join([state_dir(opts), "update", "update.log"])
   end
 
+  defp request_path(opts) do
+    Keyword.get(opts, :request_path) ||
+      env_value("SESAME_DVR_UPDATE_REQUEST_PATH") ||
+      Application.get_env(:sesame_dvr, :update_request_path) ||
+      Path.join([state_dir(opts), "update", "request.json"])
+  end
+
   defp state_dir(opts) do
     Keyword.get(opts, :state_dir) ||
       env_value("SESAME_DVR_STATE_DIR") ||
@@ -317,6 +330,39 @@ defmodule SesameDvr.UpdateLauncher do
   end
 
   defp rollback_available?(_state), do: false
+
+  defp maybe_write_start_request(opts) do
+    if Keyword.get(opts, :skip_pre_stop_drain, false) == true do
+      path = request_path(opts)
+
+      payload =
+        Jason.encode!(%{
+          skipPreStopDrain: true,
+          requestedAt: DateTime.utc_now() |> DateTime.to_iso8601()
+        })
+
+      with :ok <- RawFileIO.mkdir_p(Path.dirname(path)),
+           :ok <- RawFileIO.write(path, payload) do
+        :ok
+      else
+        {:error, reason} -> {:error, {:write_request_failed, path, reason}}
+      end
+    else
+      :ok
+    end
+  end
+
+  defp maybe_clear_start_request(opts) do
+    if Keyword.get(opts, :skip_pre_stop_drain, false) == true do
+      case RawFileIO.rm(request_path(opts)) do
+        :ok -> :ok
+        {:error, :enoent} -> :ok
+        _other -> :ok
+      end
+    else
+      :ok
+    end
+  end
 
   defp systemd_status(unit, opts, kind) do
     cond do
