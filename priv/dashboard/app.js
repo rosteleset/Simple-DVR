@@ -8288,6 +8288,7 @@
       const packetsPerCall = numberOrNull(item.inputReadPacketsPerCall);
       const emptyPerCall = numberOrNull(item.inputReadEmptyPerCall);
       const errorsPerCall = numberOrNull(item.inputReadErrorsPerCall);
+      const recoverableErrorsPerCall = numberOrNull(item.inputRecoverableReadErrorsPerCall);
 
       if (readCpu != null) parts.push(`readCPU ${formatMsPerSecond(readCpu)}`);
       if (processCpu != null) parts.push(`procCPU ${formatMsPerSecond(processCpu)}`);
@@ -8298,6 +8299,7 @@
       if (packetsPerCall != null) parts.push(`${formatNumber(packetsPerCall)} pkt/call`);
       if (emptyPerCall != null && emptyPerCall > 0) parts.push(`${formatNumber(emptyPerCall)} empty/call`);
       if (errorsPerCall != null && errorsPerCall > 0) parts.push(`${formatNumber(errorsPerCall)} err/call`);
+      if (recoverableErrorsPerCall != null && recoverableErrorsPerCall > 0) parts.push(`${formatNumber(recoverableErrorsPerCall)} recover/call`);
       if (readCpuPerMb != null) parts.push(`readCPU/MB ${formatNumber(readCpuPerMb)} ms`);
       if (inputBytes != null) parts.push(`in ${formatRate(inputBytes)}`);
       if (avgInputPacketBytes != null) parts.push(`${formatBytes(avgInputPacketBytes)}/pkt`);
@@ -8548,6 +8550,7 @@
     const packetsPerCall = numberOrNull(row.inputReadPacketsPerCall);
     const emptyPerCall = numberOrNull(row.inputReadEmptyPerCall);
     const errorsPerCall = numberOrNull(row.inputReadErrorsPerCall);
+    const recoverableErrorsPerCall = numberOrNull(row.inputRecoverableReadErrorsPerCall);
     const processCpuPerPacket = numberOrNull(row.packetProcessCpuMsPerPacket);
     const writeCpuPerPacket = numberOrNull(row.directOutputWriteCpuMsPerPacket);
     const readCpuPerMb = numberOrNull(row.inputReadCpuMsPerMegabyte);
@@ -8569,6 +8572,7 @@
     if (packetsPerCall != null) parts.push(`${formatNumber(packetsPerCall)} pkt/call`);
     if (emptyPerCall != null && emptyPerCall > 0) parts.push(`${formatNumber(emptyPerCall)} empty/call`);
     if (errorsPerCall != null && errorsPerCall > 0) parts.push(`${formatNumber(errorsPerCall)} err/call`);
+    if (recoverableErrorsPerCall != null && recoverableErrorsPerCall > 0) parts.push(`${formatNumber(recoverableErrorsPerCall)} recover/call`);
     if (processCpuPerPacket != null) parts.push(`procCPU/pkt ${formatNumber(processCpuPerPacket)} ms`);
     if (writeCpuPerPacket != null) parts.push(`writeCPU/pkt ${formatNumber(writeCpuPerPacket)} ms`);
     if (readCpuPerMb != null) parts.push(`readCPU/MB ${formatNumber(readCpuPerMb)} ms`);

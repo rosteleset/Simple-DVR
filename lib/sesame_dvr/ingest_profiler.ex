@@ -772,6 +772,13 @@ defmodule SesameDvr.IngestProfiler do
         elapsed_seconds
       )
 
+    input_recoverable_read_errors_per_second =
+      counter_rate(
+        stats.inputRecoverableReadErrors,
+        Map.get(previous_stats, :inputRecoverableReadErrors),
+        elapsed_seconds
+      )
+
     packet_process_ms_per_second =
       stage_rate(stats, previous_stats, :packetProcessNs, elapsed_seconds)
 
@@ -972,6 +979,7 @@ defmodule SesameDvr.IngestProfiler do
       inputReadPacketsPerSecond: input_read_packets_per_second,
       inputReadEmptyPerSecond: input_read_empty_per_second,
       inputReadErrorsPerSecond: input_read_errors_per_second,
+      inputRecoverableReadErrorsPerSecond: input_recoverable_read_errors_per_second,
       inputReadCpuMsPerCall:
         avg_from_rates(input_read_cpu_ms_per_second, input_read_calls_per_second),
       inputReadPacketsPerCall:
@@ -980,6 +988,8 @@ defmodule SesameDvr.IngestProfiler do
         avg_from_rates(input_read_empty_per_second, input_read_calls_per_second),
       inputReadErrorsPerCall:
         avg_from_rates(input_read_errors_per_second, input_read_calls_per_second),
+      inputRecoverableReadErrorsPerCall:
+        avg_from_rates(input_recoverable_read_errors_per_second, input_read_calls_per_second),
       packetProcessMsPerSecond: packet_process_ms_per_second,
       packetProcessCpuMsPerSecond: packet_process_cpu_ms_per_second,
       packetProcessCpuRatio:
@@ -1412,6 +1422,14 @@ defmodule SesameDvr.IngestProfiler do
           counter_rate(
             stats.inputReadErrors,
             Map.get(previous_stats, :inputReadErrors),
+            elapsed_seconds
+          )
+        )
+        |> add_total(
+          :totalInputRecoverableReadErrorsPerSecond,
+          counter_rate(
+            stats.inputRecoverableReadErrors,
+            Map.get(previous_stats, :inputRecoverableReadErrors),
             elapsed_seconds
           )
         )
@@ -2279,6 +2297,10 @@ defmodule SesameDvr.IngestProfiler do
       |> add_total(:totalInputReadPacketsPerSecond, Map.get(stream, :inputReadPacketsPerSecond))
       |> add_total(:totalInputReadEmptyPerSecond, Map.get(stream, :inputReadEmptyPerSecond))
       |> add_total(:totalInputReadErrorsPerSecond, Map.get(stream, :inputReadErrorsPerSecond))
+      |> add_total(
+        :totalInputRecoverableReadErrorsPerSecond,
+        Map.get(stream, :inputRecoverableReadErrorsPerSecond)
+      )
       |> add_total(:totalPacketProcessMsPerSecond, Map.get(stream, :packetProcessMsPerSecond))
       |> add_total(
         :totalPacketProcessCpuMsPerSecond,
@@ -2867,10 +2889,14 @@ defmodule SesameDvr.IngestProfiler do
       inputReadPacketsPerSecond: metric_stats(streams, :inputReadPacketsPerSecond),
       inputReadEmptyPerSecond: metric_stats(streams, :inputReadEmptyPerSecond),
       inputReadErrorsPerSecond: metric_stats(streams, :inputReadErrorsPerSecond),
+      inputRecoverableReadErrorsPerSecond:
+        metric_stats(streams, :inputRecoverableReadErrorsPerSecond),
       inputReadCpuMsPerCall: metric_stats(streams, :inputReadCpuMsPerCall),
       inputReadPacketsPerCall: metric_stats(streams, :inputReadPacketsPerCall),
       inputReadEmptyPerCall: metric_stats(streams, :inputReadEmptyPerCall),
       inputReadErrorsPerCall: metric_stats(streams, :inputReadErrorsPerCall),
+      inputRecoverableReadErrorsPerCall:
+        metric_stats(streams, :inputRecoverableReadErrorsPerCall),
       packetProcessMsPerSecond: metric_stats(streams, :packetProcessMsPerSecond),
       packetProcessCpuMsPerSecond: metric_stats(streams, :packetProcessCpuMsPerSecond),
       packetProcessCpuMsPerPacket: metric_stats(streams, :packetProcessCpuMsPerPacket),
@@ -3382,6 +3408,12 @@ defmodule SesameDvr.IngestProfiler do
           Map.get(previous_stats, :inputReadErrors),
           elapsed_seconds
         ),
+      inputRecoverableReadErrorsPerSecond:
+        counter_rate(
+          stats.inputRecoverableReadErrors,
+          Map.get(previous_stats, :inputRecoverableReadErrors),
+          elapsed_seconds
+        ),
       packetProcessCpuMsPerSecond:
         stage_rate(stats, previous_stats, :packetProcessThreadCpuNs, elapsed_seconds),
       directOutputWriteCpuMsPerSecond:
@@ -3514,6 +3546,7 @@ defmodule SesameDvr.IngestProfiler do
       inputReadPacketsPerSecond: Map.get(stream, :inputReadPacketsPerSecond),
       inputReadEmptyPerSecond: Map.get(stream, :inputReadEmptyPerSecond),
       inputReadErrorsPerSecond: Map.get(stream, :inputReadErrorsPerSecond),
+      inputRecoverableReadErrorsPerSecond: Map.get(stream, :inputRecoverableReadErrorsPerSecond),
       packetProcessCpuMsPerSecond: Map.get(stream, :packetProcessCpuMsPerSecond),
       packetProcessCpuMsPerPacket: Map.get(stream, :packetProcessCpuMsPerPacket),
       packetProcessCpuMsPerMegabyte: Map.get(stream, :packetProcessCpuMsPerMegabyte),
@@ -3628,6 +3661,7 @@ defmodule SesameDvr.IngestProfiler do
       :inputReadPacketsPerSecond,
       :inputReadEmptyPerSecond,
       :inputReadErrorsPerSecond,
+      :inputRecoverableReadErrorsPerSecond,
       :packetProcessCpuMsPerSecond,
       :directOutputWriteCpuMsPerSecond,
       :directOutputWriteBytesPerSecond,
@@ -3700,6 +3734,10 @@ defmodule SesameDvr.IngestProfiler do
         |> Map.put(
           :inputReadErrorsPerCall,
           avg_from_rates(Map.get(entry, :inputReadErrorsPerSecond), input_read_calls)
+        )
+        |> Map.put(
+          :inputRecoverableReadErrorsPerCall,
+          avg_from_rates(Map.get(entry, :inputRecoverableReadErrorsPerSecond), input_read_calls)
         )
         |> Map.put(
           :packetProcessCpuMsPerPacket,
@@ -4012,6 +4050,7 @@ defmodule SesameDvr.IngestProfiler do
       inputReadPackets: stat_int(stats, :inputReadPackets),
       inputReadEmpty: stat_int(stats, :inputReadEmpty),
       inputReadErrors: stat_int(stats, :inputReadErrors),
+      inputRecoverableReadErrors: stat_int(stats, :inputRecoverableReadErrors),
       packetProcessNs: stat_int(stats, :packetProcessNs),
       packetProcessThreadCpuNs: stat_int(stats, :packetProcessThreadCpuNs),
       directPacketTimestampFillNs: stat_int(stats, :directPacketTimestampFillNs),

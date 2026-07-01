@@ -229,6 +229,7 @@ const PUSH_LISTENER_NO_PACKET_OPEN_TIMEOUT_MS: u64 = 120_000;
 const INGEST_NO_PACKET_STALL_TIMEOUT_MS: u64 = 30_000;
 const HLS_INGEST_NO_PACKET_STALL_TIMEOUT_MS: u64 = 10_000;
 const HLS_LIVE_EOF_RETRY_DELAY_MS: u64 = 250;
+const LOSSY_INPUT_READ_RETRY_DELAY_MS: u64 = 25;
 const H264_NAL_SPS: u8 = 7;
 const H264_NAL_PPS: u8 = 8;
 const HEVC_NAL_VPS: u8 = 32;
@@ -6043,6 +6044,7 @@ struct IngestStats {
     input_read_packets: AtomicU64,
     input_read_empty: AtomicU64,
     input_read_errors: AtomicU64,
+    input_recoverable_read_errors: AtomicU64,
     packet_process_ns: AtomicU64,
     packet_process_thread_cpu_ns: AtomicU64,
     direct_packet_timestamp_fill_ns: AtomicU64,
@@ -6219,6 +6221,7 @@ impl IngestStats {
             input_read_packets: AtomicU64::new(0),
             input_read_empty: AtomicU64::new(0),
             input_read_errors: AtomicU64::new(0),
+            input_recoverable_read_errors: AtomicU64::new(0),
             packet_process_ns: AtomicU64::new(0),
             packet_process_thread_cpu_ns: AtomicU64::new(0),
             direct_packet_timestamp_fill_ns: AtomicU64::new(0),
@@ -6718,6 +6721,13 @@ fn ffmpeg_eagain(error: &ffmpeg::Error) -> bool {
         ffmpeg::Error::Other {
             errno: ffmpeg::error::EAGAIN,
         }
+    )
+}
+
+fn ffmpeg_eio(error: &ffmpeg::Error) -> bool {
+    matches!(
+        error,
+        ffmpeg::Error::Other { errno } if *errno == ffi::AVERROR(libc::EIO)
     )
 }
 
@@ -10908,6 +10918,10 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
             stats.input_read_errors.load(Ordering::Relaxed),
         )?
         .map_put(
+            "inputRecoverableReadErrors",
+            stats.input_recoverable_read_errors.load(Ordering::Relaxed),
+        )?
+        .map_put(
             "packetProcessNs",
             stats.packet_process_ns.load(Ordering::Relaxed),
         )?
@@ -14296,6 +14310,28 @@ fn read_input_packet_with_stats(
     }
 }
 
+fn retry_recoverable_lossy_input_read_error(
+    config: &IngestConfig,
+    shared: &SharedState,
+    error: &ffmpeg::Error,
+) -> bool {
+    if !config.lossy_input || !ffmpeg_eio(error) {
+        return false;
+    }
+
+    if input_watchdog_aborted(shared) || input_watchdog_timed_out(shared, unix_epoch_ms()) {
+        shared.input_watchdog_abort.store(true, Ordering::Relaxed);
+        return false;
+    }
+
+    shared
+        .stats
+        .input_recoverable_read_errors
+        .fetch_add(1, Ordering::Relaxed);
+    thread::sleep(Duration::from_millis(LOSSY_INPUT_READ_RETRY_DELAY_MS));
+    true
+}
+
 fn configure_http_input_options(options: &mut Dictionary, hls_playlist: bool) {
     options.set("rw_timeout", HTTP_IO_TIMEOUT_US);
     options.set("reconnect", "1");
@@ -15106,18 +15142,33 @@ fn run_ingest_once(config: IngestConfig, shared: Arc<SharedState>) -> Result<(),
         let input_read_start = Instant::now();
         let input_read_cpu_start = native_stage_cpu_start(&shared.stats);
         let next_packet = match read_input_packet_with_stats(&mut ictx, &shared.stats) {
-            Ok(next_packet) => next_packet,
+            Ok(next_packet) => {
+                add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
+                add_native_stage_cpu_ns(
+                    &shared.stats.input_read_thread_cpu_ns,
+                    input_read_cpu_start,
+                );
+                next_packet
+            }
             Err(error) => {
+                add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
+                add_native_stage_cpu_ns(
+                    &shared.stats.input_read_thread_cpu_ns,
+                    input_read_cpu_start,
+                );
+
                 if shared.stop.load(Ordering::Relaxed) {
                     break;
+                }
+
+                if retry_recoverable_lossy_input_read_error(&config, &shared, &error) {
+                    continue;
                 }
 
                 ingest_result = Err(input_read_error_reason(&shared, error));
                 break;
             }
         };
-        add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
-        add_native_stage_cpu_ns(&shared.stats.input_read_thread_cpu_ns, input_read_cpu_start);
 
         let Some((ist_index, packet)) = next_packet else {
             match retry_hls_playlist_eof(&config, &shared) {
@@ -15223,17 +15274,32 @@ fn probe_output_video_header_before_write(
         let input_read_start = Instant::now();
         let input_read_cpu_start = native_stage_cpu_start(&shared.stats);
         let next_packet = match read_input_packet_with_stats(ictx, &shared.stats) {
-            Ok(next_packet) => next_packet,
+            Ok(next_packet) => {
+                add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
+                add_native_stage_cpu_ns(
+                    &shared.stats.input_read_thread_cpu_ns,
+                    input_read_cpu_start,
+                );
+                next_packet
+            }
             Err(error) => {
+                add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
+                add_native_stage_cpu_ns(
+                    &shared.stats.input_read_thread_cpu_ns,
+                    input_read_cpu_start,
+                );
+
                 if shared.stop.load(Ordering::Relaxed) {
                     return Ok(());
+                }
+
+                if retry_recoverable_lossy_input_read_error(config, shared, &error) {
+                    continue;
                 }
 
                 return Err(input_read_error_reason(shared, error));
             }
         };
-        add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
-        add_native_stage_cpu_ns(&shared.stats.input_read_thread_cpu_ns, input_read_cpu_start);
 
         let Some((ist_index, packet)) = next_packet else {
             match retry_hls_playlist_eof(config, shared) {
@@ -16243,10 +16309,27 @@ fn run_archive_fmp4_direct(
         let input_read_start = Instant::now();
         let input_read_cpu_start = native_stage_cpu_start(&shared.stats);
         let next_packet = match read_input_packet_with_stats(&mut ictx, &shared.stats) {
-            Ok(next_packet) => next_packet,
+            Ok(next_packet) => {
+                add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
+                add_native_stage_cpu_ns(
+                    &shared.stats.input_read_thread_cpu_ns,
+                    input_read_cpu_start,
+                );
+                next_packet
+            }
             Err(error) => {
+                add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
+                add_native_stage_cpu_ns(
+                    &shared.stats.input_read_thread_cpu_ns,
+                    input_read_cpu_start,
+                );
+
                 if shared.stop.load(Ordering::Relaxed) {
                     break;
+                }
+
+                if retry_recoverable_lossy_input_read_error(&config, &shared, &error) {
+                    continue;
                 }
 
                 if hls_playlist_source(&config.source) && input_watchdog_aborted(&shared) {
@@ -16274,8 +16357,6 @@ fn run_archive_fmp4_direct(
                 break;
             }
         };
-        add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
-        add_native_stage_cpu_ns(&shared.stats.input_read_thread_cpu_ns, input_read_cpu_start);
 
         let Some((ist_index, packet)) = next_packet else {
             match retry_hls_playlist_eof(&config, &shared) {
@@ -16464,10 +16545,27 @@ fn run_archive_fmp4_discard(
         let input_read_start = Instant::now();
         let input_read_cpu_start = native_stage_cpu_start(&shared.stats);
         let next_packet = match read_input_packet_with_stats(&mut ictx, &shared.stats) {
-            Ok(next_packet) => next_packet,
+            Ok(next_packet) => {
+                add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
+                add_native_stage_cpu_ns(
+                    &shared.stats.input_read_thread_cpu_ns,
+                    input_read_cpu_start,
+                );
+                next_packet
+            }
             Err(error) => {
+                add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
+                add_native_stage_cpu_ns(
+                    &shared.stats.input_read_thread_cpu_ns,
+                    input_read_cpu_start,
+                );
+
                 if shared.stop.load(Ordering::Relaxed) {
                     break;
+                }
+
+                if retry_recoverable_lossy_input_read_error(&config, &shared, &error) {
+                    continue;
                 }
 
                 if hls_playlist_source(&config.source) && input_watchdog_aborted(&shared) {
@@ -16492,8 +16590,6 @@ fn run_archive_fmp4_discard(
                 break;
             }
         };
-        add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
-        add_native_stage_cpu_ns(&shared.stats.input_read_thread_cpu_ns, input_read_cpu_start);
 
         let Some((ist_index, packet)) = next_packet else {
             match retry_hls_playlist_eof(&config, &shared) {
@@ -16874,17 +16970,32 @@ fn probe_output_aac_header_before_write(
         let input_read_start = Instant::now();
         let input_read_cpu_start = native_stage_cpu_start(&shared.stats);
         let next_packet = match read_input_packet_with_stats(ictx, &shared.stats) {
-            Ok(next_packet) => next_packet,
+            Ok(next_packet) => {
+                add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
+                add_native_stage_cpu_ns(
+                    &shared.stats.input_read_thread_cpu_ns,
+                    input_read_cpu_start,
+                );
+                next_packet
+            }
             Err(error) => {
+                add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
+                add_native_stage_cpu_ns(
+                    &shared.stats.input_read_thread_cpu_ns,
+                    input_read_cpu_start,
+                );
+
                 if shared.stop.load(Ordering::Relaxed) {
                     return Ok(());
+                }
+
+                if retry_recoverable_lossy_input_read_error(config, shared, &error) {
+                    continue;
                 }
 
                 return Err(input_read_error_reason(shared, error));
             }
         };
-        add_elapsed_ns(&shared.stats.input_read_ns, input_read_start);
-        add_native_stage_cpu_ns(&shared.stats.input_read_thread_cpu_ns, input_read_cpu_start);
 
         let Some((ist_index, packet)) = next_packet else {
             match retry_hls_playlist_eof(config, shared) {
