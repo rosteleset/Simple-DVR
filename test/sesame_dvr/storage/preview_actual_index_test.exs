@@ -690,6 +690,102 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
              )
   end
 
+  test "startup migration skips camera-listed hours when their legacy hour PIDX is missing", %{
+    root: root
+  } do
+    volume = %Volume{id: "pidx-startup-missing-hour", root: Path.join(root, "a")}
+    camera = "cam-startup-missing-hour"
+    hour_key = "2026/05/09/12"
+    missing_hour_key = "2026/05/09/13"
+    unix_ms = 1_778_342_417_000
+    writer_id = HourIndex.writer_id_for_volume(volume)
+    config = storage_config(volume)
+    timestamp = "20260630T000003Z"
+
+    preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
+    relative_preview_path = Path.relative_to(preview_path, volume.root)
+    preview_dir = Path.dirname(relative_preview_path)
+    missing_preview_dir = Path.join(["segments", camera, missing_hour_key, ".previews"])
+    legacy_camera_path = legacy_camera_term_path(volume, camera)
+    legacy_hour_path = legacy_hour_term_path(volume, camera, hour_key)
+    missing_legacy_hour_path = legacy_hour_term_path(volume, camera, missing_hour_key)
+
+    legacy_hour_term_name =
+      pidx_filename(volume, ".preview_index.term", ".preview_index.", ".term")
+
+    write_legacy_hour_term(legacy_hour_path, %{
+      version: 1,
+      volume_id: volume.id,
+      writer_id: writer_id,
+      camera: camera,
+      hour_key: hour_key,
+      preview_dir: preview_dir,
+      counts: %{jpg: 1, mp4: 0},
+      previews: [
+        %{
+          unix_ms: unix_ms,
+          format: :jpg,
+          path: relative_preview_path,
+          status: :ready,
+          size: 7,
+          settings_hash: "legacy"
+        }
+      ]
+    })
+
+    write_legacy_camera_term(legacy_camera_path, %{
+      version: 1,
+      volume_id: volume.id,
+      writer_id: writer_id,
+      camera: camera,
+      hours: %{
+        hour_key => [
+          %{
+            hour_key: hour_key,
+            preview_dir: preview_dir,
+            index_file: legacy_hour_term_name,
+            counts: %{jpg: 1, mp4: 0},
+            from_unix_ms: unix_ms,
+            to_unix_ms: unix_ms
+          }
+        ],
+        missing_hour_key => [
+          %{
+            hour_key: missing_hour_key,
+            preview_dir: missing_preview_dir,
+            index_file: legacy_hour_term_name,
+            counts: %{jpg: 1, mp4: 0},
+            from_unix_ms: unix_ms + 3_600_000,
+            to_unix_ms: unix_ms + 3_600_000
+          }
+        ]
+      }
+    })
+
+    refute File.exists?(missing_legacy_hour_path)
+
+    assert {:ok,
+            %{
+              candidates: 1,
+              migrated: 1,
+              quarantine: %{files: 2, errors: [], roots: [backup_root]}
+            }} =
+             PreviewActualIndexStartupMigration.run_once(config,
+               flush_timeout: 5_000,
+               backup_timestamp: timestamp
+             )
+
+    assert File.exists?(day_pidx_path(volume, camera, hour_key))
+    refute File.exists?(legacy_camera_path)
+    refute File.exists?(legacy_hour_path)
+    refute File.exists?(missing_legacy_hour_path)
+    assert File.exists?(backup_legacy_path(volume, legacy_camera_path, timestamp))
+    assert File.exists?(backup_legacy_path(volume, legacy_hour_path, timestamp))
+
+    assert backup_root ==
+             Path.join([volume.root, ".sesame-dvr", "pidx-legacy-migration-backups", timestamp])
+  end
+
   test "startup migration quarantines residual paths listed by legacy camera PIDX", %{root: root} do
     volume = %Volume{id: "pidx-startup-quarantine-pidx", root: Path.join(root, "a")}
     camera = "cam-startup-quarantine-pidx"

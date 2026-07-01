@@ -2104,10 +2104,6 @@ fn prepare_legacy_camera_migration(
         };
     }
 
-    let legacy_camera_hour_keys = legacy_camera
-        .as_ref()
-        .map(|(_path, summaries)| summaries.keys().cloned().collect::<HashSet<_>>())
-        .unwrap_or_default();
     let total_hours = summaries.len() as u64;
     let legacy_camera_path_label = legacy_camera_path.as_deref().unwrap_or("-");
     let mut logged_migration_start = legacy_camera_path.is_some();
@@ -2160,11 +2156,7 @@ fn prepare_legacy_camera_migration(
                     read_failures = read_failures.saturating_add(1);
                 }
             }
-            Ok(None) => {
-                if legacy_camera_hour_keys.contains(&summary.hour_key) {
-                    read_failures = read_failures.saturating_add(1);
-                }
-            }
+            Ok(None) => {}
             Err(_reason) => {
                 read_failures = read_failures.saturating_add(1);
             }
