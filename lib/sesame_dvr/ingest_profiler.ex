@@ -2055,6 +2055,7 @@ defmodule SesameDvr.IngestProfiler do
       totalInputReadPacketsPerSecond: totals.totalInputReadPacketsPerSecond,
       totalInputReadEmptyPerSecond: totals.totalInputReadEmptyPerSecond,
       totalInputReadErrorsPerSecond: totals.totalInputReadErrorsPerSecond,
+      totalInputRecoverableReadErrorsPerSecond: totals.totalInputRecoverableReadErrorsPerSecond,
       totalInputReadCpuMsPerCall:
         avg_from_rates(totals.totalInputReadCpuMsPerSecond, totals.totalInputReadCallsPerSecond),
       totalInputReadPacketsPerCall:
@@ -2063,6 +2064,11 @@ defmodule SesameDvr.IngestProfiler do
         avg_from_rates(totals.totalInputReadEmptyPerSecond, totals.totalInputReadCallsPerSecond),
       totalInputReadErrorsPerCall:
         avg_from_rates(totals.totalInputReadErrorsPerSecond, totals.totalInputReadCallsPerSecond),
+      totalInputRecoverableReadErrorsPerCall:
+        avg_from_rates(
+          totals.totalInputRecoverableReadErrorsPerSecond,
+          totals.totalInputReadCallsPerSecond
+        ),
       totalPacketProcessMsPerSecond: totals.totalPacketProcessMsPerSecond,
       totalPacketProcessCpuMsPerSecond: totals.totalPacketProcessCpuMsPerSecond,
       totalPacketProcessCpuRatio:
@@ -2657,6 +2663,7 @@ defmodule SesameDvr.IngestProfiler do
       totalInputReadPacketsPerSecond: 0,
       totalInputReadEmptyPerSecond: 0,
       totalInputReadErrorsPerSecond: 0,
+      totalInputRecoverableReadErrorsPerSecond: 0,
       totalPacketProcessMsPerSecond: 0,
       totalPacketProcessCpuMsPerSecond: 0,
       totalDirectPacketTimestampFillMsPerSecond: 0,

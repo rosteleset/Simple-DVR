@@ -145,6 +145,7 @@ defmodule SesameDvr.IngestProfilerTest do
     assert profile.summary.sampledCpuStreams == 0
     assert profile.summary.nativeThreadStreams == 1
     assert profile.summary.totalPacketsPerSecond == 0
+    assert profile.summary.totalInputRecoverableReadErrorsPerSecond == 0
   end
 
   test "reports input byte rates cpu per megabyte and video metadata" do
