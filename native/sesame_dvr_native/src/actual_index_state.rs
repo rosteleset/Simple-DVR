@@ -255,7 +255,10 @@ struct ActualCameraState {
     volume_root: String,
     writer_id: String,
     cidx_path: String,
-    hours: HashMap<String, HourSummary>,
+    // Behind an Arc (mirrors ActualHourState.segments) so cloning a camera — the CIDX
+    // materializer's per-candidate snapshot under CIDX_STATE — is O(1) instead of deep-copying
+    // every hour summary under the global lock. Mutations go through `Arc::make_mut` (COW).
+    hours: Arc<HashMap<String, HourSummary>>,
     retention_hour_keys: BTreeSet<String>,
     deleted_hours: HashSet<String>,
     generation: u64,
@@ -305,7 +308,10 @@ struct CidxDiskMirrorState {
     camera: String,
     generation: u64,
     header: CidxHeader,
-    hours: HashMap<String, HourSummary>,
+    // Arc so the CIDX snapshot's per-candidate mirror clone is O(1), and so a mirror built
+    // from a camera can share the camera's Arc (a read-only point-in-time snapshot; the
+    // camera's later copy-on-write mutations correctly leave this mirror untouched).
+    hours: Arc<HashMap<String, HourSummary>>,
     bytes: u64,
     materialized_at_ms: i64,
     expires_at_ms: i64,
@@ -1866,7 +1872,7 @@ fn cidx_empty_disk_mirror_from_camera(
         camera: camera.camera.clone(),
         generation: 0,
         header: cidx_empty_header(),
-        hours: HashMap::new(),
+        hours: Arc::new(HashMap::new()),
         bytes: 0,
         materialized_at_ms: now,
         expires_at_ms: expires_at(now, ttl_ms),
@@ -1880,8 +1886,11 @@ fn cidx_disk_mirror_from_materialized_job(
     now: i64,
     ttl_ms: i64,
 ) -> CidxDiskMirrorState {
-    let mut hours = previous_mirror
-        .map(|mirror| mirror.hours.clone())
+    // Build the new mirror map as a plain HashMap (deep-copying the previous mirror, as before)
+    // then wrap once in Arc for the struct — this fresh, modified snapshot must not share the
+    // previous mirror's Arc.
+    let mut hours: HashMap<String, HourSummary> = previous_mirror
+        .map(|mirror| (*mirror.hours).clone())
         .unwrap_or_default();
 
     for hour_key in &job.deleted_hour_keys {
@@ -1903,7 +1912,7 @@ fn cidx_disk_mirror_from_materialized_job(
         camera: job.camera.clone(),
         generation: header.generation,
         header,
-        hours,
+        hours: Arc::new(hours),
         bytes,
         materialized_at_ms: now,
         expires_at_ms: expires_at(now, ttl_ms),
@@ -2163,7 +2172,7 @@ fn remember_camera_cidx_identity_for_key(
             volume_root: volume_root.to_string(),
             writer_id: String::new(),
             cidx_path: String::new(),
-            hours: HashMap::new(),
+            hours: Arc::new(HashMap::new()),
             retention_hour_keys: BTreeSet::new(),
             deleted_hours: HashSet::new(),
             generation: 0,
@@ -2233,7 +2242,7 @@ fn new_actual_camera_state(
         volume_root: volume_root.clone(),
         writer_id: String::new(),
         cidx_path: String::new(),
-        hours: HashMap::new(),
+        hours: Arc::new(HashMap::new()),
         retention_hour_keys: BTreeSet::new(),
         deleted_hours: HashSet::new(),
         generation: 0,
@@ -2284,7 +2293,7 @@ fn put_camera_summary_detached(
         camera_state.deleted_hours.remove(&summary_hour_key);
     }
 
-    camera_state.hours.insert(summary_hour_key.clone(), summary);
+    Arc::make_mut(&mut camera_state.hours).insert(summary_hour_key.clone(), summary);
     update_camera_retention_index(camera_state, &summary_hour_key);
 }
 
@@ -2913,7 +2922,7 @@ fn install_cidx_snapshot(
         camera: camera.clone(),
         generation: snapshot.generation,
         header: snapshot.header.clone(),
-        hours: snapshot_hours.clone(),
+        hours: Arc::new(snapshot_hours.clone()),
         bytes: snapshot_bytes,
         materialized_at_ms: now,
         expires_at_ms: expires_at(now, cidx_disk_mirror_ttl_ms),
@@ -2929,7 +2938,7 @@ fn install_cidx_snapshot(
                 volume_root: volume_root.clone(),
                 writer_id: writer_id_from_cidx_path(&cidx_path),
                 cidx_path: cidx_path.clone(),
-                hours: HashMap::new(),
+                hours: Arc::new(HashMap::new()),
                 retention_hour_keys: BTreeSet::new(),
                 deleted_hours: HashSet::new(),
                 generation: snapshot.generation,
@@ -2965,8 +2974,7 @@ fn install_cidx_snapshot(
         // remains the read-path authority, and a later HIDX cold-load/full summary will correct
         // CIDX Actual and let the CIDX materializer rewrite the disk index.
         for (hour_key, summary) in &snapshot_hours {
-            camera_state
-                .hours
+            Arc::make_mut(&mut camera_state.hours)
                 .entry(hour_key.clone())
                 .or_insert_with(|| summary.clone());
         }
@@ -3010,7 +3018,7 @@ fn install_cidx_known_missing(
                 volume_root: volume_root.clone(),
                 writer_id: writer_id_from_cidx_path(&cidx_path),
                 cidx_path: cidx_path.clone(),
-                hours: HashMap::new(),
+                hours: Arc::new(HashMap::new()),
                 retention_hour_keys: BTreeSet::new(),
                 deleted_hours: HashSet::new(),
                 generation: 0,
@@ -3069,7 +3077,7 @@ fn mark_cidx_load_failed(
             volume_root: volume_root.clone(),
             writer_id: writer_id_from_cidx_path(&cidx_path),
             cidx_path: cidx_path.clone(),
-            hours: HashMap::new(),
+            hours: Arc::new(HashMap::new()),
             retention_hour_keys: BTreeSet::new(),
             deleted_hours: HashSet::new(),
             generation: 0,
@@ -4247,7 +4255,7 @@ pub fn compact_live_buffer_disk_segment_delete_done(task: LiveBufferDeleteTask) 
             if remove_hour {
                 remove_hidx_actual_and_mirror(&mut hidx_state, &key);
                 if let Some(camera_state) = cidx_state.cameras.get_mut(&camera_key) {
-                    camera_state.hours.remove(&key.hour_key);
+                    Arc::make_mut(&mut camera_state.hours).remove(&key.hour_key);
                     camera_state.retention_hour_keys.remove(&key.hour_key);
                     camera_state.deleted_hours.remove(&key.hour_key);
                     camera_state.generation = next_generation();
@@ -4601,7 +4609,7 @@ pub fn cidx_restore_entries(entries: Vec<CidxRestoreEntryTerm>) -> u64 {
                     volume_root: entry.volume_root.clone(),
                     writer_id: String::new(),
                     cidx_path: String::new(),
-                    hours: HashMap::new(),
+                    hours: Arc::new(HashMap::new()),
                     retention_hour_keys: BTreeSet::new(),
                     deleted_hours: HashSet::new(),
                     generation: 0,
@@ -4656,7 +4664,7 @@ pub fn cidx_restore_entries(entries: Vec<CidxRestoreEntryTerm>) -> u64 {
         }
 
         let summary_hour_key = summary.hour_key.clone();
-        camera_state.hours.insert(summary_hour_key.clone(), summary);
+        Arc::make_mut(&mut camera_state.hours).insert(summary_hour_key.clone(), summary);
         update_camera_retention_index(camera_state, &summary_hour_key);
         camera_state.disk_synced = false;
         camera_state.dirty_cidx =
@@ -5069,7 +5077,7 @@ fn cidx_synced_disk_mirror_from_camera(
         camera: camera.camera.clone(),
         generation: header.generation,
         header,
-        hours,
+        hours: Arc::new(hours),
         bytes,
         materialized_at_ms: now,
         expires_at_ms: expires_at(now, TTL_INFINITY_MS),
@@ -9649,7 +9657,7 @@ fn put_camera_summary(
                 volume_root: volume_root.clone(),
                 writer_id: String::new(),
                 cidx_path: String::new(),
-                hours: HashMap::new(),
+                hours: Arc::new(HashMap::new()),
                 retention_hour_keys: BTreeSet::new(),
                 deleted_hours: HashSet::new(),
                 generation: 0,
@@ -9688,7 +9696,7 @@ fn put_camera_summary(
             camera_state.deleted_hours.remove(&summary_hour_key);
         }
 
-        camera_state.hours.insert(summary_hour_key.clone(), summary);
+        Arc::make_mut(&mut camera_state.hours).insert(summary_hour_key.clone(), summary);
         update_camera_retention_index(camera_state, &summary_hour_key);
     }
 
@@ -12094,7 +12102,7 @@ fn compact_camera_materialized_deleted_hours(
         .collect::<Vec<_>>();
 
     for hour_key in &removed {
-        camera.hours.remove(hour_key);
+        Arc::make_mut(&mut camera.hours).remove(hour_key);
         camera.retention_hour_keys.remove(hour_key);
         camera.deleted_hours.remove(hour_key);
     }
@@ -12863,7 +12871,7 @@ mod tests {
                 volume_root: "/tmp/test-volume".to_string(),
                 writer_id: "test".to_string(),
                 cidx_path: "/tmp/test-volume/cam/.camera_index.test.cidx".to_string(),
-                hours: HashMap::from([(hour_key.clone(), test_cidx_summary(&hour_key, 1, 1, 100))]),
+                hours: Arc::new(HashMap::from([(hour_key.clone(), test_cidx_summary(&hour_key, 1, 1, 100))])),
                 retention_hour_keys: BTreeSet::new(),
                 deleted_hours: HashSet::new(),
                 generation: 1,
@@ -13336,7 +13344,7 @@ mod tests {
                         .join(".camera_index.test.cidx")
                         .to_string_lossy()
                         .to_string(),
-                    hours: HashMap::from([(hour_key.clone(), cidx_summary.clone())]),
+                    hours: Arc::new(HashMap::from([(hour_key.clone(), cidx_summary.clone())])),
                     retention_hour_keys: BTreeSet::from([hour_key.clone()]),
                     deleted_hours: HashSet::new(),
                     generation: 7,
@@ -13357,7 +13365,7 @@ mod tests {
                     camera: camera_key.camera.clone(),
                     generation: 7,
                     header: cidx_header,
-                    hours: HashMap::from([(hour_key.clone(), cidx_summary)]),
+                    hours: Arc::new(HashMap::from([(hour_key.clone(), cidx_summary)])),
                     bytes: 900,
                     materialized_at_ms: 0,
                     expires_at_ms: TTL_INFINITY_MS,
@@ -13521,7 +13529,7 @@ mod tests {
             volume_root: "/tmp/test-volume".to_string(),
             writer_id: "test".to_string(),
             cidx_path: "/tmp/test-volume/cam1/.camera_index.test.cidx".to_string(),
-            hours: HashMap::from([(hour_key.clone(), partial_summary.clone())]),
+            hours: Arc::new(HashMap::from([(hour_key.clone(), partial_summary.clone())])),
             retention_hour_keys: BTreeSet::new(),
             deleted_hours: HashSet::new(),
             generation: 42,
@@ -13561,7 +13569,7 @@ mod tests {
                 camera: key.camera.clone(),
                 generation: 42,
                 header: crate::cidx_empty_header(),
-                hours: HashMap::from([(hour_key, disk_summary)]),
+                hours: Arc::new(HashMap::from([(hour_key, disk_summary)])),
                 bytes: 6_000,
                 materialized_at_ms: 0,
                 expires_at_ms: TTL_INFINITY_MS,
@@ -13605,7 +13613,7 @@ mod tests {
                     volume_root: "/tmp/test-volume".to_string(),
                     writer_id: "test".to_string(),
                     cidx_path: format!("/tmp/test-volume/{}/.camera_index.test.cidx", key.camera),
-                    hours: HashMap::from([(hour_key.clone(), summary)]),
+                    hours: Arc::new(HashMap::from([(hour_key.clone(), summary)])),
                     retention_hour_keys: BTreeSet::new(),
                     deleted_hours: HashSet::new(),
                     generation: 43,
@@ -13626,10 +13634,10 @@ mod tests {
                     camera: key.camera.clone(),
                     generation: 42,
                     header: crate::cidx_empty_header(),
-                    hours: HashMap::from([(
+                    hours: Arc::new(HashMap::from([(
                         hour_key.clone(),
                         test_cidx_summary(&hour_key, 42, 1, 1_000),
-                    )]),
+                    )])),
                     bytes: 1_000,
                     materialized_at_ms: 0,
                     expires_at_ms: TTL_INFINITY_MS,
@@ -13983,10 +13991,10 @@ mod tests {
                 volume_root: "/tmp/test-volume".to_string(),
                 writer_id: "test".to_string(),
                 cidx_path: "/tmp/test-volume/test-camera/.camera_index.test.cidx".to_string(),
-                hours: HashMap::from([
+                hours: Arc::new(HashMap::from([
                     (hour_key.clone(), summary),
                     (unchanged_hour_key.clone(), unchanged_summary),
-                ]),
+                ])),
                 retention_hour_keys: BTreeSet::from([hour_key.clone(), unchanged_hour_key.clone()]),
                 deleted_hours: HashSet::new(),
                 generation: 42,
@@ -14032,7 +14040,7 @@ mod tests {
             volume_root: "/tmp/test-volume".to_string(),
             writer_id: "test".to_string(),
             cidx_path: "/tmp/test-volume/test-camera/.camera_index.test.cidx".to_string(),
-            hours: HashMap::new(),
+            hours: Arc::new(HashMap::new()),
             retention_hour_keys: BTreeSet::new(),
             deleted_hours: HashSet::new(),
             generation: 0,
@@ -14046,15 +14054,15 @@ mod tests {
             expires_at_ms: TTL_INFINITY_MS,
         };
 
-        camera_state.hours.insert(
+        Arc::make_mut(&mut camera_state.hours).insert(
             "2026/06/26/03".to_string(),
             test_cidx_summary("2026/06/26/03", 1, 2, 2_000),
         );
-        camera_state.hours.insert(
+        Arc::make_mut(&mut camera_state.hours).insert(
             "2026/06/26/01".to_string(),
             test_cidx_summary("2026/06/26/01", 1, 2, 2_000),
         );
-        camera_state.hours.insert(
+        Arc::make_mut(&mut camera_state.hours).insert(
             "2026/06/26/02".to_string(),
             test_cidx_summary("2026/06/26/02", 1, 0, 0),
         );
@@ -14100,7 +14108,7 @@ mod tests {
             volume_root: "/tmp/test-volume".to_string(),
             writer_id: "test".to_string(),
             cidx_path: "/tmp/test-volume/test-camera/.camera_index.test.cidx".to_string(),
-            hours: HashMap::new(),
+            hours: Arc::new(HashMap::new()),
             retention_hour_keys: BTreeSet::new(),
             deleted_hours: HashSet::new(),
             generation: 0,
@@ -14116,8 +14124,7 @@ mod tests {
 
         for hour in 0..10 {
             let hour_key = format!("2026/06/26/{hour:02}");
-            camera_state
-                .hours
+            Arc::make_mut(&mut camera_state.hours)
                 .insert(hour_key.clone(), test_cidx_summary(&hour_key, 1, 1, 1_000));
         }
         rebuild_camera_retention_index(&mut camera_state);
@@ -14197,7 +14204,7 @@ mod tests {
             volume_root: "/tmp/test-volume".to_string(),
             writer_id: "test".to_string(),
             cidx_path: "/tmp/test-volume/test-camera/.camera_index.test.cidx".to_string(),
-            hours: HashMap::from([(hour_key.clone(), test_cidx_summary(&hour_key, 1, 1, 1_000))]),
+            hours: Arc::new(HashMap::from([(hour_key.clone(), test_cidx_summary(&hour_key, 1, 1, 1_000))])),
             retention_hour_keys: BTreeSet::new(),
             deleted_hours: HashSet::new(),
             generation: 0,
@@ -14490,10 +14497,10 @@ mod tests {
                 volume_root: "/tmp/test-volume".to_string(),
                 writer_id: "test".to_string(),
                 cidx_path: "/tmp/test-volume/test-camera/.camera_index.test.cidx".to_string(),
-                hours: HashMap::from([
+                hours: Arc::new(HashMap::from([
                     (hour_key.clone(), partial_summary),
                     (unchanged_hour_key.clone(), unchanged_summary),
-                ]),
+                ])),
                 retention_hour_keys: BTreeSet::new(),
                 deleted_hours: HashSet::new(),
                 generation: 42,
@@ -14633,7 +14640,7 @@ mod tests {
                 volume_root: "/tmp/test-volume".to_string(),
                 writer_id: "test".to_string(),
                 cidx_path: "/tmp/test-volume/test-camera/.camera_index.test.cidx".to_string(),
-                hours: HashMap::new(),
+                hours: Arc::new(HashMap::new()),
                 retention_hour_keys: BTreeSet::new(),
                 deleted_hours: HashSet::new(),
                 generation: 42,
