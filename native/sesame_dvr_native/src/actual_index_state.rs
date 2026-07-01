@@ -55,6 +55,7 @@ const CIDX_RECOVERY_HINT_VERSION: u8 = 3;
 const ACTUAL_INDEX_MATERIALIZER_MAX_WORKERS: usize = 8;
 const ACTUAL_INDEX_MATERIALIZER_MAX_WORKERS_PER_VOLUME: usize = 1;
 const HIDX_MATERIALIZER_RECOVERY_HINT_BATCH_LIMIT: usize = 128;
+const LIVE_BUFFER_DISK_VOLUME_PREFIX: &str = "live-buffer-disk:";
 
 mod atoms {
     rustler::atoms! {
@@ -97,6 +98,24 @@ struct SegmentRecord {
     status: SegmentStatus,
     delete_task_id: Option<String>,
     updated_ms: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LiveBufferDeleteTask {
+    pub volume_id: String,
+    pub camera: String,
+    pub hour_key: String,
+    pub segment_id: String,
+    pub path: String,
+    pub delete_task_id: String,
+}
+
+#[derive(Clone)]
+struct LiveBufferDeleteCandidate {
+    key: HourKey,
+    segment_id: String,
+    path: String,
+    unix_ms: i64,
 }
 
 #[derive(Clone)]
@@ -1188,6 +1207,10 @@ fn camera_key_for_hour(key: &HourKey) -> CameraKey {
         volume_id: key.volume_id.clone(),
         camera: key.camera.clone(),
     }
+}
+
+fn disk_live_buffer_volume_id(volume_id: &str) -> bool {
+    volume_id.starts_with(LIVE_BUFFER_DISK_VOLUME_PREFIX)
 }
 
 fn index_hour(state: &mut ActualIndexState, key: &HourKey) {
@@ -2351,6 +2374,148 @@ pub fn segment_committed(
         notify_hidx_materializer();
         notify_cidx_materializer();
     }
+}
+
+pub fn queue_stale_live_buffer_disk_deletes(
+    volume_id: String,
+    camera: String,
+    limit: usize,
+) -> Vec<LiveBufferDeleteTask> {
+    if limit == 0
+        || volume_id.is_empty()
+        || camera.is_empty()
+        || !disk_live_buffer_volume_id(&volume_id)
+    {
+        return Vec::new();
+    }
+
+    let camera_key = CameraKey {
+        volume_id: volume_id.clone(),
+        camera: camera.clone(),
+    };
+
+    let mut candidates = {
+        let state = STATE.lock().unwrap();
+        let mut candidates = state
+            .hours
+            .iter()
+            .filter(|(key, _hour)| key.volume_id == volume_id && key.camera == camera)
+            .flat_map(|(key, hour)| {
+                hour.segments.values().filter_map(move |segment| {
+                    if segment.status == SegmentStatus::Present
+                        && !segment.durable_indexed
+                        && !segment.path.is_empty()
+                    {
+                        Some(LiveBufferDeleteCandidate {
+                            key: key.clone(),
+                            segment_id: segment.segment_id.clone(),
+                            path: segment.path.clone(),
+                            unix_ms: segment.unix_ms,
+                        })
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_by(|left, right| {
+            (left.unix_ms, &left.key.hour_key, &left.segment_id).cmp(&(
+                right.unix_ms,
+                &right.key.hour_key,
+                &right.segment_id,
+            ))
+        });
+        candidates
+    };
+
+    if candidates.len() <= limit {
+        return Vec::new();
+    }
+
+    let stale_count = candidates.len().saturating_sub(limit);
+    candidates.truncate(stale_count);
+    let hour_keys = candidates
+        .iter()
+        .map(|candidate| candidate.key.clone())
+        .collect::<Vec<_>>();
+
+    with_actual_ownership(vec![camera_key], hour_keys, || {
+        let now = now_ms();
+        let mut changed = Vec::new();
+        let mut tasks = Vec::new();
+        let mut duplicate = 0_u64;
+        let mut missing = 0_u64;
+        let mut state = STATE.lock().unwrap();
+
+        for candidate in candidates {
+            let summary = if let Some(hour) = state.hours.get_mut(&candidate.key) {
+                match hour.segments.get_mut(&candidate.segment_id) {
+                    Some(segment)
+                        if segment.status == SegmentStatus::Present
+                            && !segment.durable_indexed
+                            && segment.path == candidate.path =>
+                    {
+                        let delete_task_id = candidate.path.clone();
+                        segment.status = SegmentStatus::DeleteQueued;
+                        segment.delete_task_id = Some(delete_task_id.clone());
+                        segment.updated_ms = now;
+                        hour.generation = next_generation();
+                        hour.updated_ms = now;
+
+                        tasks.push(LiveBufferDeleteTask {
+                            volume_id: candidate.key.volume_id.clone(),
+                            camera: candidate.key.camera.clone(),
+                            hour_key: candidate.key.hour_key.clone(),
+                            segment_id: candidate.segment_id,
+                            path: candidate.path,
+                            delete_task_id,
+                        });
+
+                        Some((
+                            candidate.key.volume_id.clone(),
+                            candidate.key.camera.clone(),
+                            hour.volume_root.clone(),
+                            hour_summary(hour),
+                        ))
+                    }
+                    Some(_segment) => {
+                        duplicate = duplicate.saturating_add(1);
+                        None
+                    }
+                    None => {
+                        missing = missing.saturating_add(1);
+                        None
+                    }
+                }
+            } else {
+                missing = missing.saturating_add(1);
+                None
+            };
+
+            if let Some(summary) = summary {
+                changed.push(summary);
+            }
+        }
+
+        for (volume_id, camera, volume_root, summary) in changed {
+            put_camera_summary(
+                &mut state,
+                volume_id,
+                camera,
+                volume_root,
+                summary,
+                now,
+                TTL_PRESERVE_MS,
+            );
+        }
+
+        state.delete_queued_segments = state
+            .delete_queued_segments
+            .saturating_add(tasks.len() as u64);
+        state.duplicate_delete_skips = state.duplicate_delete_skips.saturating_add(duplicate);
+        state.missing_delete_marks = state.missing_delete_marks.saturating_add(missing);
+        tasks
+    })
 }
 
 pub fn hidx_hour_snapshot_term<'a>(
@@ -3855,6 +4020,111 @@ pub fn mark_live_buffer_segment_deleted(
         }
 
         marked
+    })
+}
+
+pub fn compact_live_buffer_disk_segment_delete_done(task: LiveBufferDeleteTask) -> u64 {
+    if task.volume_id.is_empty()
+        || task.camera.is_empty()
+        || task.hour_key.is_empty()
+        || task.segment_id.is_empty()
+        || task.delete_task_id.is_empty()
+        || !disk_live_buffer_volume_id(&task.volume_id)
+    {
+        return 0;
+    }
+
+    let key = HourKey {
+        volume_id: task.volume_id.clone(),
+        camera: task.camera.clone(),
+        hour_key: task.hour_key.clone(),
+    };
+    let camera_key = camera_key_for_hour(&key);
+
+    with_actual_ownership(vec![camera_key.clone()], vec![key.clone()], || {
+        let now = now_ms();
+        let mut state = STATE.lock().unwrap();
+        let mut removed = 0_u64;
+        let mut missing = 0_u64;
+        let mut duplicate = 0_u64;
+        let mut remove_hour = false;
+
+        let summary = if let Some(hour) = state.hours.get_mut(&key) {
+            match hour.segments.get(&task.segment_id) {
+                Some(segment)
+                    if !segment.durable_indexed
+                        && segment.delete_task_id.as_deref()
+                            == Some(task.delete_task_id.as_str())
+                        && matches!(
+                            segment.status,
+                            SegmentStatus::DeleteQueued
+                                | SegmentStatus::DeleteActive
+                                | SegmentStatus::Deleted
+                        ) =>
+                {
+                    hour.segments.remove(&task.segment_id);
+                    removed = 1;
+                    hour.generation = next_generation();
+                    hour.updated_ms = now;
+                    remove_hour = hour.segments.is_empty();
+
+                    if remove_hour {
+                        None
+                    } else {
+                        Some((
+                            key.volume_id.clone(),
+                            key.camera.clone(),
+                            hour.volume_root.clone(),
+                            hour_summary(hour),
+                        ))
+                    }
+                }
+                Some(_segment) => {
+                    duplicate = duplicate.saturating_add(1);
+                    None
+                }
+                None => {
+                    missing = missing.saturating_add(1);
+                    None
+                }
+            }
+        } else {
+            missing = missing.saturating_add(1);
+            None
+        };
+
+        if removed > 0 {
+            if remove_hour {
+                remove_hidx_actual_and_mirror(&mut state, &key);
+                if let Some(camera_state) = state.cameras.get_mut(&camera_key) {
+                    camera_state.hours.remove(&key.hour_key);
+                    camera_state.retention_hour_keys.remove(&key.hour_key);
+                    camera_state.deleted_hours.remove(&key.hour_key);
+                    camera_state.generation = next_generation();
+                    camera_state.updated_ms = now;
+                    if !camera_state.dirty_cidx {
+                        camera_state.disk_synced = true;
+                    }
+                }
+                prune_empty_clean_camera(&mut state, &camera_key);
+            } else if let Some((volume_id, camera, volume_root, summary)) = summary {
+                put_camera_summary(
+                    &mut state,
+                    volume_id,
+                    camera,
+                    volume_root,
+                    summary,
+                    now,
+                    TTL_PRESERVE_MS,
+                );
+            }
+
+            state.delete_done_segments = state.delete_done_segments.saturating_add(removed);
+        }
+
+        state.duplicate_delete_skips = state.duplicate_delete_skips.saturating_add(duplicate);
+        state.missing_delete_marks = state.missing_delete_marks.saturating_add(missing);
+        removed
     })
 }
 
@@ -11614,12 +11884,122 @@ mod tests {
         assert_eq!(summary.bytes, 123);
     }
 
+    #[test]
+    fn disk_live_buffer_delete_done_compacts_actual_segment() {
+        let volume_id = "live-buffer-disk:test".to_string();
+        let camera = format!("test-disk-live-buffer-{}", now_ms());
+        let old_hour_key = "2026/06/29/14".to_string();
+        let current_hour_key = "2026/06/29/15".to_string();
+
+        test_commit_live_buffer_segment_with_payload_ref(
+            &volume_id,
+            &camera,
+            &old_hour_key,
+            "1.fmp4",
+            1_000,
+            "",
+        );
+        test_commit_live_buffer_segment_with_payload_ref(
+            &volume_id,
+            &camera,
+            &current_hour_key,
+            "2.fmp4",
+            5_000,
+            "",
+        );
+        test_commit_live_buffer_segment_with_payload_ref(
+            &volume_id,
+            &camera,
+            &current_hour_key,
+            "3.fmp4",
+            9_000,
+            "",
+        );
+
+        let tasks = queue_stale_live_buffer_disk_deletes(volume_id.clone(), camera.clone(), 2);
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].segment_id, "1.fmp4");
+        assert_eq!(tasks[0].hour_key, old_hour_key);
+
+        let old_key = HourKey {
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
+            hour_key: old_hour_key.clone(),
+        };
+        let current_key = HourKey {
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
+            hour_key: current_hour_key.clone(),
+        };
+        let camera_key = CameraKey {
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
+        };
+
+        {
+            let state = STATE.lock().unwrap();
+            let old_hour = state.hours.get(&old_key).expect("old actual hour");
+            assert_eq!(
+                old_hour
+                    .segments
+                    .get("1.fmp4")
+                    .map(|segment| segment.status),
+                Some(SegmentStatus::DeleteQueued)
+            );
+            let current_summary = state
+                .cameras
+                .get(&camera_key)
+                .and_then(|camera_state| camera_state.hours.get(&current_hour_key))
+                .expect("current camera summary");
+            assert_eq!(current_summary.count, 2);
+        }
+
+        assert_eq!(mark_delete_active(tasks[0].delete_task_id.clone()), 1);
+        assert_eq!(
+            compact_live_buffer_disk_segment_delete_done(tasks[0].clone()),
+            1
+        );
+
+        let state = STATE.lock().unwrap();
+        assert!(state.hours.get(&old_key).is_none());
+        let current_hour = state.hours.get(&current_key).expect("current actual hour");
+        assert_eq!(current_hour.segments.len(), 2);
+        let camera_state = state.cameras.get(&camera_key).expect("camera state");
+        assert!(camera_state.hours.get(&old_hour_key).is_none());
+        assert!(camera_state.deleted_hours.get(&old_hour_key).is_none());
+        assert_eq!(
+            camera_state
+                .hours
+                .get(&current_hour_key)
+                .map(|summary| summary.count),
+            Some(2)
+        );
+    }
+
     fn test_commit_live_buffer_segment(
         volume_id: &str,
         camera: &str,
         hour_key: &str,
         segment_id: &str,
         unix_ms: i64,
+    ) {
+        test_commit_live_buffer_segment_with_payload_ref(
+            volume_id,
+            camera,
+            hour_key,
+            segment_id,
+            unix_ms,
+            &format!("payload-{segment_id}"),
+        );
+    }
+
+    fn test_commit_live_buffer_segment_with_payload_ref(
+        volume_id: &str,
+        camera: &str,
+        hour_key: &str,
+        segment_id: &str,
+        unix_ms: i64,
+        payload_ref: &str,
     ) {
         segment_committed(
             volume_id.to_string(),
@@ -11655,7 +12035,7 @@ mod tests {
             0,
             Vec::new(),
             false,
-            format!("payload-{segment_id}"),
+            payload_ref.to_string(),
             123,
         );
     }

@@ -746,6 +746,7 @@ struct SegmentCommitActualResult {
     hour_key: String,
     segment_id: String,
     payload_ref: String,
+    live_buffer_delete_tasks: Vec<actual_index_state::LiveBufferDeleteTask>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -1066,6 +1067,10 @@ const LIVE_BUFFER_DISK_VOLUME_PREFIX: &str = "live-buffer-disk:";
 fn live_buffer_volume_id(volume_id: &str) -> bool {
     volume_id == LIVE_BUFFER_MEMORY_VOLUME_ID
         || volume_id.starts_with(LIVE_BUFFER_DISK_VOLUME_PREFIX)
+}
+
+fn live_buffer_disk_volume_id(volume_id: &str) -> bool {
+    volume_id.starts_with(LIVE_BUFFER_DISK_VOLUME_PREFIX)
 }
 
 fn native_disk_flow_record_archive_segment(camera: &str, bytes: u64, segment_unix_ms: i64) {
@@ -8007,6 +8012,7 @@ fn nif_segment_commit<'a>(
         durable_indexed,
         payload_ref,
         payload_bytes,
+        0,
         memory_payload,
     );
 
@@ -12259,6 +12265,11 @@ fn segment_commit_archive_target(
         !live_buffer_volume_id(&target.volume_id),
         String::new(),
         0,
+        config
+            .archive_target_plan
+            .as_ref()
+            .map(|plan| plan.live_buffer_segment_limit)
+            .unwrap_or(0),
         memory_payload,
     ) {
         Ok(result) => result,
@@ -12270,6 +12281,7 @@ fn segment_commit_archive_target(
     } else if let Some(plan) = config.archive_target_plan.as_ref() {
         native_live_buffer_segment_ring_insert(&commit_result, plan.live_buffer_segment_limit);
     }
+    delete_stale_disk_live_buffer_segments(commit_result.live_buffer_delete_tasks);
 
     commit_archive_preview_to_pidx(preview_generated);
     enqueue_archive_jpeg_preview_intent(config, target, unix_ms, &target.segment_path);
@@ -12322,6 +12334,23 @@ fn native_live_buffer_segment_ring_insert(commit: &SegmentCommitActualResult, li
     }
 }
 
+fn delete_stale_disk_live_buffer_segments(tasks: Vec<actual_index_state::LiveBufferDeleteTask>) {
+    for task in tasks {
+        let _ = actual_index_state::mark_delete_active(task.delete_task_id.clone());
+        match fs::remove_file(&task.path) {
+            Ok(()) => {
+                let _ = actual_index_state::compact_live_buffer_disk_segment_delete_done(task);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let _ = actual_index_state::compact_live_buffer_disk_segment_delete_done(task);
+            }
+            Err(_error) => {
+                let _ = actual_index_state::mark_delete_failed(task.delete_task_id);
+            }
+        }
+    }
+}
+
 fn native_segment_commit_supported(config: &IngestConfig, target: &ArchiveTarget) -> bool {
     matches!(
         config.output_mode,
@@ -12367,6 +12396,7 @@ fn segment_commit_to_actual(
     durable_indexed: bool,
     payload_ref: String,
     payload_bytes: u64,
+    live_buffer_segment_limit: usize,
     memory_payload: Option<Vec<u8>>,
 ) -> Result<SegmentCommitActualResult, String> {
     if volume_id.is_empty() || camera.is_empty() || hour_key.is_empty() || path.is_empty() {
@@ -12411,6 +12441,8 @@ fn segment_commit_to_actual(
             .unwrap_or(0);
     }
 
+    let actual_durable_indexed = durable_indexed && !live_buffer_volume_id(&volume_id);
+
     actual_index_state::segment_committed(
         volume_id.clone(),
         camera.clone(),
@@ -12444,10 +12476,20 @@ fn segment_commit_to_actual(
         materialized_summary_to_unix_ms,
         materialized_summary_bytes,
         materialized_summary_ranges,
-        durable_indexed && !live_buffer_volume_id(&volume_id),
+        actual_durable_indexed,
         final_payload_ref.clone(),
         final_payload_bytes,
     );
+    let live_buffer_delete_tasks =
+        if live_buffer_disk_volume_id(&volume_id) && !actual_durable_indexed {
+            actual_index_state::queue_stale_live_buffer_disk_deletes(
+                volume_id.clone(),
+                camera.clone(),
+                live_buffer_segment_limit,
+            )
+        } else {
+            Vec::new()
+        };
 
     Ok(SegmentCommitActualResult {
         volume_id,
@@ -12455,6 +12497,7 @@ fn segment_commit_to_actual(
         hour_key,
         segment_id,
         payload_ref: final_payload_ref,
+        live_buffer_delete_tasks,
     })
 }
 
@@ -25650,6 +25693,7 @@ mod tests {
             Vec::new(),
             false,
             String::new(),
+            0,
             0,
             Some(vec![42; 16]),
         )
