@@ -882,7 +882,29 @@ struct CidxMaterializeResult {
     failed: u64,
     written_bytes: u64,
     missing_path: u64,
+    timings: CidxMaterializeTimings,
+    volume_stats: HashMap<String, CidxMaterializeVolumeStats>,
     errors: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+struct CidxMaterializeTimings {
+    snapshot_ms: u64,
+    patch_ms: u64,
+    ack_ms: u64,
+    lock_wait_ms: u64,
+}
+
+#[derive(Clone, Default)]
+struct CidxMaterializeVolumeStats {
+    volume_id: String,
+    attempted: u64,
+    written: u64,
+    skipped: u64,
+    failed: u64,
+    written_bytes: u64,
+    missing_path: u64,
+    timings: CidxMaterializeTimings,
 }
 
 impl CidxMaterializeJob {
@@ -5929,11 +5951,17 @@ fn cidx_materialize_pending(limit: u64) -> CidxMaterializeResult {
         limit as usize
     };
 
+    let mut result = CidxMaterializeResult::default();
+    let snapshot_started_ms = now_ms();
     let candidate_keys = {
         let mut state = CIDX_STATE.lock().unwrap();
         state.cidx_materializer_reads = state.cidx_materializer_reads.saturating_add(1);
         cidx_materializable_camera_keys_by_oldest_dirty(&state, limit)
     };
+    result.timings.snapshot_ms = result
+        .timings
+        .snapshot_ms
+        .saturating_add(elapsed_ms_since(snapshot_started_ms));
 
     let mut jobs = Vec::new();
     let mut missing_path = 0_u64;
@@ -5941,12 +5969,26 @@ fn cidx_materialize_pending(limit: u64) -> CidxMaterializeResult {
     let mut errors = Vec::new();
 
     for key in candidate_keys {
-        let snapshot = with_actual_ownership(vec![key.clone()], Vec::new(), || {
-            let state = CIDX_STATE.lock().unwrap();
-            let camera = state.cameras.get(&key).cloned();
-            let mirror = state.cidx_disk_mirror.get(&key).cloned();
-            (camera, mirror)
-        });
+        let key_snapshot_started_ms = now_ms();
+        let (snapshot, lock_wait_ms) =
+            with_actual_ownership_measured(vec![key.clone()], Vec::new(), || {
+                let state = CIDX_STATE.lock().unwrap();
+                let camera = state.cameras.get(&key).cloned();
+                let mirror = state.cidx_disk_mirror.get(&key).cloned();
+                (camera, mirror)
+            });
+        let key_snapshot_ms = elapsed_ms_since(key_snapshot_started_ms);
+        result.timings.snapshot_ms = result.timings.snapshot_ms.saturating_add(key_snapshot_ms);
+        result.timings.lock_wait_ms = result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
+        let volume_stats = cidx_volume_stats_mut(&mut result, &key.volume_id);
+        volume_stats.timings.snapshot_ms = volume_stats
+            .timings
+            .snapshot_ms
+            .saturating_add(key_snapshot_ms);
+        volume_stats.timings.lock_wait_ms = volume_stats
+            .timings
+            .lock_wait_ms
+            .saturating_add(lock_wait_ms);
 
         let (Some(camera), mirror) = snapshot else {
             continue;
@@ -5955,15 +5997,40 @@ fn cidx_materialize_pending(limit: u64) -> CidxMaterializeResult {
         match cidx_materialize_job(&key, &camera, mirror.as_ref()) {
             Ok(Some(job)) => jobs.push(job),
             Ok(None) => {
-                if mark_cidx_materialized_noop(&key) {
+                let ack_started_ms = now_ms();
+                let (acked, lock_wait_ms) = mark_cidx_materialized_noop(&key);
+                let ack_ms = elapsed_ms_since(ack_started_ms);
+                result.timings.ack_ms = result.timings.ack_ms.saturating_add(ack_ms);
+                result.timings.lock_wait_ms =
+                    result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
+                let volume_stats = cidx_volume_stats_mut(&mut result, &key.volume_id);
+                volume_stats.timings.ack_ms = volume_stats.timings.ack_ms.saturating_add(ack_ms);
+                volume_stats.timings.lock_wait_ms = volume_stats
+                    .timings
+                    .lock_wait_ms
+                    .saturating_add(lock_wait_ms);
+                if acked {
                     // A dirty marker with no file diff can happen after coalescing.
+                    result.skipped = result.skipped.saturating_add(1);
+                    cidx_volume_stats_mut(&mut result, &key.volume_id).skipped =
+                        cidx_volume_stats_mut(&mut result, &key.volume_id)
+                            .skipped
+                            .saturating_add(1);
                 }
             }
             Err(reason) if reason == "missing_cidx_path" => {
                 missing_path = missing_path.saturating_add(1);
+                cidx_volume_stats_mut(&mut result, &key.volume_id).missing_path =
+                    cidx_volume_stats_mut(&mut result, &key.volume_id)
+                        .missing_path
+                        .saturating_add(1);
             }
             Err(reason) => {
                 failures = failures.saturating_add(1);
+                cidx_volume_stats_mut(&mut result, &key.volume_id).failed =
+                    cidx_volume_stats_mut(&mut result, &key.volume_id)
+                        .failed
+                        .saturating_add(1);
                 if errors.len() < 16 {
                     errors.push(format!("{}:{}:{reason}", key.volume_id, key.camera));
                 }
@@ -5980,15 +6047,10 @@ fn cidx_materialize_pending(limit: u64) -> CidxMaterializeResult {
             state.cidx_materializer_failures.saturating_add(failures);
     }
 
-    let mut result = CidxMaterializeResult {
-        attempted: jobs.len() as u64,
-        written: 0,
-        skipped: 0,
-        failed: failures,
-        written_bytes: 0,
-        missing_path,
-        errors,
-    };
+    result.attempted = jobs.len() as u64;
+    result.failed = result.failed.saturating_add(failures);
+    result.missing_path = result.missing_path.saturating_add(missing_path);
+    result.errors = errors;
     if jobs.is_empty() {
         return result;
     }
@@ -6008,8 +6070,8 @@ fn cidx_materialize_pending(limit: u64) -> CidxMaterializeResult {
     result
 }
 
-fn mark_cidx_materialized_noop(key: &CameraKey) -> bool {
-    with_actual_ownership(vec![key.clone()], Vec::new(), || {
+fn mark_cidx_materialized_noop(key: &CameraKey) -> (bool, u64) {
+    with_actual_ownership_measured(vec![key.clone()], Vec::new(), || {
         let mut state = CIDX_STATE.lock().unwrap();
         let mirror = state.cidx_disk_mirror.get(key).cloned();
         let dirty = state.cameras.get(key).is_some_and(|camera| {
@@ -6100,6 +6162,17 @@ fn merge_cidx_materialize_result(result: &mut CidxMaterializeResult, next: CidxM
     result.failed = result.failed.saturating_add(next.failed);
     result.written_bytes = result.written_bytes.saturating_add(next.written_bytes);
     result.missing_path = result.missing_path.saturating_add(next.missing_path);
+    merge_cidx_timings(&mut result.timings, next.timings);
+    for (volume_id, stats) in next.volume_stats {
+        let target = cidx_volume_stats_mut(result, &volume_id);
+        target.attempted = target.attempted.saturating_add(stats.attempted);
+        target.written = target.written.saturating_add(stats.written);
+        target.skipped = target.skipped.saturating_add(stats.skipped);
+        target.failed = target.failed.saturating_add(stats.failed);
+        target.written_bytes = target.written_bytes.saturating_add(stats.written_bytes);
+        target.missing_path = target.missing_path.saturating_add(stats.missing_path);
+        merge_cidx_timings(&mut target.timings, stats.timings);
+    }
     for error in next.errors {
         if result.errors.len() < 16 {
             result.errors.push(error);
@@ -6107,16 +6180,35 @@ fn merge_cidx_materialize_result(result: &mut CidxMaterializeResult, next: CidxM
     }
 }
 
+fn merge_cidx_timings(target: &mut CidxMaterializeTimings, source: CidxMaterializeTimings) {
+    target.snapshot_ms = target.snapshot_ms.saturating_add(source.snapshot_ms);
+    target.patch_ms = target.patch_ms.saturating_add(source.patch_ms);
+    target.ack_ms = target.ack_ms.saturating_add(source.ack_ms);
+    target.lock_wait_ms = target.lock_wait_ms.saturating_add(source.lock_wait_ms);
+}
+
+fn cidx_volume_stats_mut<'a>(
+    result: &'a mut CidxMaterializeResult,
+    volume_id: &str,
+) -> &'a mut CidxMaterializeVolumeStats {
+    result
+        .volume_stats
+        .entry(volume_id.to_string())
+        .or_insert_with(|| CidxMaterializeVolumeStats {
+            volume_id: volume_id.to_string(),
+            ..CidxMaterializeVolumeStats::default()
+        })
+}
+
 fn materialize_cidx_job_owned(job: CidxMaterializeJob) -> CidxMaterializeResult {
     let mut result = CidxMaterializeResult {
-        attempted: 0,
-        written: 0,
-        skipped: 0,
-        failed: 0,
-        written_bytes: 0,
-        missing_path: 0,
-        errors: Vec::new(),
+        attempted: 1,
+        ..CidxMaterializeResult::default()
     };
+    cidx_volume_stats_mut(&mut result, &job.volume_id).attempted =
+        cidx_volume_stats_mut(&mut result, &job.volume_id)
+            .attempted
+            .saturating_add(1);
     let request = CidxNativeRequest {
         path: job.cidx_path.clone(),
         _volume_id: job.volume_id.clone(),
@@ -6127,14 +6219,40 @@ fn materialize_cidx_job_owned(job: CidxMaterializeJob) -> CidxMaterializeResult 
         disk_header: job.disk_header.clone(),
     };
 
-    match cidx_patch_one_owned(request) {
+    let patch_started_ms = now_ms();
+    let patched = cidx_patch_one_owned(request);
+    let patch_ms = elapsed_ms_since(patch_started_ms);
+    result.timings.patch_ms = result.timings.patch_ms.saturating_add(patch_ms);
+    cidx_volume_stats_mut(&mut result, &job.volume_id)
+        .timings
+        .patch_ms = cidx_volume_stats_mut(&mut result, &job.volume_id)
+        .timings
+        .patch_ms
+        .saturating_add(patch_ms);
+
+    match patched {
         Ok(patch) => {
             let written_bytes = patch.written_bytes;
-            if mark_cidx_materialized_job(&job, patch) {
+            let ack_started_ms = now_ms();
+            let (acked, lock_wait_ms) = mark_cidx_materialized_job(&job, patch);
+            let ack_ms = elapsed_ms_since(ack_started_ms);
+            result.timings.ack_ms = result.timings.ack_ms.saturating_add(ack_ms);
+            result.timings.lock_wait_ms = result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
+            let stats = cidx_volume_stats_mut(&mut result, &job.volume_id);
+            stats.timings.ack_ms = stats.timings.ack_ms.saturating_add(ack_ms);
+            stats.timings.lock_wait_ms = stats.timings.lock_wait_ms.saturating_add(lock_wait_ms);
+            if acked {
                 result.written = result.written.saturating_add(1);
                 result.written_bytes = result.written_bytes.saturating_add(written_bytes);
+                let stats = cidx_volume_stats_mut(&mut result, &job.volume_id);
+                stats.written = stats.written.saturating_add(1);
+                stats.written_bytes = stats.written_bytes.saturating_add(written_bytes);
             } else {
                 result.failed = result.failed.saturating_add(1);
+                cidx_volume_stats_mut(&mut result, &job.volume_id).failed =
+                    cidx_volume_stats_mut(&mut result, &job.volume_id)
+                        .failed
+                        .saturating_add(1);
                 result
                     .errors
                     .push(format!("{}:{}:ack_failed", job.volume_id, job.camera));
@@ -6142,6 +6260,10 @@ fn materialize_cidx_job_owned(job: CidxMaterializeJob) -> CidxMaterializeResult 
         }
         Err(reason) => {
             result.failed = result.failed.saturating_add(1);
+            cidx_volume_stats_mut(&mut result, &job.volume_id).failed =
+                cidx_volume_stats_mut(&mut result, &job.volume_id)
+                    .failed
+                    .saturating_add(1);
             result
                 .errors
                 .push(format!("{}:{}:{reason:?}", job.volume_id, job.camera));
@@ -6434,7 +6556,7 @@ fn cidx_update_from_summary(summary: &HourSummary) -> CidxNativeUpdate {
     )
 }
 
-fn mark_cidx_materialized_job(job: &CidxMaterializeJob, result: CidxPatchResult) -> bool {
+fn mark_cidx_materialized_job(job: &CidxMaterializeJob, result: CidxPatchResult) -> (bool, u64) {
     let key = CameraKey {
         volume_id: job.volume_id.clone(),
         camera: job.camera.clone(),
@@ -6442,7 +6564,7 @@ fn mark_cidx_materialized_job(job: &CidxMaterializeJob, result: CidxPatchResult)
     let now = now_ms();
     let disk_header = result.disk_header.clone();
 
-    with_actual_ownership(vec![key.clone()], Vec::new(), || {
+    with_actual_ownership_measured(vec![key.clone()], Vec::new(), || {
         let detached = {
             let mut state = CIDX_STATE.lock().unwrap();
             state.cameras.remove(&key).map(|camera_state| {
@@ -6493,6 +6615,10 @@ fn cidx_materializer_runtime_to_term<'a>(
     env: Env<'a>,
     runtime: &CidxMaterializerRuntime,
 ) -> NifResult<Term<'a>> {
+    let last_timings = cidx_materializer_timings_term(env, &runtime.last_result.timings)?;
+    let last_volume_stats =
+        cidx_materializer_volume_stats_term(env, &runtime.last_result.volume_stats)?;
+
     Term::map_new(env)
         .map_put("enabled", runtime.config.enabled)?
         .map_put("active", runtime.active)?
@@ -6525,7 +6651,51 @@ fn cidx_materializer_runtime_to_term<'a>(
         .map_put("lastFailed", runtime.last_result.failed)?
         .map_put("lastWrittenBytes", runtime.last_result.written_bytes)?
         .map_put("lastMissingPath", runtime.last_result.missing_path)?
+        .map_put("lastSnapshotMs", runtime.last_result.timings.snapshot_ms)?
+        .map_put("lastPatchMs", runtime.last_result.timings.patch_ms)?
+        .map_put("lastAckMs", runtime.last_result.timings.ack_ms)?
+        .map_put("lastLockWaitMs", runtime.last_result.timings.lock_wait_ms)?
+        .map_put("lastTimings", last_timings)?
+        .map_put("lastVolumeStats", last_volume_stats)?
         .map_put("lastErrors", runtime.last_result.errors.clone())
+}
+
+fn cidx_materializer_timings_term<'a>(
+    env: Env<'a>,
+    timings: &CidxMaterializeTimings,
+) -> NifResult<Term<'a>> {
+    Term::map_new(env)
+        .map_put("snapshotMs", timings.snapshot_ms)?
+        .map_put("patchMs", timings.patch_ms)?
+        .map_put("ackMs", timings.ack_ms)?
+        .map_put("lockWaitMs", timings.lock_wait_ms)
+}
+
+fn cidx_materializer_volume_stats_term<'a>(
+    env: Env<'a>,
+    volume_stats: &HashMap<String, CidxMaterializeVolumeStats>,
+) -> NifResult<Term<'a>> {
+    let mut stats = volume_stats.values().collect::<Vec<_>>();
+    stats.sort_by(|left, right| left.volume_id.cmp(&right.volume_id));
+    let terms = stats
+        .into_iter()
+        .map(|stats| {
+            Term::map_new(env)
+                .map_put("volumeId", stats.volume_id.clone())?
+                .map_put("attempted", stats.attempted)?
+                .map_put("written", stats.written)?
+                .map_put("skipped", stats.skipped)?
+                .map_put("failed", stats.failed)?
+                .map_put("writtenBytes", stats.written_bytes)?
+                .map_put("missingPath", stats.missing_path)?
+                .map_put(
+                    "timings",
+                    cidx_materializer_timings_term(env, &stats.timings)?,
+                )
+        })
+        .collect::<NifResult<Vec<_>>>()?;
+
+    Ok(terms.encode(env))
 }
 
 pub fn note_legacy_direct_usage(kind: String) {
