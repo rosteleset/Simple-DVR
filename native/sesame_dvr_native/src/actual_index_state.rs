@@ -274,6 +274,12 @@ struct ActualCameraState {
     // (tmp_copy). Ack reads this flag INSTEAD of comparing states: still set => the write
     // raced a mutation => stay dirty; clear => actual == what was written => synced.
     updated_while_materializing: bool,
+    // In-flight guard, the CIDX analogue of hidx_syncing: set when a materializer pass
+    // snapshots this camera (tmp_copy taken), cleared by every ack/abort path. Ready-for-
+    // materialization requires it clear, so two overlapping passes (scheduler thread +
+    // drain NIF) can never snapshot the same camera concurrently — the second pass would
+    // otherwise clear updated_while_materializing and let an OLDER disk write ack as synced.
+    materializing: bool,
     // Tombstone set (under the entry lock) when the entry is removed from the domain map.
     // Writers that must not lose updates re-check it after locking and retry the map lookup,
     // closing the lookup->lock window against a concurrent evict/remove.
@@ -297,7 +303,9 @@ struct HidxDiskMirrorState {
     hidx_path: String,
     generation: u64,
     header: HidxHeader,
-    segments: HashMap<String, HidxDiskMirrorSegment>,
+    // Arc so cloning a mirror (entry snapshots on read paths, the materializer's per-
+    // candidate tmp_copy) is O(1) instead of deep-copying every mirror segment.
+    segments: Arc<HashMap<String, HidxDiskMirrorSegment>>,
     bytes: u64,
     loaded_at_ms: i64,
     updated_ms: i64,
@@ -444,14 +452,66 @@ impl HidxDomain {
         }
     }
 
-    /// Remove `key`'s entry, marking it evicted, and drop it from the secondary index.
+    /// Lock `key`'s entry for writing when it exists; retries past eviction tombstones.
+    fn with_existing_entry_mut<R>(
+        &self,
+        key: &HourKey,
+        f: impl FnOnce(&mut ActualHourState) -> R,
+    ) -> Option<R> {
+        loop {
+            let entry = self.entry(key)?;
+            let mut guard = entry.lock().unwrap();
+            if guard.evicted {
+                continue;
+            }
+            return Some(f(&mut guard));
+        }
+    }
+
+    /// Remove `key`'s entry unconditionally (tombstone set under the entry lock BEFORE the
+    /// map unlink; see CidxDomain::remove) and drop it from the secondary index.
     fn remove(&self, key: &HourKey) -> Option<Arc<Mutex<ActualHourState>>> {
-        let entry = self.hours.write().unwrap().remove(key);
-        if let Some(entry) = entry.as_ref() {
+        let removed = loop {
+            let Some(entry) = self.entry(key) else {
+                break None;
+            };
             entry.lock().unwrap().evicted = true;
+            let mut hours = self.hours.write().unwrap();
+            match hours.get(key) {
+                Some(current) if Arc::ptr_eq(current, &entry) => {
+                    hours.remove(key);
+                    break Some(entry);
+                }
+                Some(_) => continue,
+                None => break None,
+            }
+        };
+        self.unindex(key);
+        removed
+    }
+
+    /// Remove `key`'s entry only if `predicate` holds, verified under the entry lock
+    /// atomically with the tombstone (see CidxDomain::remove_if).
+    fn remove_if(&self, key: &HourKey, predicate: impl Fn(&ActualHourState) -> bool) -> bool {
+        let Some(entry) = self.entry(key) else {
+            return false;
+        };
+        {
+            let mut guard = entry.lock().unwrap();
+            if guard.evicted || !predicate(&guard) {
+                return false;
+            }
+            guard.evicted = true;
+        }
+        let mut hours = self.hours.write().unwrap();
+        if hours
+            .get(key)
+            .is_some_and(|current| Arc::ptr_eq(current, &entry))
+        {
+            hours.remove(key);
         }
         self.unindex(key);
-        entry
+        true
     }
 
     fn snapshot(&self) -> Vec<(HourKey, Arc<Mutex<ActualHourState>>)> {
@@ -464,10 +524,23 @@ impl HidxDomain {
     }
 
     fn index(&self, key: &HourKey) {
+        let camera_key = camera_key_for_hour(key);
+        // Fast path: commits call this on EVERY segment; steady state the hour is already
+        // indexed, so a shared read lock answers without serializing commits on the write
+        // lock or allocating.
+        if self
+            .hours_by_camera
+            .read()
+            .unwrap()
+            .get(&camera_key)
+            .is_some_and(|hours| hours.contains(&key.hour_key))
+        {
+            return;
+        }
         self.hours_by_camera
             .write()
             .unwrap()
-            .entry(camera_key_for_hour(key))
+            .entry(camera_key)
             .or_default()
             .insert(key.hour_key.clone());
     }
@@ -569,14 +642,65 @@ impl CidxDomain {
         }
     }
 
-    /// Remove `key`'s entry, marking it as evicted so a writer that already cloned the Arc
-    /// retries into a fresh map-owned entry instead of mutating a detached one.
-    fn remove(&self, key: &CameraKey) -> Option<Arc<Mutex<ActualCameraState>>> {
-        let entry = self.cameras.write().unwrap().remove(key);
-        if let Some(entry) = entry.as_ref() {
-            entry.lock().unwrap().evicted = true;
+    /// Lock `key`'s entry for writing when it exists; retries past eviction tombstones.
+    /// Returns None once the key is genuinely absent (mutate-if-present semantics).
+    fn with_existing_entry_mut<R>(
+        &self,
+        key: &CameraKey,
+        f: impl FnOnce(&mut ActualCameraState) -> R,
+    ) -> Option<R> {
+        loop {
+            let entry = self.entry(key)?;
+            let mut guard = entry.lock().unwrap();
+            if guard.evicted {
+                continue;
+            }
+            return Some(f(&mut guard));
         }
-        entry
+    }
+
+    /// Remove `key`'s entry unconditionally. The tombstone is set UNDER the entry lock
+    /// BEFORE the map unlink, so any writer that already cloned the Arc either finished
+    /// before us or will observe `evicted` and retry into a fresh map-owned entry.
+    fn remove(&self, key: &CameraKey) -> Option<Arc<Mutex<ActualCameraState>>> {
+        loop {
+            let entry = self.entry(key)?;
+            entry.lock().unwrap().evicted = true;
+            let mut cameras = self.cameras.write().unwrap();
+            match cameras.get(key) {
+                Some(current) if Arc::ptr_eq(current, &entry) => {
+                    cameras.remove(key);
+                    return Some(entry);
+                }
+                // The map holds a different (re-created) entry: tombstone that one too.
+                Some(_) => continue,
+                None => return None,
+            }
+        }
+    }
+
+    /// Remove `key`'s entry only if `predicate` holds — verified UNDER the entry lock,
+    /// atomically with the tombstone. This closes the scan->re-lock window where a racing
+    /// writer makes the entry non-evictable after a candidate scan chose it.
+    fn remove_if(&self, key: &CameraKey, predicate: impl Fn(&ActualCameraState) -> bool) -> bool {
+        let Some(entry) = self.entry(key) else {
+            return false;
+        };
+        {
+            let mut guard = entry.lock().unwrap();
+            if guard.evicted || !predicate(&guard) {
+                return false;
+            }
+            guard.evicted = true;
+        }
+        let mut cameras = self.cameras.write().unwrap();
+        if cameras
+            .get(key)
+            .is_some_and(|current| Arc::ptr_eq(current, &entry))
+        {
+            cameras.remove(key);
+        }
+        true
     }
 
     /// Arc snapshot of all entries for cross-cutting sweeps: taken under the read lock,
@@ -1092,6 +1216,12 @@ impl HidxMaterializerScheduler {
     }
 
     fn ensure_started(&'static self) {
+        // In unit tests the background thread would race every test that stages dirty
+        // entries in the global domain (it legally consumes them); tests drive
+        // hidx_materialize_pending directly instead.
+        if cfg!(test) {
+            return;
+        }
         if self
             .thread_started
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -1369,6 +1499,9 @@ impl CidxMaterializerScheduler {
     }
 
     fn ensure_started(&'static self) {
+        if cfg!(test) {
+            return;
+        }
         if self
             .thread_started
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -1934,7 +2067,7 @@ fn hidx_disk_mirror_from_hour(
     ttl_ms: i64,
 ) -> Option<HidxDiskMirrorState> {
     let header = hour.disk_header.clone()?;
-    let segments = hidx_disk_mirror_segments_from_hour(hour);
+    let segments = Arc::new(hidx_disk_mirror_segments_from_hour(hour));
     let bytes = hidx_disk_mirror_segments_bytes(&segments);
 
     Some(HidxDiskMirrorState {
@@ -1965,6 +2098,7 @@ fn hidx_disk_mirror_from_prefix_job(
         .iter()
         .map(|segment| (segment.segment_id.clone(), segment.clone()))
         .collect::<HashMap<_, _>>();
+    let segments = Arc::new(segments);
     let bytes = hidx_disk_mirror_segments_bytes(&segments);
 
     HidxDiskMirrorState {
@@ -2007,6 +2141,7 @@ fn hidx_disk_mirror_from_full_job(
             )
         })
         .collect::<HashMap<_, _>>();
+    let segments = Arc::new(segments);
     let bytes = hidx_disk_mirror_segments_bytes(&segments);
 
     HidxDiskMirrorState {
@@ -2037,6 +2172,7 @@ fn hidx_disk_mirror_from_append_job(
         .iter()
         .map(|segment| (segment.segment_id.clone(), segment.clone()))
         .collect::<HashMap<_, _>>();
+    let segments = Arc::new(segments);
     let bytes = hidx_disk_mirror_segments_bytes(&segments);
 
     HidxDiskMirrorState {
@@ -2387,17 +2523,21 @@ fn remember_camera_cidx_identity_for_key(
         return;
     }
 
-    let entry = CIDX_STATE.entry_or_insert_with(key, || {
-        new_actual_camera_state(
-            volume_id.to_string(),
-            camera.to_string(),
-            volume_root.to_string(),
-            now_ms,
-            cidx_actual_ttl_ms,
-        )
-    });
-    let mut camera_state = entry.lock().unwrap();
-    remember_camera_cidx_identity(&mut camera_state, cidx_path, writer_id);
+    CIDX_STATE.with_entry_mut(
+        key,
+        || {
+            new_actual_camera_state(
+                volume_id.to_string(),
+                camera.to_string(),
+                volume_root.to_string(),
+                now_ms,
+                cidx_actual_ttl_ms,
+            )
+        },
+        |camera_state| {
+            remember_camera_cidx_identity(camera_state, cidx_path, writer_id);
+        },
+    );
 }
 
 fn new_actual_hour_state(
@@ -2458,6 +2598,7 @@ fn new_actual_camera_state(
         generation: 0,
         dirty_cidx: false,
         updated_while_materializing: false,
+        materializing: false,
         evicted: false,
         disk_generation: 0,
         disk_header: None,
@@ -2480,6 +2621,18 @@ fn put_camera_summary_into(
     now_ms: i64,
     cidx_actual_ttl_ms: i64,
 ) {
+    // Staleness guard: compute-then-put flows (mark_delete_done, the HIDX cold-load
+    // reconcile) build the summary under the hour's entry lock but apply it here later,
+    // unordered against a concurrent commit of the same hour. hidx_source_generation is the
+    // hour's monotonic generation at compute time — never let an older projection of the
+    // hour overwrite a newer one (the global mutex used to force this ordering).
+    if summary.hidx_source_generation > 0 {
+        if let Some(existing) = camera_state.hours.get(&summary.hour_key) {
+            if existing.hidx_source_generation > summary.hidx_source_generation {
+                return;
+            }
+        }
+    }
     let camera_generation = next_generation();
     let summary_hour_key = summary.hour_key.clone();
     let durable_indexed = summary.durable_indexed;
@@ -2695,10 +2848,12 @@ pub fn segment_committed(
         },
     );
     HIDX_STATE.index(&hour_key_struct);
-    {
-        // The camera is updated IN PLACE under its own entry lock: no detach, no window
-        // where map scans see the camera missing, and no other camera's commit waits on it.
-        let entry = CIDX_STATE.entry_or_insert_with(&camera_key, || {
+    // The camera is updated IN PLACE under its own entry lock (with_entry_mut: retries past
+    // eviction tombstones so the rollup always lands in a map-owned entry): no detach, no
+    // window where map scans see the camera missing, and no other camera's commit waits on it.
+    CIDX_STATE.with_entry_mut(
+        &camera_key,
+        || {
             new_actual_camera_state(
                 volume_id.clone(),
                 camera.clone(),
@@ -2706,18 +2861,19 @@ pub fn segment_committed(
                 now_ms,
                 cidx_actual_ttl_ms,
             )
-        });
-        let mut camera_state = entry.lock().unwrap();
-        camera_state.volume_root = volume_root.clone();
-        remember_camera_cidx_identity(&mut camera_state, &cidx_path, &writer_id);
-        put_camera_summary_into(
-            &mut camera_state,
-            volume_root,
-            summary,
-            now_ms,
-            cidx_actual_ttl_ms,
-        );
-    }
+        },
+        |camera_state| {
+            camera_state.volume_root = volume_root.clone();
+            remember_camera_cidx_identity(camera_state, &cidx_path, &writer_id);
+            put_camera_summary_into(
+                camera_state,
+                volume_root.clone(),
+                summary,
+                now_ms,
+                cidx_actual_ttl_ms,
+            );
+        },
+    );
 
     {
         let mut counters = ACTUAL_COUNTERS.lock().unwrap();
@@ -2816,10 +2972,7 @@ pub fn queue_stale_live_buffer_disk_deletes(
         let mut duplicate = 0_u64;
         let mut missing = 0_u64;
         for candidate in candidates {
-            let entry = HIDX_STATE.entry(&candidate.key);
-            let summary = if let Some(entry) = entry {
-                let mut hour_guard = entry.lock().unwrap();
-                let hour = &mut *hour_guard;
+            let summary = HIDX_STATE.with_existing_entry_mut(&candidate.key, |hour| {
                 match Arc::make_mut(&mut hour.segments).get_mut(&candidate.segment_id) {
                     Some(segment)
                         if segment.status == SegmentStatus::Present
@@ -2859,9 +3012,13 @@ pub fn queue_stale_live_buffer_disk_deletes(
                         None
                     }
                 }
-            } else {
-                missing = missing.saturating_add(1);
-                None
+            });
+            let summary = match summary {
+                Some(summary) => summary,
+                None => {
+                    missing = missing.saturating_add(1);
+                    None
+                }
             };
 
             if let Some(summary) = summary {
@@ -3173,68 +3330,73 @@ fn install_cidx_snapshot(
         expires_at_ms: expires_at(now, cidx_disk_mirror_ttl_ms),
     };
 
-    let entry = CIDX_STATE.entry_or_insert_with(&key, || ActualCameraState {
-        volume_id: volume_id.clone(),
-        camera: camera.clone(),
-        volume_root: volume_root.clone(),
-        writer_id: writer_id_from_cidx_path(&cidx_path),
-        cidx_path: cidx_path.clone(),
-        hours: Arc::new(HashMap::new()),
-        retention_hour_keys: BTreeSet::new(),
-        deleted_hours: HashSet::new(),
-        generation: snapshot.generation,
-        dirty_cidx: false,
-        updated_while_materializing: false,
-        evicted: false,
-        disk_generation: snapshot.generation,
-        disk_header: Some(snapshot.header.clone()),
-        disk_synced: true,
-        disk_baseline: DiskBaselineState::Present,
-        last_materialized_at_ms: now,
-        updated_ms: now,
-        expires_at_ms: expires_at(now, cidx_actual_ttl_ms),
-        disk_mirror: None,
-    });
-    let mut camera_state = entry.lock().unwrap();
+    let mut snapshot_mirror = Some(snapshot_mirror);
+    CIDX_STATE.with_entry_mut(
+        &key,
+        || ActualCameraState {
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
+            volume_root: volume_root.clone(),
+            writer_id: writer_id_from_cidx_path(&cidx_path),
+            cidx_path: cidx_path.clone(),
+            hours: Arc::new(HashMap::new()),
+            retention_hour_keys: BTreeSet::new(),
+            deleted_hours: HashSet::new(),
+            generation: snapshot.generation,
+            dirty_cidx: false,
+            updated_while_materializing: false,
+            materializing: false,
+            evicted: false,
+            disk_generation: snapshot.generation,
+            disk_header: Some(snapshot.header.clone()),
+            disk_synced: true,
+            disk_baseline: DiskBaselineState::Present,
+            last_materialized_at_ms: now,
+            updated_ms: now,
+            expires_at_ms: expires_at(now, cidx_actual_ttl_ms),
+            disk_mirror: None,
+        },
+        |camera_state| {
+            camera_state.volume_root = volume_root.clone();
+            remember_camera_cidx_identity(camera_state, &cidx_path, "");
+            camera_state.disk_generation = camera_state.disk_generation.max(snapshot.generation);
+            camera_state.disk_header = Some(snapshot.header.clone());
+            camera_state.disk_baseline = DiskBaselineState::Present;
+            camera_state.last_materialized_at_ms = now;
+            camera_state.expires_at_ms = expires_at(now, cidx_actual_ttl_ms);
+            if camera_state.generation == 0 {
+                camera_state.generation = snapshot.generation;
+            }
 
-    camera_state.volume_root = volume_root.clone();
-    remember_camera_cidx_identity(&mut camera_state, &cidx_path, "");
-    camera_state.disk_generation = camera_state.disk_generation.max(snapshot.generation);
-    camera_state.disk_header = Some(snapshot.header.clone());
-    camera_state.disk_baseline = DiskBaselineState::Present;
-    camera_state.last_materialized_at_ms = now;
-    camera_state.expires_at_ms = expires_at(now, cidx_actual_ttl_ms);
-    if camera_state.generation == 0 {
-        camera_state.generation = snapshot.generation;
-    }
+            // or_insert (not overwrite) is intentional: an existing Actual hour summary may be a
+            // live, more-recent (possibly partial) view published by a concurrent commit, and the
+            // stale disk snapshot must not clobber it. The authoritative full-hour reconciliation
+            // for such hours happens in the HIDX baseline cold-load (see the INVARIANT note at
+            // ensure_cidx_summary_matches_hidx_summary in install_loaded_hidx_hour); CIDX summaries
+            // are a derived rollup of HIDX hours, so CIDX must not try to merge them at this level.
+            // Until that HIDX reconciliation runs, CIDX disk materialization may briefly persist a
+            // partial hour summary. That crash window is an accepted performance tradeoff: Actual
+            // remains the read-path authority, and a later HIDX cold-load/full summary will correct
+            // CIDX Actual and let the CIDX materializer rewrite the disk index.
+            for (hour_key, summary) in &snapshot_hours {
+                Arc::make_mut(&mut camera_state.hours)
+                    .entry(hour_key.clone())
+                    .or_insert_with(|| summary.clone());
+            }
+            rebuild_camera_retention_index(camera_state);
 
-    // or_insert (not overwrite) is intentional: an existing Actual hour summary may be a
-    // live, more-recent (possibly partial) view published by a concurrent commit, and the
-    // stale disk snapshot must not clobber it. The authoritative full-hour reconciliation
-    // for such hours happens in the HIDX baseline cold-load (see the INVARIANT note at
-    // ensure_cidx_summary_matches_hidx_summary in install_loaded_hidx_hour); CIDX summaries
-    // are a derived rollup of HIDX hours, so CIDX must not try to merge them at this level.
-    // Until that HIDX reconciliation runs, CIDX disk materialization may briefly persist a
-    // partial hour summary. That crash window is an accepted performance tradeoff: Actual
-    // remains the read-path authority, and a later HIDX cold-load/full summary will correct
-    // CIDX Actual and let the CIDX materializer rewrite the disk index.
-    for (hour_key, summary) in &snapshot_hours {
-        Arc::make_mut(&mut camera_state.hours)
-            .entry(hour_key.clone())
-            .or_insert_with(|| summary.clone());
-    }
-    rebuild_camera_retention_index(&mut camera_state);
-
-    // No state comparison here: before the baseline is known no ack can have cleared
-    // dirty_cidx, so the flag already means exactly "durable commits arrived and are not on
-    // disk yet". A dirty camera keeps the loaded mirror as its diff base; a clean one IS the
-    // disk state, so no mirror is needed (the first divergent commit recaptures it).
-    camera_state.disk_synced = !camera_state.dirty_cidx;
-    camera_state.disk_mirror = if camera_state.dirty_cidx {
-        Some(snapshot_mirror)
-    } else {
-        None
-    };
+            // No state comparison here: before the baseline is known no ack can have cleared
+            // dirty_cidx, so the flag already means exactly "durable commits arrived and are not on
+            // disk yet". A dirty camera keeps the loaded mirror as its diff base; a clean one IS the
+            // disk state, so no mirror is needed (the first divergent commit recaptures it).
+            camera_state.disk_synced = !camera_state.dirty_cidx;
+            camera_state.disk_mirror = if camera_state.dirty_cidx {
+                snapshot_mirror.take()
+            } else {
+                None
+            };
+        },
+    );
 }
 
 fn install_cidx_known_missing(
@@ -3247,50 +3409,54 @@ fn install_cidx_known_missing(
     cidx_actual_ttl_ms: i64,
     cidx_disk_mirror_ttl_ms: i64,
 ) {
-    let entry = CIDX_STATE.entry_or_insert_with(&key, || ActualCameraState {
-        volume_id: volume_id.clone(),
-        camera: camera.clone(),
-        volume_root: volume_root.clone(),
-        writer_id: writer_id_from_cidx_path(&cidx_path),
-        cidx_path: cidx_path.clone(),
-        hours: Arc::new(HashMap::new()),
-        retention_hour_keys: BTreeSet::new(),
-        deleted_hours: HashSet::new(),
-        generation: 0,
-        dirty_cidx: false,
-        updated_while_materializing: false,
-        evicted: false,
-        disk_generation: 0,
-        disk_header: None,
-        disk_synced: true,
-        disk_baseline: DiskBaselineState::KnownMissing,
-        last_materialized_at_ms: now,
-        updated_ms: now,
-        expires_at_ms: expires_at(now, cidx_actual_ttl_ms),
-        disk_mirror: None,
-    });
-    let mut camera_state = entry.lock().unwrap();
-
-    camera_state.volume_root = volume_root;
-    remember_camera_cidx_identity(&mut camera_state, &cidx_path, "");
-    camera_state.disk_generation = 0;
-    camera_state.disk_header = None;
-    camera_state.disk_baseline = DiskBaselineState::KnownMissing;
-    camera_state.last_materialized_at_ms = now;
-    camera_state.expires_at_ms = expires_at(now, cidx_actual_ttl_ms);
-    // Same flag-preserving logic as install_cidx_snapshot: dirty == "durable commits are in
-    // memory and the (missing) on-disk index does not have them". The diff base for a dirty
-    // camera is an empty mirror.
-    camera_state.disk_synced = !camera_state.dirty_cidx;
-    camera_state.disk_mirror = if camera_state.dirty_cidx {
-        Some(cidx_empty_disk_mirror_from_camera(
-            &camera_state,
-            now,
-            cidx_disk_mirror_ttl_ms,
-        ))
-    } else {
-        None
-    };
+    CIDX_STATE.with_entry_mut(
+        &key,
+        || ActualCameraState {
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
+            volume_root: volume_root.clone(),
+            writer_id: writer_id_from_cidx_path(&cidx_path),
+            cidx_path: cidx_path.clone(),
+            hours: Arc::new(HashMap::new()),
+            retention_hour_keys: BTreeSet::new(),
+            deleted_hours: HashSet::new(),
+            generation: 0,
+            dirty_cidx: false,
+            updated_while_materializing: false,
+            materializing: false,
+            evicted: false,
+            disk_generation: 0,
+            disk_header: None,
+            disk_synced: true,
+            disk_baseline: DiskBaselineState::KnownMissing,
+            last_materialized_at_ms: now,
+            updated_ms: now,
+            expires_at_ms: expires_at(now, cidx_actual_ttl_ms),
+            disk_mirror: None,
+        },
+        |camera_state| {
+            camera_state.volume_root = volume_root.clone();
+            remember_camera_cidx_identity(camera_state, &cidx_path, "");
+            camera_state.disk_generation = 0;
+            camera_state.disk_header = None;
+            camera_state.disk_baseline = DiskBaselineState::KnownMissing;
+            camera_state.last_materialized_at_ms = now;
+            camera_state.expires_at_ms = expires_at(now, cidx_actual_ttl_ms);
+            // Same flag-preserving logic as install_cidx_snapshot: dirty == "durable commits
+            // are in memory and the (missing) on-disk index does not have them". The diff
+            // base for a dirty camera is an empty mirror.
+            camera_state.disk_synced = !camera_state.dirty_cidx;
+            camera_state.disk_mirror = if camera_state.dirty_cidx {
+                Some(cidx_empty_disk_mirror_from_camera(
+                    camera_state,
+                    now,
+                    cidx_disk_mirror_ttl_ms,
+                ))
+            } else {
+                None
+            };
+        },
+    );
 }
 
 fn mark_cidx_load_failed(
@@ -3302,37 +3468,41 @@ fn mark_cidx_load_failed(
     now: i64,
     cidx_actual_ttl_ms: i64,
 ) {
-    let entry = CIDX_STATE.entry_or_insert_with(&key, || ActualCameraState {
-        volume_id: volume_id.clone(),
-        camera: camera.clone(),
-        volume_root: volume_root.clone(),
-        writer_id: writer_id_from_cidx_path(&cidx_path),
-        cidx_path: cidx_path.clone(),
-        hours: Arc::new(HashMap::new()),
-        retention_hour_keys: BTreeSet::new(),
-        deleted_hours: HashSet::new(),
-        generation: 0,
-        dirty_cidx: false,
-        updated_while_materializing: false,
-        evicted: false,
-        disk_generation: 0,
-        disk_header: None,
-        disk_synced: false,
-        disk_baseline: DiskBaselineState::LoadFailed,
-        last_materialized_at_ms: 0,
-        updated_ms: now,
-        expires_at_ms: expires_at(now, cidx_actual_ttl_ms),
-        disk_mirror: None,
-    });
-    let mut camera_state = entry.lock().unwrap();
-
-    camera_state.volume_root = volume_root;
-    remember_camera_cidx_identity(&mut camera_state, &cidx_path, "");
-    camera_state.disk_baseline = DiskBaselineState::LoadFailed;
-    camera_state.disk_synced = false;
-    camera_state.updated_ms = now;
-    camera_state.expires_at_ms = expires_at(now, cidx_actual_ttl_ms);
-    camera_state.disk_mirror = None;
+    CIDX_STATE.with_entry_mut(
+        &key,
+        || ActualCameraState {
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
+            volume_root: volume_root.clone(),
+            writer_id: writer_id_from_cidx_path(&cidx_path),
+            cidx_path: cidx_path.clone(),
+            hours: Arc::new(HashMap::new()),
+            retention_hour_keys: BTreeSet::new(),
+            deleted_hours: HashSet::new(),
+            generation: 0,
+            dirty_cidx: false,
+            updated_while_materializing: false,
+            materializing: false,
+            evicted: false,
+            disk_generation: 0,
+            disk_header: None,
+            disk_synced: false,
+            disk_baseline: DiskBaselineState::LoadFailed,
+            last_materialized_at_ms: 0,
+            updated_ms: now,
+            expires_at_ms: expires_at(now, cidx_actual_ttl_ms),
+            disk_mirror: None,
+        },
+        |camera_state| {
+            camera_state.volume_root = volume_root.clone();
+            remember_camera_cidx_identity(camera_state, &cidx_path, "");
+            camera_state.disk_baseline = DiskBaselineState::LoadFailed;
+            camera_state.disk_synced = false;
+            camera_state.updated_ms = now;
+            camera_state.expires_at_ms = expires_at(now, cidx_actual_ttl_ms);
+            camera_state.disk_mirror = None;
+        },
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3359,7 +3529,7 @@ fn ensure_cidx_disk_baseline_known(
     let loaded = if cidx_path.is_empty() {
         Err("missing_cidx_path".to_string())
     } else {
-        cidx_load_snapshot(&cidx_path)
+        cidx_load_snapshot(&key.volume_id, &cidx_path)
     };
 
     if !camera_needs_disk_read(&key) {
@@ -3906,7 +4076,7 @@ fn ensure_hidx_hour_loaded_for_plan(
             .map(|entry| entry.lock().unwrap().clone())
     };
 
-    match load_hidx_hour_from_file(&hidx_path) {
+    match load_hidx_hour_from_file(&request.volume_id, &hidx_path) {
         Ok(Some(loaded)) => {
             if let Some(hour) = current_hour(&key) {
                 if !hidx_needs_disk_read(Some(&hour)) {
@@ -4170,9 +4340,7 @@ pub fn mark_hour_delete_queued(
     let mut marked = 0_u64;
     let mut duplicate = 0_u64;
 
-    if let Some(entry) = HIDX_STATE.entry(&key) {
-        let mut hour_guard = entry.lock().unwrap();
-        let hour = &mut *hour_guard;
+    HIDX_STATE.with_existing_entry_mut(&key, |hour| {
         for segment in Arc::make_mut(&mut hour.segments).values_mut() {
             if segment.status == SegmentStatus::Present {
                 segment.status = SegmentStatus::DeleteQueued;
@@ -4190,7 +4358,7 @@ pub fn mark_hour_delete_queued(
             hour.updated_ms = now;
             hour.summary_cache = None;
         }
-    }
+    });
 
     let mut counters = ACTUAL_COUNTERS.lock().unwrap();
     if marked == 0 && duplicate == 0 {
@@ -4254,9 +4422,12 @@ pub fn mark_delete_queued_batch(
             let mut missing = 0_u64;
             let mut duplicate = 0_u64;
 
-            if let Some(entry) = HIDX_STATE.entry(&key) {
-                let mut hour_guard = entry.lock().unwrap();
-                let hour = &mut *hour_guard;
+            let missing_if_absent = if group.hour_delete_task_id.is_some() {
+                1
+            } else {
+                group.segment_tasks.len() as u64
+            };
+            let mutated = HIDX_STATE.with_existing_entry_mut(&key, |hour| {
                 let generation = next_generation();
 
                 if let Some(delete_task_id) = group.hour_delete_task_id {
@@ -4295,12 +4466,9 @@ pub fn mark_delete_queued_batch(
                     hour.updated_ms = now;
                     hour.summary_cache = None;
                 }
-            } else {
-                missing = if group.hour_delete_task_id.is_some() {
-                    1
-                } else {
-                    group.segment_tasks.len() as u64
-                };
+            });
+            if mutated.is_none() {
+                missing = missing_if_absent;
             }
 
             total_marked = total_marked.saturating_add(marked);
@@ -4353,9 +4521,7 @@ pub fn mark_live_buffer_segment_deleted(
         let generation = next_generation();
         let mut marked = 0_u64;
 
-        let summary = if let Some(entry) = HIDX_STATE.entry(&key) {
-            let mut hour_guard = entry.lock().unwrap();
-            let hour = &mut *hour_guard;
+        let summary = HIDX_STATE.with_existing_entry_mut(&key, |hour| {
             if let Some(segment) = Arc::make_mut(&mut hour.segments).get_mut(&segment_id) {
                 if segment.status != SegmentStatus::Deleted {
                     segment.status = SegmentStatus::Deleted;
@@ -4371,10 +4537,8 @@ pub fn mark_live_buffer_segment_deleted(
                 hour.summary_cache = None;
             }
 
-            Some((hour.volume_root.clone(), hour_summary(hour)))
-        } else {
-            None
-        };
+            (hour.volume_root.clone(), hour_summary(hour))
+        });
 
         // The hour entry lock is released here; the CIDX rollup takes its own entry lock.
         if marked > 0 {
@@ -4425,9 +4589,7 @@ pub fn compact_live_buffer_disk_segment_delete_done(task: LiveBufferDeleteTask) 
         let mut duplicate = 0_u64;
         let mut remove_hour = false;
 
-        let summary = if let Some(entry) = HIDX_STATE.entry(&key) {
-            let mut hour_guard = entry.lock().unwrap();
-            let hour = &mut *hour_guard;
+        let summary = HIDX_STATE.with_existing_entry_mut(&key, |hour| {
             match hour.segments.get(&task.segment_id) {
                 Some(segment)
                     if !segment.durable_indexed
@@ -4467,16 +4629,19 @@ pub fn compact_live_buffer_disk_segment_delete_done(task: LiveBufferDeleteTask) 
                     None
                 }
             }
-        } else {
-            missing = missing.saturating_add(1);
-            None
+        });
+        let summary = match summary {
+            Some(summary) => summary,
+            None => {
+                missing = missing.saturating_add(1);
+                None
+            }
         };
 
         if removed > 0 {
             if remove_hour {
                 remove_hidx_actual_and_mirror(&key);
-                if let Some(entry) = CIDX_STATE.entry(&camera_key) {
-                    let mut camera_state = entry.lock().unwrap();
+                CIDX_STATE.with_existing_entry_mut(&camera_key, |camera_state| {
                     Arc::make_mut(&mut camera_state.hours).remove(&key.hour_key);
                     camera_state.retention_hour_keys.remove(&key.hour_key);
                     camera_state.deleted_hours.remove(&key.hour_key);
@@ -4488,7 +4653,7 @@ pub fn compact_live_buffer_disk_segment_delete_done(task: LiveBufferDeleteTask) 
                     if !camera_state.dirty_cidx {
                         camera_state.disk_synced = true;
                     }
-                }
+                });
                 prune_empty_clean_camera(&camera_key);
             } else if let Some((volume_id, camera, volume_root, summary)) = summary {
                 put_camera_summary(
@@ -4562,9 +4727,8 @@ pub fn mark_retention_delete_done_batch(
             let mut duplicate = 0_u64;
 
             for (key, entries) in segment_entries {
-                let summary = if let Some(entry) = HIDX_STATE.entry(&key) {
-                    let mut hour_guard = entry.lock().unwrap();
-                    let hour = &mut *hour_guard;
+                let entries_len = entries.len() as u64;
+                let summary = HIDX_STATE.with_existing_entry_mut(&key, |hour| {
                     // Pre-mutation capture, same as the commit path: the mirror is the
                     // diff base for the delete-batch materialization.
                     ensure_hidx_disk_mirror_baseline(hour, now);
@@ -4615,9 +4779,13 @@ pub fn mark_retention_delete_done_batch(
                     } else {
                         None
                     }
-                } else {
-                    missing = missing.saturating_add(entries.len() as u64);
-                    None
+                });
+                let summary = match summary {
+                    Some(summary) => summary,
+                    None => {
+                        missing = missing.saturating_add(entries_len);
+                        None
+                    }
                 };
 
                 if let Some(summary) = summary {
@@ -4824,77 +4992,83 @@ pub fn cidx_restore_entries(entries: Vec<CidxRestoreEntryTerm>) -> u64 {
             camera: entry.camera.clone(),
         };
 
-        let camera_entry = CIDX_STATE.entry_or_insert_with(&camera_key, || ActualCameraState {
-            volume_id: entry.volume_id.clone(),
-            camera: entry.camera.clone(),
-            volume_root: entry.volume_root.clone(),
-            writer_id: String::new(),
-            cidx_path: String::new(),
-            hours: Arc::new(HashMap::new()),
-            retention_hour_keys: BTreeSet::new(),
-            deleted_hours: HashSet::new(),
-            generation: 0,
-            dirty_cidx: false,
-            updated_while_materializing: false,
-            evicted: false,
-            disk_generation: 0,
-            disk_header: None,
-            disk_synced: false,
-            disk_baseline: DiskBaselineState::Unknown,
-            last_materialized_at_ms: 0,
-            updated_ms: now,
-            expires_at_ms: TTL_INFINITY_MS,
-            disk_mirror: None,
-        });
-        let mut camera_state = camera_entry.lock().unwrap();
-        ensure_cidx_disk_mirror_baseline(&mut camera_state, now);
-
-        let summary = HourSummary {
-            hour_key: entry.hour_key.clone(),
-            hour_path: entry.hour_path.clone(),
-            layout: HIDX_LAYOUT_UNKNOWN,
-            durable_indexed: true,
-            generation: entry.generation,
-            hidx_source_generation: entry.hidx_generation,
-            hidx_materialized_generation: entry.hidx_materialized_generation,
-            hidx_status: restore_hidx_status(&entry),
-            updated_ms: if entry.queued_ms > 0 {
-                entry.queued_ms
-            } else {
-                now
+        let restore_volume_root = entry.volume_root.clone();
+        CIDX_STATE.with_entry_mut(
+            &camera_key,
+            || ActualCameraState {
+                volume_id: entry.volume_id.clone(),
+                camera: entry.camera.clone(),
+                volume_root: entry.volume_root.clone(),
+                writer_id: String::new(),
+                cidx_path: String::new(),
+                hours: Arc::new(HashMap::new()),
+                retention_hour_keys: BTreeSet::new(),
+                deleted_hours: HashSet::new(),
+                generation: 0,
+                dirty_cidx: false,
+                updated_while_materializing: false,
+                materializing: false,
+                evicted: false,
+                disk_generation: 0,
+                disk_header: None,
+                disk_synced: false,
+                disk_baseline: DiskBaselineState::Unknown,
+                last_materialized_at_ms: 0,
+                updated_ms: now,
+                expires_at_ms: TTL_INFINITY_MS,
+                disk_mirror: None,
             },
-            count: if entry.state == "deleted" {
-                0
-            } else {
-                entry.count
+            |camera_state| {
+                ensure_cidx_disk_mirror_baseline(camera_state, now);
+
+                let summary = HourSummary {
+                    hour_key: entry.hour_key.clone(),
+                    hour_path: entry.hour_path.clone(),
+                    layout: HIDX_LAYOUT_UNKNOWN,
+                    durable_indexed: true,
+                    generation: entry.generation,
+                    hidx_source_generation: entry.hidx_generation,
+                    hidx_materialized_generation: entry.hidx_materialized_generation,
+                    hidx_status: restore_hidx_status(&entry),
+                    updated_ms: if entry.queued_ms > 0 {
+                        entry.queued_ms
+                    } else {
+                        now
+                    },
+                    count: if entry.state == "deleted" {
+                        0
+                    } else {
+                        entry.count
+                    },
+                    from_unix_ms: restore_optional_ms(entry.from_unix_ms),
+                    to_unix_ms: restore_optional_ms(entry.to_unix_ms),
+                    bytes: if entry.state == "deleted" {
+                        0
+                    } else {
+                        entry.bytes
+                    },
+                    ranges: restore_ranges(&entry.ranges),
+                    expires_at_ms: TTL_INFINITY_MS,
+                };
+
+                camera_state.volume_root = restore_volume_root.clone();
+                camera_state.generation = camera_state.generation.max(entry.generation);
+
+                if entry.state == "deleted" || summary.count == 0 {
+                    camera_state.deleted_hours.insert(summary.hour_key.clone());
+                } else {
+                    camera_state.deleted_hours.remove(&summary.hour_key);
+                }
+
+                let summary_hour_key = summary.hour_key.clone();
+                Arc::make_mut(&mut camera_state.hours).insert(summary_hour_key.clone(), summary);
+                update_camera_retention_index(camera_state, &summary_hour_key);
+                // Restored entries are pending-by-definition (they were queued and not yet
+                // materialized); the materializer converges over-marked cameras by clearing
+                // dirty when the delta against the mirror turns out empty.
+                mark_camera_cidx_mutated(camera_state, now);
             },
-            from_unix_ms: restore_optional_ms(entry.from_unix_ms),
-            to_unix_ms: restore_optional_ms(entry.to_unix_ms),
-            bytes: if entry.state == "deleted" {
-                0
-            } else {
-                entry.bytes
-            },
-            ranges: restore_ranges(&entry.ranges),
-            expires_at_ms: TTL_INFINITY_MS,
-        };
-
-        camera_state.volume_root = entry.volume_root;
-        camera_state.generation = camera_state.generation.max(entry.generation);
-
-        if entry.state == "deleted" || summary.count == 0 {
-            camera_state.deleted_hours.insert(summary.hour_key.clone());
-        } else {
-            camera_state.deleted_hours.remove(&summary.hour_key);
-        }
-
-        let summary_hour_key = summary.hour_key.clone();
-        Arc::make_mut(&mut camera_state.hours).insert(summary_hour_key.clone(), summary);
-        update_camera_retention_index(&mut camera_state, &summary_hour_key);
-        // Restored entries are pending-by-definition (they were queued and not yet
-        // materialized); the materializer converges over-marked cameras by clearing
-        // dirty when the delta against the mirror turns out empty.
-        mark_camera_cidx_mutated(&mut camera_state, now);
+        );
         restored = restored.saturating_add(1);
     }
 
@@ -5252,6 +5426,7 @@ fn cidx_ack_materialized_with_header(
     // Simulates snapshot (tmp_copy taken; flag cleared) + a full write of the camera +
     // ack with no concurrent mutation — the flag-model equivalent of the old
     // compare-against-candidate-mirror helper.
+    camera_state.materializing = false;
     camera_state.updated_while_materializing = false;
     camera_state.disk_generation = camera_state.disk_generation.max(generation);
     camera_state.disk_header = Some(header.clone());
@@ -6106,11 +6281,23 @@ fn hidx_materializer_thread_loop() {
         };
 
         let started_ms = now_ms();
-        let result = hidx_materialize_pending(
-            config.limit,
-            config.hidx_actual_tail_ttl_ms,
-            config.hidx_disk_mirror_ttl_ms,
-        );
+        // A panic inside one cycle (poisoned entry, arithmetic bug) must not silently kill
+        // the only thread that writes indexes to disk; skip the cycle and keep running.
+        let result = std::panic::catch_unwind(|| {
+            hidx_materialize_pending(
+                config.limit,
+                config.hidx_actual_tail_ttl_ms,
+                config.hidx_disk_mirror_ttl_ms,
+            )
+        })
+        .unwrap_or_else(|_panic| {
+            let mut result = HidxMaterializeResult::default();
+            result.failed = result.failed.saturating_add(1);
+            result
+                .errors
+                .push("hidx_materializer_cycle_panicked".to_string());
+            result
+        });
         let finished_ms = now_ms();
 
         let mut runtime = HIDX_MATERIALIZER_SCHEDULER.runtime.lock().unwrap();
@@ -6229,7 +6416,15 @@ fn cidx_materializer_thread_loop() {
         };
 
         let started_ms = now_ms();
-        let result = cidx_materialize_pending(config.limit);
+        let result = std::panic::catch_unwind(|| cidx_materialize_pending(config.limit))
+            .unwrap_or_else(|_panic| {
+                let mut result = CidxMaterializeResult::default();
+                result.failed = result.failed.saturating_add(1);
+                result
+                    .errors
+                    .push("cidx_materializer_cycle_panicked".to_string());
+                result
+            });
         let finished_ms = now_ms();
 
         let mut runtime = CIDX_MATERIALIZER_SCHEDULER.runtime.lock().unwrap();
@@ -6312,8 +6507,12 @@ fn cidx_materialize_pending(limit: u64) -> CidxMaterializeResult {
                     let mut camera_state = entry.lock().unwrap();
                     // tmp_copy moment: an O(1) Arc-clone snapshot of the camera. From here
                     // on any mutation flips updated_while_materializing, and the ack reads
-                    // that flag instead of comparing states.
-                    camera_state.updated_while_materializing = false;
+                    // that flag instead of comparing states. `materializing` keeps a second
+                    // concurrent pass (drain NIF) from re-snapshotting mid-flight.
+                    if camera_state.dirty_cidx {
+                        camera_state.materializing = true;
+                        camera_state.updated_while_materializing = false;
+                    }
                     let mirror = camera_state.disk_mirror.clone();
                     (camera_state.clone(), mirror)
                 })
@@ -6360,6 +6559,9 @@ fn cidx_materialize_pending(limit: u64) -> CidxMaterializeResult {
                 }
             }
             Err(reason) if reason == "missing_cidx_path" => {
+                let lock_wait_ms = mark_cidx_materialization_aborted(&key);
+                result.timings.lock_wait_ms =
+                    result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                 missing_path = missing_path.saturating_add(1);
                 cidx_volume_stats_mut(&mut result, &key.volume_id).missing_path =
                     cidx_volume_stats_mut(&mut result, &key.volume_id)
@@ -6367,6 +6569,9 @@ fn cidx_materialize_pending(limit: u64) -> CidxMaterializeResult {
                         .saturating_add(1);
             }
             Err(reason) => {
+                let lock_wait_ms = mark_cidx_materialization_aborted(&key);
+                result.timings.lock_wait_ms =
+                    result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                 failures = failures.saturating_add(1);
                 cidx_volume_stats_mut(&mut result, &key.volume_id).failed =
                     cidx_volume_stats_mut(&mut result, &key.volume_id)
@@ -6415,12 +6620,25 @@ fn cidx_materialize_pending(limit: u64) -> CidxMaterializeResult {
     result
 }
 
+/// Clears the in-flight guard after a job that never reached an ack (build error or disk
+/// write failure); the camera stays dirty and is re-selected on the next pass.
+fn mark_cidx_materialization_aborted(key: &CameraKey) -> u64 {
+    let (_result, lock_wait_ms) =
+        with_actual_ownership_measured(vec![key.clone()], Vec::new(), || {
+            if let Some(entry) = CIDX_STATE.entry(key) {
+                entry.lock().unwrap().materializing = false;
+            }
+        });
+    lock_wait_ms
+}
+
 fn mark_cidx_materialized_noop(key: &CameraKey) -> (bool, u64) {
     with_actual_ownership_measured(vec![key.clone()], Vec::new(), || {
         let Some(entry) = CIDX_STATE.entry(key) else {
             return false;
         };
         let mut camera = entry.lock().unwrap();
+        camera.materializing = false;
         // The snapshot produced no delta against the mirror. If nothing was mutated since
         // the snapshot either, actual == disk: converge and drop the mirror (the next
         // divergent commit recaptures it as an Arc-cheap copy of the pre-mutation state).
@@ -6604,6 +6822,11 @@ fn materialize_cidx_job_owned(job: CidxMaterializeJob) -> CidxMaterializeResult 
             }
         }
         Err(reason) => {
+            let key = CameraKey {
+                volume_id: job.volume_id.clone(),
+                camera: job.camera.clone(),
+            };
+            mark_cidx_materialization_aborted(&key);
             result.failed = result.failed.saturating_add(1);
             cidx_volume_stats_mut(&mut result, &job.volume_id).failed =
                 cidx_volume_stats_mut(&mut result, &job.volume_id)
@@ -6812,6 +7035,7 @@ fn cidx_materializable_camera_keys_by_oldest_dirty(limit: usize) -> Vec<CameraKe
 
 fn cidx_camera_ready_for_materialization(camera: &ActualCameraState) -> bool {
     camera.dirty_cidx
+        && !camera.materializing
         && (camera.disk_mirror.is_some()
             || matches!(
                 camera.disk_baseline,
@@ -6931,6 +7155,7 @@ fn mark_cidx_materialized_job(job: &CidxMaterializeJob, result: CidxPatchResult)
             TTL_INFINITY_MS,
         );
 
+        camera_state.materializing = false;
         camera_state.disk_generation = disk_header.generation;
         camera_state.disk_header = Some(disk_header);
         camera_state.last_materialized_at_ms = now;
@@ -7957,7 +8182,7 @@ fn repair_camera_from_hidx(
     for (hour_key, hour_path) in hour_dirs {
         let hidx_paths = list_matching_files(&hour_path, is_hidx_filename)?;
         for hidx_path in hidx_paths {
-            match load_hidx_hour_from_file(&path_string(&hidx_path)) {
+            match load_hidx_hour_from_file(volume_id, &path_string(&hidx_path)) {
                 Ok(Some(loaded)) => {
                     let loaded_camera = if loaded.metadata.camera.is_empty() {
                         camera.to_string()
@@ -8099,7 +8324,7 @@ fn repair_camera_from_cidx(
     }
 
     for cidx_path in cidx_paths {
-        match cidx_load_snapshot(&path_string(&cidx_path)) {
+        match cidx_load_snapshot(volume_id, &path_string(&cidx_path)) {
             Ok(Some(snapshot)) => {
                 let hours = snapshot.entries.len() as u64;
                 let segments = snapshot
@@ -8272,7 +8497,16 @@ fn install_repair_file_hour(
         &hour_key_struct,
         || hour.clone(),
         |existing| {
+            // Preserve the in-flight materialization markers: overwriting them would let a
+            // concurrent ack mark the freshly repaired (dirty) hour as synced.
+            let hidx_syncing = existing.hidx_syncing;
+            let updated_while_sync = existing.hidx_updated_while_sync;
             *existing = hour.clone();
+            existing.hidx_syncing = hidx_syncing;
+            existing.hidx_updated_while_sync = updated_while_sync;
+            if existing.dirty_hidx && existing.hidx_syncing {
+                existing.hidx_updated_while_sync = true;
+            }
         },
     );
     HIDX_STATE.index(&hour_key_struct);
@@ -8304,7 +8538,19 @@ fn repair_cidx_path(camera_path: &Path, writer_id: &str) -> String {
     path_string(&camera_path.join(filename))
 }
 
+fn repair_scan_permit() -> crate::NativeIoGatewayPermit<'static> {
+    // Repair walks whole volume trees; every directory/file scan batch takes a
+    // RepairBackground permit so the walk yields to live archive/index IO.
+    crate::NATIVE_IO_GATEWAY.acquire(
+        crate::NativeIoGatewayClass::RepairBackground,
+        "",
+        1,
+        std::ptr::null(),
+    )
+}
+
 fn list_child_dirs(path: &Path) -> Result<Vec<(String, PathBuf)>, String> {
+    let _io_permit = repair_scan_permit();
     let entries = fs::read_dir(path)
         .map_err(|error| format!("read_dir_failed:{}:{error}", path_string(path)))?;
     let mut result = Vec::new();
@@ -8352,6 +8598,7 @@ fn list_hour_dirs(camera_path: &Path) -> Result<Vec<(String, PathBuf)>, String> 
 }
 
 fn list_matching_files(path: &Path, predicate: fn(&str) -> bool) -> Result<Vec<PathBuf>, String> {
+    let _io_permit = repair_scan_permit();
     let entries = fs::read_dir(path)
         .map_err(|error| format!("read_dir_failed:{}:{error}", path_string(path)))?;
     let mut result = Vec::new();
@@ -8376,6 +8623,7 @@ fn list_matching_files(path: &Path, predicate: fn(&str) -> bool) -> Result<Vec<P
 
 fn list_segment_files(hour_path: &Path) -> Result<Vec<RepairFileSegment>, String> {
     let mut result = Vec::new();
+    let _io_permit = repair_scan_permit();
     for path in list_matching_files(hour_path, is_segment_filename)? {
         let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
             continue;
@@ -8426,6 +8674,7 @@ fn list_segment_files(hour_path: &Path) -> Result<Vec<RepairFileSegment>, String
 }
 
 fn read_repair_fmp4_metadata(path: &Path, file_len: u64) -> Result<RepairFileMp4Metadata, String> {
+    let _io_permit = repair_scan_permit();
     if file_len == 0 {
         return Err("repair_fmp4_empty_file".to_string());
     }
@@ -8905,7 +9154,8 @@ fn hidx_hour_snapshot(
     let _hidx_guard = hidx_lock.lock().unwrap();
 
     {
-        prune_state(now);
+        // Throttled: an unthrottled prune here cost four full-domain walks per hour-read.
+        maybe_prune_state(now);
         remember_camera_cidx_identity_for_key(
             &camera_key,
             &volume_id,
@@ -8953,7 +9203,7 @@ fn hidx_hour_snapshot(
         };
     }
 
-    match load_hidx_hour_from_file(&hidx_path) {
+    match load_hidx_hour_from_file(&volume_id, &hidx_path) {
         Ok(Some(loaded)) => {
             let current = HIDX_STATE
                 .entry(&key)
@@ -9457,6 +9707,11 @@ fn install_empty_hidx_baseline_hour(
             if hour.dirty_hidx && hour.hidx_syncing {
                 hour.hidx_updated_while_sync = true;
             }
+            // Parity with the historical fresh-hour branch: an empty hour whose baseline
+            // read FAILED is not synced (KnownMissing is — empty actual == missing file).
+            if hour.segments.is_empty() && hour.generation == 0 {
+                hour.disk_synced = disk_baseline == DiskBaselineState::KnownMissing;
+            }
             hour.disk_mirror = None;
         },
     );
@@ -9489,7 +9744,7 @@ fn ensure_hidx_disk_baseline_known(
     let loaded = if hidx_path.is_empty() {
         Err("missing_hidx_path".to_string())
     } else {
-        load_hidx_hour_from_file(&hidx_path)
+        load_hidx_hour_from_file(&volume_id, &hidx_path)
     };
 
     if !hour_needs_disk_read(&key) {
@@ -9646,9 +9901,8 @@ fn mark_segments(
     let mut duplicate = 0_u64;
 
     let durable_projection_changed = status == SegmentStatus::Deleted;
-    let summary = if let Some(entry) = HIDX_STATE.entry(&key) {
-        let mut hour_guard = entry.lock().unwrap();
-        let hour = &mut *hour_guard;
+    let segment_ids_len = segment_ids.len() as u64;
+    let summary = HIDX_STATE.with_existing_entry_mut(&key, |hour| {
         let needs_hidx_baseline = durable_projection_changed
             && segment_ids.iter().any(|segment_id| {
                 hour.segments
@@ -9690,11 +9944,11 @@ fn mark_segments(
             }
             hour.updated_ms = now;
         }
-        Some((hour.volume_root.clone(), hour_summary(hour)))
-    } else {
-        missing = missing.saturating_add(segment_ids.len() as u64);
-        None
-    };
+        (hour.volume_root.clone(), hour_summary(hour))
+    });
+    if summary.is_none() {
+        missing = missing.saturating_add(segment_ids_len);
+    }
 
     if durable_projection_changed {
         if let Some((volume_root, summary)) = summary {
@@ -10267,7 +10521,15 @@ fn hidx_byterange_term<'a>(env: Env<'a>, range: &HidxByteRange) -> NifResult<Ter
         .map_put("length", range.length)
 }
 
-fn load_hidx_hour_from_file(path: &str) -> Result<Option<LoadedHidxHour>, String> {
+fn load_hidx_hour_from_file(volume_id: &str, path: &str) -> Result<Option<LoadedHidxHour>, String> {
+    // Baseline cold-load reads go through the gateway (IndexRead) like every other disk
+    // touch: after a restart hundreds of these can queue at once on cold caches.
+    let _io_permit = crate::NATIVE_IO_GATEWAY.acquire(
+        crate::NativeIoGatewayClass::IndexRead,
+        volume_id,
+        1,
+        std::ptr::null(),
+    );
     let body = match fs::read(path) {
         Ok(body) => body,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -12136,32 +12398,56 @@ fn enforce_hidx_cache_limits(now: i64, config: ActualIndexTtlConfig) {
     if max_entries == 0 && max_bytes == 0 {
         return;
     }
-    loop {
-        let aggregates = collect_hidx_domain_aggregates(now);
-        if !limit_exceeded(
-            hidx_cache_entry_count(&aggregates),
-            hidx_cache_memory_bytes(&aggregates),
-            max_entries,
-            max_bytes,
-        ) {
-            break;
-        }
+    // ONE aggregates pass; every eviction subtracts what it freed instead of re-walking the
+    // whole domain per evicted entry.
+    let aggregates = collect_hidx_domain_aggregates(now);
+    let mut entries = hidx_cache_entry_count(&aggregates);
+    let mut bytes = hidx_cache_memory_bytes(&aggregates);
+    while limit_exceeded(entries, bytes, max_entries, max_bytes) {
         let Some(key) = hidx_cache_evict_candidate(now) else {
             break;
         };
-        // Drop the mirror first if there is one; only a mirror-less entry is evicted
-        // whole (same two-step relief as the historical map pair).
+        // Drop the mirror first if there is one; only a mirror-less entry is evicted whole
+        // (same two-step relief as the historical map pair). BOTH steps re-verify
+        // evictability under the entry lock: a commit that dirtied the hour after the
+        // candidate scan must not lose its mirror (diff base) or the whole entry.
+        let mut freed_entries = 0_u64;
+        let mut freed_bytes = 0_u64;
         let dropped_mirror = HIDX_STATE.entry(&key).is_some_and(|entry| {
             let mut hour = entry.lock().unwrap();
-            let had_mirror = hour.disk_mirror.is_some();
-            if had_mirror {
-                hour.disk_mirror = None;
+            let evictable_mirror = hour
+                .disk_mirror
+                .as_ref()
+                .is_some_and(|mirror| hidx_disk_mirror_pair_evictable(&hour, mirror, now));
+            if evictable_mirror {
+                if let Some(mirror) = hour.disk_mirror.take() {
+                    freed_entries = 1;
+                    freed_bytes = hidx_disk_mirror_heap_bytes(&mirror);
+                }
             }
-            had_mirror
+            evictable_mirror
         });
         if !dropped_mirror {
-            remove_hidx_actual_and_mirror(&key);
+            let estimate = HIDX_STATE.entry(&key).map(|entry| {
+                let hour = entry.lock().unwrap();
+                hour_key_heap_bytes(&key).saturating_add(hour_state_heap_bytes(&hour))
+            });
+            let removed = HIDX_STATE.remove_if(&key, |hour| {
+                hour.disk_mirror.is_none() && hidx_actual_head_expired(hour, now)
+            });
+            if !removed {
+                // The candidate stopped being evictable mid-flight; the rescan would pick
+                // it again only if it re-qualifies. Stop this round instead of spinning.
+                break;
+            }
+            freed_entries = 1;
+            freed_bytes = estimate.unwrap_or(0);
         }
+        if freed_entries == 0 && freed_bytes == 0 {
+            break;
+        }
+        entries = entries.saturating_sub(freed_entries);
+        bytes = bytes.saturating_sub(freed_bytes);
     }
 }
 
@@ -12199,19 +12485,18 @@ fn enforce_cidx_cache_limits(config: ActualIndexTtlConfig) {
     if max_entries == 0 && max_bytes == 0 {
         return;
     }
-    loop {
-        let aggregates = collect_cidx_domain_aggregates(0);
-        if !limit_exceeded(
-            cidx_cache_entry_count(&aggregates),
-            cidx_cache_memory_bytes(&aggregates),
-            max_entries,
-            max_bytes,
-        ) {
+    let aggregates = collect_cidx_domain_aggregates(0);
+    let mut entries = cidx_cache_entry_count(&aggregates);
+    let mut bytes = cidx_cache_memory_bytes(&aggregates);
+    while limit_exceeded(entries, bytes, max_entries, max_bytes) {
+        let Some((freed_entries, freed_bytes)) = evict_one_cidx_camera_pair() else {
+            break;
+        };
+        if freed_entries == 0 && freed_bytes == 0 {
             break;
         }
-        if !evict_one_cidx_camera_pair() {
-            break;
-        }
+        entries = entries.saturating_sub(freed_entries);
+        bytes = bytes.saturating_sub(freed_bytes);
     }
 }
 
@@ -12273,7 +12558,7 @@ fn combined_cache_limit(primary: u64, secondary: u64) -> u64 {
     }
 }
 
-fn evict_one_cidx_camera_pair() -> bool {
+fn evict_one_cidx_camera_pair() -> Option<(u64, u64)> {
     let mut best: Option<(i64, i64, CameraKey)> = None;
     for (camera_key, entry) in CIDX_STATE.snapshot() {
         let camera = entry.lock().unwrap();
@@ -12289,20 +12574,38 @@ fn evict_one_cidx_camera_pair() -> bool {
         }
     }
 
-    let Some((_first, _second, camera_key)) = best else {
-        return false;
-    };
+    let (_first, _second, camera_key) = best?;
 
-    // Re-check right before removal: a commit may have dirtied the camera since the scan.
-    // (remove() marks the entry evicted under its lock, so a racing writer that already
-    // cloned the Arc retries into a fresh entry instead of losing its update.)
-    let still_evictable = CIDX_STATE
-        .entry(&camera_key)
-        .is_some_and(|entry| cidx_camera_pair_evictable(&entry.lock().unwrap()));
-    if still_evictable {
-        remove_cidx_actual_and_mirror(&camera_key);
+    let estimate = CIDX_STATE.entry(&camera_key).map(|entry| {
+        let camera = entry.lock().unwrap();
+        let mirror_hours = camera
+            .disk_mirror
+            .as_ref()
+            .map(|mirror| mirror.hours.len() as u64)
+            .unwrap_or(0);
+        let mirror_bytes = camera
+            .disk_mirror
+            .as_ref()
+            .map(cidx_disk_mirror_heap_bytes)
+            .unwrap_or(0);
+        (
+            (camera.hours.len() as u64).saturating_add(mirror_hours),
+            camera_key_heap_bytes(&camera_key)
+                .saturating_add(camera_state_heap_bytes(&camera))
+                .saturating_add(mirror_bytes),
+        )
+    });
+
+    // Atomic re-check + removal: the evictability predicate is verified under the entry
+    // lock together with the tombstone, so a commit dirtying the camera after the scan
+    // makes the removal a no-op instead of discarding its update.
+    if CIDX_STATE.remove_if(&camera_key, cidx_camera_pair_evictable) {
+        Some(estimate.unwrap_or((0, 0)))
+    } else {
+        // Stopped being evictable mid-flight: report zero progress so the caller stops
+        // instead of spinning on the same candidate.
+        Some((0, 0))
     }
-    true
 }
 
 fn compact_materialized_deleted_hours() {
@@ -12340,13 +12643,9 @@ fn compact_camera_materialized_deleted_hours(
 }
 
 fn prune_empty_clean_camera(camera_key: &CameraKey) {
-    let should_remove = CIDX_STATE.entry(camera_key).is_some_and(|entry| {
-        let camera = entry.lock().unwrap();
+    CIDX_STATE.remove_if(camera_key, |camera| {
         camera.hours.is_empty() && camera.deleted_hours.is_empty() && !camera.dirty_cidx
     });
-    if should_remove {
-        remove_cidx_actual_and_mirror(camera_key);
-    }
 }
 
 fn hidx_actual_clean_evictable(hour: &ActualHourState) -> bool {
@@ -12390,9 +12689,21 @@ fn limit_exceeded(entries: u64, bytes: u64, max_entries: u64, max_bytes: u64) ->
 }
 
 fn prune_state(now: i64) {
-    prune_known_absent_hidx(now);
-    prune_hidx_actual_head(now);
-    prune_hidx_disk_mirror(now);
+    // One fused walk instead of three: each entry is inspected once and removed when ANY
+    // prune condition holds (all three verified atomically under the entry lock).
+    for (key, _entry) in HIDX_STATE.snapshot() {
+        HIDX_STATE.remove_if(&key, |hour| {
+            hidx_actual_head_expired(hour, now)
+                || (hour.deleted
+                    && !hour.dirty_hidx
+                    && hour.disk_synced
+                    && is_expired(hour.expires_at_ms, now))
+                || hour.disk_mirror.as_ref().is_some_and(|mirror| {
+                    is_expired(mirror.expires_at_ms, now)
+                        && hidx_disk_mirror_pair_evictable(hour, mirror, now)
+                })
+        });
+    }
     prune_cidx_disk_mirror(now);
 }
 
@@ -12409,62 +12720,19 @@ fn maybe_prune_state(now: i64) {
     }
 }
 
-fn prune_hidx_actual_head(now: i64) {
-    for (key, entry) in HIDX_STATE.snapshot() {
-        let expired = hidx_actual_head_expired(&entry.lock().unwrap(), now);
-        if expired {
-            remove_hidx_actual_and_mirror(&key);
-        }
-    }
-}
-
-fn prune_known_absent_hidx(now: i64) {
-    for (key, entry) in HIDX_STATE.snapshot() {
-        let expired = {
-            let hour = entry.lock().unwrap();
-            hour.deleted
-                && !hour.dirty_hidx
-                && hour.disk_synced
-                && is_expired(hour.expires_at_ms, now)
-        };
-        if expired {
-            remove_hidx_actual_and_mirror(&key);
-        }
-    }
-}
-
 fn hidx_actual_head_expired(hour: &ActualHourState, now: i64) -> bool {
     hour.is_head && is_expired(hour.expires_at_ms, now) && hidx_actual_clean_evictable(hour)
 }
 
-fn prune_hidx_disk_mirror(now: i64) {
-    for (key, entry) in HIDX_STATE.snapshot() {
-        let expired = {
-            let hour = entry.lock().unwrap();
-            hour.disk_mirror.as_ref().is_some_and(|mirror| {
-                is_expired(mirror.expires_at_ms, now)
-                    && hidx_disk_mirror_pair_evictable(&hour, mirror, now)
-            })
-        };
-        if expired {
-            remove_hidx_actual_and_mirror(&key);
-        }
-    }
-}
-
 fn prune_cidx_disk_mirror(now: i64) {
-    for (key, entry) in CIDX_STATE.snapshot() {
-        let expired = {
-            let camera = entry.lock().unwrap();
+    for (key, _entry) in CIDX_STATE.snapshot() {
+        CIDX_STATE.remove_if(&key, |camera| {
             !camera.dirty_cidx
                 && camera
                     .disk_mirror
                     .as_ref()
                     .is_some_and(|mirror| is_expired(mirror.expires_at_ms, now))
-        };
-        if expired {
-            remove_cidx_actual_and_mirror(&key);
-        }
+        });
     }
 }
 
@@ -12742,7 +13010,9 @@ mod tests {
 
     #[test]
     fn cidx_recovery_hint_journal_can_be_disabled() {
-        let _guard = ACTUAL_INDEX_STATE_TEST_LOCK.lock().unwrap();
+        let _guard = ACTUAL_INDEX_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _flag_guard = RecoveryHintEnabledGuard::set(false);
         let suffix = next_generation();
         let volume_root_path =
@@ -12965,6 +13235,11 @@ mod tests {
 
     #[test]
     fn hidx_materializer_selects_oldest_dirty_hours_first() {
+        // Serialized: these ancient-updated_ms dirty hours would otherwise be picked up by a
+        // concurrently running hidx_materialize_pending from another test.
+        let _guard = ACTUAL_INDEX_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let suffix = next_generation();
         let volume_id = format!("test-volume-{suffix}");
         let newest = HourKey {
@@ -13012,6 +13287,9 @@ mod tests {
 
     #[test]
     fn dirty_unknown_baseline_hour_is_materialization_candidate() {
+        let _guard = ACTUAL_INDEX_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // With deferred baseline loading, the commit leaves durable hours with an Unknown
         // baseline and no disk mirror. The materializer must still select them (so it can
         // cold-load the baseline and sync), otherwise a committed segment would never reach
@@ -13063,6 +13341,7 @@ mod tests {
                 generation: 1,
                 dirty_cidx: true,
                 updated_while_materializing: true,
+                materializing: false,
                 evicted: false,
                 disk_generation: 0,
                 disk_header: None,
@@ -13166,7 +13445,7 @@ mod tests {
         body.extend_from_slice(&segment_frame);
         std::fs::write(&path, body).unwrap();
 
-        let loaded = load_hidx_hour_from_file(path.to_str().unwrap())
+        let loaded = load_hidx_hour_from_file("test-volume", path.to_str().unwrap())
             .unwrap()
             .unwrap();
 
@@ -13392,7 +13671,9 @@ mod tests {
 
     #[test]
     fn hidx_materializer_processes_dirty_hour_with_same_generation_as_disk() {
-        let _guard = ACTUAL_INDEX_STATE_TEST_LOCK.lock().unwrap();
+        let _guard = ACTUAL_INDEX_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let suffix = next_generation();
         let test_updated_ms = i64::MIN / 2;
         let volume_root_path =
@@ -13541,6 +13822,7 @@ mod tests {
                     generation: 7,
                     dirty_cidx: true,
                     updated_while_materializing: true,
+                    materializing: false,
                     evicted: false,
                     disk_generation: 7,
                     disk_header: Some(cidx_header.clone()),
@@ -13597,7 +13879,9 @@ mod tests {
 
     #[test]
     fn hidx_materialized_ack_uses_sync_flag_for_mirror_decision() {
-        let _guard = ACTUAL_INDEX_STATE_TEST_LOCK.lock().unwrap();
+        let _guard = ACTUAL_INDEX_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let suffix = next_generation();
         let key = HourKey {
             volume_id: format!("test-volume-{suffix}"),
@@ -13616,7 +13900,7 @@ mod tests {
             hidx_path: "/tmp/test/cam/2026/06/26/14/.hour_index.hidx".to_string(),
             generation: written_header.generation,
             header: written_header.clone(),
-            segments: HashMap::new(),
+            segments: Arc::new(HashMap::new()),
             bytes: 0,
             loaded_at_ms: 0,
             updated_ms: 0,
@@ -13710,6 +13994,7 @@ mod tests {
             generation: 42,
             dirty_cidx: true,
             updated_while_materializing: true,
+            materializing: false,
             evicted: false,
             disk_generation: 42,
             disk_header: Some(crate::cidx_empty_header()),
@@ -13777,6 +14062,7 @@ mod tests {
                     generation: 43,
                     dirty_cidx: true,
                     updated_while_materializing: true,
+                    materializing: false,
                     evicted: false,
                     disk_generation: 42,
                     disk_header: Some(crate::cidx_empty_header()),
@@ -13826,6 +14112,12 @@ mod tests {
 
     #[test]
     fn segment_commit_defers_hidx_seq_until_baseline_loaded() {
+        // Serialized: a concurrently running hidx_materialize_pending (from another test)
+        // may select this dirty Unknown-baseline hour, cold-load its (missing) baseline and
+        // assign the seq this test asserts is still deferred.
+        let _guard = ACTUAL_INDEX_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let suffix = next_generation();
         let volume_id = format!("test-volume-{suffix}");
         let camera = format!("test-camera-{suffix}");
@@ -14161,6 +14453,7 @@ mod tests {
                 generation: 42,
                 dirty_cidx: false,
                 updated_while_materializing: false,
+                materializing: false,
                 evicted: false,
                 disk_generation: 42,
                 disk_header: Some(header),
@@ -14214,6 +14507,7 @@ mod tests {
             generation: 0,
             dirty_cidx: false,
             updated_while_materializing: false,
+            materializing: false,
             evicted: false,
             disk_generation: 0,
             disk_header: None,
@@ -14285,6 +14579,7 @@ mod tests {
             generation: 0,
             dirty_cidx: false,
             updated_while_materializing: false,
+            materializing: false,
             evicted: false,
             disk_generation: 0,
             disk_header: None,
@@ -14383,6 +14678,7 @@ mod tests {
             generation: 0,
             dirty_cidx: false,
             updated_while_materializing: false,
+            materializing: false,
             evicted: false,
             disk_generation: 0,
             disk_header: None,
@@ -14660,6 +14956,7 @@ mod tests {
                 generation: 42,
                 dirty_cidx: true,
                 updated_while_materializing: true,
+                materializing: false,
                 evicted: false,
                 disk_generation: 0,
                 disk_header: None,
@@ -14800,6 +15097,7 @@ mod tests {
                 generation: 42,
                 dirty_cidx: false,
                 updated_while_materializing: false,
+                materializing: false,
                 evicted: false,
                 disk_generation: 42,
                 disk_header: Some(crate::cidx_empty_header()),

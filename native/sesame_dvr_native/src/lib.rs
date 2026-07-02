@@ -164,6 +164,8 @@ const NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT_ENV: &str =
     "SESAME_DVR_NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT";
 const NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT_ENV: &str =
     "SESAME_DVR_NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT";
+const NATIVE_IO_GATEWAY_INDEX_READ_WEIGHT_ENV: &str =
+    "SESAME_DVR_NATIVE_IO_GATEWAY_INDEX_READ_WEIGHT";
 const NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT_ENV: &str =
     "SESAME_DVR_NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT";
 const NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT_ENV: &str =
@@ -181,6 +183,7 @@ const NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_DEFAULT: usize = 8 * 1024 * 10
 const NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT_DEFAULT: usize = 16;
 const NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT_DEFAULT: usize = 4;
 const NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT_DEFAULT: usize = 3;
+const NATIVE_IO_GATEWAY_INDEX_READ_WEIGHT_DEFAULT: usize = 2;
 const NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT_DEFAULT: usize = 2;
 const NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT_DEFAULT: usize = 1;
 const NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_DEFAULT: usize = 1;
@@ -317,6 +320,8 @@ static NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT: AtomicUsize =
     AtomicUsize::new(NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT_DEFAULT);
 static NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT: AtomicUsize =
     AtomicUsize::new(NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT_DEFAULT);
+static NATIVE_IO_GATEWAY_INDEX_READ_WEIGHT: AtomicUsize =
+    AtomicUsize::new(NATIVE_IO_GATEWAY_INDEX_READ_WEIGHT_DEFAULT);
 static NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT: AtomicUsize =
     AtomicUsize::new(NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT_DEFAULT);
 static NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT: AtomicUsize =
@@ -352,17 +357,22 @@ enum NativeIoGatewayClass {
     ArchiveWrite,
     ArchiveCommit,
     IndexWrite,
+    // Index/baseline READS (HIDX/CIDX cold-loads): governed like every other disk touch so
+    // a burst of deferred baseline loads after a restart queues in the same ledger as
+    // segment writes instead of saturating cold spindles invisibly.
+    IndexRead,
     DeleteFile,
     DeleteDir,
     RepairBackground,
 }
 
 impl NativeIoGatewayClass {
-    fn all() -> [Self; 6] {
+    fn all() -> [Self; 7] {
         [
             Self::ArchiveWrite,
             Self::ArchiveCommit,
             Self::IndexWrite,
+            Self::IndexRead,
             Self::DeleteFile,
             Self::DeleteDir,
             Self::RepairBackground,
@@ -374,6 +384,7 @@ impl NativeIoGatewayClass {
             "archive_write" => Some(Self::ArchiveWrite),
             "archive_commit" | "archive_commit_rename" => Some(Self::ArchiveCommit),
             "index_write" => Some(Self::IndexWrite),
+            "index_read" => Some(Self::IndexRead),
             "delete_file" => Some(Self::DeleteFile),
             "delete_dir" => Some(Self::DeleteDir),
             "repair_background" => Some(Self::RepairBackground),
@@ -386,6 +397,7 @@ impl NativeIoGatewayClass {
             Self::ArchiveWrite => "archive_write",
             Self::ArchiveCommit => "archive_commit",
             Self::IndexWrite => "index_write",
+            Self::IndexRead => "index_read",
             Self::DeleteFile => "delete_file",
             Self::DeleteDir => "delete_dir",
             Self::RepairBackground => "repair_background",
@@ -703,6 +715,7 @@ fn native_io_gateway_add_class_permit(stats: &IngestStats, class: NativeIoGatewa
                 .fetch_add(1, Ordering::Relaxed);
         }
         NativeIoGatewayClass::IndexWrite
+        | NativeIoGatewayClass::IndexRead
         | NativeIoGatewayClass::DeleteFile
         | NativeIoGatewayClass::DeleteDir
         | NativeIoGatewayClass::RepairBackground => {}
@@ -732,6 +745,7 @@ fn native_io_gateway_add_class_wait(
                 .fetch_add(wait_ns, Ordering::Relaxed);
         }
         NativeIoGatewayClass::IndexWrite
+        | NativeIoGatewayClass::IndexRead
         | NativeIoGatewayClass::DeleteFile
         | NativeIoGatewayClass::DeleteDir
         | NativeIoGatewayClass::RepairBackground => {}
@@ -1541,6 +1555,9 @@ fn native_io_gateway_class_weight(class: NativeIoGatewayClass) -> usize {
         NativeIoGatewayClass::IndexWrite => {
             native_io_gateway_weight_value(&NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT)
         }
+        NativeIoGatewayClass::IndexRead => {
+            native_io_gateway_weight_value(&NATIVE_IO_GATEWAY_INDEX_READ_WEIGHT)
+        }
         NativeIoGatewayClass::DeleteFile => {
             native_io_gateway_weight_value(&NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT)
         }
@@ -1737,6 +1754,7 @@ fn native_io_gateway_phase_buckets(
             Some(&*NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_PHASE_BUCKETS)
         }
         NativeIoGatewayClass::IndexWrite
+        | NativeIoGatewayClass::IndexRead
         | NativeIoGatewayClass::DeleteFile
         | NativeIoGatewayClass::DeleteDir
         | NativeIoGatewayClass::RepairBackground => None,
@@ -3641,13 +3659,21 @@ pub(crate) struct CidxPatchResult {
 pub(crate) fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPatchResult, Atom> {
     let mut header = match request.disk_header {
         Some(header) => header,
-        None => cidx_read_header_or_create(&request.path).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                atoms::eio()
-            } else {
-                atoms::einval()
-            }
-        })?,
+        None => {
+            let _read_permit = NATIVE_IO_GATEWAY.acquire(
+                NativeIoGatewayClass::IndexRead,
+                &request._volume_id,
+                CIDX_HEADER_SIZE,
+                std::ptr::null(),
+            );
+            cidx_read_header_or_create(&request.path).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    atoms::eio()
+                } else {
+                    atoms::einval()
+                }
+            })?
+        }
     };
     let original_header = header.clone();
     let original_capacity = header.capacity;
@@ -3893,7 +3919,18 @@ fn cidx_read_header(path: &str) -> std::io::Result<CidxHeader> {
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid cidx"))
 }
 
-pub(crate) fn cidx_load_snapshot(path: &str) -> Result<Option<CidxSnapshot>, String> {
+pub(crate) fn cidx_load_snapshot(
+    volume_id: &str,
+    path: &str,
+) -> Result<Option<CidxSnapshot>, String> {
+    // Baseline cold-load reads go through the gateway (IndexRead) like every other disk
+    // touch: after a restart hundreds of these can queue at once on cold caches.
+    let _io_permit = NATIVE_IO_GATEWAY.acquire(
+        NativeIoGatewayClass::IndexRead,
+        volume_id,
+        CIDX_HEADER_SIZE,
+        std::ptr::null(),
+    );
     let header = match cidx_read_header(path) {
         Ok(header) => header,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -25149,6 +25186,14 @@ fn native_io_gateway_config() -> NativeIoGatewayConfig {
                 NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_ENV,
                 NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_DEFAULT,
             ),
+        );
+        NATIVE_IO_GATEWAY_INDEX_READ_WEIGHT.store(
+            env_usize(
+                NATIVE_IO_GATEWAY_INDEX_READ_WEIGHT_ENV,
+                NATIVE_IO_GATEWAY_INDEX_READ_WEIGHT_DEFAULT,
+            )
+            .max(1),
+            Ordering::Relaxed,
         );
     }
 

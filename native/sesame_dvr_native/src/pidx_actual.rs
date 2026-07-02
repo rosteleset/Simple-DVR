@@ -2545,7 +2545,7 @@ fn load_cidx_hour_summaries(
     }
 
     let cidx_path = camera_cidx_path(volume_root, camera, writer_id);
-    let Ok(Some(snapshot)) = crate::cidx_load_snapshot(&cidx_path) else {
+    let Ok(Some(snapshot)) = crate::cidx_load_snapshot(volume_id, &cidx_path) else {
         return summaries;
     };
 
