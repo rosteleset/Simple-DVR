@@ -6724,13 +6724,17 @@ fn mark_cidx_materialized_job(job: &CidxMaterializeJob, result: CidxPatchResult)
     let disk_header = result.disk_header.clone();
 
     with_actual_ownership_measured(vec![key.clone()], Vec::new(), || {
-        let detached = {
-            let mut state = CIDX_STATE.lock().unwrap();
-            state.cameras.remove(&key).map(|camera_state| {
-                let previous_mirror = state.cidx_disk_mirror.remove(&key);
-                (camera_state, previous_mirror)
-            })
-        };
+        // The whole ack runs under ONE continuous state guard. The historical version
+        // detached the camera (remove -> compute with the lock released -> reinsert)
+        // because the mirror rebuild used to deep-copy every hour summary; that left a
+        // window where map scans (stats, latest-by-camera reads) transiently saw the
+        // camera missing. The rebuild is now an O(changed-hours) in-place Arc delta, so
+        // holding the guard throughout is cheap and the camera never disappears mid-ack.
+        let mut state = CIDX_STATE.lock().unwrap();
+        let detached = state.cameras.remove(&key).map(|camera_state| {
+            let previous_mirror = state.cidx_disk_mirror.remove(&key);
+            (camera_state, previous_mirror)
+        });
         let Some((mut camera_state, previous_mirror)) = detached else {
             return false;
         };
@@ -6757,7 +6761,6 @@ fn mark_cidx_materialized_job(job: &CidxMaterializeJob, result: CidxPatchResult)
             Some(written_mirror)
         };
 
-        let mut state = CIDX_STATE.lock().unwrap();
         state.cameras.insert(key.clone(), camera_state);
 
         if let Some(mirror) = mirror_after_ack {
