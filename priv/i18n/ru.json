@@ -74,6 +74,7 @@
     "archiveTimeline": "Архивный таймлайн",
     "archiveTimelineSummary": "{ranges} диапазон(ов), пропусков видно {gaps}, видно {viewStart} - {viewEnd} (весь архив {archiveStart} - {archiveEnd}){reason}",
     "archiveUnavailable": "Архив недоступен",
+    "archiveFreshPill": "архив свежий",
     "archiveWritingPill": "archive writing",
     "authorization": "Авторизация",
     "audioCodecAac": "Транскодировать в AAC",

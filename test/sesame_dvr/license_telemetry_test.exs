@@ -47,7 +47,7 @@ defmodule SesameDvr.LicenseTelemetryTest do
                restarting: false,
                effectiveIngestProducer: "ffmpeg_nif",
                onvifStatus: "on",
-               archiveStatus: %{writing: true, reason: nil}
+               archiveStatus: %{archiveFresh: true, activeWriting: true, reason: nil}
              },
              %{
                name: "cam-problem",
@@ -59,7 +59,11 @@ defmodule SesameDvr.LicenseTelemetryTest do
                restarting: true,
                effectiveIngestProducer: "ffmpeg_nif",
                onvifStatus: "err",
-               archiveStatus: %{writing: false, reason: "archive_stale"}
+               archiveStatus: %{
+                 archiveFresh: false,
+                 activeWriting: false,
+                 reason: "archive_stale"
+               }
              }
            ]}
       )

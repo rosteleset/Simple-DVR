@@ -74,6 +74,7 @@
     "archiveTimeline": "Archive timeline",
     "archiveTimelineSummary": "{ranges} range(s), visible gaps {gaps}, visible {viewStart} - {viewEnd} (full archive {archiveStart} - {archiveEnd}){reason}",
     "archiveUnavailable": "Archive unavailable",
+    "archiveFreshPill": "archive fresh",
     "archiveWritingPill": "archive writing",
     "authorization": "Authorization",
     "audioCodecAac": "Transcode to AAC",

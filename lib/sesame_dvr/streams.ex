@@ -15,6 +15,7 @@ defmodule SesameDvr.Streams do
   alias SesameDvr.Config.RetentionDuration
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Writer
+  alias SesameDvr.DiskFlowMetrics
   alias SesameDvr.EdgeAgents
   alias SesameDvr.EventLogStore
   alias SesameDvr.Failover.Feature, as: FailoverFeature
@@ -1294,12 +1295,14 @@ defmodule SesameDvr.Streams do
 
     latest_unix = latest_entry_unix(latest_entry)
     current_write = current_archive_write(config, camera, runtime, active_writes)
+    active_writing = active_archive_writing?(camera, runtime, config)
 
     if not archive_enabled?(camera) do
       %{
         enabled: false,
         liveBuffer: true,
-        writing: false,
+        archiveFresh: false,
+        activeWriting: false,
         latestUnix: latest_unix,
         lagSeconds: nil,
         staleAfterSeconds: nil,
@@ -1319,7 +1322,8 @@ defmodule SesameDvr.Streams do
         ffprobe_summary,
         latest_entry,
         latest_unix,
-        current_write
+        current_write,
+        active_writing
       )
     end
   end
@@ -1330,20 +1334,21 @@ defmodule SesameDvr.Streams do
          ffprobe_summary,
          latest_entry,
          latest_unix,
-         current_write
+         current_write,
+         active_writing
        ) do
     now_unix = System.system_time(:second)
     lag_seconds = if latest_unix, do: max(now_unix - latest_unix, 0)
     stale_after_seconds = archive_stale_after_seconds(config, ffprobe_summary, latest_unix)
 
-    writing =
+    archive_fresh =
       runtime.running == true and
         (indexed_archive_fresh?(lag_seconds, stale_after_seconds) or
            recent_live_ingest_activity?(runtime, now_unix))
 
     problem =
       archive_problem(
-        writing,
+        archive_fresh,
         runtime,
         latest_unix,
         lag_seconds,
@@ -1354,7 +1359,8 @@ defmodule SesameDvr.Streams do
     %{
       enabled: true,
       liveBuffer: false,
-      writing: writing,
+      archiveFresh: archive_fresh,
+      activeWriting: active_writing,
       latestUnix: latest_unix,
       lagSeconds: lag_seconds,
       staleAfterSeconds: stale_after_seconds,
@@ -1376,6 +1382,22 @@ defmodule SesameDvr.Streams do
 
   defp indexed_archive_fresh?(_lag_seconds, _stale_after_seconds), do: false
 
+  defp active_archive_writing?(%Camera{name: name} = camera, runtime, %Config{} = config) do
+    archive_enabled?(camera) and Map.get(runtime, :running) == true and
+      (DiskFlowMetrics.archive_writing?(name, archive_writing_stale_ms(config)) or
+         recent_archive_ingest_activity?(runtime, System.system_time(:millisecond)))
+  end
+
+  defp archive_writing_stale_ms(%Config{} = config) do
+    segment_ms =
+      case config.segment_duration do
+        value when is_number(value) and value > 0 -> round(value * 1_000)
+        _other -> 4_000
+      end
+
+    max(@live_ingest_activity_window_ms, segment_ms * 3)
+  end
+
   defp recent_live_ingest_activity?(runtime, now_unix) when is_map(runtime) do
     stats = Map.get(runtime, :ingest_stats) || Map.get(runtime, "ingest_stats") || %{}
     last_packet_unix_ms = stat_int(stats, :lastPacketUnixMs)
@@ -1387,9 +1409,58 @@ defmodule SesameDvr.Streams do
 
   defp recent_live_ingest_activity?(_runtime, _now_unix), do: false
 
+  defp recent_archive_ingest_activity?(runtime, now_ms) when is_map(runtime) do
+    stats = Map.get(runtime, :ingest_stats) || Map.get(runtime, "ingest_stats") || %{}
+
+    recent_live_ingest_activity_ms?(stats, now_ms) and archive_output_mode?(stats) and
+      not stat_truthy?(stats, :archiveWritesSuppressed) and archive_write_observed?(stats)
+  end
+
+  defp recent_archive_ingest_activity?(_runtime, _now_ms), do: false
+
+  defp recent_live_ingest_activity_ms?(stats, now_ms) when is_map(stats) do
+    last_packet_unix_ms = stat_int(stats, :lastPacketUnixMs)
+
+    is_integer(last_packet_unix_ms) and last_packet_unix_ms > 0 and
+      now_ms - last_packet_unix_ms <= @live_ingest_activity_window_ms and
+      ingest_processed_packets?(stats)
+  end
+
   defp ingest_processed_packets?(stats) do
     Enum.any?([:packetsTotal, :bytesIn, :writePacketNs], &(stat_int(stats, &1) > 0))
   end
+
+  defp archive_output_mode?(stats) do
+    stat_string(stats, :outputMode) in ["archive_fmp4_direct"]
+  end
+
+  defp archive_write_observed?(stats) do
+    Enum.any?(
+      [:directOutputWriteBytes, :directFileWriteBytes, :archiveCommitEvents, :directSegmentOpens],
+      &(stat_int(stats, &1) > 0)
+    )
+  end
+
+  defp stat_truthy?(stats, key) when is_map(stats) do
+    case Map.get(stats, key) || Map.get(stats, Atom.to_string(key)) do
+      true -> true
+      value when is_integer(value) -> value != 0
+      value when is_binary(value) -> String.downcase(value) in ["1", "true", "yes", "on"]
+      _other -> false
+    end
+  end
+
+  defp stat_truthy?(_stats, _key), do: false
+
+  defp stat_string(stats, key) when is_map(stats) do
+    case Map.get(stats, key) || Map.get(stats, Atom.to_string(key)) do
+      value when is_binary(value) -> value
+      value when is_atom(value) -> Atom.to_string(value)
+      _other -> nil
+    end
+  end
+
+  defp stat_string(_stats, _key), do: nil
 
   defp stat_int(stats, key) when is_map(stats) and is_atom(key) do
     case Map.get(stats, key) || Map.get(stats, Atom.to_string(key)) do

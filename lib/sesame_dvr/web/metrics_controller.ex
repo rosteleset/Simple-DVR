@@ -96,7 +96,7 @@ defmodule SesameDvr.Web.MetricsController do
       metric(
         "sesame_dvr_stream_archive_writing",
         "gauge",
-        "Whether the stream archive is currently receiving fresh segments.",
+        "Whether the stream is actively writing archive output.",
         stream_samples(streams, server_id, &archive_writing_metric/1)
       ),
       metric(
@@ -268,7 +268,7 @@ defmodule SesameDvr.Web.MetricsController do
   defp boolean_metric(stream, key), do: if(map_get(stream, key) == true, do: 1, else: 0)
 
   defp archive_writing_metric(stream) do
-    if stream |> map_get(:archiveStatus) |> map_get(:writing), do: 1, else: 0
+    if stream |> map_get(:archiveStatus) |> map_get(:activeWriting), do: 1, else: 0
   end
 
   defp client_counts_by_stream do

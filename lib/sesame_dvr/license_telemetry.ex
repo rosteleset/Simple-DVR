@@ -192,7 +192,7 @@ defmodule SesameDvr.LicenseTelemetry do
     Enum.count(streams, fn stream ->
       stream
       |> value(:archiveStatus)
-      |> value(:writing) == true
+      |> value(:activeWriting) == true
     end)
   end
 

@@ -5587,7 +5587,7 @@
         stream.effectiveIngestProducer || "",
         stream.authMode || "",
         stream.authToken || "",
-        stream.archiveStatus ? (stream.archiveStatus.writing ? 1 : 0) : "",
+        stream.archiveStatus ? (archiveWriting(stream) ? 1 : 0) : "",
         stream.archiveStatus ? stream.archiveStatus.latestUnix || "" : "",
         stream.archiveStatus ? stream.archiveStatus.lagSeconds || "" : "",
         stream.archiveStatus ? stream.archiveStatus.reason || "" : "",
@@ -5973,12 +5973,12 @@
     const status = stream.archiveStatus || null;
     if (!status) return Boolean(stream.running);
     if (status.enabled === false) return Boolean(stream.running);
-    return status.writing === true;
+    return archiveFresh(stream);
   }
 
   function streamArchiveProblem(stream) {
     const status = stream && stream.archiveStatus ? stream.archiveStatus : null;
-    if (!stream || !stream.runtimeDesired || !status || status.writing || status.enabled === false) return null;
+    if (!stream || !stream.runtimeDesired || !status || archiveFresh(stream) || status.enabled === false) return null;
     return status;
   }
 
@@ -6440,7 +6440,17 @@
   }
 
   function archiveWriting(stream) {
-    return Boolean(stream.runtimeDesired && stream.archiveStatus && stream.archiveStatus.writing);
+    const status = stream && stream.archiveStatus ? stream.archiveStatus : null;
+    if (!stream || !stream.runtimeDesired || !status) return false;
+    if (typeof status.activeWriting === "boolean") return status.activeWriting;
+    return Boolean(status.writing);
+  }
+
+  function archiveFresh(stream) {
+    const status = stream && stream.archiveStatus ? stream.archiveStatus : null;
+    if (!stream || !stream.runtimeDesired || !status) return false;
+    if (typeof status.archiveFresh === "boolean") return status.archiveFresh;
+    return Boolean(status.writing);
   }
 
   function archiveConfigured(stream) {
@@ -6568,8 +6578,8 @@
   function renderArchivePill(stream) {
     const status = stream.archiveStatus || null;
     if (!stream.runtimeDesired || !status) return;
-    if (status.writing) {
-      addPill(tr("archiveWritingPill", "archive writing"), true);
+    if (archiveFresh(stream)) {
+      addPill(tr("archiveFreshPill", "archive fresh"), true);
     } else if (status.enabled === false) {
       addPill(tr("liveBufferPill", "live only"), true, tr("liveBufferTitle", "Archive is disabled; only the live buffer is kept"));
     } else {

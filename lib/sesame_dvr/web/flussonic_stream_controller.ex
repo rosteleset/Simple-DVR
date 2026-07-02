@@ -286,7 +286,7 @@ defmodule SesameDvr.Web.FlussonicStreamController do
     source = Map.get(stream, :source)
     enabled = Map.get(stream, :enabled) == true
     archive_status = Map.get(stream, :archiveStatus) || %{}
-    alive = Map.get(archive_status, :writing) == true
+    alive = Map.get(archive_status, :archiveFresh) == true
     retention_days = Map.get(stream, :retentionDays)
     segment_duration = Store.get().segment_duration
     running = Map.get(stream, :running) == true

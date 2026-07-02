@@ -2418,13 +2418,7 @@ defmodule SesameDvr.SystemMetrics do
         _other -> 4_000
       end
 
-    configured_ms =
-      case config.archive_stale_restart_after_seconds do
-        value when is_number(value) and value > 0 -> round(value * 1_000)
-        _other -> 300_000
-      end
-
-    max(configured_ms, segment_ms * 3)
+    max(@live_ingest_activity_window_ms, segment_ms * 3)
   end
 
   defp recent_live_ingest_activity?(runtime, now_ms) when is_map(runtime) do

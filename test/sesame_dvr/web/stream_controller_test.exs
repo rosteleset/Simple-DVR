@@ -126,7 +126,8 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert Map.has_key?(stream, "ffprobeSummary")
 
     assert %{
-             "writing" => false,
+             "archiveFresh" => false,
+             "activeWriting" => false,
              "latestUnix" => nil,
              "lagSeconds" => nil,
              "staleAfterSeconds" => 300
@@ -146,7 +147,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
              "ffmpegUptimeSeconds" => nil,
              "ingestProducer" => nil,
              "effectiveIngestProducer" => "ffmpeg_nif",
-             "archiveStatus" => %{"writing" => false}
+             "archiveStatus" => %{"archiveFresh" => false, "activeWriting" => false}
            } =
              Jason.decode!(show_conn.resp_body)
 
@@ -496,7 +497,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     assert %{
              "archiveStatus" => %{
-               "writing" => false,
+               "archiveFresh" => false,
                "reason" => "source_no_media_packets",
                "message" => message
              }
@@ -506,7 +507,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
     assert message =~ "ffprobe timed out"
   end
 
-  test "treats fresh live ingest activity as archive writing while index flush lags", %{
+  test "treats fresh live ingest activity as archive fresh while index flush lags", %{
     camera: camera
   } do
     now_ms = System.system_time(:millisecond)
@@ -528,7 +529,8 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     assert %{
              "archiveStatus" => %{
-               "writing" => true,
+               "archiveFresh" => true,
+               "activeWriting" => false,
                "reason" => nil,
                "message" => nil,
                "latestUnix" => nil
@@ -536,7 +538,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
            } = Jason.decode!(conn.resp_body)
   end
 
-  test "does not treat old live ingest activity as archive writing", %{camera: camera} do
+  test "does not treat old live ingest activity as archive fresh", %{camera: camera} do
     now_ms = System.system_time(:millisecond)
 
     RuntimeState.put_status(camera.name, %{
@@ -556,7 +558,7 @@ defmodule SesameDvr.Web.StreamControllerTest do
 
     assert %{
              "archiveStatus" => %{
-               "writing" => false,
+               "archiveFresh" => false,
                "reason" => "no_valid_archive_segments"
              }
            } = Jason.decode!(conn.resp_body)
