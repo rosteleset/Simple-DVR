@@ -1372,6 +1372,25 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> :unavailable
   end
 
+  def preview_intent_configure(max_workers, max_workers_per_volume \\ 1, max_retries \\ 1)
+      when is_integer(max_workers) and is_integer(max_workers_per_volume) and
+             is_integer(max_retries) do
+    case nif_preview_intent_configure(
+           max(max_workers, 1),
+           max(max_workers_per_volume, 1),
+           max(max_retries, 0)
+         ) do
+      :ok -> :ok
+      {:ok, _result} -> :ok
+      {:error, reason} -> {:error, reason}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :unavailable
+  catch
+    :exit, _reason -> :unavailable
+  end
+
   def preview_intent_flush(max_jobs, max_workers \\ 1, max_workers_per_volume \\ 1)
       when is_integer(max_jobs) and is_integer(max_workers) and
              is_integer(max_workers_per_volume) do
@@ -2604,6 +2623,41 @@ defmodule SesameDvr.Native.FFmpegIngest do
          {pending_jobs, oldest_queued_ms},
          {enqueue_calls, enqueued_jobs, coalesced_jobs},
          {flush_calls, flushed_jobs, generated_jpg, generated_mp4, indexed_hour, indexed_camera},
+         {failed_jobs, failed_jpg, failed_mp4, failed_index},
+         {retried_jobs, dropped_jobs, dropped_jpg, dropped_mp4, dropped_index},
+         {max_workers, max_workers_per_volume, max_retries}
+       }) do
+    %{
+      pending: normalize_int(pending_jobs, 0),
+      oldestQueuedMs: normalize_int(oldest_queued_ms, 0),
+      enqueueCalls: normalize_int(enqueue_calls, 0),
+      enqueued: normalize_int(enqueued_jobs, 0),
+      coalesced: normalize_int(coalesced_jobs, 0),
+      flushCalls: normalize_int(flush_calls, 0),
+      flushed: normalize_int(flushed_jobs, 0),
+      generatedJpg: normalize_int(generated_jpg, 0),
+      generatedMp4: normalize_int(generated_mp4, 0),
+      indexedHour: normalize_int(indexed_hour, 0),
+      indexedCamera: normalize_int(indexed_camera, 0),
+      failed: normalize_int(failed_jobs, 0),
+      failedJpg: normalize_int(failed_jpg, 0),
+      failedMp4: normalize_int(failed_mp4, 0),
+      failedIndex: normalize_int(failed_index, 0),
+      retried: normalize_int(retried_jobs, 0),
+      dropped: normalize_int(dropped_jobs, 0),
+      droppedJpg: normalize_int(dropped_jpg, 0),
+      droppedMp4: normalize_int(dropped_mp4, 0),
+      droppedIndex: normalize_int(dropped_index, 0),
+      maxWorkers: normalize_int(max_workers, 1),
+      maxWorkersPerVolume: normalize_int(max_workers_per_volume, 1),
+      maxRetries: normalize_int(max_retries, 1)
+    }
+  end
+
+  defp decode_preview_intent_stats({
+         {pending_jobs, oldest_queued_ms},
+         {enqueue_calls, enqueued_jobs, coalesced_jobs},
+         {flush_calls, flushed_jobs, generated_jpg, generated_mp4, indexed_hour, indexed_camera},
          {failed_jobs, failed_jpg, failed_mp4, failed_index}
        }) do
     %{
@@ -3217,6 +3271,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_preview_intent_enqueue(_intent),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_preview_intent_configure(_max_workers, _max_workers_per_volume, _max_retries),
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_preview_intent_flush(_max_jobs, _max_workers, _max_workers_per_volume),

@@ -7,6 +7,7 @@ defmodule SesameDvr.Previews.Scheduler do
 
   alias SesameDvr.Config.Store
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Native.FFmpegIngest
 
   @default_max_candidates_per_scan 50
   @default_max_camera_lookups_per_scan 64
@@ -23,6 +24,7 @@ defmodule SesameDvr.Previews.Scheduler do
   @impl true
   def init(state) do
     config = Store.get()
+    configure_native_preview_queue(config)
     schedule_tick(config.preview_check_interval)
 
     {:ok,
@@ -51,6 +53,7 @@ defmodule SesameDvr.Previews.Scheduler do
   def handle_call(:stats, _from, state) do
     now_ms = System.monotonic_time(:millisecond)
     config = Store.get()
+    configure_native_preview_queue(config)
 
     stats = %{
       status: :ok,
@@ -87,6 +90,7 @@ defmodule SesameDvr.Previews.Scheduler do
   def handle_info(:tick, %{running?: true} = state) do
     skipped_ticks = state.skipped_ticks + 1
     config = Store.get()
+    configure_native_preview_queue(config)
 
     Logger.debug("preview scan skipped because previous scan is still running (#{skipped_ticks})")
     schedule_tick(config.preview_check_interval)
@@ -96,6 +100,7 @@ defmodule SesameDvr.Previews.Scheduler do
   @impl true
   def handle_info(:tick, state) do
     config = Store.get()
+    configure_native_preview_queue(config)
     parent = self()
     ref = make_ref()
     latest_seen = prune_latest_seen(state.latest_seen, config.cameras)
@@ -261,6 +266,54 @@ defmodule SesameDvr.Previews.Scheduler do
 
   defp normalize_max_camera_lookups_per_scan(value) when is_integer(value), do: max(value, 1)
   defp normalize_max_camera_lookups_per_scan(_value), do: @default_max_camera_lookups_per_scan
+
+  defp configure_native_preview_queue(config) do
+    config
+    |> Map.get(:preview_max_concurrency, 1)
+    |> FFmpegIngest.preview_intent_configure(
+      native_preview_max_workers_per_volume(),
+      native_preview_max_retries()
+    )
+
+    :ok
+  end
+
+  defp native_preview_max_workers_per_volume do
+    :sesame_dvr
+    |> Application.get_env(:native_preview_intent_workers_per_volume)
+    |> env_int_fallback("SESAME_DVR_NATIVE_PREVIEW_INTENT_WORKERS_PER_VOLUME", 1)
+    |> normalize_positive_int(1)
+  end
+
+  defp native_preview_max_retries do
+    :sesame_dvr
+    |> Application.get_env(:native_preview_intent_max_retries)
+    |> env_int_fallback("SESAME_DVR_NATIVE_PREVIEW_INTENT_MAX_RETRIES", 1)
+    |> normalize_non_negative_int(1)
+  end
+
+  defp env_int_fallback(value, _env_name, _default) when is_integer(value), do: value
+
+  defp env_int_fallback(_value, env_name, default) do
+    case System.get_env(env_name) do
+      value when is_binary(value) ->
+        case Integer.parse(String.trim(value)) do
+          {parsed, ""} -> parsed
+          _other -> default
+        end
+
+      _other ->
+        default
+    end
+  end
+
+  defp normalize_positive_int(value, _default) when is_integer(value) and value > 0, do: value
+  defp normalize_positive_int(_value, default), do: default
+
+  defp normalize_non_negative_int(value, _default) when is_integer(value) and value >= 0,
+    do: value
+
+  defp normalize_non_negative_int(_value, default), do: default
 
   defp monotonic_age_ms(nil, _now_ms), do: nil
 

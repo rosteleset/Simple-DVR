@@ -3552,7 +3552,12 @@
       `indexed ${formatCount(queue.indexedHour)}h/${formatCount(queue.indexedCamera)}c`,
       queue.failed ? `failed ${formatCount(queue.failed)}` : null,
       queue.failedJpg ? `jpg failed ${formatCount(queue.failedJpg)}` : null,
-      queue.failedIndex ? `index failed ${formatCount(queue.failedIndex)}` : null
+      queue.failedIndex ? `index failed ${formatCount(queue.failedIndex)}` : null,
+      queue.retried ? `retried ${formatCount(queue.retried)}` : null,
+      queue.dropped ? `dropped ${formatCount(queue.dropped)}` : null,
+      queue.maxWorkers ? `workers ${formatCount(queue.maxWorkers)}` : null,
+      queue.maxWorkersPerVolume ? `per volume ${formatCount(queue.maxWorkersPerVolume)}` : null,
+      queue.maxRetries || queue.maxRetries === 0 ? `retries ${formatCount(queue.maxRetries)}` : null
     ].filter(Boolean).join(" · ");
   }
 

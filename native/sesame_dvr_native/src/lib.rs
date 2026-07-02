@@ -79,6 +79,15 @@ const NATIVE_PIDX_ACTUAL_TTL_MS: i64 = 2 * 60 * 60 * 1000;
 const NATIVE_PIDX_DISK_MIRROR_TTL_MS: i64 = 2 * 60 * 60 * 1000;
 const NATIVE_PIDX_MATERIALIZER_TRIGGER_MIN_INTERVAL_MS: i64 = 5_000;
 const NATIVE_PIDX_MATERIALIZER_LIMIT: u64 = 128;
+const NATIVE_PREVIEW_INTENT_WORKERS_ENV: &str = "SESAME_DVR_NATIVE_PREVIEW_INTENT_WORKERS";
+const NATIVE_PREVIEW_INTENT_WORKERS_DEFAULT: usize = 2;
+const NATIVE_PREVIEW_INTENT_WORKERS_MAX: usize = 32;
+const NATIVE_PREVIEW_INTENT_WORKERS_PER_VOLUME_ENV: &str =
+    "SESAME_DVR_NATIVE_PREVIEW_INTENT_WORKERS_PER_VOLUME";
+const NATIVE_PREVIEW_INTENT_WORKERS_PER_VOLUME_DEFAULT: usize = 1;
+const NATIVE_PREVIEW_INTENT_MAX_RETRIES_ENV: &str = "SESAME_DVR_NATIVE_PREVIEW_INTENT_MAX_RETRIES";
+const NATIVE_PREVIEW_INTENT_MAX_RETRIES_DEFAULT: usize = 1;
+const NATIVE_PREVIEW_INTENT_MAX_RETRIES_MAX: usize = 10;
 const DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE_ENV: &str =
     "SESAME_DVR_DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE";
 const DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_ENV: &str =
@@ -268,6 +277,13 @@ static NATIVE_HIDX_FAILURES: AtomicU64 = AtomicU64::new(0);
 static NATIVE_HIDX_FALLBACKS: AtomicU64 = AtomicU64::new(0);
 static NATIVE_HIDX_INTENT_FLUSHER_RUNNING: AtomicBool = AtomicBool::new(false);
 static NATIVE_PREVIEW_INTENT_FLUSHER_RUNNING: AtomicBool = AtomicBool::new(false);
+static NATIVE_PREVIEW_INTENT_WORKERS: AtomicUsize =
+    AtomicUsize::new(NATIVE_PREVIEW_INTENT_WORKERS_DEFAULT);
+static NATIVE_PREVIEW_INTENT_WORKERS_PER_VOLUME: AtomicUsize =
+    AtomicUsize::new(NATIVE_PREVIEW_INTENT_WORKERS_PER_VOLUME_DEFAULT);
+static NATIVE_PREVIEW_INTENT_MAX_RETRIES: AtomicUsize =
+    AtomicUsize::new(NATIVE_PREVIEW_INTENT_MAX_RETRIES_DEFAULT);
+static NATIVE_PREVIEW_INTENT_DROPPED_LOG_COUNT: AtomicU64 = AtomicU64::new(0);
 static DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE: AtomicUsize =
     AtomicUsize::new(DirectArchiveVideoTimelineRepairMode::Auto as usize);
 static DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED: AtomicBool = AtomicBool::new(false);
@@ -2060,6 +2076,7 @@ struct PreviewNativeIntent {
     jpeg_width: u32,
     overwrite: bool,
     queued_ms: i64,
+    attempts: u32,
 }
 
 struct PreviewIntentFlushWork {
@@ -2087,6 +2104,11 @@ struct PreviewIntentQueue {
     failed_jpg: u64,
     failed_mp4: u64,
     failed_index: u64,
+    retried_jobs: u64,
+    dropped_jobs: u64,
+    dropped_jpg: u64,
+    dropped_mp4: u64,
+    dropped_index: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -2112,6 +2134,14 @@ struct PreviewIntentStats {
     failed_jpg: u64,
     failed_mp4: u64,
     failed_index: u64,
+    retried_jobs: u64,
+    dropped_jobs: u64,
+    dropped_jpg: u64,
+    dropped_mp4: u64,
+    dropped_index: u64,
+    max_workers: usize,
+    max_workers_per_volume: usize,
+    max_retries: usize,
 }
 
 #[derive(Default)]
@@ -2834,12 +2864,12 @@ fn preview_intent_maybe_spawn_flusher() {
 
 fn preview_intent_flusher_loop() {
     const MAX_JOBS_PER_DRAIN: usize = 128;
-    const MAX_WORKERS: usize = 2;
-    const MAX_WORKERS_PER_VOLUME: usize = 1;
 
     loop {
+        let max_workers = preview_intent_max_workers();
+        let max_workers_per_volume = preview_intent_max_workers_per_volume();
         let (results, _stats) =
-            preview_intent_flush_owned(MAX_JOBS_PER_DRAIN, MAX_WORKERS, MAX_WORKERS_PER_VOLUME);
+            preview_intent_flush_owned(MAX_JOBS_PER_DRAIN, max_workers, max_workers_per_volume);
 
         if results.is_empty() {
             NATIVE_PREVIEW_INTENT_FLUSHER_RUNNING.store(false, Ordering::Release);
@@ -2855,11 +2885,6 @@ fn preview_intent_flusher_loop() {
         }
 
         maybe_trigger_native_pidx_materializer();
-
-        if results.iter().any(|(_meta, result)| result.is_err()) {
-            NATIVE_PREVIEW_INTENT_FLUSHER_RUNNING.store(false, Ordering::Release);
-            break;
-        }
     }
 }
 
@@ -2887,7 +2912,7 @@ fn preview_intent_flush_owned(
     let max_workers = max_workers.max(1).min(intents.len());
     let max_workers_per_volume = max_workers_per_volume.max(1);
     let mut results = Vec::with_capacity(intents.len());
-    let mut failed = Vec::new();
+    let mut retry = Vec::new();
     let mut flushed_jobs = 0_u64;
     let mut generated_jpg = 0_u64;
     let mut generated_mp4 = 0_u64;
@@ -2897,6 +2922,12 @@ fn preview_intent_flush_owned(
     let mut failed_jpg = 0_u64;
     let mut failed_mp4 = 0_u64;
     let mut failed_index = 0_u64;
+    let mut retried_jobs = 0_u64;
+    let mut dropped_jobs = 0_u64;
+    let mut dropped_jpg = 0_u64;
+    let mut dropped_mp4 = 0_u64;
+    let mut dropped_index = 0_u64;
+    let now_ms = unix_now_milliseconds();
 
     for (intent, meta, result) in
         preview_intent_flush_intents_owned(intents, max_workers, max_workers_per_volume)
@@ -2917,7 +2948,16 @@ fn preview_intent_flush_owned(
                 failed_jpg = failed_jpg.saturating_add(error.stats.failed_jpg);
                 failed_mp4 = failed_mp4.saturating_add(error.stats.failed_mp4);
                 failed_index = failed_index.saturating_add(error.stats.failed_index);
-                failed.push(intent);
+                if let Some(retry_intent) = preview_intent_retry_after_failure(intent, now_ms) {
+                    retried_jobs = retried_jobs.saturating_add(1);
+                    retry.push(retry_intent);
+                } else {
+                    dropped_jobs = dropped_jobs.saturating_add(1);
+                    dropped_jpg = dropped_jpg.saturating_add(error.stats.failed_jpg);
+                    dropped_mp4 = dropped_mp4.saturating_add(error.stats.failed_mp4);
+                    dropped_index = dropped_index.saturating_add(error.stats.failed_index);
+                    preview_intent_log_dropped(&meta, &error.reason);
+                }
             }
         }
 
@@ -2935,8 +2975,13 @@ fn preview_intent_flush_owned(
         queue.failed_jpg = queue.failed_jpg.saturating_add(failed_jpg);
         queue.failed_mp4 = queue.failed_mp4.saturating_add(failed_mp4);
         queue.failed_index = queue.failed_index.saturating_add(failed_index);
+        queue.retried_jobs = queue.retried_jobs.saturating_add(retried_jobs);
+        queue.dropped_jobs = queue.dropped_jobs.saturating_add(dropped_jobs);
+        queue.dropped_jpg = queue.dropped_jpg.saturating_add(dropped_jpg);
+        queue.dropped_mp4 = queue.dropped_mp4.saturating_add(dropped_mp4);
+        queue.dropped_index = queue.dropped_index.saturating_add(dropped_index);
 
-        for intent in failed {
+        for intent in retry {
             queue.merge_intent(intent);
         }
     }
@@ -3027,6 +3072,88 @@ fn preview_intent_stats_owned() -> PreviewIntentStats {
     queue.stats()
 }
 
+fn preview_intent_retry_after_failure(
+    mut intent: PreviewNativeIntent,
+    now_ms: i64,
+) -> Option<PreviewNativeIntent> {
+    let max_retries = preview_intent_max_retries() as u32;
+    if intent.attempts >= max_retries {
+        return None;
+    }
+
+    intent.attempts = intent.attempts.saturating_add(1);
+    intent.queued_ms = now_ms;
+    Some(intent)
+}
+
+fn preview_intent_log_dropped(meta: &PreviewIntentMetaTerm, reason: &str) {
+    let count = NATIVE_PREVIEW_INTENT_DROPPED_LOG_COUNT
+        .fetch_add(1, Ordering::Relaxed)
+        .saturating_add(1);
+    if count > 100 && count % 1000 != 0 {
+        return;
+    }
+
+    let ((camera, volume_id, hour_key, unix_ms), (jpg_path, mp4_path, _segment_path)) = meta;
+    eprintln!(
+        "native preview intent dropped count={} camera={} volume={} hour={} unix_ms={} jpg={} mp4={} reason={}",
+        count, camera, volume_id, hour_key, unix_ms, jpg_path, mp4_path, reason
+    );
+}
+
+fn preview_intent_store_config(
+    max_workers: usize,
+    max_workers_per_volume: usize,
+    max_retries: usize,
+) {
+    NATIVE_PREVIEW_INTENT_WORKERS.store(
+        max_workers.max(1).min(NATIVE_PREVIEW_INTENT_WORKERS_MAX),
+        Ordering::Relaxed,
+    );
+    NATIVE_PREVIEW_INTENT_WORKERS_PER_VOLUME
+        .store(max_workers_per_volume.max(1), Ordering::Relaxed);
+    NATIVE_PREVIEW_INTENT_MAX_RETRIES.store(
+        max_retries.min(NATIVE_PREVIEW_INTENT_MAX_RETRIES_MAX),
+        Ordering::Relaxed,
+    );
+}
+
+fn preview_intent_store_config_from_env() {
+    preview_intent_store_config(
+        env_usize(
+            NATIVE_PREVIEW_INTENT_WORKERS_ENV,
+            NATIVE_PREVIEW_INTENT_WORKERS_DEFAULT,
+        ),
+        env_usize(
+            NATIVE_PREVIEW_INTENT_WORKERS_PER_VOLUME_ENV,
+            NATIVE_PREVIEW_INTENT_WORKERS_PER_VOLUME_DEFAULT,
+        ),
+        env_usize(
+            NATIVE_PREVIEW_INTENT_MAX_RETRIES_ENV,
+            NATIVE_PREVIEW_INTENT_MAX_RETRIES_DEFAULT,
+        ),
+    );
+}
+
+fn preview_intent_max_workers() -> usize {
+    NATIVE_PREVIEW_INTENT_WORKERS
+        .load(Ordering::Relaxed)
+        .max(1)
+        .min(NATIVE_PREVIEW_INTENT_WORKERS_MAX)
+}
+
+fn preview_intent_max_workers_per_volume() -> usize {
+    NATIVE_PREVIEW_INTENT_WORKERS_PER_VOLUME
+        .load(Ordering::Relaxed)
+        .max(1)
+}
+
+fn preview_intent_max_retries() -> usize {
+    NATIVE_PREVIEW_INTENT_MAX_RETRIES
+        .load(Ordering::Relaxed)
+        .min(NATIVE_PREVIEW_INTENT_MAX_RETRIES_MAX)
+}
+
 impl PreviewIntentQueue {
     fn pop_oldest(&mut self, max_jobs: usize) -> Vec<PreviewNativeIntent> {
         if max_jobs == 0 || self.intents.is_empty() {
@@ -3050,6 +3177,7 @@ impl PreviewIntentQueue {
         let key = preview_intent_key(&intent);
         if let Some(existing) = self.intents.get_mut(&key) {
             existing.queued_ms = cidx_min_positive_ms(existing.queued_ms, intent.queued_ms);
+            existing.attempts = existing.attempts.max(intent.attempts);
         } else {
             self.intents.insert(key, intent);
         }
@@ -3071,6 +3199,14 @@ impl PreviewIntentQueue {
             failed_jpg: self.failed_jpg,
             failed_mp4: self.failed_mp4,
             failed_index: self.failed_index,
+            retried_jobs: self.retried_jobs,
+            dropped_jobs: self.dropped_jobs,
+            dropped_jpg: self.dropped_jpg,
+            dropped_mp4: self.dropped_mp4,
+            dropped_index: self.dropped_index,
+            max_workers: preview_intent_max_workers(),
+            max_workers_per_volume: preview_intent_max_workers_per_volume(),
+            max_retries: preview_intent_max_retries(),
             ..Default::default()
         };
 
@@ -7439,6 +7575,7 @@ fn load(env: Env, _term: Term) -> bool {
     srt_router::register_resource(env);
     segment_index::register_resources(env);
     direct_archive_store_video_timeline_repair_mode_from_env();
+    preview_intent_store_config_from_env();
     DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENABLED.store(
         env_truthy(DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENV),
         Ordering::Relaxed,
@@ -9070,6 +9207,16 @@ fn nif_preview_intent_enqueue(intent: Term) -> NifResult<Atom> {
     Ok(atoms::ok())
 }
 
+#[rustler::nif]
+fn nif_preview_intent_configure(
+    max_workers: usize,
+    max_workers_per_volume: usize,
+    max_retries: usize,
+) -> Atom {
+    preview_intent_store_config(max_workers, max_workers_per_volume, max_retries);
+    atoms::ok()
+}
+
 #[rustler::nif(schedule = "DirtyIo")]
 fn nif_preview_intent_flush<'a>(
     env: Env<'a>,
@@ -9234,6 +9381,7 @@ fn preview_decode_intent(term: Term) -> NifResult<PreviewNativeIntent> {
         jpeg_width,
         overwrite,
         queued_ms,
+        attempts: 0,
     })
 }
 
@@ -9430,6 +9578,8 @@ fn preview_intent_stats_term(
     (u64, u64, u64),
     (u64, u64, u64, u64, u64, u64),
     (u64, u64, u64, u64),
+    (u64, u64, u64, u64, u64),
+    (usize, usize, usize),
 ) {
     let oldest_queued_ms = queued_age_ms(unix_now_milliseconds(), stats.oldest_queued_ms);
     (
@@ -9452,6 +9602,18 @@ fn preview_intent_stats_term(
             stats.failed_jpg,
             stats.failed_mp4,
             stats.failed_index,
+        ),
+        (
+            stats.retried_jobs,
+            stats.dropped_jobs,
+            stats.dropped_jpg,
+            stats.dropped_mp4,
+            stats.dropped_index,
+        ),
+        (
+            stats.max_workers,
+            stats.max_workers_per_volume,
+            stats.max_retries,
         ),
     )
 }
@@ -12689,6 +12851,7 @@ fn enqueue_archive_jpeg_preview_intent(
         jpeg_width: preview.jpeg_width,
         overwrite,
         queued_ms: unix_now_milliseconds(),
+        attempts: 0,
     });
 }
 
