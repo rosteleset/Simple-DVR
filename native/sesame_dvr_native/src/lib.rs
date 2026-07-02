@@ -3583,17 +3583,29 @@ pub(crate) fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPat
         CIDX_HEADER_B_OFFSET
     } as u64;
 
-    if let Some(parent) = PathBuf::from(&request.path).parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|_| atoms::eio())?;
+    // Open the file directly and only create the parent directory when the open reports the
+    // path is missing (ENOENT). `create_dir_all` on an already-existing directory still costs
+    // metadata syscalls (seeks on a cold HDD dentry cache), and the camera directory is created
+    // once at setup — so paying it on every patch was pure overhead. `.create(true)` still
+    // creates the .cidx file itself when the directory exists but the file does not.
+    let open_cidx = || {
+        fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .open(&request.path)
+    };
+    let mut file = match open_cidx() {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = PathBuf::from(&request.path).parent() {
+                if !parent.as_os_str().is_empty() {
+                    fs::create_dir_all(parent).map_err(|_| atoms::eio())?;
+                }
+            }
+            open_cidx().map_err(|_| atoms::eio())?
         }
-    }
-
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .open(&request.path)
-        .map_err(|_| atoms::eio())?;
+        Err(_) => return Err(atoms::eio()),
+    };
 
     let logical_len = CIDX_BLOCKS_OFFSET as u64 + header.capacity as u64 * CIDX_BLOCK_SIZE as u64;
 
