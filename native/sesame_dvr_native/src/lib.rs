@@ -1469,6 +1469,18 @@ fn native_io_gateway_weighted_priority_blocked_for(
             return false;
         }
 
+        // Segment closes (ArchiveCommit) must never be starved by queued index/delete
+        // writers: a delayed close stalls the ingest thread and freezes the stream's
+        // commit visibility. Commits may only yield to segment payload writes — the
+        // dedicated ArchiveWrite-priority rule — not to the weighted fair-share of
+        // lower classes (which, once materializer IO is gated, would otherwise queue
+        // against commits constantly).
+        if class == NativeIoGatewayClass::ArchiveCommit
+            && other_class != NativeIoGatewayClass::ArchiveWrite
+        {
+            return false;
+        }
+
         let other_stats = native_io_gateway_class_stats_snapshot(stats, other_class);
         if other_stats.queued == 0 {
             return false;
@@ -3718,6 +3730,21 @@ pub(crate) fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPat
     } else {
         CIDX_HEADER_B_OFFSET
     } as u64;
+
+    // Materializer disk IO goes through the native gateway (IndexWrite) so cidx patch
+    // bursts appear in the ledger that arbitrates segment writes instead of saturating
+    // the disks invisibly (the burst engine used to bypass all governance).
+    let _io_permit = NATIVE_IO_GATEWAY.acquire(
+        NativeIoGatewayClass::IndexWrite,
+        &request._volume_id,
+        header_payload.len().saturating_add(
+            blocks
+                .iter()
+                .map(|(_slot, payload)| payload.len())
+                .sum::<usize>(),
+        ),
+        std::ptr::null(),
+    );
 
     // Open the file directly and only create the parent directory when the open reports the
     // path is missing (ENOENT). `create_dir_all` on an already-existing directory still costs
@@ -25838,6 +25865,34 @@ mod tests {
             "volume-a",
             4096,
             config
+        ));
+    }
+
+    #[test]
+    fn archive_commit_not_blocked_by_queued_index_writes() {
+        // Fix for the close-starvation inversion: a queued IndexWrite (now that
+        // materializer IO is gated) must NOT block ArchiveCommit via the weighted
+        // fair-share — commits yield only to ArchiveWrite (segment payload).
+        let mut stats: HashMap<NativeIoGatewayClass, NativeIoGatewayClassState> = HashMap::new();
+        native_io_gateway_class_stats_mut(&mut stats, NativeIoGatewayClass::IndexWrite).queued = 4;
+        native_io_gateway_class_stats_mut(&mut stats, NativeIoGatewayClass::ArchiveCommit).active =
+            8;
+
+        assert!(!native_io_gateway_weighted_priority_blocked_for(
+            &stats,
+            NativeIoGatewayClass::ArchiveCommit,
+            9,
+            16,
+        ));
+
+        // Sanity: the same shape still blocks a non-commit class that is over its share
+        // while IndexWrite is under-served.
+        native_io_gateway_class_stats_mut(&mut stats, NativeIoGatewayClass::DeleteFile).active = 8;
+        assert!(native_io_gateway_weighted_priority_blocked_for(
+            &stats,
+            NativeIoGatewayClass::DeleteFile,
+            17,
+            16,
         ));
     }
 

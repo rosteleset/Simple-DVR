@@ -52,16 +52,45 @@ defmodule SesameDvr.DiskIoScheduler do
         max_active: :infinity,
         max_per_volume: :infinity
       }),
-    archive_index_hour:
-      Map.merge(@unthrottled_pressure, %{priority: 10, max_active: 64, max_per_volume: 1}),
-    catalog_camera_index:
-      Map.merge(@unthrottled_pressure, %{priority: 30, max_active: 8, max_per_volume: 1}),
-    catalog_volume_index:
-      Map.merge(@unthrottled_pressure, %{priority: 35, max_active: 4, max_per_volume: 1}),
-    volume_index_materializer:
-      Map.merge(@unthrottled_pressure, %{priority: 36, max_active: 4, max_per_volume: 1}),
-    retention_index:
-      Map.merge(@unthrottled_pressure, %{priority: 40, max_active: 8, max_per_volume: 1}),
+    # Index lanes are pressure-SENSITIVE: when recorded segment-write pressure is high,
+    # their concurrency halves so index maintenance sheds instead of competing with
+    # ingest for the same spindles. (They were pressure-exempt before, which made the
+    # archive_pressure knob unable to protect commits from index traffic.)
+    archive_index_hour: %{
+      priority: 10,
+      max_active: 64,
+      max_per_volume: 1,
+      archive_pressure_max_active: 32,
+      archive_pressure_max_per_volume: 1
+    },
+    catalog_camera_index: %{
+      priority: 30,
+      max_active: 8,
+      max_per_volume: 1,
+      archive_pressure_max_active: 4,
+      archive_pressure_max_per_volume: 1
+    },
+    catalog_volume_index: %{
+      priority: 35,
+      max_active: 4,
+      max_per_volume: 1,
+      archive_pressure_max_active: 2,
+      archive_pressure_max_per_volume: 1
+    },
+    volume_index_materializer: %{
+      priority: 36,
+      max_active: 4,
+      max_per_volume: 1,
+      archive_pressure_max_active: 2,
+      archive_pressure_max_per_volume: 1
+    },
+    retention_index: %{
+      priority: 40,
+      max_active: 8,
+      max_per_volume: 1,
+      archive_pressure_max_active: 4,
+      archive_pressure_max_per_volume: 1
+    },
     delete_file: %{
       priority: 50,
       max_active: 256,

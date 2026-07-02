@@ -1389,6 +1389,7 @@ struct PidxPreparedSnapshot {
 struct PidxCameraCatalogSnapshot {
     path: PathBuf,
     body: Option<Vec<u8>>,
+    volume_id: String,
 }
 
 struct PidxPreparedJob {
@@ -1522,7 +1523,7 @@ fn materialize_prepared_pidx_job(
     let mut result = PidxMaterializeResult::default();
     let failed_key = job.key.clone();
     let failed_generation = job.snapshot.mirror.generation;
-    match write_prepared_snapshot(&job.snapshot) {
+    match write_prepared_snapshot(&job.snapshot, &job.volume_id) {
         Ok(()) => match ack_materialized(
             job.key,
             job.snapshot.mirror,
@@ -1660,12 +1661,24 @@ fn prepare_camera_catalog_snapshot_for_camera(
         Some(encode_camera_file(generation, &day_keys))
     };
 
-    Some(PidxCameraCatalogSnapshot { path, body })
+    Some(PidxCameraCatalogSnapshot {
+        path,
+        body,
+        volume_id: volume_id.to_string(),
+    })
 }
 
 fn write_camera_catalog_snapshot(snapshot: &PidxCameraCatalogSnapshot) -> Result<(), String> {
     match &snapshot.body {
         Some(body) => {
+            // Preview-index disk IO goes through the native gateway (background class)
+            // so it cannot compete invisibly with segment writes on the same disks.
+            let _io_permit = crate::NATIVE_IO_GATEWAY.acquire(
+                crate::NativeIoGatewayClass::RepairBackground,
+                &snapshot.volume_id,
+                body.len(),
+                std::ptr::null(),
+            );
             if let Some(parent) = snapshot.path.parent() {
                 fs::create_dir_all(parent)
                     .map_err(|error| format!("pidx_camera_mkdir:{}:{error}", parent.display()))?;
@@ -2010,9 +2023,15 @@ fn prepare_day_snapshot(key: &DayKey, day: &PidxDayState) -> Result<PidxPrepared
     })
 }
 
-fn write_prepared_snapshot(snapshot: &PidxPreparedSnapshot) -> Result<(), String> {
+fn write_prepared_snapshot(snapshot: &PidxPreparedSnapshot, volume_id: &str) -> Result<(), String> {
     match &snapshot.body {
         Some(body) => {
+            let _io_permit = crate::NATIVE_IO_GATEWAY.acquire(
+                crate::NativeIoGatewayClass::RepairBackground,
+                volume_id,
+                body.len(),
+                std::ptr::null(),
+            );
             if let Some(parent) = snapshot.path.parent() {
                 fs::create_dir_all(parent)
                     .map_err(|error| format!("pidx_mkdir:{}:{error}", parent.display()))?;

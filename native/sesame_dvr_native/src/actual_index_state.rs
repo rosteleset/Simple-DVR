@@ -1583,8 +1583,6 @@ fn write_cidx_recovery_hint_frames(
     };
 
     let dir = Path::new(volume_root).join(CIDX_RECOVERY_HINT_DIR);
-    let mut file = open_cidx_recovery_hint_append_file(&path, &dir)?;
-
     let body_len = frames
         .iter()
         .fold(0_usize, |acc, frame| acc.saturating_add(frame.frame.len()));
@@ -1592,6 +1590,13 @@ fn write_cidx_recovery_hint_frames(
     for frame in frames {
         body.extend_from_slice(&frame.frame);
     }
+    let _io_permit = crate::NATIVE_IO_GATEWAY.acquire(
+        crate::NativeIoGatewayClass::IndexWrite,
+        volume_root,
+        body_len,
+        std::ptr::null(),
+    );
+    let mut file = open_cidx_recovery_hint_append_file(&path, &dir)?;
     file.write_all(&body)
         .map_err(|error| format!("cidx_recovery_hint_write_failed:{error}"))?;
 
@@ -7173,11 +7178,6 @@ fn materialize_hidx_prefix_trim(
     job: &HidxMaterializeJob,
     hidx_disk_mirror_ttl_ms: i64,
 ) -> Result<HidxMaterializedOutput, String> {
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .open(&job.hidx_path)
-        .map_err(|error| format!("hidx_materialize_open_failed:{error}"))?;
-
     let previous = &job.disk_header;
 
     if (previous.flags & HIDX_HEADER_FLAG_HAS_DELETED_FILENAMES) != 0 {
@@ -7218,6 +7218,16 @@ fn materialize_hidx_prefix_trim(
         coverage_bitmap: job.coverage_bitmap,
     };
     let superblock = encode_hidx_superblock(&header)?;
+    let _io_permit = crate::NATIVE_IO_GATEWAY.acquire(
+        crate::NativeIoGatewayClass::IndexWrite,
+        &job.volume_id,
+        superblock.len(),
+        std::ptr::null(),
+    );
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(&job.hidx_path)
+        .map_err(|error| format!("hidx_materialize_open_failed:{error}"))?;
     write_all_at(&file, &superblock, hidx_superblock_offset(header.slot))
         .map_err(|error| format!("hidx_materialize_patch_failed:{error}"))?;
     let written_mirror =
@@ -7235,11 +7245,6 @@ fn materialize_hidx_append(
     if job.segments.is_empty() {
         return Err("hidx_append_empty".to_string());
     }
-
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .open(&job.hidx_path)
-        .map_err(|error| format!("hidx_append_open_failed:{error}"))?;
 
     let previous = &job.disk_header;
     let mut frames = Vec::new();
@@ -7277,9 +7282,22 @@ fn materialize_hidx_append(
         coverage_bitmap: job.coverage_bitmap,
     };
 
+    let superblock = encode_hidx_superblock(&header)?;
+    // Materializer disk IO goes through the native gateway (IndexWrite, weight below
+    // ArchiveWrite/ArchiveCommit) so index patch bursts appear in the same ledger that
+    // arbitrates segment writes instead of saturating the disks invisibly.
+    let _io_permit = crate::NATIVE_IO_GATEWAY.acquire(
+        crate::NativeIoGatewayClass::IndexWrite,
+        &job.volume_id,
+        frames.len().saturating_add(superblock.len()),
+        std::ptr::null(),
+    );
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(&job.hidx_path)
+        .map_err(|error| format!("hidx_append_open_failed:{error}"))?;
     write_all_at(&file, &frames, previous.committed_offset)
         .map_err(|error| format!("hidx_append_write_failed:{error}"))?;
-    let superblock = encode_hidx_superblock(&header)?;
     write_all_at(&file, &superblock, hidx_superblock_offset(header.slot))
         .map_err(|error| format!("hidx_append_superblock_failed:{error}"))?;
     let written_mirror =
@@ -7346,6 +7364,12 @@ fn materialize_hidx_full_rewrite(
     }
 
     let tmp_path = format!("{}.tmp.{}", job.hidx_path, generation);
+    let _io_permit = crate::NATIVE_IO_GATEWAY.acquire(
+        crate::NativeIoGatewayClass::IndexWrite,
+        &job.volume_id,
+        body.len(),
+        std::ptr::null(),
+    );
     fs::write(&tmp_path, body).map_err(|error| format!("hidx_full_write_failed:{error}"))?;
     if let Err(error) = fs::rename(&tmp_path, &job.hidx_path) {
         let _ = fs::remove_file(&tmp_path);
