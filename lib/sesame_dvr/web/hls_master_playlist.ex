@@ -210,7 +210,7 @@ defmodule SesameDvr.Web.HLSMasterPlaylist do
   defp hevc_codec_string_from_init(%Camera{name: camera_name}, opts)
        when is_binary(camera_name) do
     with path when is_binary(path) <- segment_path_for_master(camera_name, opts),
-         {:ok, data} <- RawFileIO.read(path),
+         {:ok, data} <- RawFileIO.read(path, source: :hls_master_playlist_init_read),
          {:ok, codec} <- hevc_codec_string_from_init_data(data) do
       {:ok, codec}
     else

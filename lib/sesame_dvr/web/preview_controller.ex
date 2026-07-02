@@ -197,7 +197,8 @@ defmodule SesameDvr.Web.PreviewController do
   defp content_type(:jpg), do: "image/jpeg"
 
   defp serve_preview(conn, preview_path, format) when is_binary(preview_path) do
-    with {:ok, %{size: size}} <- RawFileIO.stat(preview_path) do
+    with {:ok, %{size: size}} <-
+           RawFileIO.stat(preview_path, source: :preview_controller_preview_stat) do
       conn
       |> put_resp_header("accept-ranges", "bytes")
       |> put_resp_header("content-type", content_type(format))

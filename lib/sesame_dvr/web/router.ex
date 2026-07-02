@@ -825,7 +825,7 @@ defmodule SesameDvr.Web.Router do
   defp ingest_request?(_path_parts), do: false
 
   defp send_dvr_file(conn, full_path, path_parts) when is_binary(full_path) do
-    case RawFileIO.stat(full_path) do
+    case RawFileIO.stat(full_path, source: :web_router_dvr_file_stat) do
       {:ok, %{type: :regular, size: size}} ->
         case authorize_dvr_request(conn, path_parts) do
           :ok ->
@@ -1060,7 +1060,7 @@ defmodule SesameDvr.Web.Router do
          content_range,
          status
        ) do
-    with {:ok, data} <- RawFileIO.read(full_path),
+    with {:ok, data} <- RawFileIO.read(full_path, source: :web_router_dvr_rewrite_read),
          true <- offset + length <= byte_size(data),
          chunk = binary_part(data, offset, length),
          rewritten <- rewrite_dvr_media_chunk(conn, data, chunk, path_parts) do

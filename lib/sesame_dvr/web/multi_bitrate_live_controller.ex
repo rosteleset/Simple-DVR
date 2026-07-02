@@ -134,7 +134,8 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
   end
 
   defp send_segment_response(conn, full_path, relative) do
-    with {:ok, %{size: size}} when size > 0 <- RawFileIO.stat(full_path) do
+    with {:ok, %{size: size}} when size > 0 <-
+           RawFileIO.stat(full_path, source: :multi_bitrate_live_segment_stat) do
       if hls_init_request?(conn) do
         send_proxy_init_file(conn, full_path)
       else
@@ -193,7 +194,7 @@ defmodule SesameDvr.Web.MultiBitrateLiveController do
          content_range,
          status
        ) do
-    with {:ok, data} <- RawFileIO.read(full_path),
+    with {:ok, data} <- RawFileIO.read(full_path, source: :multi_bitrate_live_rewrite_read),
          true <- offset + length <= byte_size(data),
          chunk = binary_part(data, offset, length),
          rewritten <- rewrite_media_chunk(conn, data, chunk, relative) do
