@@ -1882,25 +1882,29 @@ fn cidx_empty_disk_mirror_from_camera(
 fn cidx_disk_mirror_from_materialized_job(
     job: &CidxMaterializeJob,
     header: CidxHeader,
-    previous_mirror: Option<&CidxDiskMirrorState>,
+    previous_mirror: Option<CidxDiskMirrorState>,
     now: i64,
     ttl_ms: i64,
 ) -> CidxDiskMirrorState {
-    // Build the new mirror map as a plain HashMap (deep-copying the previous mirror, as before)
-    // then wrap once in Arc for the struct — this fresh, modified snapshot must not share the
-    // previous mirror's Arc.
-    let mut hours: HashMap<String, HourSummary> = previous_mirror
-        .map(|mirror| (*mirror.hours).clone())
-        .unwrap_or_default();
-
-    for hour_key in &job.deleted_hour_keys {
-        hours.remove(hour_key);
-    }
-    for update in &job.updates {
-        hours.insert(
-            update.0.clone(),
-            cidx_mirror_summary_from_update(update, now),
-        );
+    // Reuse the previous mirror's Arc instead of deep-copying every hour. In the steady state
+    // the previous mirror was produced by an earlier ack and we hold the only reference
+    // (refcount 1), so `make_mut` mutates in place and applying the delta is O(changed hours),
+    // not O(all hours in the camera's retention). It copies-on-write only when the Arc is still
+    // shared (e.g. a fresh commit-built mirror that shares the camera's map), which preserves
+    // the invariant that this new snapshot must not mutate the previous/camera map.
+    let mut hours: Arc<HashMap<String, HourSummary>> =
+        previous_mirror.map(|mirror| mirror.hours).unwrap_or_default();
+    {
+        let hours_mut = Arc::make_mut(&mut hours);
+        for hour_key in &job.deleted_hour_keys {
+            hours_mut.remove(hour_key);
+        }
+        for update in &job.updates {
+            hours_mut.insert(
+                update.0.clone(),
+                cidx_mirror_summary_from_update(update, now),
+            );
+        }
     }
 
     let bytes = hours
@@ -1912,7 +1916,7 @@ fn cidx_disk_mirror_from_materialized_job(
         camera: job.camera.clone(),
         generation: header.generation,
         header,
-        hours: Arc::new(hours),
+        hours,
         bytes,
         materialized_at_ms: now,
         expires_at_ms: expires_at(now, ttl_ms),
@@ -6729,7 +6733,7 @@ fn mark_cidx_materialized_job(job: &CidxMaterializeJob, result: CidxPatchResult)
         let written_mirror = cidx_disk_mirror_from_materialized_job(
             job,
             disk_header.clone(),
-            previous_mirror.as_ref(),
+            previous_mirror,
             now,
             TTL_INFINITY_MS,
         );
