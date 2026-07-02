@@ -694,7 +694,7 @@ defmodule SesameDvr.Web.SystemController do
         params["mode"]
 
     cond do
-      explicit_mode in ["files", "indexes", "hour-indexes"] ->
+      explicit_mode in ["files", "indexes", "hour-indexes", "preview-daily-index"] ->
         explicit_mode
 
       parse_bool(params["rebuildFromFiles"]) ||
@@ -731,6 +731,14 @@ defmodule SesameDvr.Web.SystemController do
     ]
   end
 
+  defp storage_volume_catalog_rebuild_opts("preview-daily-index") do
+    [
+      write: true,
+      catalog_rebuild_mode: "preview-daily-index",
+      preview_rebuild_mode: :daily_index
+    ]
+  end
+
   defp storage_volume_catalog_rebuild_opts(_mode) do
     [
       write: true,
@@ -760,7 +768,7 @@ defmodule SesameDvr.Web.SystemController do
   defp storage_volume_catalog_rebuild_concurrency(_params), do: nil
 
   defp maybe_put_safe_volume_catalog_rebuild_concurrency(opts, mode)
-       when mode in ["files", "hour-indexes"] do
+       when mode in ["files", "hour-indexes", "preview-daily-index"] do
     Keyword.put_new(opts, :catalog_camera_concurrency, @safe_volume_catalog_rebuild_concurrency)
   end
 

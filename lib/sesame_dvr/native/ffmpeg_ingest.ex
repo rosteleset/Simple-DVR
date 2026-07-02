@@ -1079,6 +1079,31 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> %{status: "unavailable"}
   end
 
+  def actual_index_pidx_rebuild_camera_from_daily_index(
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+        pidx_actual_ttl_ms \\ 0,
+        pidx_disk_mirror_ttl_ms \\ 0
+      ) do
+    case nif_actual_index_pidx_rebuild_camera_from_daily_index(
+           to_string(volume_id || ""),
+           to_string(volume_root || ""),
+           to_string(writer_id || ""),
+           to_string(camera || ""),
+           normalize_int(pidx_actual_ttl_ms, 0),
+           normalize_int(pidx_disk_mirror_ttl_ms, 0)
+         ) do
+      %{} = result -> result
+      other -> %{status: "unavailable", reason: inspect(other)}
+    end
+  rescue
+    _error -> %{status: "unavailable"}
+  catch
+    :exit, _reason -> %{status: "unavailable"}
+  end
+
   def actual_index_pidx_reset_for_test do
     nif_actual_index_pidx_reset_for_test()
   rescue
@@ -3165,6 +3190,16 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   defp nif_actual_index_pidx_materialize_pending(
          _limit,
+         _pidx_actual_ttl_ms,
+         _pidx_disk_mirror_ttl_ms
+       ),
+       do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_actual_index_pidx_rebuild_camera_from_daily_index(
+         _volume_id,
+         _volume_root,
+         _writer_id,
+         _camera,
          _pidx_actual_ttl_ms,
          _pidx_disk_mirror_ttl_ms
        ),

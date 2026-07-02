@@ -8,6 +8,7 @@ defmodule SesameDvr.Storage.CatalogAudit do
   alias SesameDvr.EventLogStore
   alias SesameDvr.Storage.LegacyGlobalCatalogMigration
   alias SesameDvr.Storage.ActualIndexState
+  alias SesameDvr.Storage.PreviewActualIndex
   alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Storage.VolumeStatus
 
@@ -181,6 +182,23 @@ defmodule SesameDvr.Storage.CatalogAudit do
   end
 
   defp native_actual_index_repair(%Volume{} = volume, opts) do
+    case Keyword.get(opts, :catalog_rebuild_mode) do
+      "preview-daily-index" ->
+        preview_daily_index_repair(volume, opts)
+
+      "hour-indexes" ->
+        with {:ok, report} <- actual_index_repair(volume, opts),
+             {:ok, preview_report} <-
+               preview_daily_index_repair(volume, opts, repair_report_camera_names(report)) do
+          {:ok, merge_preview_daily_index_report(report, preview_report)}
+        end
+
+      _other ->
+        actual_index_repair(volume, opts)
+    end
+  end
+
+  defp actual_index_repair(%Volume{} = volume, opts) do
     case ActualIndexState.repair_volume(volume, opts) do
       {:ok, report} ->
         {:ok, report}
@@ -191,6 +209,120 @@ defmodule SesameDvr.Storage.CatalogAudit do
       {:error, _reason} = error ->
         error
     end
+  end
+
+  defp preview_daily_index_repair(%Volume{} = volume, opts, fallback_cameras \\ nil) do
+    cameras =
+      case catalog_camera_names(opts) do
+        [] -> fallback_cameras || []
+        names -> names
+      end
+      |> Enum.filter(&is_binary/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    report =
+      Enum.reduce(cameras, empty_preview_daily_index_report(volume, length(cameras)), fn camera,
+                                                                                         report ->
+        merge_preview_daily_index_camera_result(
+          report,
+          camera,
+          PreviewActualIndex.rebuild_camera_from_daily_index(volume, camera, opts)
+        )
+      end)
+
+    {:ok, maybe_mark_preview_daily_index_warning(report)}
+  end
+
+  defp merge_preview_daily_index_report(report, preview_report) do
+    errors = Map.get(report, :errors, []) ++ Map.get(preview_report, :errors, [])
+
+    report
+    |> Map.put(:pidx_files, Map.get(preview_report, :pidx_files, 0))
+    |> Map.put(:pidx_previews, Map.get(preview_report, :pidx_previews, 0))
+    |> Map.put(:pidx_days, Map.get(preview_report, :hours, 0))
+    |> Map.put(:errors, Enum.take(errors, 64))
+    |> then(fn report ->
+      if errors == [] do
+        report
+      else
+        Map.put(report, :status, "warning")
+      end
+    end)
+  end
+
+  defp merge_preview_daily_index_camera_result(report, camera, {:ok, result})
+       when is_map(result) do
+    status = native_get(result, "status", "error")
+    errors = native_get(result, "errors", [])
+    days = native_get(result, "days", 0)
+    previews = native_get(result, "previews", 0)
+
+    report
+    |> Map.update!(:cameras, &(&1 + 1))
+    |> Map.update!(:cameras_done, &(&1 + 1))
+    |> Map.update!(:hours, &(&1 + days))
+    |> Map.update!(:segments, &(&1 + previews))
+    |> Map.update!(:pidx_files, &(&1 + 1))
+    |> Map.update!(:pidx_previews, &(&1 + previews))
+    |> Map.update!(:camera_names, &MapSet.put(&1, camera))
+    |> Map.update!(:errors, fn current ->
+      result_errors =
+        cond do
+          status in ["ok", :ok] -> []
+          status in ["warning", :warning] -> Enum.map(errors, &"#{camera}:#{&1}")
+          true -> ["#{camera}:pidx_daily_index_rebuild_failed:#{inspect(result)}"]
+        end
+
+      Enum.take(current ++ result_errors, 64)
+    end)
+  end
+
+  defp merge_preview_daily_index_camera_result(report, camera, {:error, reason}) do
+    report
+    |> Map.update!(:cameras_done, &(&1 + 1))
+    |> Map.update!(:errors, &Enum.take(&1 ++ ["#{camera}:#{inspect(reason)}"], 64))
+  end
+
+  defp merge_preview_daily_index_camera_result(report, camera, other) do
+    report
+    |> Map.update!(:cameras_done, &(&1 + 1))
+    |> Map.update!(
+      :errors,
+      &Enum.take(&1 ++ ["#{camera}:unexpected_result:#{inspect(other)}"], 64)
+    )
+  end
+
+  defp maybe_mark_preview_daily_index_warning(%{errors: errors} = report) when errors != [] do
+    %{report | status: "warning"}
+  end
+
+  defp maybe_mark_preview_daily_index_warning(report), do: report
+
+  defp empty_preview_daily_index_report(%Volume{} = volume, total) do
+    %{
+      status: "ok",
+      source: "pidx_daily_index_repair",
+      catalog_rebuild_mode: "preview-daily-index",
+      volume_id: volume.id,
+      root: volume.root,
+      cameras: 0,
+      cameras_total: total,
+      cameras_done: 0,
+      skipped_cameras: 0,
+      hours: 0,
+      segments: 0,
+      bytes: 0,
+      retention_pending: 0,
+      hidx_files: 0,
+      cidx_files: 0,
+      file_segments: 0,
+      pidx_files: 0,
+      pidx_previews: 0,
+      errors: [],
+      camera_names: MapSet.new()
+    }
   end
 
   defp maybe_put_hour_index_rebuild_mode_opts(opts) do
@@ -209,7 +341,7 @@ defmodule SesameDvr.Storage.CatalogAudit do
   defp maybe_put_catalog_rebuild_mode(report, opts) do
     if Keyword.get(opts, :write, true) do
       case Keyword.get(opts, :catalog_rebuild_mode) do
-        mode when mode in ["indexes", "files", "hour-indexes"] ->
+        mode when mode in ["indexes", "files", "hour-indexes", "preview-daily-index"] ->
           Map.put(report, :catalogRebuildMode, mode)
 
         _other ->
@@ -293,6 +425,33 @@ defmodule SesameDvr.Storage.CatalogAudit do
   end
 
   defp catalog_counts(_catalog), do: {0, 0, 0, 0}
+
+  defp repair_report_camera_names(report) when is_map(report) do
+    case Map.get(report, :camera_names) || Map.get(report, "cameraNames") do
+      %MapSet{} = names -> MapSet.to_list(names)
+      names when is_list(names) -> Enum.filter(names, &is_binary/1)
+      name when is_binary(name) -> [name]
+      _other -> []
+    end
+  end
+
+  defp repair_report_camera_names(_report), do: []
+
+  defp catalog_camera_names(opts) do
+    opts
+    |> Keyword.take([:camera, :camera_name, :cameras, :camera_names])
+    |> Keyword.values()
+    |> List.flatten()
+    |> Enum.filter(&is_binary/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.uniq()
+  end
+
+  defp native_get(map, key, default) when is_map(map) do
+    Map.get(map, key) || Map.get(map, to_string(key)) || default
+  end
+
+  defp native_get(_map, _key, default), do: default
 
   defp emit_progress(opts, update) do
     case Keyword.get(opts, :progress) do

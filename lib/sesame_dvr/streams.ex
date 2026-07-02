@@ -387,6 +387,14 @@ defmodule SesameDvr.Streams do
     ]
   end
 
+  defp stream_catalog_rebuild_mode_opts("preview-daily-index") do
+    [
+      write: true,
+      catalog_rebuild_mode: "preview-daily-index",
+      preview_rebuild_mode: :daily_index
+    ]
+  end
+
   defp stream_catalog_rebuild_mode_opts("files") do
     [
       write: true,

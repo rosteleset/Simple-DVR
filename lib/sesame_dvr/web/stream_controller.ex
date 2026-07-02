@@ -272,6 +272,12 @@ defmodule SesameDvr.Web.StreamController do
       "indexes" -> "hour-indexes"
       "camera-index-from-hour-indexes" -> "hour-indexes"
       "camera_index_from_hour_indexes" -> "hour-indexes"
+      "preview-daily-index" -> "preview-daily-index"
+      "preview_daily_index" -> "preview-daily-index"
+      "preview-from-daily-index" -> "preview-daily-index"
+      "preview_from_daily_index" -> "preview-daily-index"
+      "pidx-daily-index" -> "preview-daily-index"
+      "pidx_daily_index" -> "preview-daily-index"
       _other -> nil
     end
   end

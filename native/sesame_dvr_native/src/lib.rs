@@ -9136,6 +9136,27 @@ fn nif_actual_index_pidx_migrate_legacy_camera<'a>(
     )
 }
 
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_actual_index_pidx_rebuild_camera_from_daily_index<'a>(
+    env: Env<'a>,
+    volume_id: String,
+    volume_root: String,
+    writer_id: String,
+    camera: String,
+    pidx_actual_ttl_ms: i64,
+    pidx_disk_mirror_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    pidx_actual::rebuild_camera_from_daily_index_term(
+        env,
+        volume_id,
+        volume_root,
+        writer_id,
+        camera,
+        pidx_actual_ttl_ms,
+        pidx_disk_mirror_ttl_ms,
+    )
+}
+
 #[rustler::nif(schedule = "DirtyCpu")]
 fn nif_actual_index_pidx_latest_preview<'a>(
     env: Env<'a>,

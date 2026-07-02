@@ -337,6 +337,34 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
     do: {:error, :preview_not_found}
 
   def rebuild_camera(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
+    case preview_rebuild_mode(opts) do
+      :daily_index -> rebuild_camera_from_daily_index(volume, camera_name, opts)
+      :files -> rebuild_camera_from_files(volume, camera_name, opts)
+    end
+  end
+
+  def rebuild_camera_from_daily_index(%Volume{} = volume, camera_name, opts \\ [])
+      when is_binary(camera_name) do
+    result =
+      FFmpegIngest.actual_index_pidx_rebuild_camera_from_daily_index(
+        volume.id,
+        volume.root,
+        writer_id(volume, opts),
+        camera_name,
+        actual_ttl_ms(opts),
+        disk_mirror_ttl_ms(opts)
+      )
+
+    case native_get(result, :status) do
+      status when status in ["ok", :ok, "warning", :warning] ->
+        {:ok, result}
+
+      _other ->
+        {:error, {:pidx_daily_index_rebuild_failed, result}}
+    end
+  end
+
+  defp rebuild_camera_from_files(%Volume{} = volume, camera_name, opts) do
     camera_root = Path.join(ArchiveStorage.segments_root(volume), camera_name)
     writer_id = writer_id(volume, opts)
 
@@ -380,6 +408,21 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
        }}
     else
       {:error, {:pidx_rebuild_failed, native_get(result, :errors, [])}}
+    end
+  end
+
+  defp preview_rebuild_mode(opts) do
+    case Keyword.get(opts, :preview_rebuild_mode) || Keyword.get(opts, :catalog_rebuild_mode) do
+      :daily_index -> :daily_index
+      "daily-index" -> :daily_index
+      "daily_index" -> :daily_index
+      "preview-daily-index" -> :daily_index
+      "preview_daily_index" -> :daily_index
+      "hour-indexes" -> :daily_index
+      "hour_indexes" -> :daily_index
+      :files -> :files
+      "files" -> :files
+      _other -> :files
     end
   end
 

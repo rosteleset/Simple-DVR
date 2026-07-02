@@ -4060,6 +4060,7 @@
     [
       ["indexes", tr("storageRebuildModeIndexes", "из CameraIndex")],
       ["hour-indexes", tr("storageRebuildModeHourIndexes", "из HourIndex")],
+      ["preview-daily-index", tr("storageRebuildModePreviewDailyIndex", "Preview из daily PIDX")],
       ["files", tr("storageRebuildModeFiles", "из файлов сегментов")]
     ].forEach(([value, label]) => {
       const option = document.createElement("option");
@@ -4075,7 +4076,7 @@
 
   function storageVolumeRebuildMode(volumeId) {
     const mode = state.storageCatalogRebuildModeByVolume.get(volumeId);
-    return ["indexes", "hour-indexes", "files"].includes(mode) ? mode : "indexes";
+    return ["indexes", "hour-indexes", "preview-daily-index", "files"].includes(mode) ? mode : "indexes";
   }
 
   function storageHealth(summary) {
@@ -4589,6 +4590,8 @@
         return tr("storageRebuildModeIndexes", "из CameraIndex");
       case "hour-indexes":
         return tr("storageRebuildModeHourIndexes", "из HourIndex");
+      case "preview-daily-index":
+        return tr("storageRebuildModePreviewDailyIndex", "Preview из daily PIDX");
       default:
         return mode || "-";
     }
