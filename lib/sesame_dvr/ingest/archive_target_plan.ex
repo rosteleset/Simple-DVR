@@ -5,7 +5,9 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
   alias SesameDvr.Config.Camera
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
+  alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Ingest.LiveBuffer
+  alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Previews.Generator, as: PreviewGenerator
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.VolumeManager
@@ -34,12 +36,104 @@ defmodule SesameDvr.Ingest.ArchiveTargetPlan do
 
   def build(_config, _camera, _output_mode), do: nil
 
+  @doc false
+  def refresh_running(%Config{cameras: cameras} = config) when is_list(cameras) do
+    runtime_statuses = RuntimeState.runtime_statuses(cameras)
+
+    Enum.reduce(cameras, empty_refresh_report(), fn %Camera{name: camera_name} = camera, report ->
+      status = Map.get(runtime_statuses, camera_name, %{})
+
+      cond do
+        not refreshable_runtime?(status) ->
+          bump_refresh_report(report, :skipped)
+
+        true ->
+          refresh_running_camera(config, camera, status, report)
+      end
+    end)
+  rescue
+    error -> %{empty_refresh_report() | errors: [inspect(error)]}
+  catch
+    :exit, reason -> %{empty_refresh_report() | errors: [inspect(reason)]}
+  end
+
+  def refresh_running(_config), do: empty_refresh_report()
+
   defp native_plan_allowed?(%Camera{} = camera, output_mode)
        when output_mode in [@direct_archive_mode, @live_buffer_archive_mode] do
     not Camera.static_image?(camera)
   end
 
   defp native_plan_allowed?(_camera, _output_mode), do: false
+
+  defp refresh_running_camera(%Config{} = config, %Camera{} = camera, status, report) do
+    output_mode = runtime_output_mode(status) || fallback_output_mode(camera)
+
+    case build(config, camera, output_mode) do
+      %{} = plan ->
+        report = bump_refresh_report(report, :attempted)
+
+        plan_json = Jason.encode!(plan)
+
+        case FFmpegIngest.update_archive_target_plan(camera.name, plan_json) do
+          {:ok, %{} = native_report} ->
+            report
+            |> bump_refresh_report(:updated)
+            |> put_last_native_report(native_report)
+
+          {:error, reason} ->
+            put_refresh_error(report, "#{camera.name}:#{inspect(reason)}")
+        end
+
+      _other ->
+        bump_refresh_report(report, :skipped)
+    end
+  end
+
+  defp refreshable_runtime?(status) when is_map(status) do
+    Map.get(status, :running) == true and Map.get(status, :ingest_producer) == "ffmpeg_nif"
+  end
+
+  defp refreshable_runtime?(_status), do: false
+
+  defp runtime_output_mode(status) when is_map(status) do
+    status
+    |> Map.get(:last_args, [])
+    |> output_mode_from_args()
+  end
+
+  defp runtime_output_mode(_status), do: nil
+
+  defp output_mode_from_args(args) when is_list(args) do
+    args
+    |> Enum.chunk_every(2, 1, :discard)
+    |> Enum.find_value(fn
+      ["--output-mode", mode] when is_binary(mode) -> mode
+      _pair -> nil
+    end)
+  end
+
+  defp output_mode_from_args(_args), do: nil
+
+  defp fallback_output_mode(%Camera{archive_enabled: false}), do: @live_buffer_archive_mode
+  defp fallback_output_mode(%Camera{}), do: @direct_archive_mode
+
+  defp empty_refresh_report do
+    %{attempted: 0, updated: 0, skipped: 0, errors: [], lastNativeReport: nil}
+  end
+
+  defp bump_refresh_report(report, key) when key in [:attempted, :updated, :skipped] do
+    Map.update!(report, key, &(&1 + 1))
+  end
+
+  defp put_refresh_error(report, error) do
+    report
+    |> Map.update!(:errors, fn errors -> Enum.take([error | errors], 20) end)
+  end
+
+  defp put_last_native_report(report, native_report) do
+    Map.put(report, :lastNativeReport, native_report)
+  end
 
   defp build_from_policy(%Config{} = config, %Camera{name: camera_name} = camera, output_mode) do
     cond do

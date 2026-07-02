@@ -1169,6 +1169,8 @@ struct NativeArchiveStreamCounter {
     segments: u64,
     last_segment_unix_ms: i64,
     archive_commit_unix_ms: i64,
+    volume_id: String,
+    path: String,
 }
 
 impl Default for NativeArchiveStreamCounter {
@@ -1178,6 +1180,8 @@ impl Default for NativeArchiveStreamCounter {
             segments: 0,
             last_segment_unix_ms: -1,
             archive_commit_unix_ms: -1,
+            volume_id: String::new(),
+            path: String::new(),
         }
     }
 }
@@ -1199,7 +1203,13 @@ fn live_buffer_disk_volume_id(volume_id: &str) -> bool {
     volume_id.starts_with(LIVE_BUFFER_DISK_VOLUME_PREFIX)
 }
 
-fn native_disk_flow_record_archive_segment(camera: &str, bytes: u64, segment_unix_ms: i64) {
+fn native_disk_flow_record_archive_segment(
+    camera: &str,
+    volume_id: &str,
+    path: &str,
+    bytes: u64,
+    segment_unix_ms: i64,
+) {
     let now_ms = unix_epoch_ms() as i64;
 
     {
@@ -1209,6 +1219,8 @@ fn native_disk_flow_record_archive_segment(camera: &str, bytes: u64, segment_uni
         };
         let counter = counters.entry(camera.to_string()).or_default();
         counter.archive_commit_unix_ms = counter.archive_commit_unix_ms.max(now_ms);
+        counter.volume_id = volume_id.to_string();
+        counter.path = path.to_string();
 
         if bytes > 0 {
             counter.bytes = counter.bytes.saturating_add(bytes);
@@ -4811,11 +4823,13 @@ struct IngestConfig {
     audio_codec: AudioCodecMode,
     direct_video_timeline_repair_mode_override: Option<DirectArchiveVideoTimelineRepairMode>,
     output_mode: IngestOutputMode,
-    archive_target_plan: Option<ArchiveTargetPlan>,
+    archive_target_plan: SharedArchiveTargetPlan,
     target_request_pid: Option<LocalPid>,
     commit_event_pid: Option<LocalPid>,
     timestamp_plan: license_guard::IngestTimestampPlan,
 }
+
+type SharedArchiveTargetPlan = Arc<Mutex<Option<ArchiveTargetPlan>>>;
 
 #[derive(Clone)]
 struct ArchiveTargetPlan {
@@ -6391,6 +6405,7 @@ struct SharedState {
     input_open_timeout_ms: u64,
     input_stall_timeout_ms: u64,
     archive_parent_dir: Mutex<Option<String>>,
+    archive_target_plan: SharedArchiveTargetPlan,
     status: Mutex<IngestStatus>,
     metadata: Mutex<Option<IngestMetadata>>,
     stats: IngestStats,
@@ -8069,6 +8084,66 @@ fn nif_native_disk_flow_reset() -> Atom {
     atoms::ok()
 }
 
+#[rustler::nif]
+fn nif_update_archive_target_plan<'a>(
+    env: Env<'a>,
+    camera_name: String,
+    archive_target_plan_json: String,
+) -> NifResult<Term<'a>> {
+    let camera_name = camera_name.trim();
+
+    if camera_name.is_empty() {
+        return Ok((atoms::error(), "missing_camera_name").encode(env));
+    }
+
+    let next_plan = match archive_target_plan_from_json(&archive_target_plan_json) {
+        Ok(plan) => plan,
+        Err(reason) => {
+            return Ok((
+                atoms::error(),
+                format!("invalid_archive_target_plan:{reason}"),
+            )
+                .encode(env))
+        }
+    };
+
+    let Some(shared) = ingest_thread_shared_by_camera(camera_name) else {
+        return Ok((atoms::error(), "native_thread_not_found").encode(env));
+    };
+
+    let mut plan = match shared.archive_target_plan.lock() {
+        Ok(plan) => plan,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+
+    let previous_cursor = plan
+        .as_ref()
+        .map(|previous| previous.cursor.load(Ordering::Relaxed))
+        .unwrap_or(0);
+
+    if let Some(next) = next_plan.as_ref() {
+        next.cursor.store(previous_cursor, Ordering::Relaxed);
+    }
+
+    let previous_enabled = plan.is_some();
+    let next_enabled = next_plan.is_some();
+    let previous_volume_count = plan.as_ref().map(|plan| plan.volumes.len()).unwrap_or(0);
+    let next_volume_count = next_plan
+        .as_ref()
+        .map(|plan| plan.volumes.len())
+        .unwrap_or(0);
+
+    *plan = next_plan;
+
+    Term::map_new(env)
+        .map_put("ok", true)?
+        .map_put("cameraName", camera_name)?
+        .map_put("previousEnabled", previous_enabled)?
+        .map_put("enabled", next_enabled)?
+        .map_put("previousVolumeCount", previous_volume_count as u64)?
+        .map_put("volumeCount", next_volume_count as u64)
+}
+
 fn archive_stream_counter_term<'a>(
     env: Env<'a>,
     name: &str,
@@ -8079,7 +8154,9 @@ fn archive_stream_counter_term<'a>(
         .map_put("bytes", counter.bytes)?
         .map_put("segments", counter.segments)?
         .map_put("lastSegmentUnixMs", counter.last_segment_unix_ms)?
-        .map_put("archiveCommitUnixMs", counter.archive_commit_unix_ms)
+        .map_put("archiveCommitUnixMs", counter.archive_commit_unix_ms)?
+        .map_put("volumeId", counter.volume_id.as_str())?
+        .map_put("path", counter.path.as_str())
 }
 
 #[rustler::nif]
@@ -10182,6 +10259,7 @@ fn nif_start<'a>(
                 .encode(env))
         }
     };
+    let archive_target_plan = shared_archive_target_plan(archive_target_plan);
     let copy_audio = copy_audio && !matches!(audio_codec, AudioCodecMode::Disabled);
     let fallback_source = normalize_ingest_fallback_source(&source, fallback_source);
     let lossy_input = config_has_lossy_input(&source, fallback_source.as_deref(), rtsp_transport);
@@ -10224,7 +10302,7 @@ fn nif_start<'a>(
                 &direct_video_timeline_repair_mode,
             )),
         output_mode,
-        archive_target_plan,
+        archive_target_plan: Arc::clone(&archive_target_plan),
         target_request_pid,
         commit_event_pid,
         timestamp_plan,
@@ -10241,6 +10319,7 @@ fn nif_start<'a>(
         input_open_timeout_ms: input_open_timeout_ms_for_config(&config),
         input_stall_timeout_ms: input_stall_timeout_ms_for_config(&config),
         archive_parent_dir: Mutex::new(None),
+        archive_target_plan: Arc::clone(&archive_target_plan),
         status: Mutex::new(IngestStatus::Running),
         metadata: Mutex::new(None),
         stats: IngestStats::new(
@@ -10257,7 +10336,7 @@ fn nif_start<'a>(
             config.output_mode,
             config.direct_video_timeline_repair_mode_override,
             &config.timestamp_plan,
-            config.archive_target_plan.is_some(),
+            archive_target_plan_enabled(&config.archive_target_plan),
         ),
     });
 
@@ -12026,6 +12105,30 @@ fn archive_target_plan_from_json(raw: &str) -> Result<Option<ArchiveTargetPlan>,
     }))
 }
 
+fn shared_archive_target_plan(plan: Option<ArchiveTargetPlan>) -> SharedArchiveTargetPlan {
+    Arc::new(Mutex::new(plan))
+}
+
+fn archive_target_plan_snapshot(handle: &SharedArchiveTargetPlan) -> Option<ArchiveTargetPlan> {
+    handle
+        .lock()
+        .map(|plan| plan.clone())
+        .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
+}
+
+fn archive_target_plan_enabled(handle: &SharedArchiveTargetPlan) -> bool {
+    handle
+        .lock()
+        .map(|plan| plan.is_some())
+        .unwrap_or_else(|poisoned| poisoned.into_inner().is_some())
+}
+
+fn archive_target_plan_live_buffer_segment_limit(handle: &SharedArchiveTargetPlan) -> usize {
+    archive_target_plan_snapshot(handle)
+        .map(|plan| plan.live_buffer_segment_limit)
+        .unwrap_or(0)
+}
+
 fn archive_preview_target_plan_from_value(
     value: Option<&serde_json::Value>,
 ) -> Result<Option<ArchivePreviewTargetPlan>, String> {
@@ -12149,8 +12252,8 @@ fn select_archive_target(
     unix_ms: u64,
     timeout: Duration,
 ) -> Result<ArchiveTarget, String> {
-    if let Some(plan) = config.archive_target_plan.as_ref() {
-        return archive_target_from_plan(config, stats, plan, unix_ms);
+    if let Some(plan) = archive_target_plan_snapshot(&config.archive_target_plan) {
+        return archive_target_from_plan(config, stats, &plan, unix_ms);
     }
 
     request_archive_target(config, stats, unix_ms, timeout)
@@ -12816,11 +12919,7 @@ fn segment_commit_archive_target(
         !live_buffer_volume_id(&target.volume_id),
         String::new(),
         0,
-        config
-            .archive_target_plan
-            .as_ref()
-            .map(|plan| plan.live_buffer_segment_limit)
-            .unwrap_or(0),
+        archive_target_plan_live_buffer_segment_limit(&config.archive_target_plan),
         memory_payload,
     ) {
         Ok(result) => result,
@@ -12828,9 +12927,18 @@ fn segment_commit_archive_target(
     };
 
     if !live_buffer_volume_id(&target.volume_id) {
-        native_disk_flow_record_archive_segment(&config.camera_name, bytes, unix_ms as i64);
-    } else if let Some(plan) = config.archive_target_plan.as_ref() {
-        native_live_buffer_segment_ring_insert(&commit_result, plan.live_buffer_segment_limit);
+        native_disk_flow_record_archive_segment(
+            &config.camera_name,
+            &target.volume_id,
+            &target.segment_path,
+            bytes,
+            unix_ms as i64,
+        );
+    } else {
+        let limit = archive_target_plan_live_buffer_segment_limit(&config.archive_target_plan);
+        if limit > 0 {
+            native_live_buffer_segment_ring_insert(&commit_result, limit);
+        }
     }
     delete_stale_disk_live_buffer_segments(commit_result.live_buffer_delete_tasks);
 
@@ -12906,7 +13014,7 @@ fn native_segment_commit_supported(config: &IngestConfig, target: &ArchiveTarget
     matches!(
         config.output_mode,
         IngestOutputMode::ArchiveFmp4Direct | IngestOutputMode::ArchiveFmp4LiveBuffer
-    ) && config.archive_target_plan.is_some()
+    ) && archive_target_plan_enabled(&config.archive_target_plan)
         && !target.volume_id.is_empty()
         && !target.volume_root.is_empty()
         && !target.segment_path.is_empty()
@@ -14480,6 +14588,28 @@ fn ingest_thread_snapshots() -> Vec<(i64, String, String, String)> {
     });
 
     snapshots
+}
+
+fn ingest_thread_shared_by_camera(camera_name: &str) -> Option<Arc<SharedState>> {
+    let Ok(mut registry) = INGEST_THREAD_REGISTRY.lock() else {
+        return None;
+    };
+
+    let mut found = None;
+
+    registry.retain(|_native_thread_id, weak| {
+        let Some(shared) = weak.upgrade() else {
+            return false;
+        };
+
+        if found.is_none() && shared.stats.camera_name == camera_name {
+            found = Some(shared);
+        }
+
+        true
+    });
+
+    found
 }
 
 fn request_ingest_thread_stop(native_thread_id: i64) -> Result<(), String> {
@@ -29471,7 +29601,7 @@ mod tests {
             audio_codec: AudioCodecMode::Copy,
             direct_video_timeline_repair_mode_override: None,
             output_mode: IngestOutputMode::HlsFmp4Fragments,
-            archive_target_plan: None,
+            archive_target_plan: shared_archive_target_plan(None),
             target_request_pid: None,
             commit_event_pid: None,
             timestamp_plan: license_guard::IngestTimestampPlan::default(),
@@ -29486,6 +29616,7 @@ mod tests {
             input_open_timeout_ms: input_open_timeout_ms_for_config(config),
             input_stall_timeout_ms: input_stall_timeout_ms_for_config(config),
             archive_parent_dir: Mutex::new(None),
+            archive_target_plan: Arc::clone(&config.archive_target_plan),
             status: Mutex::new(IngestStatus::Running),
             metadata: Mutex::new(None),
             stats: IngestStats::new(
@@ -29502,7 +29633,7 @@ mod tests {
                 config.output_mode,
                 config.direct_video_timeline_repair_mode_override,
                 &config.timestamp_plan,
-                config.archive_target_plan.is_some(),
+                archive_target_plan_enabled(&config.archive_target_plan),
             ),
         }
     }

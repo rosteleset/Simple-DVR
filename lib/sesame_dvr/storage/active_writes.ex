@@ -4,6 +4,7 @@ defmodule SesameDvr.Storage.ActiveWrites do
   alias SesameDvr.Camera.RuntimeState
   alias SesameDvr.Config
   alias SesameDvr.Config.Storage.Volume
+  alias SesameDvr.DiskFlowMetrics
 
   def list(%Config{} = config, opts \\ []) do
     volumes = Config.storage_volumes(config)
@@ -27,13 +28,26 @@ defmodule SesameDvr.Storage.ActiveWrites do
   def normalize(_writes, _volumes), do: []
 
   defp from_runtime(%Config{cameras: cameras}, volumes) when is_list(cameras) do
-    cameras
-    |> RuntimeState.runtime_statuses()
-    |> Enum.flat_map(fn {camera_name, status} ->
-      status
-      |> Map.put_new(:cameraName, camera_name)
-      |> normalize_one(volumes)
-    end)
+    runtime_statuses = RuntimeState.runtime_statuses(cameras)
+    native_writes = from_native_stream_counters(runtime_statuses, volumes)
+
+    native_cameras =
+      native_writes
+      |> Enum.map(& &1.cameraName)
+      |> MapSet.new()
+
+    runtime_writes =
+      Enum.flat_map(runtime_statuses, fn {camera_name, status} ->
+        if MapSet.member?(native_cameras, camera_name) do
+          []
+        else
+          status
+          |> Map.put_new(:cameraName, camera_name)
+          |> normalize_one(volumes)
+        end
+      end)
+
+    native_writes ++ runtime_writes
   rescue
     _error -> []
   catch
@@ -41,6 +55,28 @@ defmodule SesameDvr.Storage.ActiveWrites do
   end
 
   defp from_runtime(_config, _volumes), do: []
+
+  defp from_native_stream_counters(runtime_statuses, volumes) when is_map(runtime_statuses) do
+    DiskFlowMetrics.archive_stream_counters(sort?: false)
+    |> Enum.flat_map(fn
+      %{name: camera_name} = counter when is_binary(camera_name) ->
+        status = Map.get(runtime_statuses, camera_name, %{})
+
+        if Map.get(status, :running) == true do
+          counter
+          |> Map.put_new(:cameraName, camera_name)
+          |> Map.put_new(:running, true)
+          |> normalize_one(volumes)
+        else
+          []
+        end
+
+      _counter ->
+        []
+    end)
+  end
+
+  defp from_native_stream_counters(_runtime_statuses, _volumes), do: []
 
   defp normalize_one(write, volumes) when is_map(write) do
     if running?(write) do
@@ -50,7 +86,7 @@ defmodule SesameDvr.Storage.ActiveWrites do
       camera_name =
         first_present(write, [:cameraName, "cameraName", :camera, "camera", :name, "name"])
 
-      if is_binary(camera_name) and is_binary(volume_id) do
+      if is_binary(camera_name) and is_binary(volume_id) and volume_id != "" do
         [
           %{
             cameraName: camera_name,

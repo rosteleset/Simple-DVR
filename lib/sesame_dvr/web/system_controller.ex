@@ -8,6 +8,7 @@ defmodule SesameDvr.Web.SystemController do
   alias SesameDvr.DVR.SegmentIndexDiagnostics
   alias SesameDvr.EventLogStore
   alias SesameDvr.HotPatch
+  alias SesameDvr.Ingest.ArchiveTargetPlan
   alias SesameDvr.IngestProfiler
   alias SesameDvr.LicenseGuard
   alias SesameDvr.ReconciliationProfiler
@@ -793,16 +794,21 @@ defmodule SesameDvr.Web.SystemController do
       end
 
     case result do
-      {:ok, _volume, _config} ->
-        storage = VolumeManager.refresh(include_catalog_counts: false)
+      {:ok, _volume, config} ->
+        storage =
+          VolumeManager.refresh(include_catalog_counts: false, active_writes: false)
+          |> put_fresh_active_writes(config)
+
         volume = Enum.find(storage.volumes, &(&1.id == volume_id))
+        refresh_report = refresh_archive_target_plans(config)
 
         EventLogStore.append(:info, "Storage volume config changed", %{
           source: "storage",
           event: "storage_volume_config_changed",
           volumeId: volume_id,
           field: Atom.to_string(field),
-          value: value
+          value: value,
+          archiveTargetPlanRefresh: refresh_report
         })
 
         ControllerHelpers.send_json(conn, 200, %{
@@ -836,18 +842,41 @@ defmodule SesameDvr.Web.SystemController do
   defp storage_volume_config_action_name(:writable, true), do: "writable_on"
   defp storage_volume_config_action_name(:writable, false), do: "writable_off"
 
+  defp refresh_archive_target_plans(config) do
+    ArchiveTargetPlan.refresh_running(config)
+  rescue
+    error -> %{attempted: 0, updated: 0, skipped: 0, errors: [inspect(error)]}
+  catch
+    :exit, reason -> %{attempted: 0, updated: 0, skipped: 0, errors: [inspect(reason)]}
+  end
+
+  defp active_write_count(config, volume_id) do
+    config
+    |> ActiveWrites.list([])
+    |> Enum.count(&(&1.volumeId == volume_id))
+  rescue
+    _error -> 0
+  catch
+    :exit, _reason -> 0
+  end
+
   defp storage_volume_disable_action(conn, volume_id) do
     case Store.disable_storage_volume(volume_id) do
-      {:ok, _volume, _config} ->
-        storage = VolumeManager.refresh(include_catalog_counts: false)
+      {:ok, _volume, config} ->
+        storage =
+          VolumeManager.refresh(include_catalog_counts: false, active_writes: false)
+          |> put_fresh_active_writes(config)
+
         volume = Enum.find(storage.volumes, &(&1.id == volume_id))
+        refresh_report = refresh_archive_target_plans(config)
 
         EventLogStore.append(:info, "Storage volume config changed", %{
           source: "storage",
           event: "storage_volume_config_changed",
           volumeId: volume_id,
           fields: ["enabled", "writable"],
-          values: %{"enabled" => false, "writable" => false}
+          values: %{"enabled" => false, "writable" => false},
+          archiveTargetPlanRefresh: refresh_report
         })
 
         ControllerHelpers.send_json(conn, 200, %{
@@ -878,10 +907,14 @@ defmodule SesameDvr.Web.SystemController do
 
   defp storage_volume_drain_action(conn, volume_id) do
     case Store.set_storage_volume_writable(volume_id, false) do
-      {:ok, _volume, _config} ->
-        storage = VolumeManager.refresh(include_catalog_counts: false)
+      {:ok, _volume, config} ->
+        storage =
+          VolumeManager.refresh(include_catalog_counts: false, active_writes: false)
+          |> put_fresh_active_writes(config)
+
         volume = Enum.find(storage.volumes, &(&1.id == volume_id))
-        active_write_count = Map.get(volume || %{}, :activeWriteCount, 0)
+        refresh_report = refresh_archive_target_plans(config)
+        active_write_count = active_write_count(config, volume_id)
         drain_status = if active_write_count > 0, do: "draining", else: "drained"
 
         EventLogStore.append(:info, "Storage volume drain requested", %{
@@ -889,7 +922,8 @@ defmodule SesameDvr.Web.SystemController do
           event: "storage_volume_drain_requested",
           volumeId: volume_id,
           activeWriteCount: active_write_count,
-          status: drain_status
+          status: drain_status,
+          archiveTargetPlanRefresh: refresh_report
         })
 
         ControllerHelpers.send_json(conn, 200, %{

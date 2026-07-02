@@ -178,7 +178,9 @@ defmodule SesameDvr.DiskFlowMetrics do
         bytes: Map.get(stats, :bytes, 0),
         segments: Map.get(stats, :segments, 0),
         lastSegmentUnixMs: Map.get(stats, :lastSegmentUnixMs),
-        archiveCommitUnixMs: Map.get(stats, :archiveCommitUnixMs)
+        archiveCommitUnixMs: Map.get(stats, :archiveCommitUnixMs),
+        volumeId: Map.get(stats, :volumeId),
+        path: Map.get(stats, :path)
       }
     end)
     |> maybe_sort_archive_stream_counters(sort?)
@@ -367,6 +369,16 @@ defmodule SesameDvr.DiskFlowMetrics do
         :archiveCommitUnixMs,
         native_counter_value(counter, :archiveCommitUnixMs)
       )
+      |> put_archive_stream_counter_if_binary(
+        name,
+        :volumeId,
+        native_counter_value(counter, :volumeId)
+      )
+      |> put_archive_stream_counter_if_binary(
+        name,
+        :path,
+        native_counter_value(counter, :path)
+      )
     else
       acc
     end
@@ -411,6 +423,13 @@ defmodule SesameDvr.DiskFlowMetrics do
   defp put_archive_stream_counter(acc, name, key, value) do
     Map.update(acc, name, %{key => value}, &Map.put(&1, key, value))
   end
+
+  defp put_archive_stream_counter_if_binary(acc, name, key, value)
+       when is_binary(value) and value != "" do
+    put_archive_stream_counter(acc, name, key, value)
+  end
+
+  defp put_archive_stream_counter_if_binary(acc, _name, _key, _value), do: acc
 
   defp native_counter_value(nil, _key), do: nil
 

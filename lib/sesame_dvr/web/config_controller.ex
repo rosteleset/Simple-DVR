@@ -4,7 +4,9 @@ defmodule SesameDvr.Web.ConfigController do
   alias SesameDvr.Config.Store
   alias SesameDvr.Config.Writer
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Ingest.ArchiveTargetPlan
   alias SesameDvr.Storage.RawFileIO
+  alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Web.AdminPassword
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.ManagementAuth
@@ -31,10 +33,13 @@ defmodule SesameDvr.Web.ConfigController do
          :ok <- validate_sensitive_confirmations(conn, body),
          updates <- Map.drop(body, @confirmation_fields),
          {:ok, config} <- Store.update_global_config(updates) do
+      storage_refresh = maybe_refresh_storage_target_plans(updates, config)
+
       EventLogStore.append(:info, "Global config updated", %{
         source: "config",
         event: "config_updated",
-        fields: Enum.sort(Map.keys(updates))
+        fields: Enum.sort(Map.keys(updates)),
+        archiveTargetPlanRefresh: storage_refresh
       })
 
       ControllerHelpers.send_json(conn, 200, Writer.global_to_map(config))
@@ -43,6 +48,17 @@ defmodule SesameDvr.Web.ConfigController do
       {:error, reason} -> send_error(conn, reason)
     end
   end
+
+  defp maybe_refresh_storage_target_plans(%{"storage" => _storage}, config) do
+    _storage = VolumeManager.refresh(include_catalog_counts: false, active_writes: false)
+    ArchiveTargetPlan.refresh_running(config)
+  rescue
+    error -> %{attempted: 0, updated: 0, skipped: 0, errors: [inspect(error)]}
+  catch
+    :exit, reason -> %{attempted: 0, updated: 0, skipped: 0, errors: [inspect(reason)]}
+  end
+
+  defp maybe_refresh_storage_target_plans(_updates, _config), do: nil
 
   def rotate_management_token(conn) do
     with {:ok, body, conn} <- read_json_object(conn),

@@ -93,6 +93,22 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   def native_archive_stream_counter(_camera_name), do: nil
 
+  def update_archive_target_plan(camera_name, archive_target_plan_json)
+      when is_binary(camera_name) and is_binary(archive_target_plan_json) do
+    case nif_update_archive_target_plan(camera_name, archive_target_plan_json) do
+      %{} = result -> {:ok, result}
+      {:error, reason} -> {:error, reason}
+      other -> {:error, other}
+    end
+  rescue
+    error -> {:error, error}
+  catch
+    :exit, reason -> {:error, reason}
+  end
+
+  def update_archive_target_plan(_camera_name, _archive_target_plan_json),
+    do: {:error, :invalid_arguments}
+
   def native_disk_flow_reset! do
     nif_native_disk_flow_reset()
     :ok
@@ -3228,6 +3244,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_native_archive_stream_counter(_camera_name),
+    do: :erlang.nif_error(:nif_not_loaded)
+
+  defp nif_update_archive_target_plan(_camera_name, _archive_target_plan_json),
     do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_native_disk_flow_reset,
