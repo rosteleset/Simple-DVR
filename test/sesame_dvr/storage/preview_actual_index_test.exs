@@ -97,6 +97,22 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
              {:ok, preview_path}
   end
 
+  test "startup migration can be disabled without scanning legacy candidates", %{root: root} do
+    volume = %Volume{id: "pidx-migration-disabled", root: Path.join(root, "a")}
+    camera = "cam-disabled-migration"
+    File.mkdir_p!(Path.join([volume.root, "segments", camera]))
+
+    legacy_camera_path =
+      Path.join([volume.root, "segments", camera, ".preview_camera_index.term"])
+
+    write_legacy_camera_term(legacy_camera_path, %{hours: %{}})
+
+    assert {:ok, %{status: "disabled", candidates: 0, migrated: 0, errors: []}} =
+             PreviewActualIndexStartupMigration.run_once(storage_config(volume), enabled: false)
+
+    assert File.exists?(legacy_camera_path)
+  end
+
   test "failed PIDX materialization drops the failed pending day", %{root: root} do
     File.mkdir_p!(root)
     volume_root = Path.join(root, "not-a-volume-dir")

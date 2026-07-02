@@ -29,6 +29,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
   @backup_dir Path.join([".sesame-dvr", "pidx-legacy-migration-backups"])
   @status_timeout 100
   @default_migration_concurrency 12
+  @enabled_env "SESAME_DVR_PIDX_STARTUP_MIGRATION"
 
   def child_spec(opts) do
     %{
@@ -45,8 +46,15 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
 
   def status(timeout \\ @status_timeout) do
     case Process.whereis(__MODULE__) do
-      nil -> %{status: :not_started, phase: :not_started}
-      _pid -> GenServer.call(__MODULE__, :status, timeout)
+      nil ->
+        if enabled?() do
+          %{status: :not_started, phase: :not_started}
+        else
+          %{status: :disabled, phase: :disabled}
+        end
+
+      _pid ->
+        GenServer.call(__MODULE__, :status, timeout)
     end
   catch
     :exit, _reason -> %{status: :unknown, phase: :unavailable}
@@ -54,6 +62,18 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
 
   @impl true
   def init(opts) do
+    unless enabled?(opts) do
+      Logger.info(
+        "PreviewActualIndex startup migration disabled env=#{@enabled_env} value=#{inspect(System.get_env(@enabled_env))}"
+      )
+
+      :ignore
+    else
+      init_enabled(opts)
+    end
+  end
+
+  defp init_enabled(opts) do
     state = %{
       status: :scheduled,
       phase: :scheduled,
@@ -184,6 +204,15 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
   def handle_info(_message, state), do: {:noreply, state}
 
   def run_once(%Config{} = config, opts \\ []) do
+    unless enabled?(opts) do
+      Logger.info("PreviewActualIndex startup migration disabled; skipping candidate scan")
+      disabled_report()
+    else
+      do_run_once(config, opts)
+    end
+  end
+
+  defp do_run_once(%Config{} = config, opts) do
     started_at_ms = System.monotonic_time(:millisecond)
     progress = Keyword.get(opts, :progress, &ignore_progress/1)
 
@@ -227,6 +256,22 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
     else
       {:error, report}
     end
+  end
+
+  defp disabled_report do
+    {:ok,
+     %{
+       status: "disabled",
+       candidates: 0,
+       migrated: 0,
+       partial: 0,
+       hours: 0,
+       read_failures: 0,
+       read_failure_paths: [],
+       candidate_quarantine: finalize_quarantine_report(empty_quarantine_report()),
+       errors: [],
+       duration_ms: 0
+     }}
   end
 
   defp finalize_successful_migration(report, opts) do
@@ -1254,6 +1299,37 @@ defmodule SesameDvr.Storage.PreviewActualIndexStartupMigration do
   defp normalize_positive_int(_value), do: nil
 
   defp flush_timeout(opts), do: Keyword.get(opts, :flush_timeout, 30_000)
+
+  defp enabled?(opts \\ []) do
+    case Keyword.fetch(opts, :enabled) do
+      {:ok, value} ->
+        truthy?(value)
+
+      :error ->
+        System.get_env(@enabled_env)
+        |> truthy_env?()
+    end
+  end
+
+  defp truthy_env?(nil), do: true
+  defp truthy_env?(""), do: true
+  defp truthy_env?(value), do: truthy?(value)
+
+  defp truthy?(value) when value in [false, 0, "0"], do: false
+
+  defp truthy?(value) when is_binary(value) do
+    normalized =
+      value
+      |> String.trim()
+      |> String.downcase()
+
+    case normalized do
+      value when value in ["0", "false", "no", "off", "disabled"] -> false
+      _other -> true
+    end
+  end
+
+  defp truthy?(_value), do: true
 
   defp public_status(state) do
     now_ms = System.monotonic_time(:millisecond)
