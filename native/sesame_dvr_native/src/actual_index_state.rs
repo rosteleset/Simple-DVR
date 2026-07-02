@@ -1897,8 +1897,9 @@ fn cidx_disk_mirror_from_materialized_job(
     // not O(all hours in the camera's retention). It copies-on-write only when the Arc is still
     // shared (e.g. a fresh commit-built mirror that shares the camera's map), which preserves
     // the invariant that this new snapshot must not mutate the previous/camera map.
-    let mut hours: Arc<HashMap<String, HourSummary>> =
-        previous_mirror.map(|mirror| mirror.hours).unwrap_or_default();
+    let mut hours: Arc<HashMap<String, HourSummary>> = previous_mirror
+        .map(|mirror| mirror.hours)
+        .unwrap_or_default();
     {
         let hours_mut = Arc::make_mut(&mut hours);
         for hour_key in &job.deleted_hour_keys {
@@ -2456,26 +2457,26 @@ pub fn segment_committed(
             SegmentRecord {
                 segment_id,
                 path,
-            unix_ms,
-            has_duration: duration_ms > 0,
-            duration_ms,
-            duration_exact,
-            duration_from_wall_clock,
-            bytes,
-            layout,
-            init_byterange,
-            segment_byterange,
-            base_decode_time,
-            fragment_count,
-            init_signature,
-            durable_indexed,
-            payload_ref,
-            payload_bytes,
-            hidx_seq,
-            status: SegmentStatus::Present,
-            delete_task_id: None,
-            updated_ms: now_ms,
-        },
+                unix_ms,
+                has_duration: duration_ms > 0,
+                duration_ms,
+                duration_exact,
+                duration_from_wall_clock,
+                bytes,
+                layout,
+                init_byterange,
+                segment_byterange,
+                base_decode_time,
+                fragment_count,
+                init_signature,
+                durable_indexed,
+                payload_ref,
+                payload_bytes,
+                hidx_seq,
+                status: SegmentStatus::Present,
+                delete_task_id: None,
+                updated_ms: now_ms,
+            },
         )
         .is_some();
     apply_commit_to_summary_cache(
@@ -2543,13 +2544,31 @@ pub fn queue_stale_live_buffer_disk_deletes(
         camera: camera.clone(),
     };
 
+    let scan_camera_key = CameraKey {
+        volume_id: volume_id.clone(),
+        camera: camera.clone(),
+    };
     let mut candidates = {
         let state = HIDX_STATE.lock().unwrap();
-        let mut candidates = state
-            .hours
-            .iter()
-            .filter(|(key, _hour)| key.volume_id == volume_id && key.camera == camera)
+        // Walk only this camera's hours via hours_by_camera (O(camera's hours), not
+        // O(domain)); the candidate list is fully sorted below, so order is unaffected.
+        let hour_keys: Vec<String> = state
+            .hours_by_camera
+            .get(&scan_camera_key)
+            .map(|hours| hours.iter().cloned().collect())
+            .unwrap_or_default();
+        let mut candidates = hour_keys
+            .into_iter()
+            .filter_map(|hour_key| {
+                let key = HourKey {
+                    volume_id: volume_id.clone(),
+                    camera: camera.clone(),
+                    hour_key,
+                };
+                state.hours.get(&key).map(|hour| (key, hour))
+            })
             .flat_map(|(key, hour)| {
+                let key = key.clone();
                 hour.segments.values().filter_map(move |segment| {
                     if segment.status == SegmentStatus::Present
                         && !segment.durable_indexed
@@ -2708,6 +2727,10 @@ pub fn retention_candidates(
     cutoff_ms: i64,
     limit: u64,
 ) -> Vec<RetentionCandidate> {
+    let scan_camera_key = CameraKey {
+        volume_id: volume_id.clone(),
+        camera: camera.clone(),
+    };
     let mut state = HIDX_STATE.lock().unwrap();
     state.hidx_materializer_reads = state.hidx_materializer_reads.saturating_add(1);
     let mut candidates = Vec::new();
@@ -2717,14 +2740,26 @@ pub fn retention_candidates(
         limit as usize
     };
 
-    for (key, hour) in state.hours.iter() {
-        if key.volume_id != volume_id || key.camera != camera {
-            continue;
-        }
-
-        append_retention_candidates(key, hour, cutoff_ms, max, &mut candidates);
-        if candidates.len() >= max {
-            return candidates;
+    // Walk only this camera's hours via the maintained hours_by_camera index —
+    // O(camera's hours) instead of filtering every hour in the domain under the
+    // global mutex. BTreeSet order also makes the limit cut deterministic
+    // (oldest hour first) instead of HashMap-random.
+    let hour_keys: Vec<String> = state
+        .hours_by_camera
+        .get(&scan_camera_key)
+        .map(|hours| hours.iter().cloned().collect())
+        .unwrap_or_default();
+    for hour_key in hour_keys {
+        let key = HourKey {
+            volume_id: volume_id.clone(),
+            camera: camera.clone(),
+            hour_key,
+        };
+        if let Some(hour) = state.hours.get(&key) {
+            append_retention_candidates(&key, hour, cutoff_ms, max, &mut candidates);
+            if candidates.len() >= max {
+                return candidates;
+            }
         }
     }
 
@@ -12503,7 +12538,13 @@ mod tests {
         }
     }
 
-    fn test_present_segment(segment_id: &str, unix_ms: i64, duration_ms: i64, bytes: u64, durable: bool) -> SegmentRecord {
+    fn test_present_segment(
+        segment_id: &str,
+        unix_ms: i64,
+        duration_ms: i64,
+        bytes: u64,
+        durable: bool,
+    ) -> SegmentRecord {
         SegmentRecord {
             segment_id: segment_id.to_string(),
             path: format!("/tmp/test-volume/{segment_id}.fmp4"),
@@ -12539,7 +12580,9 @@ mod tests {
             segment.bytes,
             segment.durable_indexed,
         );
-        let replaced = Arc::make_mut(&mut hour.segments).insert(id.clone(), segment).is_some();
+        let replaced = Arc::make_mut(&mut hour.segments)
+            .insert(id.clone(), segment)
+            .is_some();
         apply_commit_to_summary_cache(hour, &id, unix_ms, bytes, duration_ms, durable, replaced);
         let _ = hour_summary_cached(hour);
     }
@@ -12552,7 +12595,13 @@ mod tests {
         // Strictly-monotonic realtime appends: every commit must hit the O(1) fast-path
         // and leave the cache bit-identical to a from-scratch recompute.
         for i in 0..8_i64 {
-            let seg = test_present_segment(&format!("s{i}"), base + i * 4_000, 4_000, 100 + i as u64, i % 2 == 0);
+            let seg = test_present_segment(
+                &format!("s{i}"),
+                base + i * 4_000,
+                4_000,
+                100 + i as u64,
+                i % 2 == 0,
+            );
             test_commit_into_hour(&mut hour, seg);
             assert_eq!(
                 hour.summary_cache.as_ref().unwrap(),
@@ -12569,21 +12618,37 @@ mod tests {
 
         // Out-of-order commit must drop the cache (not corrupt it), then recompute exactly.
         let ooo = test_present_segment("ooo", base - 4_000, 4_000, 50, true);
-        let replaced = Arc::make_mut(&mut hour.segments).insert("ooo".to_string(), ooo).is_some();
+        let replaced = Arc::make_mut(&mut hour.segments)
+            .insert("ooo".to_string(), ooo)
+            .is_some();
         apply_commit_to_summary_cache(&mut hour, "ooo", base - 4_000, 50, 4_000, true, replaced);
-        assert!(hour.summary_cache.is_none(), "out-of-order commit should invalidate the cache");
+        assert!(
+            hour.summary_cache.is_none(),
+            "out-of-order commit should invalidate the cache"
+        );
         let recomputed = hour_summary_cached(&mut hour);
         assert_eq!(recomputed.count, 9);
         assert_eq!(recomputed.from_unix_ms, Some(base - 4_000));
-        assert_eq!(hour.summary_cache.as_ref().unwrap(), &compute_hour_present_summary(&hour));
+        assert_eq!(
+            hour.summary_cache.as_ref().unwrap(),
+            &compute_hour_present_summary(&hour)
+        );
 
         // Re-commit of an existing id must invalidate too (byte/status delta unknown to fast-path).
         let dup = test_present_segment("s0", base, 4_000, 999, true);
-        let replaced = Arc::make_mut(&mut hour.segments).insert("s0".to_string(), dup).is_some();
+        let replaced = Arc::make_mut(&mut hour.segments)
+            .insert("s0".to_string(), dup)
+            .is_some();
         assert!(replaced);
         apply_commit_to_summary_cache(&mut hour, "s0", base, 999, 4_000, true, replaced);
-        assert!(hour.summary_cache.is_none(), "re-commit of existing id should invalidate the cache");
-        assert_eq!(hour_summary_cached(&mut hour).bytes, compute_hour_present_summary(&hour).bytes);
+        assert!(
+            hour.summary_cache.is_none(),
+            "re-commit of existing id should invalidate the cache"
+        );
+        assert_eq!(
+            hour_summary_cached(&mut hour).bytes,
+            compute_hour_present_summary(&hour).bytes
+        );
     }
 
     #[test]
@@ -12902,7 +12967,10 @@ mod tests {
                 volume_root: "/tmp/test-volume".to_string(),
                 writer_id: "test".to_string(),
                 cidx_path: "/tmp/test-volume/cam/.camera_index.test.cidx".to_string(),
-                hours: Arc::new(HashMap::from([(hour_key.clone(), test_cidx_summary(&hour_key, 1, 1, 100))])),
+                hours: Arc::new(HashMap::from([(
+                    hour_key.clone(),
+                    test_cidx_summary(&hour_key, 1, 1, 100),
+                )])),
                 retention_hour_keys: BTreeSet::new(),
                 deleted_hours: HashSet::new(),
                 generation: 1,
@@ -13784,7 +13852,10 @@ mod tests {
         assert!(hour.dirty_hidx);
         assert!(!hour.disk_synced);
         assert_eq!(hour.disk_generation, 0);
-        assert!(matches!(hour.disk_baseline, DiskBaselineState::KnownMissing));
+        assert!(matches!(
+            hour.disk_baseline,
+            DiskBaselineState::KnownMissing
+        ));
         remove_hidx_actual_and_mirror(&mut hidx_state, &key);
         drop(hidx_state);
         let mut cidx_state = CIDX_STATE.lock().unwrap();
@@ -14235,7 +14306,10 @@ mod tests {
             volume_root: "/tmp/test-volume".to_string(),
             writer_id: "test".to_string(),
             cidx_path: "/tmp/test-volume/test-camera/.camera_index.test.cidx".to_string(),
-            hours: Arc::new(HashMap::from([(hour_key.clone(), test_cidx_summary(&hour_key, 1, 1, 1_000))])),
+            hours: Arc::new(HashMap::from([(
+                hour_key.clone(),
+                test_cidx_summary(&hour_key, 1, 1, 1_000),
+            )])),
             retention_hour_keys: BTreeSet::new(),
             deleted_hours: HashSet::new(),
             generation: 0,
