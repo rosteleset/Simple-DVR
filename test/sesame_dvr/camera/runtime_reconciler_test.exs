@@ -56,7 +56,7 @@ defmodule SesameDvr.Camera.RuntimeReconcilerTest do
 
     refute RuntimeReconciler.archive_stale_for_restart?(
              runtime,
-             @now_unix - @threshold - 60,
+             @now_unix - 59,
              @threshold,
              @now_ms
            )
@@ -76,7 +76,7 @@ defmodule SesameDvr.Camera.RuntimeReconcilerTest do
 
     assert RuntimeReconciler.archive_stale_for_restart?(
              runtime,
-             @now_unix - 1_801,
+             @now_unix - 61,
              @threshold,
              @now_ms
            )
@@ -85,7 +85,7 @@ defmodule SesameDvr.Camera.RuntimeReconcilerTest do
   test "does not restart a no-segment stream while ingest packets are fresh within grace" do
     runtime =
       runtime_status(
-        uptime: @threshold + 1,
+        uptime: 59,
         ingest_stats: %{
           "lastPacketUnixMs" => @now_ms - 1_000,
           "packetsTotal" => 1
@@ -98,7 +98,7 @@ defmodule SesameDvr.Camera.RuntimeReconcilerTest do
   test "restarts a no-segment stream when live ingest grace has elapsed" do
     runtime =
       runtime_status(
-        uptime: 1_801,
+        uptime: @threshold + 1,
         ingest_stats: %{
           lastPacketUnixMs: @now_ms - 1_000,
           packetsTotal: 1

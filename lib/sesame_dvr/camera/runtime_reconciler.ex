@@ -23,7 +23,7 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
   @startup_recovery_window_ms 30 * 60_000
   @archive_stale_restart_jitter_seconds 120
   @archive_stale_restart_cooldown_ms 5 * 60_000
-  @archive_stale_live_input_grace_seconds 30 * 60
+  @archive_stale_live_input_grace_seconds 60
   @archive_stale_check_interval_ms 60_000
   @heap_shrink_threshold_bytes 32 * 1024 * 1024
 
@@ -282,8 +282,8 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
     end
   end
 
-  defp stale_with_live_input?(uptime, latest_unix, now_unix_ms, threshold) do
-    grace_seconds = max(threshold, @archive_stale_live_input_grace_seconds)
+  defp stale_with_live_input?(uptime, latest_unix, now_unix_ms, _threshold) do
+    grace_seconds = @archive_stale_live_input_grace_seconds
 
     if is_integer(latest_unix) do
       archive_lag_seconds(latest_unix, now_unix_ms) > grace_seconds
