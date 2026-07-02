@@ -158,6 +158,8 @@ const NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_ENV: &str =
     "SESAME_DVR_NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES";
 const NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_ENV: &str =
     "SESAME_DVR_NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES";
+const NATIVE_IO_GATEWAY_ARCHIVE_WRITE_ACQUIRE_TIMEOUT_MS_ENV: &str =
+    "SESAME_DVR_NATIVE_IO_GATEWAY_ARCHIVE_WRITE_ACQUIRE_TIMEOUT_MS";
 const NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT_ENV: &str =
     "SESAME_DVR_NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT";
 const NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT_ENV: &str =
@@ -180,6 +182,7 @@ const NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_BYTES_DEFAULT: usize = 0;
 const NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES_DEFAULT: usize = 0;
 const NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_DEFAULT: usize = 64 * 1024 * 1024;
 const NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_DEFAULT: usize = 8 * 1024 * 1024;
+const NATIVE_IO_GATEWAY_ARCHIVE_WRITE_ACQUIRE_TIMEOUT_MS_DEFAULT: u64 = 0;
 const NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT_DEFAULT: usize = 16;
 const NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT_DEFAULT: usize = 4;
 const NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT_DEFAULT: usize = 3;
@@ -314,6 +317,8 @@ static NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES: AtomicUsize =
     AtomicUsize::new(NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_DEFAULT);
 static NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES: AtomicUsize =
     AtomicUsize::new(NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_DEFAULT);
+static NATIVE_IO_GATEWAY_ARCHIVE_WRITE_ACQUIRE_TIMEOUT_MS: AtomicU64 =
+    AtomicU64::new(NATIVE_IO_GATEWAY_ARCHIVE_WRITE_ACQUIRE_TIMEOUT_MS_DEFAULT);
 static NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT: AtomicUsize =
     AtomicUsize::new(NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT_DEFAULT);
 static NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT: AtomicUsize =
@@ -350,6 +355,7 @@ struct NativeIoGatewayConfig {
     volume_max_queued_bytes: usize,
     global_max_inflight_bytes: usize,
     volume_max_inflight_bytes: usize,
+    archive_write_acquire_timeout_ms: u64,
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -578,6 +584,29 @@ impl NativeIoGateway {
         bytes: usize,
         stats: *const IngestStats,
     ) -> NativeIoGatewayPermit<'_> {
+        self.acquire_inner(class, volume_id, bytes, stats, None)
+            .expect("unbounded native io gateway acquire unexpectedly timed out")
+    }
+
+    fn acquire_with_timeout(
+        &self,
+        class: NativeIoGatewayClass,
+        volume_id: &str,
+        bytes: usize,
+        stats: *const IngestStats,
+        timeout: Duration,
+    ) -> Option<NativeIoGatewayPermit<'_>> {
+        self.acquire_inner(class, volume_id, bytes, stats, Some(timeout))
+    }
+
+    fn acquire_inner(
+        &self,
+        class: NativeIoGatewayClass,
+        volume_id: &str,
+        bytes: usize,
+        stats: *const IngestStats,
+        timeout: Option<Duration>,
+    ) -> Option<NativeIoGatewayPermit<'_>> {
         let mut config = native_io_gateway_config();
 
         let volume_id = if volume_id.is_empty() {
@@ -614,7 +643,9 @@ impl NativeIoGateway {
                     None
                 };
 
-                return self.grant_locked(&mut state, class, volume_id, bytes, stats, wait_ns);
+                return Some(
+                    self.grant_locked(&mut state, class, volume_id, bytes, stats, wait_ns),
+                );
             }
 
             if !waited {
@@ -633,9 +664,71 @@ impl NativeIoGateway {
                 }
             }
 
-            state = match self.condvar.wait(state) {
-                Ok(state) => state,
-                Err(poisoned) => poisoned.into_inner(),
+            state = if let Some(timeout) = timeout {
+                let Some(remaining) = timeout.checked_sub(wait_start.elapsed()) else {
+                    if waited {
+                        native_io_gateway_dequeue_waiter(&mut state, class, &volume_id, bytes);
+                        self.condvar.notify_all();
+                    }
+                    return None;
+                };
+
+                match self.condvar.wait_timeout(state, remaining) {
+                    Ok((next_state, result)) => {
+                        if result.timed_out()
+                            && !native_io_gateway_can_start(
+                                &next_state,
+                                class,
+                                &volume_id,
+                                bytes,
+                                native_io_gateway_config(),
+                            )
+                        {
+                            let mut next_state = next_state;
+                            if waited {
+                                native_io_gateway_dequeue_waiter(
+                                    &mut next_state,
+                                    class,
+                                    &volume_id,
+                                    bytes,
+                                );
+                                self.condvar.notify_all();
+                            }
+                            return None;
+                        }
+                        next_state
+                    }
+                    Err(poisoned) => {
+                        let (next_state, result) = poisoned.into_inner();
+                        if result.timed_out()
+                            && !native_io_gateway_can_start(
+                                &next_state,
+                                class,
+                                &volume_id,
+                                bytes,
+                                native_io_gateway_config(),
+                            )
+                        {
+                            let mut next_state = next_state;
+                            if waited {
+                                native_io_gateway_dequeue_waiter(
+                                    &mut next_state,
+                                    class,
+                                    &volume_id,
+                                    bytes,
+                                );
+                                self.condvar.notify_all();
+                            }
+                            return None;
+                        }
+                        next_state
+                    }
+                }
+            } else {
+                match self.condvar.wait(state) {
+                    Ok(state) => state,
+                    Err(poisoned) => poisoned.into_inner(),
+                }
             };
         }
     }
@@ -4970,6 +5063,14 @@ impl DirectArchiveOutput {
             .as_mut()
             .and_then(CustomAvioOutput::take_mp4_metadata_capture)
     }
+
+    fn aborted_reason(&self) -> Option<String> {
+        self.io.as_ref().and_then(CustomAvioOutput::aborted_reason)
+    }
+
+    fn file_position(&self) -> Option<u64> {
+        self.io.as_ref().and_then(CustomAvioOutput::file_position)
+    }
 }
 
 impl Drop for DirectArchiveOutput {
@@ -4993,7 +5094,12 @@ struct CustomAvioOutput {
 }
 
 impl CustomAvioOutput {
-    fn create_file(path: &str, volume_id: &str, stats: &IngestStats) -> Result<Self, String> {
+    fn create_file(
+        path: &str,
+        volume_id: &str,
+        camera_name: &str,
+        stats: &IngestStats,
+    ) -> Result<Self, String> {
         let open_start = Instant::now();
         let file = fs::File::create(path).map_err(|e| format!("direct_file_open_failed:{e}"))?;
         add_elapsed_ns(&stats.direct_file_open_ns, open_start);
@@ -5001,9 +5107,12 @@ impl CustomAvioOutput {
             AvioWriter::File(AvioFileWriter {
                 file,
                 volume_id: volume_id.to_string(),
+                camera_name: camera_name.to_string(),
+                path: path.to_string(),
                 stats,
                 position: 0,
                 mp4_metadata_capture: Mp4MetadataCapture::default(),
+                aborted_reason: None,
             }),
             stats,
         )
@@ -5111,6 +5220,32 @@ impl CustomAvioOutput {
             }
         }
     }
+
+    fn aborted_reason(&self) -> Option<String> {
+        if self.opaque.is_null() {
+            return None;
+        }
+
+        unsafe {
+            match &*self.opaque {
+                AvioWriter::File(writer) => writer.aborted_reason.clone(),
+                AvioWriter::Memory(_) => None,
+            }
+        }
+    }
+
+    fn file_position(&self) -> Option<u64> {
+        if self.opaque.is_null() {
+            return None;
+        }
+
+        unsafe {
+            match &*self.opaque {
+                AvioWriter::File(writer) => Some(writer.position),
+                AvioWriter::Memory(_) => None,
+            }
+        }
+    }
 }
 
 impl Drop for CustomAvioOutput {
@@ -5155,9 +5290,12 @@ enum AvioWriter {
 struct AvioFileWriter {
     file: fs::File,
     volume_id: String,
+    camera_name: String,
+    path: String,
     stats: *const IngestStats,
     position: u64,
     mp4_metadata_capture: Mp4MetadataCapture,
+    aborted_reason: Option<String>,
 }
 
 struct AvioMemoryWriter {
@@ -5337,12 +5475,56 @@ unsafe extern "C" fn avio_file_write_packet(
     let data = std::slice::from_raw_parts(buf, buf_size as usize);
     match writer {
         AvioWriter::File(writer) => {
-            let permit = NATIVE_IO_GATEWAY.acquire(
-                NativeIoGatewayClass::ArchiveWrite,
-                &writer.volume_id,
-                data.len(),
-                writer.stats,
-            );
+            if writer.aborted_reason.is_some() {
+                return -libc::ETIMEDOUT;
+            }
+
+            let acquire_start = Instant::now();
+            let acquire_timeout_ms = native_io_gateway_config().archive_write_acquire_timeout_ms;
+            let permit = if acquire_timeout_ms == 0 {
+                NATIVE_IO_GATEWAY.acquire(
+                    NativeIoGatewayClass::ArchiveWrite,
+                    &writer.volume_id,
+                    data.len(),
+                    writer.stats,
+                )
+            } else {
+                match NATIVE_IO_GATEWAY.acquire_with_timeout(
+                    NativeIoGatewayClass::ArchiveWrite,
+                    &writer.volume_id,
+                    data.len(),
+                    writer.stats,
+                    Duration::from_millis(acquire_timeout_ms),
+                ) {
+                    Some(permit) => permit,
+                    None => {
+                        let gateway_wait_ns = duration_to_ns(acquire_start.elapsed());
+                        let reason = format!(
+                            "direct_archive_write_acquire_timeout:timeout_ms={}:volume={}:bytes={}",
+                            acquire_timeout_ms,
+                            writer.volume_id,
+                            data.len()
+                        );
+                        writer.aborted_reason = Some(reason.clone());
+                        record_avio_output_write(0, gateway_wait_ns, 0);
+                        if !writer.stats.is_null() {
+                            let stats = &*writer.stats;
+                            stats
+                                .direct_io_gateway_write_timeouts
+                                .fetch_add(1, Ordering::Relaxed);
+                        }
+                        eprintln!(
+                            "native direct archive write acquire timed out camera={} volume={} path={} bytes={} timeout_ms={}",
+                            writer.camera_name,
+                            writer.volume_id,
+                            writer.path,
+                            data.len(),
+                            acquire_timeout_ms
+                        );
+                        return -libc::ETIMEDOUT;
+                    }
+                }
+            };
             let gateway_wait_ns = permit.wait_ns();
             let start = Instant::now();
 
@@ -5527,10 +5709,11 @@ fn avio_error_code(error: &std::io::Error) -> libc::c_int {
 fn direct_archive_output_as(
     path: &str,
     volume_id: &str,
+    camera_name: &str,
     format_name: &str,
     stats: &IngestStats,
 ) -> Result<DirectArchiveOutput, String> {
-    let custom_io = CustomAvioOutput::create_file(path, volume_id, stats)?;
+    let custom_io = CustomAvioOutput::create_file(path, volume_id, camera_name, stats)?;
     let c_path = CString::new(path).map_err(|_| "direct_output_path_contains_nul".to_string())?;
     let c_format =
         CString::new(format_name).map_err(|_| "direct_output_format_contains_nul".to_string())?;
@@ -6331,6 +6514,9 @@ struct IngestStats {
     direct_io_gateway_commit_permits: AtomicU64,
     direct_io_gateway_commit_waits: AtomicU64,
     direct_io_gateway_commit_wait_ns: AtomicU64,
+    direct_io_gateway_write_timeouts: AtomicU64,
+    direct_archive_dropped_segments: AtomicU64,
+    direct_archive_dropped_bytes: AtomicU64,
     direct_io_gateway_global_queued_bytes_max: AtomicU64,
     direct_io_gateway_volume_queued_bytes_max: AtomicU64,
     direct_io_gateway_global_inflight_bytes_max: AtomicU64,
@@ -6508,6 +6694,9 @@ impl IngestStats {
             direct_io_gateway_commit_permits: AtomicU64::new(0),
             direct_io_gateway_commit_waits: AtomicU64::new(0),
             direct_io_gateway_commit_wait_ns: AtomicU64::new(0),
+            direct_io_gateway_write_timeouts: AtomicU64::new(0),
+            direct_archive_dropped_segments: AtomicU64::new(0),
+            direct_archive_dropped_bytes: AtomicU64::new(0),
             direct_io_gateway_global_queued_bytes_max: AtomicU64::new(0),
             direct_io_gateway_volume_queued_bytes_max: AtomicU64::new(0),
             direct_io_gateway_global_inflight_bytes_max: AtomicU64::new(0),
@@ -7712,6 +7901,7 @@ fn nif_native_io_gateway_configure(
     volume_max_queued_bytes: u64,
     global_max_inflight_bytes: u64,
     volume_max_inflight_bytes: u64,
+    archive_write_acquire_timeout_ms: u64,
     archive_write_weight: u64,
     archive_commit_weight: u64,
     index_write_weight: u64,
@@ -7728,6 +7918,7 @@ fn nif_native_io_gateway_configure(
         volume_max_queued_bytes: u64_to_usize(volume_max_queued_bytes),
         global_max_inflight_bytes: u64_to_usize(global_max_inflight_bytes),
         volume_max_inflight_bytes: u64_to_usize(volume_max_inflight_bytes),
+        archive_write_acquire_timeout_ms,
     });
     native_io_gateway_store_weights(
         u64_to_usize(archive_write_weight),
@@ -7956,6 +8147,10 @@ fn nif_native_io_gateway_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         .map_put(
             "volumeMaxInflightBytes",
             config.volume_max_inflight_bytes as u64,
+        )?
+        .map_put(
+            "archiveWriteAcquireTimeoutMs",
+            config.archive_write_acquire_timeout_ms,
         )?
         .map_put("globalActive", state.global_active as u64)?
         .map_put("globalQueued", state.global_queued as u64)?
@@ -10815,6 +11010,22 @@ fn ingest_metrics_term<'a>(env: Env<'a>, stats: &IngestStats) -> NifResult<Term<
                 .load(Ordering::Relaxed),
         )?
         .map_put(
+            "directIoGatewayWriteTimeouts",
+            stats
+                .direct_io_gateway_write_timeouts
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directArchiveDroppedSegments",
+            stats
+                .direct_archive_dropped_segments
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directArchiveDroppedBytes",
+            stats.direct_archive_dropped_bytes.load(Ordering::Relaxed),
+        )?
+        .map_put(
             "directIoGatewayCommitPermits",
             stats
                 .direct_io_gateway_commit_permits
@@ -11471,6 +11682,22 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
             stats
                 .direct_io_gateway_write_wait_ns
                 .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directIoGatewayWriteTimeouts",
+            stats
+                .direct_io_gateway_write_timeouts
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directArchiveDroppedSegments",
+            stats
+                .direct_archive_dropped_segments
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directArchiveDroppedBytes",
+            stats.direct_archive_dropped_bytes.load(Ordering::Relaxed),
         )?
         .map_put(
             "directIoGatewayCommitPermits",
@@ -18011,13 +18238,17 @@ fn write_direct_archive_packet_with_time_base(
             }
         };
 
-        *segment = Some(open_direct_archive_segment(
+        *segment = match open_direct_archive_segment(
             config,
             shared,
             output_templates,
             hevc_repair_packet,
             timeline_state.mux_mode,
-        )?);
+        ) {
+            Ok(segment) => Some(segment),
+            Err(reason) if direct_archive_segment_drop_error(&reason) => return Ok(()),
+            Err(reason) => return Err(reason),
+        };
     } else if {
         let _rotate_check_timer = elapsed_counter(&shared.stats.direct_packet_rotate_check_ns);
         should_rotate_direct_archive_segment(config, info, &packet, segment.as_ref())
@@ -18069,144 +18300,175 @@ fn write_direct_archive_packet_with_time_base(
             }
         };
 
-        *segment = Some(open_direct_archive_segment(
+        *segment = match open_direct_archive_segment(
             config,
             shared,
             output_templates,
             hevc_repair_packet,
             timeline_state.mux_mode,
-        )?);
+        ) {
+            Ok(segment) => Some(segment),
+            Err(reason) if direct_archive_segment_drop_error(&reason) => return Ok(()),
+            Err(reason) => return Err(reason),
+        };
     }
 
-    let Some(segment) = segment.as_mut() else {
-        return Err("direct_archive_segment_not_open".to_string());
-    };
+    let (result, aborted_reason, dropped_bytes) = {
+        let Some(segment) = segment.as_mut() else {
+            return Err("direct_archive_segment_not_open".to_string());
+        };
 
-    // `open_direct_archive_segment/4` captures finalized output time bases
-    // immediately after `write_header_with/1`. Looking the stream up through
-    // FFmpeg again for every packet is pure hot-path overhead on 900+ native
-    // ingest threads, and the value is not expected to change while the segment
-    // is open.
-    let output_time_base = segment
-        .output_time_bases
-        .get(mapped)
-        .copied()
-        .ok_or_else(|| "output_time_base_missing".to_string())?;
-    // Keep the stricter sample-duration guard scoped to video. Applying it to
-    // copied AAC would collapse 1024-sample frames to near-zero duration and
-    // create a different A/V timeline drift.
-    let max_sample_duration = segment
-        .max_sample_durations
-        .get(mapped)
-        .copied()
-        .flatten()
-        .or_else(|| {
-            direct_archive_stream_max_sample_duration_ticks(
-                info.medium,
-                info.codec_id,
-                output_time_base,
-            )
-        });
-    let max_duration_multiplier = if max_sample_duration.is_some() {
-        DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER
-    } else {
-        SANE_DURATION_MAX_MULTIPLIER
-    };
+        // `open_direct_archive_segment/4` captures finalized output time bases
+        // immediately after `write_header_with/1`. Looking the stream up through
+        // FFmpeg again for every packet is pure hot-path overhead on 900+ native
+        // ingest threads, and the value is not expected to change while the segment
+        // is open.
+        let output_time_base = segment
+            .output_time_bases
+            .get(mapped)
+            .copied()
+            .ok_or_else(|| "output_time_base_missing".to_string())?;
+        // Keep the stricter sample-duration guard scoped to video. Applying it to
+        // copied AAC would collapse 1024-sample frames to near-zero duration and
+        // create a different A/V timeline drift.
+        let max_sample_duration = segment
+            .max_sample_durations
+            .get(mapped)
+            .copied()
+            .flatten()
+            .or_else(|| {
+                direct_archive_stream_max_sample_duration_ticks(
+                    info.medium,
+                    info.codec_id,
+                    output_time_base,
+                )
+            });
+        let max_duration_multiplier = if max_sample_duration.is_some() {
+            DIRECT_ARCHIVE_DURATION_MAX_MULTIPLIER
+        } else {
+            SANE_DURATION_MAX_MULTIPLIER
+        };
 
-    let timestamp_start = Instant::now();
-    let original_duration = packet.duration();
-    packet.rescale_ts(input_time_base, output_time_base);
-    normalize_packet_duration_with_limits(
-        &mut packet,
-        input_time_base,
-        output_time_base,
-        generated_duration,
-        max_duration_multiplier,
-        max_sample_duration,
-    );
-    packet.set_position(-1);
-    packet.set_stream(mapped);
-    // Continuous RTSP inputs sometimes emit large RTP/DTS jumps inside an
-    // otherwise healthy live stream. Let missing packets create archive gaps,
-    // but do not encode those jumps as huge sample durations inside one HLS
-    // segment; browsers and VLC then hold the first frame for tens of seconds.
-    let previous_dts = timestamp_states[mapped].last_dts;
-    normalize_packet_timestamps(
-        &mut packet,
-        &mut timestamp_states[mapped],
-        &config.timestamp_plan,
-        true,
-    );
-    let monotonic_repaired = force_monotonic_direct_archive_timestamps(
-        &mut packet,
-        &mut timestamp_states[mapped],
-        previous_dts,
-        max_sample_duration,
-    );
-    if max_sample_duration.is_some()
-        && (monotonic_repaired || packet.duration() != original_duration)
-    {
-        segment.video_timeline_repair_observed = true;
-    }
-    update_direct_archive_duration(segment, mapped, &packet, output_time_base);
-    rebase_direct_archive_packet_for_movenc(&mut packet, &segment.stream_start_ticks, mapped);
-    add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
+        let timestamp_start = Instant::now();
+        let original_duration = packet.duration();
+        packet.rescale_ts(input_time_base, output_time_base);
+        normalize_packet_duration_with_limits(
+            &mut packet,
+            input_time_base,
+            output_time_base,
+            generated_duration,
+            max_duration_multiplier,
+            max_sample_duration,
+        );
+        packet.set_position(-1);
+        packet.set_stream(mapped);
+        // Continuous RTSP inputs sometimes emit large RTP/DTS jumps inside an
+        // otherwise healthy live stream. Let missing packets create archive gaps,
+        // but do not encode those jumps as huge sample durations inside one HLS
+        // segment; browsers and VLC then hold the first frame for tens of seconds.
+        let previous_dts = timestamp_states[mapped].last_dts;
+        normalize_packet_timestamps(
+            &mut packet,
+            &mut timestamp_states[mapped],
+            &config.timestamp_plan,
+            true,
+        );
+        let monotonic_repaired = force_monotonic_direct_archive_timestamps(
+            &mut packet,
+            &mut timestamp_states[mapped],
+            previous_dts,
+            max_sample_duration,
+        );
+        if max_sample_duration.is_some()
+            && (monotonic_repaired || packet.duration() != original_duration)
+        {
+            segment.video_timeline_repair_observed = true;
+        }
+        update_direct_archive_duration(segment, mapped, &packet, output_time_base);
+        rebase_direct_archive_packet_for_movenc(&mut packet, &segment.stream_start_ticks, mapped);
+        add_elapsed_ns(&shared.stats.timestamp_normalize_ns, timestamp_start);
 
-    let write_start = Instant::now();
-    let mux_start = Instant::now();
-    let mux_pending_packet_count = segment.pending_packets.len();
-    let mux_mode_before = segment.mux_mode;
-    let cpu_start = if direct_output_write_cpu_profile_enabled(
+        let write_start = Instant::now();
+        let mux_start = Instant::now();
+        let mux_pending_packet_count = segment.pending_packets.len();
+        let mux_mode_before = segment.mux_mode;
+        let cpu_start = if direct_output_write_cpu_profile_enabled(
+            shared
+                .stats
+                .direct_output_write_calls
+                .load(Ordering::Relaxed)
+                .saturating_add(1),
+        ) {
+            thread_cpu_time_ns()
+        } else {
+            None
+        };
+        let result = write_direct_archive_packet_with_reorder(
+            packet,
+            mapped,
+            &segment.output_time_bases,
+            &segment.max_sample_durations,
+            &segment.stream_priorities,
+            &mut segment.pending_packets,
+            &mut segment.ready_packets,
+            &mut segment.ready_serial,
+            &mut segment.ready_streams_seen,
+            &mut segment.mux_mode,
+            segment.output.context_mut(),
+            &shared.stats,
+            &mut segment.last_mux_dts_by_stream,
+            &mut segment.last_mux_duration_by_stream,
+            &mut segment.mux_dts_history_by_stream,
+            max_duration_multiplier,
+            max_sample_duration,
+        );
+        let mux_bucket = direct_archive_mux_bucket(
+            mux_pending_packet_count,
+            mapped,
+            mux_mode_before,
+            segment.mux_mode,
+        );
+        timeline_state.mux_mode = segment.mux_mode;
+        let mux_elapsed_ns = duration_to_ns(mux_start.elapsed());
         shared
             .stats
-            .direct_output_write_calls
-            .load(Ordering::Relaxed)
-            .saturating_add(1),
-    ) {
-        thread_cpu_time_ns()
-    } else {
-        None
+            .direct_reorder_ns
+            .fetch_add(mux_elapsed_ns, Ordering::Relaxed);
+        add_direct_archive_mux_bucket_ns(&shared.stats, mux_bucket, mux_elapsed_ns);
+        if let (Some(start), Some(finish)) = (cpu_start, thread_cpu_time_ns()) {
+            add_direct_archive_mux_bucket_cpu_ns(
+                &shared.stats,
+                mux_bucket,
+                finish.saturating_sub(start),
+            );
+        }
+        add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
+        (
+            result,
+            segment.output.aborted_reason(),
+            segment.output.file_position().unwrap_or(0),
+        )
     };
-    let result = write_direct_archive_packet_with_reorder(
-        packet,
-        mapped,
-        &segment.output_time_bases,
-        &segment.max_sample_durations,
-        &segment.stream_priorities,
-        &mut segment.pending_packets,
-        &mut segment.ready_packets,
-        &mut segment.ready_serial,
-        &mut segment.ready_streams_seen,
-        &mut segment.mux_mode,
-        segment.output.context_mut(),
-        &shared.stats,
-        &mut segment.last_mux_dts_by_stream,
-        &mut segment.last_mux_duration_by_stream,
-        &mut segment.mux_dts_history_by_stream,
-        max_duration_multiplier,
-        max_sample_duration,
-    );
-    let mux_bucket = direct_archive_mux_bucket(
-        mux_pending_packet_count,
-        mapped,
-        mux_mode_before,
-        segment.mux_mode,
-    );
-    timeline_state.mux_mode = segment.mux_mode;
-    let mux_elapsed_ns = duration_to_ns(mux_start.elapsed());
-    shared
-        .stats
-        .direct_reorder_ns
-        .fetch_add(mux_elapsed_ns, Ordering::Relaxed);
-    add_direct_archive_mux_bucket_ns(&shared.stats, mux_bucket, mux_elapsed_ns);
-    if let (Some(start), Some(finish)) = (cpu_start, thread_cpu_time_ns()) {
-        add_direct_archive_mux_bucket_cpu_ns(
-            &shared.stats,
-            mux_bucket,
-            finish.saturating_sub(start),
+
+    if let Some(aborted_reason) = aborted_reason {
+        shared
+            .stats
+            .direct_archive_dropped_segments
+            .fetch_add(1, Ordering::Relaxed);
+        shared
+            .stats
+            .direct_archive_dropped_bytes
+            .fetch_add(dropped_bytes, Ordering::Relaxed);
+        if let Some(dropped) = segment.take() {
+            discard_direct_archive_segment(dropped);
+        }
+        eprintln!(
+            "native direct archive segment dropped camera={} reason={} bytes={}",
+            config.camera_name, aborted_reason, dropped_bytes
         );
+        return Ok(());
     }
-    add_elapsed_ns(&shared.stats.write_packet_ns, write_start);
+
     result
 }
 
@@ -18558,7 +18820,13 @@ fn open_direct_archive_segment(
     let mut output = if target.memory_avio {
         direct_archive_output_as_memory(&target.segment_path, "mp4", &shared.stats)?
     } else {
-        direct_archive_output_as(&target.tmp_path, &target.volume_id, "mp4", &shared.stats)?
+        direct_archive_output_as(
+            &target.tmp_path,
+            &target.volume_id,
+            &config.camera_name,
+            "mp4",
+            &shared.stats,
+        )?
     };
     add_elapsed_ns(&shared.stats.direct_output_open_ns, output_open_start);
 
@@ -18595,10 +18863,34 @@ fn open_direct_archive_segment(
     output_options.set("frag_interleave", "2");
     output_options.set("flush_packets", "0");
     let write_header_start = Instant::now();
-    output
-        .context_mut()
-        .write_header_with(output_options)
-        .map_err(|e| format!("direct_write_header_failed:{e}"))?;
+    let write_header_error = {
+        let result = output.context_mut().write_header_with(output_options);
+        result.err()
+    };
+    if let Some(error) = write_header_error {
+        if let Some(aborted_reason) = output.aborted_reason() {
+            let dropped_bytes = output.file_position().unwrap_or(0);
+            shared
+                .stats
+                .direct_archive_dropped_segments
+                .fetch_add(1, Ordering::Relaxed);
+            shared
+                .stats
+                .direct_archive_dropped_bytes
+                .fetch_add(dropped_bytes, Ordering::Relaxed);
+            eprintln!(
+                "native direct archive segment dropped camera={} reason={} bytes={} header_error={}",
+                config.camera_name, aborted_reason, dropped_bytes, error
+            );
+            drop(output);
+            if !target.memory_avio {
+                let _ = fs::remove_file(&target.tmp_path);
+            }
+            return Err(format!("direct_archive_segment_dropped:{aborted_reason}"));
+        }
+
+        return Err(format!("direct_write_header_failed:{error}"));
+    }
     add_elapsed_ns(&shared.stats.direct_write_header_ns, write_header_start);
 
     // Resolve the cap from the finalized output stream as well as the input
@@ -18688,7 +18980,7 @@ fn close_direct_archive_segment(
         } else {
             None
         };
-        match segment.mux_mode {
+        let flush_result = match segment.mux_mode {
             DirectArchiveMuxMode::Fast => flush_direct_archive_fast_packets(
                 &mut segment.pending_packets,
                 &mut segment.ready_packets,
@@ -18703,7 +18995,7 @@ fn close_direct_archive_segment(
                 &mut segment.last_mux_duration_by_stream,
                 &mut segment.mux_dts_history_by_stream,
                 mux_bucket,
-            )?,
+            ),
             DirectArchiveMuxMode::ReorderFallback => flush_direct_archive_reorder(
                 &mut segment.pending_packets,
                 &mut segment.ready_packets,
@@ -18717,7 +19009,28 @@ fn close_direct_archive_segment(
                 &mut segment.last_mux_dts_by_stream,
                 &mut segment.last_mux_duration_by_stream,
                 &mut segment.mux_dts_history_by_stream,
-            )?,
+            ),
+        };
+        if let Err(error) = flush_result {
+            if let Some(aborted_reason) = segment.output.aborted_reason() {
+                let dropped_bytes = segment.output.file_position().unwrap_or(0);
+                shared
+                    .stats
+                    .direct_archive_dropped_segments
+                    .fetch_add(1, Ordering::Relaxed);
+                shared
+                    .stats
+                    .direct_archive_dropped_bytes
+                    .fetch_add(dropped_bytes, Ordering::Relaxed);
+                eprintln!(
+                    "native direct archive segment dropped camera={} reason={} bytes={} flush_error={}",
+                    config.camera_name, aborted_reason, dropped_bytes, error
+                );
+                discard_direct_archive_segment(segment);
+                return Ok(());
+            }
+
+            return Err(error);
         }
         let mux_elapsed_ns = duration_to_ns(mux_start.elapsed());
         shared
@@ -18758,13 +19071,46 @@ fn close_direct_archive_segment(
     }
 
     let trailer_start = Instant::now();
-    segment
-        .output
-        .context_mut()
-        .write_trailer()
-        .map_err(|e| format!("direct_write_trailer_failed:{e}"))?;
+    if let Err(error) = segment.output.context_mut().write_trailer() {
+        if let Some(aborted_reason) = segment.output.aborted_reason() {
+            let dropped_bytes = segment.output.file_position().unwrap_or(0);
+            shared
+                .stats
+                .direct_archive_dropped_segments
+                .fetch_add(1, Ordering::Relaxed);
+            shared
+                .stats
+                .direct_archive_dropped_bytes
+                .fetch_add(dropped_bytes, Ordering::Relaxed);
+            eprintln!(
+                "native direct archive segment dropped camera={} reason={} bytes={} trailer_error={}",
+                config.camera_name, aborted_reason, dropped_bytes, error
+            );
+            discard_direct_archive_segment(segment);
+            return Ok(());
+        }
+
+        return Err(format!("direct_write_trailer_failed:{error}"));
+    }
     add_elapsed_ns(&shared.stats.direct_write_trailer_ns, trailer_start);
     segment.output.flush();
+    if let Some(aborted_reason) = segment.output.aborted_reason() {
+        let dropped_bytes = segment.output.file_position().unwrap_or(0);
+        shared
+            .stats
+            .direct_archive_dropped_segments
+            .fetch_add(1, Ordering::Relaxed);
+        shared
+            .stats
+            .direct_archive_dropped_bytes
+            .fetch_add(dropped_bytes, Ordering::Relaxed);
+        eprintln!(
+            "native direct archive segment dropped camera={} reason={} bytes={} phase=flush",
+            config.camera_name, aborted_reason, dropped_bytes
+        );
+        discard_direct_archive_segment(segment);
+        return Ok(());
+    }
 
     let mp4_metadata_capture = if segment.target.memory_avio {
         None
@@ -18984,6 +19330,10 @@ fn close_direct_archive_segment(
 
 fn should_discard_direct_archive_segment(shared: &SharedState) -> bool {
     shared.stop.load(Ordering::Relaxed) || input_watchdog_aborted(shared)
+}
+
+fn direct_archive_segment_drop_error(reason: &str) -> bool {
+    reason.starts_with("direct_archive_segment_dropped:")
 }
 
 fn direct_archive_wall_duration_override_seconds(
@@ -25208,6 +25558,8 @@ fn native_io_gateway_config() -> NativeIoGatewayConfig {
             .load(Ordering::Relaxed),
         volume_max_inflight_bytes: NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES
             .load(Ordering::Relaxed),
+        archive_write_acquire_timeout_ms: NATIVE_IO_GATEWAY_ARCHIVE_WRITE_ACQUIRE_TIMEOUT_MS
+            .load(Ordering::Relaxed),
     }
 }
 
@@ -25245,6 +25597,10 @@ fn native_io_gateway_env_config() -> NativeIoGatewayConfig {
             NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_ENV,
             NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_DEFAULT,
         ),
+        archive_write_acquire_timeout_ms: env_u64(
+            NATIVE_IO_GATEWAY_ARCHIVE_WRITE_ACQUIRE_TIMEOUT_MS_ENV,
+            NATIVE_IO_GATEWAY_ARCHIVE_WRITE_ACQUIRE_TIMEOUT_MS_DEFAULT,
+        ),
     }
 }
 
@@ -25261,6 +25617,8 @@ fn native_io_gateway_store_config(config: NativeIoGatewayConfig) {
         .store(config.global_max_inflight_bytes, Ordering::Relaxed);
     NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES
         .store(config.volume_max_inflight_bytes, Ordering::Relaxed);
+    NATIVE_IO_GATEWAY_ARCHIVE_WRITE_ACQUIRE_TIMEOUT_MS
+        .store(config.archive_write_acquire_timeout_ms, Ordering::Relaxed);
 }
 
 fn native_io_gateway_store_weights(
@@ -25760,6 +26118,7 @@ mod tests {
             volume_max_queued_bytes: 0,
             global_max_inflight_bytes: 1024 * 1024,
             volume_max_inflight_bytes: 512 * 1024,
+            archive_write_acquire_timeout_ms: 0,
         }
     }
 

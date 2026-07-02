@@ -176,6 +176,15 @@ defmodule SesameDvr.RuntimeTuning do
       apply: :env
     },
     %{
+      key: "native_io_gateway_archive_write_acquire_timeout_ms",
+      label: "Archive write acquire timeout, ms",
+      type: :integer,
+      min: 0,
+      default: 0,
+      env_name: "SESAME_DVR_NATIVE_IO_GATEWAY_ARCHIVE_WRITE_ACQUIRE_TIMEOUT_MS",
+      apply: :env
+    },
+    %{
       key: "native_io_gateway_archive_write_weight",
       label: "Archive write weight",
       type: :integer,
@@ -1070,6 +1079,8 @@ defmodule SesameDvr.RuntimeTuning do
       "Глобальный byte-budget активных native gateway операций. Значение 0 отключает byte-limit.",
     "nativeIoGateway.native_io_gateway_volume_max_inflight_bytes" =>
       "Byte-budget активных native gateway операций на один volume. Значение 0 отключает byte-limit на volume.",
+    "nativeIoGateway.native_io_gateway_archive_write_acquire_timeout_ms" =>
+      "Timeout ожидания archive_write permit перед записью packet data. 0 сохраняет блокирующее поведение; ненулевое значение сбрасывает текущий temp segment после timeout и не коммитит его в индексы.",
     "nativeIoGateway.native_io_gateway_archive_write_weight" =>
       "Вес горячей записи packet data. Больше значение даёт archive_write большую долю permits при общей очереди.",
     "nativeIoGateway.native_io_gateway_archive_commit_weight" =>
