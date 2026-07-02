@@ -30,7 +30,6 @@ defmodule SesameDvr.Web.SystemController do
   @native_io_gateway_phase_capture_min_ms 1_000
   @native_io_gateway_phase_capture_max_ms 30_000
   @safe_volume_catalog_rebuild_concurrency 8
-  @storage_volumes_snapshot_opts [include_catalog_counts: false, active_writes: false]
 
   def show(conn) do
     conn = fetch_query_params(conn)
@@ -405,16 +404,16 @@ defmodule SesameDvr.Web.SystemController do
   def storage_volumes(conn) do
     conn = fetch_query_params(conn)
     opts = storage_opts(conn)
+    config = Store.get()
+    snapshot_opts = storage_snapshot_opts(opts)
 
     storage =
       if Keyword.get(opts, :include_catalog_counts, false) or Keyword.get(opts, :force, false) do
-        opts
-        |> Keyword.delete(:force)
-        |> VolumeManager.snapshot()
+        VolumeManager.snapshot(snapshot_opts)
       else
-        Store.get()
-        |> cached_storage_volumes_snapshot()
+        cached_storage_volumes_snapshot(config, snapshot_opts)
       end
+      |> put_active_write_stats(config, opts)
 
     ControllerHelpers.send_json(conn, 200, %{storage: storage})
   end
@@ -797,7 +796,7 @@ defmodule SesameDvr.Web.SystemController do
       {:ok, _volume, config} ->
         storage =
           VolumeManager.refresh(include_catalog_counts: false, active_writes: false)
-          |> put_fresh_active_writes(config)
+          |> put_cached_active_write_counts(config)
 
         volume = Enum.find(storage.volumes, &(&1.id == volume_id))
         refresh_report = refresh_archive_target_plans(config)
@@ -851,9 +850,7 @@ defmodule SesameDvr.Web.SystemController do
   end
 
   defp active_write_count(config, volume_id) do
-    config
-    |> ActiveWrites.list([])
-    |> Enum.count(&(&1.volumeId == volume_id))
+    ActiveWrites.count_by_volume(config, volume_id, count_cache_ttl_ms: 0)
   rescue
     _error -> 0
   catch
@@ -865,7 +862,7 @@ defmodule SesameDvr.Web.SystemController do
       {:ok, _volume, config} ->
         storage =
           VolumeManager.refresh(include_catalog_counts: false, active_writes: false)
-          |> put_fresh_active_writes(config)
+          |> put_cached_active_write_counts(config)
 
         volume = Enum.find(storage.volumes, &(&1.id == volume_id))
         refresh_report = refresh_archive_target_plans(config)
@@ -910,7 +907,7 @@ defmodule SesameDvr.Web.SystemController do
       {:ok, _volume, config} ->
         storage =
           VolumeManager.refresh(include_catalog_counts: false, active_writes: false)
-          |> put_fresh_active_writes(config)
+          |> put_cached_active_write_counts(config)
 
         volume = Enum.find(storage.volumes, &(&1.id == volume_id))
         refresh_report = refresh_archive_target_plans(config)
@@ -1122,29 +1119,63 @@ defmodule SesameDvr.Web.SystemController do
           truthy?(params["include_catalog_counts"]) or truthy?(params["includeCatalogCounts"]),
       force:
         truthy?(params["refresh"]) or truthy?(params["force"]) or
-          truthy?(params["refreshStorage"])
+          truthy?(params["refreshStorage"]),
+      active_writes_detail:
+        truthy?(params["active_writes"]) or truthy?(params["activeWrites"]) or
+          truthy?(params["active_writes_detail"]) or truthy?(params["activeWritesDetail"]) or
+          truthy?(params["include_active_writes"]) or truthy?(params["includeActiveWrites"])
     ]
   end
 
-  defp cached_storage_volumes_snapshot(config) do
-    snapshot =
-      case VolumeManager.cached_snapshot(
-             config,
-             @storage_volumes_snapshot_opts,
-             storage_volumes_snapshot_max_age_ms()
-           ) do
-        {:ok, snapshot} ->
-          snapshot
-
-        :error ->
-          case VolumeManager.cached_snapshot(config, @storage_volumes_snapshot_opts, :infinity) do
-            {:ok, snapshot} -> snapshot
-            :error -> VolumeManager.snapshot(@storage_volumes_snapshot_opts)
-          end
-      end
-
-    put_fresh_active_writes(snapshot, config)
+  defp storage_snapshot_opts(opts) do
+    opts
+    |> Keyword.delete(:force)
+    |> Keyword.delete(:active_writes_detail)
+    |> Keyword.put(:active_writes, false)
   end
+
+  defp cached_storage_volumes_snapshot(config, snapshot_opts) do
+    case VolumeManager.cached_snapshot(
+           config,
+           snapshot_opts,
+           storage_volumes_snapshot_max_age_ms()
+         ) do
+      {:ok, snapshot} ->
+        snapshot
+
+      :error ->
+        case VolumeManager.cached_snapshot(config, snapshot_opts, :infinity) do
+          {:ok, snapshot} -> snapshot
+          :error -> VolumeManager.snapshot(snapshot_opts)
+        end
+    end
+  end
+
+  defp put_active_write_stats(snapshot, config, opts) do
+    if Keyword.get(opts, :active_writes_detail, false) do
+      put_fresh_active_writes(snapshot, config)
+    else
+      put_cached_active_write_counts(snapshot, config)
+    end
+  end
+
+  defp put_cached_active_write_counts(%{volumes: volumes} = snapshot, config)
+       when is_list(volumes) do
+    counts_by_volume = ActiveWrites.counts_by_volume(config)
+
+    volumes =
+      Enum.map(volumes, fn volume ->
+        count = Map.get(counts_by_volume, Map.get(volume, :id), 0)
+
+        volume
+        |> Map.put(:activeWrites, [])
+        |> Map.put(:activeWriteCount, count)
+      end)
+
+    put_storage_active_writes_summary(snapshot, volumes)
+  end
+
+  defp put_cached_active_write_counts(snapshot, _config), do: snapshot
 
   defp put_fresh_active_writes(%{volumes: volumes} = snapshot, config) when is_list(volumes) do
     active_writes_by_volume =
@@ -1161,6 +1192,12 @@ defmodule SesameDvr.Web.SystemController do
         |> Map.put(:activeWriteCount, length(writes))
       end)
 
+    put_storage_active_writes_summary(snapshot, volumes)
+  end
+
+  defp put_fresh_active_writes(snapshot, _config), do: snapshot
+
+  defp put_storage_active_writes_summary(%{} = snapshot, volumes) when is_list(volumes) do
     summary =
       snapshot
       |> Map.get(:summary, %{})
@@ -1174,7 +1211,7 @@ defmodule SesameDvr.Web.SystemController do
     |> Map.put(:summary, summary)
   end
 
-  defp put_fresh_active_writes(snapshot, _config), do: snapshot
+  defp put_storage_active_writes_summary(snapshot, _volumes), do: snapshot
 
   defp storage_volumes_snapshot_max_age_ms do
     :sesame_dvr

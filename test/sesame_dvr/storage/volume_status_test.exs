@@ -5,6 +5,7 @@ defmodule SesameDvr.Storage.VolumeStatusTest do
   alias SesameDvr.Config.Storage
   alias SesameDvr.Config.Storage.Volume
   alias SesameDvr.Config.Storage.WritePolicy
+  alias SesameDvr.Storage.ActiveWrites
   alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.Storage.VolumeStatus
 
@@ -153,6 +154,31 @@ defmodule SesameDvr.Storage.VolumeStatusTest do
            } = volume(snapshot, "dvr-b")
 
     on_exit(fn -> File.rm_rf(root) end)
+  end
+
+  test "counts active writes by volume" do
+    root = tmp_dir()
+    root_a = Path.join(root, "a")
+    root_b = Path.join(root, "b")
+    volume_a = %Volume{id: "dvr-a", root: root_a}
+    volume_b = %Volume{id: "dvr-b", root: root_b}
+
+    config = %Config{
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [volume_a, volume_b]
+      }
+    }
+
+    writes = [
+      %{cameraName: "cam1", running: true, path: Path.join(root_b, "segments/cam1/out.fmp4")},
+      %{cameraName: "cam2", running: true, volumeId: "dvr-b"},
+      %{cameraName: "cam3", running: false, volumeId: "dvr-a"}
+    ]
+
+    assert ActiveWrites.counts_by_volume(config, active_writes: writes) == %{"dvr-b" => 2}
+    assert ActiveWrites.count_by_volume(config, "dvr-b", active_writes: writes) == 2
+    assert ActiveWrites.count_by_volume(config, "dvr-a", active_writes: writes) == 0
   end
 
   test "marks required non-mountpoint roots offline" do
