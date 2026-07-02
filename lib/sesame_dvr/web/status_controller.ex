@@ -13,6 +13,7 @@ defmodule SesameDvr.Web.StatusController do
   alias SesameDvr.Timelapse.Generator, as: TimelapseGenerator
   alias SesameDvr.Web.ControllerHelpers
   alias SesameDvr.Web.PlaybackAuth
+  alias SesameDvr.Web.TimelineRangeCache
 
   @timeline_ranges_max_exact 2_000
   @timeline_ranges_max_bucket 4_000
@@ -504,6 +505,19 @@ defmodule SesameDvr.Web.StatusController do
   end
 
   defp cidx_timeline_range_bounds(%Config{} = config, camera_name) do
+    # Cache the (per-camera, volume-fan-out) bounds for a few seconds so the polled
+    # timeline endpoint isn't re-scanning every volume's metadata + CIDX per request.
+    # Only non-empty results are cached: a transient error/empty under load must not
+    # pin an empty timeline for the whole TTL.
+    TimelineRangeCache.get_or_compute(
+      {:cidx_bounds, camera_name},
+      timeline_range_cache_ttl_ms(),
+      fn -> compute_cidx_timeline_range_bounds(config, camera_name) end,
+      fn bounds -> bounds != [] end
+    )
+  end
+
+  defp compute_cidx_timeline_range_bounds(%Config{} = config, camera_name) do
     config
     |> CatalogReader.ranges(camera_name, timeline_actual_reader_opts())
     |> normalized_range_bounds()
@@ -511,6 +525,10 @@ defmodule SesameDvr.Web.StatusController do
     _error -> []
   catch
     :exit, _reason -> []
+  end
+
+  defp timeline_range_cache_ttl_ms do
+    Application.get_env(:sesame_dvr, :timeline_range_cache_ttl_ms, 3_000)
   end
 
   defp cidx_timeline_range_bounds(%Config{} = config, camera_name, window_from, window_to) do

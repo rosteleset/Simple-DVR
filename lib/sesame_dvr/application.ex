@@ -60,6 +60,7 @@ defmodule SesameDvr.Application do
       {SesameDvr.Web.WebRTCSessionStore, []},
       {SesameDvr.Web.PlaybackAuthCache, []},
       {SesameDvr.Web.SegmentPartCache, []},
+      {SesameDvr.Web.TimelineRangeCache, []},
       {SesameDvr.Web.PlaybackWarningThrottle, []},
       {SesameDvr.Failover.EventStore, []},
       {SesameDvr.ReconciliationProfiler, []},
