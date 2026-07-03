@@ -463,6 +463,34 @@ Filesystem enumeration разрешен только в явных recovery/repa
 baseline для diff, либо actual должен сохранить достаточно полной информации,
 чтобы materializer мог построить корректный patch без чтения внешними модулями.
 
+Для работы materialization допускаются только три копии одного логического
+объекта:
+
+1. `actual` - текущее самое актуальное состояние, ради которого существует
+   подсистема Actual.
+2. `tmp_copy` - временная копия `actual`, снятая на момент начала конкретной
+   materialization операции.
+3. `disk_mirror` - копия текущего известного состояния этого объекта на диске.
+
+`tmp_copy` существует только на время materialization. Она нужна, чтобы запись
+на диск работала с устойчивым snapshot-ом и не держала lock на live `actual`,
+пока ingest/delete/read path продолжают менять актуальное состояние.
+
+После завершения materialization применяется строго одно из двух правил:
+
+- если за время materialization `actual` не менялся
+  (`actual.changed_when_materialized = false`), `tmp_copy` и `disk_mirror`
+  очищаются как избыточные копии, а `actual.dirty` становится `false`;
+- если за время materialization `actual` менялся
+  (`actual.changed_when_materialized = true`), `tmp_copy` становится новым
+  `disk_mirror`, а `actual.dirty` остается `true`, потому что disk уже
+  соответствует только старому snapshot-у, а не текущему `actual`.
+
+Нельзя вводить четвертое состояние, surrogate dirty-queue или внешний
+generation-fallback, который подменяет этот протокол. Если запись dirty, то
+причина materialization должна следовать из состояния `actual` и наличия
+`disk_mirror`/`tmp_copy`, а не из отдельной legacy структуры.
+
 ## 3. Граница API
 
 Внешние модули знают только Actual API.
@@ -528,6 +556,8 @@ path не должен знать о существовании materialization.
   `PreviewHourIndex` в обход Actual;
 - писать `*.hidx`, `*.cidx`, `*.pidx` напрямую из planner/read/ingest/delete
   path;
+- выполнять любые файловые операции с archive/index/preview/live-buffer data в
+  обход `Disk IO Scheduler` / `Native IO Gateway` / `RawFileIO`;
 - использовать filesystem scan как скрытый fallback обычного read/planner path;
 - принимать freshness-решение по `.cidx` или `.pidx`, если Actual доступен;
 - восстанавливать удаленный час из disk mirror или старого файла после
@@ -859,6 +889,23 @@ Native отвечает за hot data structures и частые операци�
 Если BEAM начинает тратить существенную CPU на per-segment/per-hour map merge,
 path/string churn, repeated status scans или materializer wakeups, это
 кандидат на перенос в native или на single-flight/stale-cache.
+
+В native Actual не должно быть общего lock-а, который заставляет работу с одним
+ключом ждать несвязанную работу с другим ключом:
+
+- HIDX операции по `{volume, camera, hour}` не должны ждать общий lock, если
+  конфликтуют только другие `{volume, camera, hour}`;
+- CIDX операции по `{volume, camera}` не должны ждать общий lock, если
+  конфликтуют только другие `{volume, camera}`;
+- HIDX, CIDX и PIDX не должны сериализоваться через общий mutex только потому,
+  что они живут в одной подсистеме Actual.
+
+Допустимы короткие shard/registry/metadata locks, если они не становятся
+бутылочным горлышком hot path и не держатся во время disk IO, diff build,
+materialization write, filesystem operation или long snapshot build. Основной
+рабочий lock должен соответствовать реальному ключу ownership-а:
+`{volume,camera,hour}` для HIDX, `{volume,camera}` для CIDX и соответствующему
+preview key для PIDX.
 
 ## 17. Metrics are part of the contract
 
