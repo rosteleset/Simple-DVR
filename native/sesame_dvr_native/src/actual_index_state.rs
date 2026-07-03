@@ -1858,6 +1858,14 @@ pub fn rotate_cidx_recovery_hint(volume_root: &str) -> Result<Vec<String>, Strin
         return Ok(Vec::new());
     }
 
+    // Rotation touches the hint journal dir (mkdir + stat) on the volume; governed like
+    // the hint appends themselves.
+    let _io_permit = crate::NATIVE_IO_GATEWAY.acquire(
+        crate::NativeIoGatewayClass::IndexWrite,
+        "",
+        1,
+        std::ptr::null(),
+    );
     let dir = Path::new(volume_root).join(CIDX_RECOVERY_HINT_DIR);
     fs::create_dir_all(&dir).map_err(|error| format!("cidx_recovery_hint_mkdir_failed:{error}"))?;
 
@@ -14014,6 +14022,7 @@ mod tests {
                 .expect("hidx disk mirror baseline");
             hour.disk_mirror = Some(mirror);
             test_insert_hidx_hour(&key, hour);
+            enqueue_hidx_materialization_for_key(&key);
             test_insert_cidx_camera(
                 &camera_key,
                 ActualCameraState {

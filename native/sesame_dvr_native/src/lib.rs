@@ -12865,7 +12865,11 @@ fn record_archive_target_wait(stats: &IngestStats, start: Instant) {
     update_atomic_max(&stats.archive_target_max_wait_ns, elapsed_ns);
 }
 
-fn ensure_archive_target_parent(shared: &SharedState, path: &str) -> Result<(), String> {
+fn ensure_archive_target_parent(
+    shared: &SharedState,
+    volume_id: &str,
+    path: &str,
+) -> Result<(), String> {
     let Some(parent) = std::path::Path::new(path).parent() else {
         return Ok(());
     };
@@ -12882,6 +12886,14 @@ fn ensure_archive_target_parent(shared: &SharedState, path: &str) -> Result<(), 
     }
 
     let mkdir_start = Instant::now();
+    // Cache miss = a NEW hour dir: at hour rollover every camera x volume pair mkdirs at
+    // once, so the burst is arbitrated like any other write to the volume.
+    let _io_permit = NATIVE_IO_GATEWAY.acquire(
+        NativeIoGatewayClass::ArchiveWrite,
+        volume_id,
+        1,
+        ptr::null(),
+    );
     let mkdir_result =
         fs::create_dir_all(parent).map_err(|e| format!("archive_target_mkdir_failed:{e}"));
     add_elapsed_ns(&shared.stats.archive_target_mkdir_ns, mkdir_start);
@@ -13107,6 +13119,14 @@ fn native_live_buffer_segment_ring_insert(commit: &SegmentCommitActualResult, li
 fn delete_stale_disk_live_buffer_segments(tasks: Vec<actual_index_state::LiveBufferDeleteTask>) {
     for task in tasks {
         let _ = actual_index_state::mark_delete_active(task.delete_task_id.clone());
+        // Every unlink goes through the gateway: these run on the ingest thread right
+        // after a live-buffer commit and used to hit the volume invisibly.
+        let _io_permit = NATIVE_IO_GATEWAY.acquire(
+            NativeIoGatewayClass::DeleteFile,
+            &task.volume_id,
+            1,
+            ptr::null(),
+        );
         match fs::remove_file(&task.path) {
             Ok(()) => {
                 let _ = actual_index_state::compact_live_buffer_disk_segment_delete_done(task);
@@ -14604,6 +14624,12 @@ fn nif_export_jpeg<'a>(
         return Ok((atoms::error(), e.clone()).encode(env));
     }
 
+    let _io_permit = NATIVE_IO_GATEWAY.acquire(
+        NativeIoGatewayClass::PreviewJpeg,
+        "",
+        NATIVE_IO_GATEWAY_PREVIEW_WRITE_BYTES_MIN,
+        ptr::null(),
+    );
     match export_jpeg(&input_url, &output_path, target_width) {
         Ok(()) => Ok(atoms::ok().encode(env)),
         Err(reason) => Ok((atoms::error(), reason).encode(env)),
@@ -16220,8 +16246,14 @@ fn write_static_image_segment(
         started_unix_ms,
         Duration::from_secs(10),
     )?;
-    ensure_archive_target_parent(shared, &target.tmp_path)?;
+    ensure_archive_target_parent(shared, &target.volume_id, &target.tmp_path)?;
 
+    let _io_permit = NATIVE_IO_GATEWAY.acquire(
+        NativeIoGatewayClass::ArchiveWrite,
+        &target.volume_id,
+        NATIVE_IO_GATEWAY_PREVIEW_WRITE_BYTES_MIN,
+        ptr::null(),
+    );
     let write_result = write_static_image_segment_file(
         &target.tmp_path,
         &config.camera_name,
@@ -19065,7 +19097,7 @@ fn open_direct_archive_segment(
         Duration::from_secs(10),
     )?;
     if !target.memory_avio {
-        ensure_archive_target_parent(shared, &target.tmp_path)?;
+        ensure_archive_target_parent(shared, &target.volume_id, &target.tmp_path)?;
     }
 
     let output_open_start = Instant::now();

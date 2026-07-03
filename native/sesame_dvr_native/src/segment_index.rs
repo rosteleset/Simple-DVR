@@ -770,6 +770,13 @@ fn decode_init_ranges(_init_ranges: Vec<Term>) -> NifResult<Vec<InitRange>> {
 }
 
 fn scan_hour_entries(_camera_path: &str, hour_key: &str, hour_path: &Path) -> Vec<SegmentEntry> {
+    // Legacy filesystem hour scan: background-class arbitration like the repair walks.
+    let _io_permit = crate::NATIVE_IO_GATEWAY.acquire(
+        crate::NativeIoGatewayClass::RepairBackground,
+        "",
+        1,
+        std::ptr::null(),
+    );
     let Ok(read_dir) = fs::read_dir(hour_path) else {
         return Vec::new();
     };

@@ -868,7 +868,7 @@ pub fn rebuild_camera_from_daily_index_term<'a>(
     let camera_pidx_path = preview_camera_pidx_path(&volume_root, &camera, &writer_id);
     let mut day_keys = Vec::<String>::new();
 
-    match load_camera_day_keys_from_pidx(&camera_pidx_path) {
+    match load_camera_day_keys_from_pidx(&volume_id, &camera_pidx_path) {
         Ok((_generation, loaded_day_keys, _bytes)) => {
             for day_key in loaded_day_keys {
                 push_unique(&mut day_keys, day_key);
@@ -881,7 +881,8 @@ pub fn rebuild_camera_from_daily_index_term<'a>(
         }
     }
 
-    for hour_key in load_cidx_hour_summaries(&volume_id, &volume_root, &camera, &writer_id).into_keys()
+    for hour_key in
+        load_cidx_hour_summaries(&volume_id, &volume_root, &camera, &writer_id).into_keys()
     {
         if let Some(day_key) = day_key_from_hour_key(&hour_key) {
             push_unique(&mut day_keys, day_key);
@@ -2202,6 +2203,17 @@ fn write_prepared_snapshot(snapshot: &PidxPreparedSnapshot, volume_id: &str) -> 
 }
 
 #[allow(clippy::too_many_arguments)]
+fn pidx_read_permit(volume_id: &str) -> crate::NativeIoGatewayPermit<'static> {
+    // PIDX baseline reads are governed like the HIDX/CIDX cold-loads (IndexRead): preview
+    // read/planner paths used to hit cold volumes invisibly.
+    crate::NATIVE_IO_GATEWAY.acquire(
+        crate::NativeIoGatewayClass::IndexRead,
+        volume_id,
+        1,
+        std::ptr::null(),
+    )
+}
+
 fn load_day_from_pidx(
     path: &str,
     volume_id: &str,
@@ -2210,6 +2222,7 @@ fn load_day_from_pidx(
     camera: &str,
     day_key: &str,
 ) -> Result<(PidxDayState, u64, u64), String> {
+    let _io_permit = pidx_read_permit(volume_id);
     let body = fs::read(path).map_err(|error| {
         if error.kind() == ErrorKind::NotFound {
             "not_found".to_string()
@@ -2332,7 +2345,11 @@ fn decode_day_file(body: &[u8]) -> Result<(u64, Vec<PreviewEntry>), String> {
     Ok((generation, entries))
 }
 
-fn load_camera_day_keys_from_pidx(path: &str) -> Result<(u64, Vec<String>, u64), String> {
+fn load_camera_day_keys_from_pidx(
+    volume_id: &str,
+    path: &str,
+) -> Result<(u64, Vec<String>, u64), String> {
+    let _io_permit = pidx_read_permit(volume_id);
     let body = fs::read(path).map_err(|error| {
         if error.kind() == ErrorKind::NotFound {
             "not_found".to_string()
@@ -2431,7 +2448,7 @@ fn load_camera_catalog_days_for_camera(
         .collect::<Vec<_>>();
 
     let path = preview_camera_pidx_path(volume_root, camera, writer_id);
-    match load_camera_day_keys_from_pidx(&path) {
+    match load_camera_day_keys_from_pidx(volume_id, &path) {
         Ok((_generation, loaded_day_keys, _bytes)) => {
             for day_key in loaded_day_keys {
                 push_unique(&mut day_keys, day_key);
@@ -2798,6 +2815,12 @@ fn legacy_preview_camera_read_paths(
 }
 
 fn relocate_legacy_camera_pidx_for_migration(path: &str) -> Option<String> {
+    let _io_permit = crate::NATIVE_IO_GATEWAY.acquire(
+        crate::NativeIoGatewayClass::RepairBackground,
+        "",
+        1,
+        std::ptr::null(),
+    );
     let body = fs::read(path).ok()?;
     decode_legacy_best_header(&body, LEGACY_PIDX_KIND_CAMERA)?;
 
@@ -2864,6 +2887,12 @@ fn load_legacy_camera_term_summaries(
     path: &str,
     writer_id: &str,
 ) -> Result<HashMap<String, PreviewHourSummary>, String> {
+    let _io_permit = crate::NATIVE_IO_GATEWAY.acquire(
+        crate::NativeIoGatewayClass::RepairBackground,
+        "",
+        1,
+        std::ptr::null(),
+    );
     let body = fs::read(path).map_err(|error| {
         if error.kind() == ErrorKind::NotFound {
             "not_found".to_string()
@@ -2976,6 +3005,12 @@ fn load_legacy_hour_term_previews(
     volume_root: &str,
     camera: &str,
 ) -> Result<Vec<PreviewEntry>, String> {
+    let _io_permit = crate::NATIVE_IO_GATEWAY.acquire(
+        crate::NativeIoGatewayClass::RepairBackground,
+        "",
+        1,
+        std::ptr::null(),
+    );
     let body = fs::read(path).map_err(|error| {
         if error.kind() == ErrorKind::NotFound {
             "not_found".to_string()
@@ -3163,6 +3198,12 @@ fn load_legacy_pidx_record_terms<'a>(
     path: &str,
     kind_id: u8,
 ) -> Result<(LegacyPidxHeader, Vec<Term<'a>>, u64), String> {
+    let _io_permit = crate::NATIVE_IO_GATEWAY.acquire(
+        crate::NativeIoGatewayClass::RepairBackground,
+        "",
+        1,
+        std::ptr::null(),
+    );
     let body = fs::read(path).map_err(|error| {
         if error.kind() == ErrorKind::NotFound {
             "not_found".to_string()
