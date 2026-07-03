@@ -19,6 +19,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
   alias SesameDvr.LicenseGuard
   alias SesameDvr.ReconciliationProfiler
   alias SesameDvr.Retention.Cleaner
+  alias SesameDvr.Storage.VolumeManager
   alias SesameDvr.Storage.VolumeIndex
   alias SesameDvr.SystemMetrics
   alias SesameDvr.Web.Router
@@ -427,6 +428,74 @@ defmodule SesameDvr.Web.SystemControllerTest do
     assert is_boolean(online)
     assert is_boolean(production_ready)
     assert is_list(production_reasons)
+  end
+
+  test "storage volume diagnostics refresh stale disk usage cache" do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "sms_system_storage_volumes_stale_#{System.unique_integer([:positive])}"
+      )
+
+    volume_root = Path.join(root, "volume-a")
+    File.mkdir_p!(volume_root)
+
+    old_store_state = :sys.get_state(Store)
+    old_volume_manager_state = :sys.get_state(VolumeManager)
+
+    config = %Config{
+      dvr_root: root,
+      storage: %Storage{
+        mode: "multi_volume",
+        volumes: [%Volume{id: "volume-a", root: volume_root}],
+        write_policy: %WritePolicy{type: "single", volume_id: "volume-a"}
+      }
+    }
+
+    :sys.replace_state(Store, fn _state -> config end)
+
+    on_exit(fn ->
+      :sys.replace_state(Store, fn _state -> old_store_state end)
+      :sys.replace_state(VolumeManager, fn _state -> old_volume_manager_state end)
+      File.rm_rf!(root)
+    end)
+
+    snapshot_opts = [include_catalog_counts: false, active_writes: false]
+    fresh_snapshot = VolumeManager.refresh(snapshot_opts)
+
+    stale_snapshot =
+      update_in(fresh_snapshot, [:volumes, Access.at(0)], fn volume ->
+        volume
+        |> Map.put(:usedPercent, 74.0)
+        |> Map.put(:usedBytes, 5_525_019_815_936)
+        |> Map.put(:freeBytes, 2_011_655_995_392)
+      end)
+
+    stale_cached_at_ms = System.monotonic_time(:millisecond) - 60_000
+    cache_key = {:erlang.phash2(Config.storage(config)), :erlang.phash2(snapshot_opts)}
+
+    :sys.replace_state(VolumeManager, fn state ->
+      :ets.insert(
+        :sesame_dvr_volume_snapshot_cache,
+        {cache_key, stale_snapshot, stale_cached_at_ms}
+      )
+
+      Map.merge(state, %{
+        snapshot: stale_snapshot,
+        snapshot_cached_at_ms: stale_cached_at_ms,
+        snapshot_cache_key: cache_key
+      })
+    end)
+
+    conn = conn(:get, "/api/storage/volumes") |> Router.call([])
+
+    assert conn.status == 200
+
+    %{"storage" => %{"volumes" => [%{"usedPercent" => used_percent, "usedBytes" => used_bytes}]}} =
+      Jason.decode!(conn.resp_body)
+
+    refute used_percent == 74.0
+    refute used_bytes == 5_525_019_815_936
   end
 
   test "audits and rebuilds one storage volume catalog" do

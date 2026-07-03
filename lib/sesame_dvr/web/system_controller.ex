@@ -1161,10 +1161,7 @@ defmodule SesameDvr.Web.SystemController do
         snapshot
 
       :error ->
-        case VolumeManager.cached_snapshot(config, snapshot_opts, :infinity) do
-          {:ok, snapshot} -> snapshot
-          :error -> VolumeManager.snapshot(snapshot_opts)
-        end
+        VolumeManager.snapshot(snapshot_opts)
     end
   end
 
