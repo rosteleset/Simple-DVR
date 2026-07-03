@@ -12,15 +12,14 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
   alias SesameDvr.DVR.SegmentIndex
   alias SesameDvr.EventLogStore
   alias SesameDvr.LicenseGuard
+  alias SesameDvr.RuntimeEnv
   alias SesameDvr.Storage.ActualIndexState
 
   @initial_delay_ms 10_000
   @interval_ms 10_000
   @min_archive_stale_restart_seconds 300
   @hevc_archive_stale_restart_seconds 900
-  @max_archive_stale_restarts_per_cycle 5
-  @startup_archive_stale_restarts_per_cycle 20
-  @startup_recovery_window_ms 30 * 60_000
+  @default_bulk_runtime_concurrency 20
   @archive_stale_restart_jitter_seconds 120
   @archive_stale_restart_cooldown_ms 5 * 60_000
   @archive_stale_live_input_grace_seconds 60
@@ -38,7 +37,6 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
 
     {:ok,
      state
-     |> Map.put_new(:started_at_ms, System.monotonic_time(:millisecond))
      |> Map.put_new(:archive_stale_restart_jitter, %{})
      |> Map.put_new(:archive_stale_restart_cooldown, %{})
      |> Map.put_new(:archive_stale_checked_at_ms, nil)
@@ -62,6 +60,7 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
           reconcile_camera(camera, config, acc, license, latest_archive_unix_lookup)
         end)
       end)
+      |> run_stale_restart_candidates()
 
     schedule_reconcile(@interval_ms)
 
@@ -240,14 +239,12 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
       not archive_stale_for_restart?(runtime, latest_unix, threshold) ->
         cycle
 
-      cycle.stale_restarts >= cycle.max_stale_restarts ->
-        cycle
-
       true ->
-        restart_stale_archive(camera.name, runtime, threshold, jitter_seconds, latest_unix)
-
         cycle
         |> Map.update!(:stale_restarts, &(&1 + 1))
+        |> Map.update!(:stale_restart_candidates, fn candidates ->
+          [{camera.name, runtime, threshold, jitter_seconds, latest_unix} | candidates]
+        end)
         |> put_archive_stale_restart_cooldown(camera.name, System.monotonic_time(:millisecond))
     end
   end
@@ -476,22 +473,33 @@ defmodule SesameDvr.Camera.RuntimeReconciler do
   defp new_cycle(state) do
     %{
       stale_restarts: 0,
-      max_stale_restarts: stale_restart_limit(state),
+      stale_restart_candidates: [],
       jitter: Map.get(state, :archive_stale_restart_jitter, %{}),
       cooldowns: Map.get(state, :archive_stale_restart_cooldown, %{}),
       runtime_stop_cleanups: Map.get(state, :runtime_stop_cleanups, %{})
     }
   end
 
-  defp stale_restart_limit(state) do
-    started_at_ms = Map.get(state, :started_at_ms)
-    now_ms = System.monotonic_time(:millisecond)
+  defp run_stale_restart_candidates(%{stale_restart_candidates: []} = cycle), do: cycle
 
-    if is_integer(started_at_ms) and now_ms - started_at_ms <= @startup_recovery_window_ms do
-      @startup_archive_stale_restarts_per_cycle
-    else
-      @max_archive_stale_restarts_per_cycle
-    end
+  defp run_stale_restart_candidates(%{stale_restart_candidates: candidates} = cycle) do
+    candidates
+    |> Enum.reverse()
+    |> Task.async_stream(
+      fn {camera_name, runtime, threshold, jitter_seconds, latest_unix} ->
+        restart_stale_archive(camera_name, runtime, threshold, jitter_seconds, latest_unix)
+      end,
+      max_concurrency: stale_restart_concurrency(),
+      timeout: :infinity,
+      ordered: false
+    )
+    |> Stream.run()
+
+    %{cycle | stale_restart_candidates: []}
+  end
+
+  defp stale_restart_concurrency do
+    RuntimeEnv.app_env_int(:stream_bulk_concurrency, @default_bulk_runtime_concurrency, 1)
   end
 
   defp prune_restart_jitter(jitter, config) do
