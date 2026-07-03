@@ -4060,6 +4060,7 @@
     [
       ["hour-indexes", tr("storageRebuildModeHourIndexes", "из HourIndex")],
       ["preview-daily-index", tr("storageRebuildModePreviewDailyIndex", "Preview из daily PIDX")],
+      ["cidx-summary", tr("storageRebuildModeCidxSummary", "Обновить индексы томов из CIDX")],
       ["files", tr("storageRebuildModeFiles", "из файлов сегментов")]
     ].forEach(([value, label]) => {
       const option = document.createElement("option");
@@ -4075,7 +4076,7 @@
 
   function storageVolumeRebuildMode(volumeId) {
     const mode = state.storageCatalogRebuildModeByVolume.get(volumeId);
-    return ["hour-indexes", "preview-daily-index", "files"].includes(mode) ? mode : "hour-indexes";
+    return ["hour-indexes", "preview-daily-index", "cidx-summary", "files"].includes(mode) ? mode : "hour-indexes";
   }
 
   function storageHealth(summary) {
@@ -4589,6 +4590,8 @@
         return tr("storageRebuildModeHourIndexes", "из HourIndex");
       case "preview-daily-index":
         return tr("storageRebuildModePreviewDailyIndex", "Preview из daily PIDX");
+      case "cidx-summary":
+        return tr("storageRebuildModeCidxSummary", "Обновить индексы томов из CIDX");
       default:
         return mode || "-";
     }

@@ -8263,7 +8263,7 @@ fn repair_volume(
                 cidx_actual_ttl_ms,
                 &mut report,
             ),
-            "indexes" => repair_camera_from_cidx(
+            "cidx-summary" => repair_camera_from_cidx(
                 &volume_id,
                 &volume_root,
                 &camera,
@@ -8307,7 +8307,7 @@ fn repair_volume(
 fn normalize_repair_mode(mode: &str) -> String {
     match mode.trim() {
         "files" => "files".to_string(),
-        "indexes" => "indexes".to_string(),
+        "cidx-summary" | "cidx" | "from-cidx" | "indexes" => "cidx-summary".to_string(),
         _ => "hour-indexes".to_string(),
     }
 }

@@ -184,8 +184,14 @@ defmodule SesameDvr.Storage.CatalogAudit do
 
   defp normalize_catalog_rebuild_mode(opts) do
     case Keyword.get(opts, :catalog_rebuild_mode) do
-      "indexes" -> Keyword.put(opts, :catalog_rebuild_mode, "hour-indexes")
-      _other -> opts
+      "indexes" ->
+        Keyword.put(opts, :catalog_rebuild_mode, "hour-indexes")
+
+      mode when mode in ["cidx", "from-cidx"] ->
+        Keyword.put(opts, :catalog_rebuild_mode, "cidx-summary")
+
+      _other ->
+        opts
     end
   end
 
@@ -352,7 +358,7 @@ defmodule SesameDvr.Storage.CatalogAudit do
         "indexes" ->
           Map.put(report, :catalogRebuildMode, "hour-indexes")
 
-        mode when mode in ["files", "hour-indexes", "preview-daily-index"] ->
+        mode when mode in ["files", "hour-indexes", "preview-daily-index", "cidx-summary"] ->
           Map.put(report, :catalogRebuildMode, mode)
 
         _other ->

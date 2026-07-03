@@ -838,7 +838,7 @@ defmodule SesameDvr.Storage.CatalogJobStore do
       "indexes" ->
         Map.put(progress, :catalogRebuildMode, "hour-indexes")
 
-      mode when mode in ["files", "hour-indexes", "preview-daily-index"] ->
+      mode when mode in ["files", "hour-indexes", "preview-daily-index", "cidx-summary"] ->
         Map.put(progress, :catalogRebuildMode, mode)
 
       _other ->

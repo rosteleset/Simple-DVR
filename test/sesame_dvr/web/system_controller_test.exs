@@ -638,6 +638,37 @@ defmodule SesameDvr.Web.SystemControllerTest do
              }
            } = wait_storage_catalog_job(rebuild_hour_indexes_job_id)
 
+    rebuild_cidx_summary_conn =
+      conn(
+        :post,
+        "/api/storage/volumes/#{volume.id}/rebuild-catalog",
+        Jason.encode!(%{catalogRebuildMode: "cidx-summary"})
+      )
+      |> put_req_header("content-type", "application/json")
+      |> Router.call([])
+
+    assert rebuild_cidx_summary_conn.status == 202
+
+    assert %{
+             "storageCatalogJob" => %{
+               "id" => rebuild_cidx_summary_job_id,
+               "action" => "rebuild_catalog",
+               "progress" => %{
+                 "catalogRebuildMode" => "cidx-summary",
+                 "catalogConcurrencyTarget" => 8
+               }
+             }
+           } = Jason.decode!(rebuild_cidx_summary_conn.resp_body)
+
+    assert %{
+             "status" => "completed",
+             "result" => %{
+               "action" => "rebuild_catalog",
+               "catalogRebuildMode" => "cidx-summary",
+               "status" => "ok"
+             }
+           } = wait_storage_catalog_job(rebuild_cidx_summary_job_id)
+
     rebuild_hour_indexes_concurrency_conn =
       conn(
         :post,
