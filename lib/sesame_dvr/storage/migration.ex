@@ -520,6 +520,7 @@ defmodule SesameDvr.Storage.Migration do
   defp maybe_put_rebuild_hour_indexes(opts, command)
        when command in [:rebuild_catalog, :rebuild_hour_indexes] do
     opts
+    |> Keyword.put_new(:catalog_rebuild_mode, "hour-indexes")
     |> Keyword.put(:rebuild_hour_indexes, true)
     |> Keyword.put(:include_mp4_info, true)
   end

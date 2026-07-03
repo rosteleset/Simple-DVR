@@ -390,8 +390,7 @@ defmodule SesameDvr.Streams do
   defp stream_catalog_rebuild_mode_opts("preview-daily-index") do
     [
       write: true,
-      catalog_rebuild_mode: "preview-daily-index",
-      preview_rebuild_mode: :daily_index
+      catalog_rebuild_mode: "preview-daily-index"
     ]
   end
 
@@ -407,11 +406,7 @@ defmodule SesameDvr.Streams do
   end
 
   defp stream_catalog_rebuild_mode_opts(_mode) do
-    [
-      write: true,
-      rebuild_hour_indexes: true,
-      include_mp4_info: true
-    ]
+    stream_catalog_rebuild_mode_opts("hour-indexes")
   end
 
   defp maybe_put_catalog_camera_concurrency(base_opts, opts) do

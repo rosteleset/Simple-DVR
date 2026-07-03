@@ -497,7 +497,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
 
   defp maybe_rebuild_preview_index(volume, camera_name, opts) do
     if Keyword.get(opts, :rebuild_preview_indexes, true) do
-      PreviewActualIndex.rebuild_camera(volume, camera_name, opts)
+      PreviewActualIndex.rebuild_camera_from_daily_index(volume, camera_name, opts)
     else
       :ok
     end

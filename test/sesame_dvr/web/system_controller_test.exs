@@ -549,7 +549,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
                "dryRun" => false,
                "status" => "running",
                "volumeId" => ^volume_id,
-               "progress" => %{"catalogRebuildMode" => "indexes"}
+               "progress" => %{"catalogRebuildMode" => "hour-indexes"}
              }
            } = Jason.decode!(rebuild_conn.resp_body)
 
@@ -559,7 +559,7 @@ defmodule SesameDvr.Web.SystemControllerTest do
              "status" => "completed",
              "result" => %{
                "action" => "rebuild_catalog",
-               "catalogRebuildMode" => "indexes",
+               "catalogRebuildMode" => "hour-indexes",
                "dryRun" => false,
                "status" => "ok",
                "volume" => %{

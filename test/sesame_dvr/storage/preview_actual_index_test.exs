@@ -45,7 +45,7 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     {:ok, root: root}
   end
 
-  test "preview rebuild writes PIDX Actual files and lookup reads from Actual", %{
+  test "preview generated writes PIDX Actual files and lookup reads from Actual", %{
     root: root
   } do
     volume = %Volume{id: "pidx-rebuild", root: Path.join(root, "a")}
@@ -53,11 +53,13 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     hour_key = "2026/05/09/12"
     unix_ms = 1_778_342_400_000
 
-    write_segment(volume.root, camera, hour_key, unix_ms)
+    segment_path = write_segment(volume.root, camera, hour_key, unix_ms)
     preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
     config = storage_config(volume)
 
-    assert {:ok, %{indexed: 1}} = PreviewActualIndex.rebuild_camera(volume, camera)
+    assert :ok =
+             index_preview(volume, camera, hour_key, unix_ms, :jpg, preview_path, segment_path)
+
     assert File.exists?(day_pidx_path(volume, camera, hour_key))
     assert_current_camera_pidx(volume, camera)
 
@@ -1260,13 +1262,15 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
            ) == {:error, :preview_not_found}
   end
 
-  test "preview lookup does not scan filesystem before explicit PIDX rebuild", %{root: root} do
+  test "preview lookup does not scan filesystem before explicit preview registration", %{
+    root: root
+  } do
     volume = %Volume{id: "pidx-miss", root: Path.join(root, "a")}
     camera = "cam-miss"
     hour_key = "2026/05/09/12"
     unix_ms = 1_778_342_420_000
 
-    write_segment(volume.root, camera, hour_key, unix_ms)
+    segment_path = write_segment(volume.root, camera, hour_key, unix_ms)
     preview_path = write_adjacent_preview(volume.root, camera, hour_key, unix_ms, "jpg")
     config = storage_config(volume)
 
@@ -1276,7 +1280,9 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     refute File.exists?(day_pidx_path(volume, camera, hour_key))
     refute File.exists?(camera_pidx_path(volume, camera))
 
-    assert {:ok, %{indexed: 1}} = PreviewActualIndex.rebuild_camera(volume, camera)
+    assert :ok =
+             index_preview(volume, camera, hour_key, unix_ms, :jpg, preview_path, segment_path)
+
     assert_current_camera_pidx(volume, camera)
 
     assert PreviewActualIndex.nearest_preview_path(config, camera, div(unix_ms, 1_000), :jpg) ==
@@ -1403,6 +1409,24 @@ defmodule SesameDvr.Storage.PreviewActualIndexTest do
     path = Path.join(hour_path, "#{unix_ms}.fmp4")
     File.write!(path, "segment")
     path
+  end
+
+  defp index_preview(volume, camera, hour_key, unix_ms, format, preview_path, segment_path) do
+    with :ok <-
+           PreviewActualIndex.preview_generated(
+             volume.id,
+             volume.root,
+             HourIndex.writer_id_for_volume(volume),
+             camera,
+             hour_key,
+             preview_path,
+             unix_ms,
+             format,
+             segment_path,
+             ""
+           ) do
+      PreviewActualIndex.flush()
+    end
   end
 
   defp write_cidx_hour(volume, camera, hour_key, unix_ms) do

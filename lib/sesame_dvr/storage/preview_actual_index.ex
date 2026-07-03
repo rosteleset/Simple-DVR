@@ -12,7 +12,6 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
   alias SesameDvr.Storage.HourIndex
   alias SesameDvr.Storage.PreviewActualIndexStartupMigration
 
-  @source_shard_preview_filename_regex ~r/^(\d+)_preview\.(mp4|jpg)$/
   @default_materializer_limit 128
   @default_actual_ttl_ms 2 * 60 * 60 * 1_000
   @default_disk_mirror_ttl_ms 2 * 60 * 60 * 1_000
@@ -336,13 +335,6 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
   def nearest_preview_path(_config, _camera_name, _unix, _format, _opts),
     do: {:error, :preview_not_found}
 
-  def rebuild_camera(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
-    case preview_rebuild_mode(opts) do
-      :daily_index -> rebuild_camera_from_daily_index(volume, camera_name, opts)
-      :files -> rebuild_camera_from_files(volume, camera_name, opts)
-    end
-  end
-
   def rebuild_camera_from_daily_index(%Volume{} = volume, camera_name, opts \\ [])
       when is_binary(camera_name) do
     result =
@@ -361,68 +353,6 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
 
       _other ->
         {:error, {:pidx_daily_index_rebuild_failed, result}}
-    end
-  end
-
-  defp rebuild_camera_from_files(%Volume{} = volume, camera_name, opts) do
-    camera_root = Path.join(ArchiveStorage.segments_root(volume), camera_name)
-    writer_id = writer_id(volume, opts)
-
-    indexed =
-      camera_root
-      |> Path.join("**/.previews/*_preview.*")
-      |> Path.wildcard(match_dot: true)
-      |> Enum.reduce(0, fn preview_path, count ->
-        case source_shard_preview_file(preview_path, camera_root) do
-          {:ok, hour_key, unix_ms, format} ->
-            case preview_generated(
-                   volume.id,
-                   volume.root,
-                   writer_id,
-                   camera_name,
-                   hour_key,
-                   preview_path,
-                   unix_ms,
-                   format,
-                   "",
-                   "",
-                   opts
-                 ) do
-              :ok -> count + 1
-              {:error, _reason} -> count
-            end
-
-          :error ->
-            count
-        end
-      end)
-
-    result = materialize_pending(opts)
-
-    if native_get(result, :failed, 0) == 0 do
-      {:ok,
-       %{
-         indexed: indexed,
-         materialized: native_get(result, :written, 0),
-         materializationPaused: native_get(result, :paused, false)
-       }}
-    else
-      {:error, {:pidx_rebuild_failed, native_get(result, :errors, [])}}
-    end
-  end
-
-  defp preview_rebuild_mode(opts) do
-    case Keyword.get(opts, :preview_rebuild_mode) || Keyword.get(opts, :catalog_rebuild_mode) do
-      :daily_index -> :daily_index
-      "daily-index" -> :daily_index
-      "daily_index" -> :daily_index
-      "preview-daily-index" -> :daily_index
-      "preview_daily_index" -> :daily_index
-      "hour-indexes" -> :daily_index
-      "hour_indexes" -> :daily_index
-      :files -> :files
-      "files" -> :files
-      _other -> :files
     end
   end
 
@@ -872,26 +802,6 @@ defmodule SesameDvr.Storage.PreviewActualIndex do
   end
 
   defp retention_plan_task_bytes(_value), do: :unknown
-
-  defp source_shard_preview_file(preview_path, camera_root) when is_binary(preview_path) do
-    with basename <- Path.basename(preview_path),
-         [unix_ms, extension] <-
-           Regex.run(@source_shard_preview_filename_regex, basename, capture: :all_but_first),
-         {unix_ms, ""} <- Integer.parse(unix_ms),
-         format <- normalize_format(extension),
-         true <- format in [:mp4, :jpg],
-         preview_dir <- Path.dirname(preview_path),
-         ".previews" <- Path.basename(preview_dir),
-         hour_path <- Path.dirname(preview_dir),
-         hour_key when is_binary(hour_key) <- Path.relative_to(hour_path, camera_root),
-         true <- hour_key != "." and hour_key != "" do
-      {:ok, hour_key, unix_ms, format}
-    else
-      _other -> :error
-    end
-  end
-
-  defp source_shard_preview_file(_preview_path, _camera_root), do: :error
 
   defp stats_snapshot(nil) do
     native_stats()

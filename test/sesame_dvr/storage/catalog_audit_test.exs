@@ -152,7 +152,7 @@ defmodule SesameDvr.Storage.CatalogAuditTest do
     assert %{status: "ok", summary: %{hours: 1, segments: 1}} =
              CatalogAudit.audit(config,
                status_snapshot: status_snapshot,
-               catalog_rebuild_mode: "indexes",
+               catalog_rebuild_mode: "hour-indexes",
                force_camera_index_rebuild: true,
                prefer_existing_hour_indexes: true
              )

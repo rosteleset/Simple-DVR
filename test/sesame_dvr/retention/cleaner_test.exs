@@ -209,7 +209,8 @@ defmodule SesameDvr.Retention.CleanerTest do
     retained_preview = write_adjacent_preview(retained, "jpg")
 
     assert {:ok, %{cameras: %{"cam-mv" => _summary}}} = VolumeIndex.rebuild(volume)
-    assert {:ok, %{indexed: 2}} = PreviewActualIndex.rebuild_camera(volume, camera.name)
+    assert :ok = index_adjacent_preview(volume, camera.name, expired, expired_preview, :jpg)
+    assert :ok = index_adjacent_preview(volume, camera.name, retained, retained_preview, :jpg)
     expired_unix = DateTime.to_unix(~U[2026-04-27 09:29:00Z])
 
     assert PreviewActualIndex.nearest_preview_path(config, camera.name, expired_unix, :jpg) ==
@@ -1752,7 +1753,7 @@ defmodule SesameDvr.Retention.CleanerTest do
     expired_preview = write_adjacent_preview(expired, "jpg")
 
     assert {:ok, _index} = VolumeIndex.rebuild(volume)
-    assert {:ok, %{indexed: 1}} = PreviewActualIndex.rebuild_camera(volume, camera.name)
+    assert :ok = index_adjacent_preview(volume, camera.name, expired, expired_preview, :jpg)
     assert {:ok, preview_camera_index} = PreviewActualIndex.camera_snapshot(volume, camera.name)
     assert Map.has_key?(preview_index_hours(preview_camera_index), "2026/04/27/10")
 
@@ -2522,6 +2523,28 @@ defmodule SesameDvr.Retention.CleanerTest do
 
     File.write!(preview_path, "preview")
     preview_path
+  end
+
+  defp index_adjacent_preview(volume, camera_name, segment_path, preview_path, format) do
+    camera_root = Path.join([volume.root, "segments", camera_name])
+    hour_key = segment_path |> Path.dirname() |> Path.relative_to(camera_root)
+    {unix_ms, ""} = segment_path |> Path.basename(".fmp4") |> Integer.parse()
+
+    with :ok <-
+           PreviewActualIndex.preview_generated(
+             volume.id,
+             volume.root,
+             HourIndex.writer_id_for_volume(volume),
+             camera_name,
+             hour_key,
+             preview_path,
+             unix_ms,
+             format,
+             segment_path,
+             ""
+           ) do
+      PreviewActualIndex.flush()
+    end
   end
 
   defp preview_entry_path(entry), do: map_get(entry, :path)

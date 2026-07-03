@@ -175,10 +175,18 @@ defmodule SesameDvr.Storage.CatalogAudit do
 
   defp audit_rebuild_opts(opts) do
     opts
-    |> Keyword.put_new(:catalog_rebuild_mode, "files")
+    |> normalize_catalog_rebuild_mode()
+    |> Keyword.put_new(:catalog_rebuild_mode, "hour-indexes")
     |> Keyword.put_new(:force_camera_index_rebuild, true)
     |> maybe_put_hour_index_rebuild_mode_opts()
     |> Keyword.put_new(:prefer_existing_hour_indexes, false)
+  end
+
+  defp normalize_catalog_rebuild_mode(opts) do
+    case Keyword.get(opts, :catalog_rebuild_mode) do
+      "indexes" -> Keyword.put(opts, :catalog_rebuild_mode, "hour-indexes")
+      _other -> opts
+    end
   end
 
   defp native_actual_index_repair(%Volume{} = volume, opts) do
@@ -341,7 +349,10 @@ defmodule SesameDvr.Storage.CatalogAudit do
   defp maybe_put_catalog_rebuild_mode(report, opts) do
     if Keyword.get(opts, :write, true) do
       case Keyword.get(opts, :catalog_rebuild_mode) do
-        mode when mode in ["indexes", "files", "hour-indexes", "preview-daily-index"] ->
+        "indexes" ->
+          Map.put(report, :catalogRebuildMode, "hour-indexes")
+
+        mode when mode in ["files", "hour-indexes", "preview-daily-index"] ->
           Map.put(report, :catalogRebuildMode, mode)
 
         _other ->

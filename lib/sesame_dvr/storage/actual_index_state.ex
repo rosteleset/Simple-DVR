@@ -98,7 +98,7 @@ defmodule SesameDvr.Storage.ActualIndexState do
   end
 
   def repair_volume(%Volume{} = volume, opts \\ []) do
-    mode = Keyword.get(opts, :catalog_rebuild_mode, "files")
+    mode = Keyword.get(opts, :catalog_rebuild_mode, "hour-indexes")
     requested_cameras = catalog_camera_names(opts)
     repair_cameras = repair_camera_names(volume, requested_cameras)
     progress_pid = Keyword.get(opts, :actual_index_repair_progress_pid, self())
@@ -662,7 +662,7 @@ defmodule SesameDvr.Storage.ActualIndexState do
     %{
       status: "ok",
       source: "native_actual_index_repair",
-      catalog_rebuild_mode: to_string(mode || "files"),
+      catalog_rebuild_mode: to_string(mode || "hour-indexes"),
       volume_id: volume_id(volume),
       root: volume.root,
       cameras: 0,

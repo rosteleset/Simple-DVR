@@ -4058,7 +4058,6 @@
       state.storageConfigBusy || Boolean(state.storageVolumeBusy) || storageVolumeJobRunning(volume.id);
 
     [
-      ["indexes", tr("storageRebuildModeIndexes", "из CameraIndex")],
       ["hour-indexes", tr("storageRebuildModeHourIndexes", "из HourIndex")],
       ["preview-daily-index", tr("storageRebuildModePreviewDailyIndex", "Preview из daily PIDX")],
       ["files", tr("storageRebuildModeFiles", "из файлов сегментов")]
@@ -4076,7 +4075,7 @@
 
   function storageVolumeRebuildMode(volumeId) {
     const mode = state.storageCatalogRebuildModeByVolume.get(volumeId);
-    return ["indexes", "hour-indexes", "preview-daily-index", "files"].includes(mode) ? mode : "indexes";
+    return ["hour-indexes", "preview-daily-index", "files"].includes(mode) ? mode : "hour-indexes";
   }
 
   function storageHealth(summary) {
@@ -4586,8 +4585,6 @@
     switch (mode) {
       case "files":
         return tr("storageRebuildModeFiles", "из файлов сегментов");
-      case "indexes":
-        return tr("storageRebuildModeIndexes", "из CameraIndex");
       case "hour-indexes":
         return tr("storageRebuildModeHourIndexes", "из HourIndex");
       case "preview-daily-index":
