@@ -1172,7 +1172,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
            int_value(config, :native_io_gateway_index_write_weight, 3),
            int_value(config, :native_io_gateway_delete_file_weight, 2),
            int_value(config, :native_io_gateway_delete_dir_weight, 1),
-           int_value(config, :native_io_gateway_repair_background_weight, 1)
+           int_value(config, :native_io_gateway_repair_background_weight, 1),
+           int_value(config, :native_io_gateway_preview_jpeg_weight, 1)
          ) do
       :ok -> :ok
       other -> {:error, other}
@@ -3245,7 +3246,8 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _index_write_weight,
          _delete_file_weight,
          _delete_dir_weight,
-         _repair_background_weight
+         _repair_background_weight,
+         _preview_jpeg_weight
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 
@@ -3992,6 +3994,11 @@ defmodule SesameDvr.Native.FFmpegIngest do
         non_negative_int(get_stat(stats, "directIoGatewayWritePermits")),
       directIoGatewayWriteWaits: non_negative_int(get_stat(stats, "directIoGatewayWriteWaits")),
       directIoGatewayWriteWaitNs: non_negative_int(get_stat(stats, "directIoGatewayWriteWaitNs")),
+      directIoGatewayWriteTimeouts:
+        non_negative_int(get_stat(stats, "directIoGatewayWriteTimeouts")),
+      directArchiveDroppedSegments:
+        non_negative_int(get_stat(stats, "directArchiveDroppedSegments")),
+      directArchiveDroppedBytes: non_negative_int(get_stat(stats, "directArchiveDroppedBytes")),
       directIoGatewayCommitPermits:
         non_negative_int(get_stat(stats, "directIoGatewayCommitPermits")),
       directIoGatewayCommitWaits: non_negative_int(get_stat(stats, "directIoGatewayCommitWaits")),

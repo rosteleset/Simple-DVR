@@ -88,6 +88,9 @@ const NATIVE_PREVIEW_INTENT_WORKERS_PER_VOLUME_DEFAULT: usize = 1;
 const NATIVE_PREVIEW_INTENT_MAX_RETRIES_ENV: &str = "SESAME_DVR_NATIVE_PREVIEW_INTENT_MAX_RETRIES";
 const NATIVE_PREVIEW_INTENT_MAX_RETRIES_DEFAULT: usize = 1;
 const NATIVE_PREVIEW_INTENT_MAX_RETRIES_MAX: usize = 10;
+const NATIVE_PREVIEW_DUE_PHASE_WINDOW_DIVISOR: i64 = 10;
+const NATIVE_PREVIEW_DUE_PHASE_WINDOW_MIN_MS: i64 = 15_000;
+const NATIVE_PREVIEW_DUE_PHASE_WINDOW_MAX_MS: i64 = 60_000;
 const DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE_ENV: &str =
     "SESAME_DVR_DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE";
 const DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_ENV: &str =
@@ -174,6 +177,8 @@ const NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT_ENV: &str =
     "SESAME_DVR_NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT";
 const NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_ENV: &str =
     "SESAME_DVR_NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT";
+const NATIVE_IO_GATEWAY_PREVIEW_JPEG_WEIGHT_ENV: &str =
+    "SESAME_DVR_NATIVE_IO_GATEWAY_PREVIEW_JPEG_WEIGHT";
 const NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_DEFAULT: usize = 256;
 const NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_DEFAULT: usize = 32;
 const NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_DEFAULT: usize = 0;
@@ -190,6 +195,7 @@ const NATIVE_IO_GATEWAY_INDEX_READ_WEIGHT_DEFAULT: usize = 2;
 const NATIVE_IO_GATEWAY_DELETE_FILE_WEIGHT_DEFAULT: usize = 2;
 const NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT_DEFAULT: usize = 1;
 const NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_DEFAULT: usize = 1;
+const NATIVE_IO_GATEWAY_PREVIEW_JPEG_WEIGHT_DEFAULT: usize = 1;
 const RAW_FILE_IO_WORKERS_ENV: &str = "SESAME_DVR_RAW_FILE_IO_WORKERS";
 const RAW_FILE_IO_WORKERS_DEFAULT: usize = 16;
 const RAW_FILE_IO_WORKERS_MAX: usize = 128;
@@ -201,6 +207,8 @@ const NATIVE_IO_GATEWAY_PHASE_WINDOW_MS_MAX: u64 = 60_000;
 // atomic rename. Accounting it as the full segment size makes a few pending
 // commits consume the whole data-write byte budget and stalls ingest under load.
 const NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_BYTES: usize = 64 * 1024;
+const NATIVE_IO_GATEWAY_PREVIEW_WRITE_BYTES_MIN: usize = 64 * 1024;
+const NATIVE_IO_GATEWAY_PREVIEW_WRITE_BYTES_MAX: usize = 4 * 1024 * 1024;
 const DIRECT_OUTPUT_WRITE_CPU_PROFILE_ENV: &str =
     "SESAME_DVR_NATIVE_DIRECT_WRITE_CPU_PROFILE_ENABLED";
 const DIRECT_ARCHIVE_MUX_GUARD_ENABLED_ENV: &str =
@@ -333,6 +341,8 @@ static NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT: AtomicUsize =
     AtomicUsize::new(NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT_DEFAULT);
 static NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT: AtomicUsize =
     AtomicUsize::new(NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_DEFAULT);
+static NATIVE_IO_GATEWAY_PREVIEW_JPEG_WEIGHT: AtomicUsize =
+    AtomicUsize::new(NATIVE_IO_GATEWAY_PREVIEW_JPEG_WEIGHT_DEFAULT);
 static NATIVE_IO_GATEWAY_PHASE_WINDOW_MS: AtomicU64 =
     AtomicU64::new(NATIVE_IO_GATEWAY_PHASE_WINDOW_MS_DEFAULT);
 static NATIVE_IO_GATEWAY_ARCHIVE_WRITE_PHASE_BUCKETS: Lazy<
@@ -370,10 +380,11 @@ enum NativeIoGatewayClass {
     DeleteFile,
     DeleteDir,
     RepairBackground,
+    PreviewJpeg,
 }
 
 impl NativeIoGatewayClass {
-    fn all() -> [Self; 7] {
+    fn all() -> [Self; 8] {
         [
             Self::ArchiveWrite,
             Self::ArchiveCommit,
@@ -382,6 +393,7 @@ impl NativeIoGatewayClass {
             Self::DeleteFile,
             Self::DeleteDir,
             Self::RepairBackground,
+            Self::PreviewJpeg,
         ]
     }
 
@@ -394,6 +406,7 @@ impl NativeIoGatewayClass {
             "delete_file" => Some(Self::DeleteFile),
             "delete_dir" => Some(Self::DeleteDir),
             "repair_background" => Some(Self::RepairBackground),
+            "preview_jpeg" => Some(Self::PreviewJpeg),
             _ => None,
         }
     }
@@ -407,6 +420,7 @@ impl NativeIoGatewayClass {
             Self::DeleteFile => "delete_file",
             Self::DeleteDir => "delete_dir",
             Self::RepairBackground => "repair_background",
+            Self::PreviewJpeg => "preview_jpeg",
         }
     }
 }
@@ -623,12 +637,15 @@ impl NativeIoGateway {
         };
 
         loop {
-            if waited {
+            if waited || timeout.is_some() {
                 // Runtime tuning updates gateway atomics while native ingest
                 // threads can already be blocked in this loop. Re-read the
                 // config after every wake-up so changed limits take effect
                 // without waiting for all old waiters to drain under the stale
-                // limits they observed initially.
+                // limits they observed initially. Timed waiters reload even when
+                // they never fit the queue: their timed-out re-check reads fresh
+                // config, and the loop-top can_start must agree with it or a
+                // permit that just became available is turned into a segment drop.
                 config = native_io_gateway_config();
             }
 
@@ -811,7 +828,8 @@ fn native_io_gateway_add_class_permit(stats: &IngestStats, class: NativeIoGatewa
         | NativeIoGatewayClass::IndexRead
         | NativeIoGatewayClass::DeleteFile
         | NativeIoGatewayClass::DeleteDir
-        | NativeIoGatewayClass::RepairBackground => {}
+        | NativeIoGatewayClass::RepairBackground
+        | NativeIoGatewayClass::PreviewJpeg => {}
     }
 }
 
@@ -841,7 +859,8 @@ fn native_io_gateway_add_class_wait(
         | NativeIoGatewayClass::IndexRead
         | NativeIoGatewayClass::DeleteFile
         | NativeIoGatewayClass::DeleteDir
-        | NativeIoGatewayClass::RepairBackground => {}
+        | NativeIoGatewayClass::RepairBackground
+        | NativeIoGatewayClass::PreviewJpeg => {}
     }
 }
 
@@ -1672,6 +1691,9 @@ fn native_io_gateway_class_weight(class: NativeIoGatewayClass) -> usize {
         NativeIoGatewayClass::RepairBackground => {
             native_io_gateway_weight_value(&NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT)
         }
+        NativeIoGatewayClass::PreviewJpeg => {
+            native_io_gateway_weight_value(&NATIVE_IO_GATEWAY_PREVIEW_JPEG_WEIGHT)
+        }
     }
 }
 
@@ -1862,7 +1884,8 @@ fn native_io_gateway_phase_buckets(
         | NativeIoGatewayClass::IndexRead
         | NativeIoGatewayClass::DeleteFile
         | NativeIoGatewayClass::DeleteDir
-        | NativeIoGatewayClass::RepairBackground => None,
+        | NativeIoGatewayClass::RepairBackground
+        | NativeIoGatewayClass::PreviewJpeg => None,
     }
 }
 
@@ -2249,7 +2272,7 @@ struct PreviewIntentQueue {
 #[derive(Clone, Copy)]
 struct PreviewCommitAttempt {
     latest_key: i64,
-    attempted_ms: i64,
+    phase_bucket: i64,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -3561,6 +3584,8 @@ fn preview_generate_file(
         });
     }
 
+    let _preview_write_permit =
+        preview_file_gateway_permit(format, &intent.volume_id, &intent.segment_path);
     let tmp_path = preview_tmp_path(path);
 
     match format {
@@ -7923,6 +7948,7 @@ fn nif_native_io_gateway_configure(
     delete_file_weight: u64,
     delete_dir_weight: u64,
     repair_background_weight: u64,
+    preview_jpeg_weight: u64,
 ) -> Atom {
     native_io_gateway_store_config(NativeIoGatewayConfig {
         global_max_active: u64_to_usize(global_max_active),
@@ -7942,6 +7968,7 @@ fn nif_native_io_gateway_configure(
         u64_to_usize(delete_file_weight),
         u64_to_usize(delete_dir_weight),
         u64_to_usize(repair_background_weight),
+        u64_to_usize(preview_jpeg_weight),
     );
     NATIVE_IO_GATEWAY.notify_config_changed();
 
@@ -12485,6 +12512,8 @@ fn generate_archive_file_preview(
     unix_ms: u64,
     source_segment_path: &str,
 ) -> Result<Option<ArchivePreviewGenerated>, String> {
+    let _preview_write_permit =
+        preview_archive_write_gateway_permit(&target.volume_id, source_segment_path);
     let tmp_path = if preview.tmp_path.is_empty() {
         preview_tmp_path(&preview.path)
     } else {
@@ -12576,6 +12605,59 @@ fn preview_max_duration(preview: &ArchivePreviewTarget) -> Option<f64> {
     }
 }
 
+fn archive_preview_stable_phase_ms(
+    camera_name: &str,
+    preview: &ArchivePreviewTarget,
+    min_interval_ms: i64,
+) -> i64 {
+    if min_interval_ms <= 1 {
+        return 0;
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(camera_name.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(preview.format.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(preview.settings_hash.as_bytes());
+    let digest = hasher.finalize();
+    let value = u64::from_be_bytes(digest[0..8].try_into().unwrap_or([0; 8]));
+
+    (value % min_interval_ms as u64) as i64
+}
+
+fn archive_preview_phase_window_ms(min_interval_ms: i64) -> i64 {
+    if min_interval_ms <= 0 {
+        return 0;
+    }
+
+    let window = min_interval_ms
+        .saturating_div(NATIVE_PREVIEW_DUE_PHASE_WINDOW_DIVISOR)
+        .clamp(
+            NATIVE_PREVIEW_DUE_PHASE_WINDOW_MIN_MS,
+            NATIVE_PREVIEW_DUE_PHASE_WINDOW_MAX_MS,
+        );
+
+    window.min(min_interval_ms)
+}
+
+fn archive_preview_phase_bucket(now_ms: i64, min_interval_ms: i64, phase_ms: i64) -> i64 {
+    if min_interval_ms <= 0 {
+        return 0;
+    }
+
+    let bucket = ((now_ms as i128) - (phase_ms as i128)).div_euclid(min_interval_ms as i128);
+    bucket.clamp(i64::MIN as i128, i64::MAX as i128) as i64
+}
+
+fn archive_preview_phase_elapsed_ms(now_ms: i64, min_interval_ms: i64, phase_ms: i64) -> i64 {
+    if min_interval_ms <= 0 {
+        return 0;
+    }
+
+    ((now_ms as i128) - (phase_ms as i128)).rem_euclid(min_interval_ms as i128) as i64
+}
+
 fn archive_preview_commit_due(
     camera_name: &str,
     preview: &ArchivePreviewTarget,
@@ -12584,6 +12666,14 @@ fn archive_preview_commit_due(
     let latest_key = (unix_ms / 60_000).min(i64::MAX as u64) as i64;
     let now_ms = unix_now_milliseconds();
     let min_interval_ms = i64::try_from(preview.min_interval_ms).unwrap_or(i64::MAX);
+    let phase_ms = archive_preview_stable_phase_ms(camera_name, preview, min_interval_ms);
+    let phase_bucket = archive_preview_phase_bucket(now_ms, min_interval_ms, phase_ms);
+    let phase_allowed = if min_interval_ms > 0 {
+        archive_preview_phase_elapsed_ms(now_ms, min_interval_ms, phase_ms)
+            < archive_preview_phase_window_ms(min_interval_ms)
+    } else {
+        true
+    };
     let key = format!(
         "{}\0{}\0{}",
         camera_name, preview.format, preview.settings_hash
@@ -12592,9 +12682,9 @@ fn archive_preview_commit_due(
 
     let due = match attempts.get(&key) {
         Some(attempt) if attempt.latest_key == latest_key => false,
-        Some(attempt) if min_interval_ms > 0 => {
-            now_ms.saturating_sub(attempt.attempted_ms) >= min_interval_ms
-        }
+        Some(attempt) if min_interval_ms > 0 && attempt.phase_bucket == phase_bucket => false,
+        Some(_attempt) if min_interval_ms > 0 => phase_allowed,
+        _other if min_interval_ms > 0 => phase_allowed,
         _other => true,
     };
 
@@ -12603,7 +12693,7 @@ fn archive_preview_commit_due(
             key,
             PreviewCommitAttempt {
                 latest_key,
-                attempted_ms: now_ms,
+                phase_bucket,
             },
         );
     }
@@ -18397,7 +18487,10 @@ fn write_direct_archive_packet_with_time_base(
             timeline_state.mux_mode,
         ) {
             Ok(segment) => Some(segment),
-            Err(reason) if direct_archive_segment_drop_error(&reason) => return Ok(()),
+            Err(reason) if direct_archive_segment_drop_error(&reason) => {
+                timeline_state.last_segment_received_at = None;
+                return Ok(());
+            }
             Err(reason) => return Err(reason),
         };
     } else if {
@@ -18459,7 +18552,10 @@ fn write_direct_archive_packet_with_time_base(
             timeline_state.mux_mode,
         ) {
             Ok(segment) => Some(segment),
-            Err(reason) if direct_archive_segment_drop_error(&reason) => return Ok(()),
+            Err(reason) if direct_archive_segment_drop_error(&reason) => {
+                timeline_state.last_segment_received_at = None;
+                return Ok(());
+            }
             Err(reason) => return Err(reason),
         };
     }
@@ -18613,6 +18709,11 @@ fn write_direct_archive_packet_with_time_base(
         if let Some(dropped) = segment.take() {
             discard_direct_archive_segment(dropped);
         }
+        // The dropped wall span is a legal archive GAP: reset the wall-duration anchor so
+        // the NEXT committed segment is not stretched across it by the wall-duration
+        // override (which would record an inflated range overlapping the following
+        // segment and slow-motion the repaired video).
+        timeline_state.last_segment_received_at = None;
         eprintln!(
             "native direct archive segment dropped camera={} reason={} bytes={}",
             config.camera_name, aborted_reason, dropped_bytes
@@ -19040,6 +19141,12 @@ fn open_direct_archive_segment(
             return Err(format!("direct_archive_segment_dropped:{aborted_reason}"));
         }
 
+        // Non-abort header failures also leave a just-created tmp file behind; it is
+        // garbage either way.
+        drop(output);
+        if !target.memory_avio {
+            let _ = fs::remove_file(&target.tmp_path);
+        }
         return Err(format!("direct_write_header_failed:{error}"));
     }
     add_elapsed_ns(&shared.stats.direct_write_header_ns, write_header_start);
@@ -19178,6 +19285,9 @@ fn close_direct_archive_segment(
                     config.camera_name, aborted_reason, dropped_bytes, error
                 );
                 discard_direct_archive_segment(segment);
+                // Same as the packet-path drop: the gap must not be bridged by the
+                // wall-duration override on the next commit.
+                timeline_state.last_segment_received_at = None;
                 return Ok(());
             }
 
@@ -19238,6 +19348,9 @@ fn close_direct_archive_segment(
                 config.camera_name, aborted_reason, dropped_bytes, error
             );
             discard_direct_archive_segment(segment);
+            // Same as the packet-path drop: the gap must not be bridged by the
+            // wall-duration override on the next commit.
+            timeline_state.last_segment_received_at = None;
             return Ok(());
         }
 
@@ -19260,6 +19373,9 @@ fn close_direct_archive_segment(
             config.camera_name, aborted_reason, dropped_bytes
         );
         discard_direct_archive_segment(segment);
+        // Same as the packet-path drop: the gap must not be bridged by the
+        // wall-duration override on the next commit.
+        timeline_state.last_segment_received_at = None;
         return Ok(());
     }
 
@@ -19539,6 +19655,41 @@ fn direct_archive_video_timeline_repair_needed(
 
 fn native_io_gateway_archive_commit_bytes() -> usize {
     NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_BYTES
+}
+
+fn native_io_gateway_preview_write_bytes(source_segment_path: &str) -> usize {
+    fs::metadata(source_segment_path)
+        .map(|metadata| metadata.len().min(usize::MAX as u64) as usize)
+        .unwrap_or(NATIVE_IO_GATEWAY_PREVIEW_WRITE_BYTES_MIN)
+        .clamp(
+            NATIVE_IO_GATEWAY_PREVIEW_WRITE_BYTES_MIN,
+            NATIVE_IO_GATEWAY_PREVIEW_WRITE_BYTES_MAX,
+        )
+}
+
+fn preview_archive_write_gateway_permit(
+    volume_id: &str,
+    source_segment_path: &str,
+) -> NativeIoGatewayPermit<'static> {
+    preview_file_gateway_permit("mp4", volume_id, source_segment_path)
+}
+
+fn preview_file_gateway_permit(
+    format: &str,
+    volume_id: &str,
+    source_segment_path: &str,
+) -> NativeIoGatewayPermit<'static> {
+    let class = match format {
+        "jpg" => NativeIoGatewayClass::PreviewJpeg,
+        _other => NativeIoGatewayClass::ArchiveWrite,
+    };
+
+    NATIVE_IO_GATEWAY.acquire(
+        class,
+        volume_id,
+        native_io_gateway_preview_write_bytes(source_segment_path),
+        ptr::null(),
+    )
 }
 
 fn direct_archive_close_gateway_permit<'a>(
@@ -25687,6 +25838,10 @@ fn native_io_gateway_config() -> NativeIoGatewayConfig {
                 NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_ENV,
                 NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_DEFAULT,
             ),
+            env_usize(
+                NATIVE_IO_GATEWAY_PREVIEW_JPEG_WEIGHT_ENV,
+                NATIVE_IO_GATEWAY_PREVIEW_JPEG_WEIGHT_DEFAULT,
+            ),
         );
         NATIVE_IO_GATEWAY_INDEX_READ_WEIGHT.store(
             env_usize(
@@ -25779,6 +25934,7 @@ fn native_io_gateway_store_weights(
     delete_file_weight: usize,
     delete_dir_weight: usize,
     repair_background_weight: usize,
+    preview_jpeg_weight: usize,
 ) {
     NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT.store(archive_write_weight.max(1), Ordering::Relaxed);
     NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT.store(archive_commit_weight.max(1), Ordering::Relaxed);
@@ -25787,6 +25943,7 @@ fn native_io_gateway_store_weights(
     NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT.store(delete_dir_weight.max(1), Ordering::Relaxed);
     NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT
         .store(repair_background_weight.max(1), Ordering::Relaxed);
+    NATIVE_IO_GATEWAY_PREVIEW_JPEG_WEIGHT.store(preview_jpeg_weight.max(1), Ordering::Relaxed);
 }
 
 fn u64_to_usize(value: u64) -> usize {

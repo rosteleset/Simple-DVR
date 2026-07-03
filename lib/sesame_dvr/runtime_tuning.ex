@@ -237,6 +237,15 @@ defmodule SesameDvr.RuntimeTuning do
       default: 1,
       env_name: "SESAME_DVR_NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT",
       apply: :env
+    },
+    %{
+      key: "native_io_gateway_preview_jpeg_weight",
+      label: "Preview JPEG weight",
+      type: :integer,
+      min: 1,
+      default: 1,
+      env_name: "SESAME_DVR_NATIVE_IO_GATEWAY_PREVIEW_JPEG_WEIGHT",
+      apply: :env
     }
   ]
 
@@ -1093,6 +1102,8 @@ defmodule SesameDvr.RuntimeTuning do
       "Вес удаления директорий через DeleteQueue в общем native gateway.",
     "nativeIoGateway.native_io_gateway_repair_background_weight" =>
       "Вес repair/background IO в общем native gateway.",
+    "nativeIoGateway.native_io_gateway_preview_jpeg_weight" =>
+      "Вес генерации JPEG preview в общем native gateway. Держите ниже archive_write, чтобы JPEG не конкурировал с записью архива.",
     "directArchive.direct_archive_video_timeline_repair_mode" =>
       "Управляет video timeline patch на закрытии direct archive segment. auto запускает patch только после обнаруженных timestamp/duration repairs; always запускает для video streams с duration cap; off отключает patch.",
     "directArchive.direct_archive_segment_close_jitter_ms" =>
