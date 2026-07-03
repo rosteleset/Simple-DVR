@@ -13226,6 +13226,14 @@ fn segment_commit_to_actual(
     }
 
     if final_bytes == 0 {
+        // Rare fallback stat (callers normally pass the size). ArchiveCommit keeps the
+        // commit path exempt from lower-class queues while still visible in the ledger.
+        let _io_permit = NATIVE_IO_GATEWAY.acquire(
+            NativeIoGatewayClass::ArchiveCommit,
+            &volume_id,
+            1,
+            ptr::null(),
+        );
         final_bytes = fs::metadata(&path)
             .ok()
             .map(|metadata| metadata.len())

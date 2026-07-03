@@ -92,34 +92,38 @@ defmodule SesameDvr.Storage.RawFileIO do
 
   def read(path, opts \\ []) when is_binary(path) and is_list(opts) do
     with_raw_metric(:read, metric_opts([path: path], opts), fn ->
-      case raw_read_file(path) do
-        :unavailable ->
-          read_open(path)
+      schedule_raw_io(path, opts, %{files: 1, ops: 1}, fn ->
+        case raw_read_file(path) do
+          :unavailable ->
+            read_open(path)
 
-        {:error, _reason} = error ->
-          error
+          {:error, _reason} = error ->
+            error
 
-        {:ok, data} ->
-          {:ok, IO.iodata_to_binary(data)}
-      end
+          {:ok, data} ->
+            {:ok, IO.iodata_to_binary(data)}
+        end
+      end)
     end)
   end
 
   def read_optional(path, opts \\ []) when is_binary(path) and is_list(opts) do
     with_raw_metric(:read_optional, metric_opts([path: path], opts), fn ->
-      case raw_read_file(path) do
-        :unavailable ->
-          read_open_optional(path)
+      schedule_raw_io(path, opts, %{files: 1, ops: 1}, fn ->
+        case raw_read_file(path) do
+          :unavailable ->
+            read_open_optional(path)
 
-        {:error, :enoent} ->
-          :missing
+          {:error, :enoent} ->
+            :missing
 
-        {:error, _reason} = error ->
-          error
+          {:error, _reason} = error ->
+            error
 
-        {:ok, data} ->
-          {:ok, IO.iodata_to_binary(data)}
-      end
+          {:ok, data} ->
+            {:ok, IO.iodata_to_binary(data)}
+        end
+      end)
     end)
   end
 
@@ -127,23 +131,25 @@ defmodule SesameDvr.Storage.RawFileIO do
       when is_binary(path) and is_integer(offset) and offset >= 0 and is_integer(length) and
              length > 0 and is_list(opts) do
     with_raw_metric(:read_range, metric_opts([path: path, bytes: length], opts), fn ->
-      with {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
-        result =
-          case :file.pread(file, offset, length) do
-            {:ok, data} when byte_size(data) == length -> {:ok, data}
-            {:ok, _data} -> {:error, :short_read}
-            :eof -> {:error, :eof}
-            {:error, _reason} = error -> error
+      schedule_raw_io(path, opts, %{bytes: length, files: 1, ops: 1}, fn ->
+        with {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
+          result =
+            case :file.pread(file, offset, length) do
+              {:ok, data} when byte_size(data) == length -> {:ok, data}
+              {:ok, _data} -> {:error, :short_read}
+              :eof -> {:error, :eof}
+              {:error, _reason} = error -> error
+            end
+
+          close_result = :file.close(file)
+
+          case {result, close_result} do
+            {{:ok, _data} = ok, :ok} -> ok
+            {{:error, _reason} = error, _close_result} -> error
+            {{:ok, _data}, {:error, _reason} = error} -> error
           end
-
-        close_result = :file.close(file)
-
-        case {result, close_result} do
-          {{:ok, _data} = ok, :ok} -> ok
-          {{:error, _reason} = error, _close_result} -> error
-          {{:ok, _data}, {:error, _reason} = error} -> error
         end
-      end
+      end)
     end)
   end
 
@@ -262,57 +268,69 @@ defmodule SesameDvr.Storage.RawFileIO do
   end
 
   def stat(path, opts \\ []) when is_binary(path) do
-    with_raw_metric(:stat, metric_opts([path: path], opts), fn -> do_stat(path) end)
+    with_raw_metric(:stat, metric_opts([path: path], opts), fn ->
+      schedule_raw_io(path, opts, %{ops: 1}, fn -> do_stat(path) end)
+    end)
   end
 
   def stat_optional(path, opts \\ []) when is_binary(path) do
     with_raw_metric(:stat, metric_opts([path: path], opts), fn ->
-      case do_stat(path) do
-        {:error, :enoent} -> :missing
-        result -> result
-      end
+      schedule_raw_io(path, opts, %{ops: 1}, fn ->
+        case do_stat(path) do
+          {:error, :enoent} -> :missing
+          result -> result
+        end
+      end)
     end)
   end
 
   def exists?(path, opts \\ []) when is_binary(path) do
     with_raw_metric(:exists, metric_opts([path: path], opts), fn ->
-      case do_stat(path) do
-        {:ok, _stat} -> true
-        {:error, _reason} -> false
-      end
+      schedule_raw_io(path, opts, %{ops: 1}, fn ->
+        case do_stat(path) do
+          {:ok, _stat} -> true
+          {:error, _reason} -> false
+        end
+      end)
     end)
   end
 
   def regular?(path, opts \\ []) when is_binary(path) do
     with_raw_metric(:regular, metric_opts([path: path], opts), fn ->
-      case do_stat(path) do
-        {:ok, %{type: :regular}} -> true
-        _other -> false
-      end
+      schedule_raw_io(path, opts, %{ops: 1}, fn ->
+        case do_stat(path) do
+          {:ok, %{type: :regular}} -> true
+          _other -> false
+        end
+      end)
     end)
   end
 
   def dir?(path, opts \\ []) when is_binary(path) do
     with_raw_metric(:dir, metric_opts([path: path], opts), fn ->
-      case do_stat(path) do
-        {:ok, %{type: :directory}} -> true
-        _other -> false
-      end
+      schedule_raw_io(path, opts, %{ops: 1}, fn ->
+        case do_stat(path) do
+          {:ok, %{type: :directory}} -> true
+          _other -> false
+        end
+      end)
     end)
   end
 
   def ls(path, opts \\ []) when is_binary(path) do
     with_raw_metric(:ls, metric_opts([path: path], opts), fn ->
-      do_ls(path)
+      schedule_raw_io(path, opts, %{ops: 1}, fn -> do_ls(path) end)
     end)
   end
 
   def ls_optional(path, opts \\ []) when is_binary(path) do
     with_raw_metric(:ls, metric_opts([path: path], opts), fn ->
-      case do_ls(path) do
-        {:error, :enoent} -> {:ok, []}
-        result -> result
-      end
+      schedule_raw_io(path, opts, %{ops: 1}, fn ->
+        case do_ls(path) do
+          {:error, :enoent} -> {:ok, []}
+          result -> result
+        end
+      end)
     end)
   end
 
@@ -650,6 +668,15 @@ defmodule SesameDvr.Storage.RawFileIO do
   defp entry_to_string(entry) when is_binary(entry), do: entry
   defp entry_to_string(entry) when is_list(entry), do: List.to_string(entry)
   defp entry_to_string(entry), do: to_string(entry)
+
+  @doc """
+  Run `fun` under the caller's `:io_lane`/`:io_volume` scheduling (DiskIoScheduler +
+  native-gateway coupling), for callers that must keep custom `:file` access patterns
+  (partial header reads etc.) but still need the op governed. No lane => direct call.
+  """
+  def with_io_lane(path, opts, metric_spec \\ %{ops: 1}, fun) when is_function(fun, 0) do
+    schedule_raw_io(path, opts, metric_spec, fun)
+  end
 
   defp schedule_raw_io(path, opts, metric_spec, fun) do
     case Keyword.get(opts, :io_lane) do

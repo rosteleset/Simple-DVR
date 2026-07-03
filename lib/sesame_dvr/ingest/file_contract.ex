@@ -206,8 +206,8 @@ defmodule SesameDvr.Ingest.FileContract do
 
   def write_archive_segment_direct(target, data, opts \\ [])
       when is_map(target) and is_binary(data) do
-    with :ok <- ensure_target_directory(target, :archive_segment_direct_mkdir),
-         :ok <- ensure_target_absent(target, :archive_segment_direct_absent_check),
+    with :ok <- ensure_target_directory(target, :archive_segment_direct_mkdir, opts),
+         :ok <- ensure_target_absent(target, :archive_segment_direct_absent_check, opts),
          :ok <-
            RawFileIO.write(
              target.segment_path,
@@ -593,14 +593,18 @@ defmodule SesameDvr.Ingest.FileContract do
     Config.storage(config).mode == "multi_volume"
   end
 
-  defp ensure_target_directory(%{segment_path: segment_path}, source)
+  defp ensure_target_directory(target, source, opts \\ [])
+
+  defp ensure_target_directory(%{segment_path: segment_path}, source, opts)
        when is_binary(segment_path) do
-    RawFileIO.mkdir_p(Path.dirname(segment_path), source: source)
+    RawFileIO.mkdir_p(Path.dirname(segment_path), raw_io_opts(opts, source))
   end
 
-  defp ensure_target_absent(%{segment_path: segment_path}, source)
+  defp ensure_target_absent(target, source, opts \\ [])
+
+  defp ensure_target_absent(%{segment_path: segment_path}, source, opts)
        when is_binary(segment_path) do
-    case RawFileIO.stat_optional(segment_path, source: source) do
+    case RawFileIO.stat_optional(segment_path, raw_io_opts(opts, source)) do
       {:ok, _stat} -> {:error, :target_exists}
       :missing -> :ok
       {:error, _reason} -> :ok

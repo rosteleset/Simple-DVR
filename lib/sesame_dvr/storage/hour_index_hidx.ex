@@ -350,6 +350,12 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   end
 
   defp load_header_summary(path) do
+    RawFileIO.with_io_lane(path, hidx_header_io_opts(), %{files: 1, ops: 1}, fn ->
+      do_load_header_summary(path)
+    end)
+  end
+
+  defp do_load_header_summary(path) do
     with {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
       try do
         with {:ok, header} <- read_header(file),
@@ -696,6 +702,16 @@ defmodule SesameDvr.Storage.HourIndexHidx do
   end
 
   defp read_patch_header(path) do
+    RawFileIO.with_io_lane(path, hidx_header_io_opts(), %{files: 1, ops: 1}, fn ->
+      do_read_patch_header(path)
+    end)
+  end
+
+  defp hidx_header_io_opts do
+    [io_lane: :archive_index_hour, source: :hour_index_hidx_header_read]
+  end
+
+  defp do_read_patch_header(path) do
     with {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
       try do
         with {:ok, header} <- read_header(file),

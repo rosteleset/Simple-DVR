@@ -18,7 +18,7 @@ defmodule SesameDvr.Timelapse.ManifestStore do
   def playlist(%Config{} = config, %Camera{} = camera) do
     config
     |> playlist_path(camera.name)
-    |> RawFileIO.read_optional()
+    |> RawFileIO.read_optional(io_lane: :timelapse, source: :timelapse_manifest_playlist_read)
     |> case do
       {:ok, playlist} when is_binary(playlist) ->
         if String.contains?(playlist, "#EXTINF:") do
@@ -105,7 +105,7 @@ defmodule SesameDvr.Timelapse.ManifestStore do
   def read_records(%Config{} = config, camera_name) when is_binary(camera_name) do
     config
     |> records_path(camera_name)
-    |> RawFileIO.read_optional()
+    |> RawFileIO.read_optional(io_lane: :timelapse, source: :timelapse_manifest_records_read)
     |> case do
       {:ok, body} ->
         body
@@ -180,7 +180,7 @@ defmodule SesameDvr.Timelapse.ManifestStore do
       file_ok? =
         not validate_files? or
           (is_binary(full_path) and
-             RawFileIO.regular?(full_path, source: :timelapse_manifest_entry_regular))
+             RawFileIO.regular?(full_path, io_lane: :timelapse, source: :timelapse_manifest_entry_regular))
 
       not stale? and file_ok?
     end)
@@ -264,7 +264,7 @@ defmodule SesameDvr.Timelapse.ManifestStore do
        when is_binary(path) and is_binary(payload) do
     tmp_path = RawFileIO.tmp_path(path)
 
-    with :ok <- RawFileIO.mkdir_p(Path.dirname(path)),
+    with :ok <- RawFileIO.mkdir_p(Path.dirname(path), io_opts(volume)),
          :ok <- RawFileIO.write(tmp_path, payload, io_opts(volume)),
          :ok <- RawFileIO.rename(tmp_path, path, io_opts(volume)) do
       :ok

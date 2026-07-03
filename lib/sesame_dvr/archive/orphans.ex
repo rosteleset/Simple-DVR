@@ -200,7 +200,7 @@ defmodule SesameDvr.Archive.Orphans do
   defp orphan_entries(root, active_names, kind) do
     expanded_root = Path.expand(root)
 
-    case RawFileIO.ls(expanded_root, source: :archive_orphans_root_ls) do
+    case RawFileIO.ls(expanded_root, io_lane: :retention_index, source: :archive_orphans_root_ls) do
       {:ok, names} ->
         names
         |> Enum.sort()
@@ -329,7 +329,7 @@ defmodule SesameDvr.Archive.Orphans do
     |> Enum.flat_map(fn name ->
       path = Path.join(root, name)
 
-      if valid_name?.(name) and RawFileIO.dir?(path, source: :archive_orphans_date_child_dir) do
+      if valid_name?.(name) and RawFileIO.dir?(path, io_lane: :retention_index, source: :archive_orphans_date_child_dir) do
         [{name, path}]
       else
         []
@@ -338,7 +338,7 @@ defmodule SesameDvr.Archive.Orphans do
   end
 
   defp empty_dir?(path) do
-    case RawFileIO.ls(path, source: :archive_orphans_empty_dir_ls) do
+    case RawFileIO.ls(path, io_lane: :retention_index, source: :archive_orphans_empty_dir_ls) do
       {:ok, []} -> true
       _other -> false
     end
@@ -355,7 +355,7 @@ defmodule SesameDvr.Archive.Orphans do
   defp safe_child_dir?(root, path) do
     expanded = Path.expand(path)
 
-    RawFileIO.dir?(expanded, source: :archive_orphans_safe_child_dir) and
+    RawFileIO.dir?(expanded, io_lane: :retention_index, source: :archive_orphans_safe_child_dir) and
       Path.dirname(expanded) == root and
       Path.basename(expanded) not in [".", ".."]
   end
@@ -368,6 +368,15 @@ defmodule SesameDvr.Archive.Orphans do
   end
 
   defp du_bytes(path) do
+    RawFileIO.with_io_lane(
+      path,
+      [io_lane: :retention_index, source: :archive_orphans_du],
+      %{ops: 1},
+      fn -> do_du_bytes(path) end
+    )
+  end
+
+  defp do_du_bytes(path) do
     case System.cmd("du", ["-sb", path], stderr_to_stdout: true) do
       {output, 0} -> parse_du_size(output)
       _other -> nil
@@ -377,6 +386,15 @@ defmodule SesameDvr.Archive.Orphans do
   end
 
   defp du_kbytes(path) do
+    RawFileIO.with_io_lane(
+      path,
+      [io_lane: :retention_index, source: :archive_orphans_du],
+      %{ops: 1},
+      fn -> do_du_kbytes(path) end
+    )
+  end
+
+  defp do_du_kbytes(path) do
     case System.cmd("du", ["-sk", path], stderr_to_stdout: true) do
       {output, 0} ->
         case parse_du_size(output) do
@@ -400,10 +418,10 @@ defmodule SesameDvr.Archive.Orphans do
 
   defp recursive_file_size(path) do
     cond do
-      RawFileIO.regular?(path, source: :archive_orphans_recursive_regular) ->
+      RawFileIO.regular?(path, io_lane: :retention_index, source: :archive_orphans_recursive_regular) ->
         file_size_bytes(path)
 
-      RawFileIO.dir?(path, source: :archive_orphans_recursive_dir) ->
+      RawFileIO.dir?(path, io_lane: :retention_index, source: :archive_orphans_recursive_dir) ->
         path
         |> safe_ls()
         |> Enum.reduce(0, fn name, acc -> acc + recursive_file_size(Path.join(path, name)) end)
@@ -414,7 +432,7 @@ defmodule SesameDvr.Archive.Orphans do
   end
 
   defp safe_ls(path) do
-    case RawFileIO.ls_optional(path, source: :archive_orphans_safe_ls) do
+    case RawFileIO.ls_optional(path, io_lane: :retention_index, source: :archive_orphans_safe_ls) do
       {:ok, names} -> names
       {:error, _reason} -> []
     end
@@ -438,7 +456,7 @@ defmodule SesameDvr.Archive.Orphans do
   defp record_deleted_entry_bytes(_entry), do: :ok
 
   defp remove_entry(%{entry_type: :file, path: path}) do
-    case File.rm(path) do
+    case RawFileIO.rm(path, io_lane: :delete_file, source: :archive_orphans_remove_file) do
       :ok -> :ok
       {:error, :enoent} -> :ok
       {:error, reason} -> {:error, reason}
@@ -456,9 +474,18 @@ defmodule SesameDvr.Archive.Orphans do
   defp remove_entry(%{path: path}), do: remove_dir(path)
 
   defp remove_dir(path) do
+    RawFileIO.with_io_lane(
+      path,
+      [io_lane: :delete_dir, source: :archive_orphans_remove_dir],
+      %{dirs: 1, ops: 1},
+      fn -> do_remove_dir(path) end
+    )
+  end
+
+  defp do_remove_dir(path) do
     case System.cmd("rm", ["-rf", "--", path], stderr_to_stdout: true) do
       {_output, 0} ->
-        if RawFileIO.exists?(path, source: :archive_orphans_remove_verify_exists),
+        if RawFileIO.exists?(path, io_lane: :delete_dir, source: :archive_orphans_remove_verify_exists),
           do: {:error, :still_exists},
           else: :ok
 
@@ -676,7 +703,7 @@ defmodule SesameDvr.Archive.Orphans do
   defp orphan_entries_without_size(root, active_names, kind) do
     expanded_root = Path.expand(root)
 
-    case RawFileIO.ls(expanded_root, source: :archive_orphans_root_ls_without_size) do
+    case RawFileIO.ls(expanded_root, io_lane: :retention_index, source: :archive_orphans_root_ls_without_size) do
       {:ok, names} ->
         names
         |> Enum.sort()
@@ -1513,13 +1540,16 @@ defmodule SesameDvr.Archive.Orphans do
     active_names
     |> Enum.map(fn camera_name -> {camera_name, Path.join(root, camera_name)} end)
     |> Enum.filter(fn {_camera_name, path} ->
-      RawFileIO.dir?(path, source: :archive_orphans_active_camera_dir)
+      RawFileIO.dir?(path, io_lane: :retention_index, source: :archive_orphans_active_camera_dir)
     end)
   end
 
   defp loose_archive_file_reason(name, path) do
     cond do
-      not RawFileIO.regular?(path, source: :archive_orphans_loose_file_regular) ->
+      not RawFileIO.regular?(path,
+        io_lane: :retention_index,
+        source: :archive_orphans_loose_file_regular
+      ) ->
         nil
 
       MapSet.member?(@stale_camera_root_archive_files, name) ->
@@ -1531,7 +1561,7 @@ defmodule SesameDvr.Archive.Orphans do
   end
 
   defp file_size_bytes(path) do
-    case RawFileIO.stat_optional(path, source: :archive_orphans_file_size) do
+    case RawFileIO.stat_optional(path, io_lane: :retention_index, source: :archive_orphans_file_size) do
       {:ok, stat} -> stat.size
       {:error, _reason} -> 0
       _missing -> 0

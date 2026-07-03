@@ -12,8 +12,16 @@ defmodule SesameDvr.Storage.VolumeWriteState do
     Path.join([root, @dir, @filename])
   end
 
+  # Volume-resident state file: all its IO rides the catalog lane so it queues in the
+  # shared scheduler/native-gateway ledger instead of hitting the volume directly.
+  defp io_opts(%Volume{} = volume, opts) do
+    opts
+    |> Keyword.put_new(:io_lane, :catalog_volume_index)
+    |> Keyword.put_new(:io_volume, {:volume, volume.id, volume.root})
+  end
+
   def load(%Volume{} = volume) do
-    with {:ok, body} <- RawFileIO.read(path(volume)),
+    with {:ok, body} <- RawFileIO.read(path(volume), io_opts(volume, [])),
          {:ok, state} <- decode(body),
          :ok <- validate(state) do
       {:ok, state}
@@ -52,12 +60,14 @@ defmodule SesameDvr.Storage.VolumeWriteState do
     compression_level = Keyword.get(opts, :compression_level, 6)
     payload = encode(state, compression_level)
 
-    with :ok <- write_tmp_state(state_path, tmp_path, payload, opts),
-         :ok <- RawFileIO.rename(tmp_path, state_path, opts) do
+    io_opts = io_opts(volume, opts)
+
+    with :ok <- write_tmp_state(state_path, tmp_path, payload, io_opts),
+         :ok <- RawFileIO.rename(tmp_path, state_path, io_opts) do
       :ok
     else
       {:error, _reason} = error ->
-        _ = RawFileIO.rm(tmp_path, opts)
+        _ = RawFileIO.rm(tmp_path, io_opts)
         error
     end
   end
@@ -96,7 +106,7 @@ defmodule SesameDvr.Storage.VolumeWriteState do
     if Keyword.get(opts, :assume_state_dir_exists, false) do
       write_tmp_state_assuming_dir(state_dir, tmp_path, payload, opts)
     else
-      with :ok <- RawFileIO.mkdir_p(state_dir) do
+      with :ok <- RawFileIO.mkdir_p(state_dir, opts) do
         RawFileIO.write(tmp_path, payload, opts)
       end
     end
@@ -108,7 +118,7 @@ defmodule SesameDvr.Storage.VolumeWriteState do
         :ok
 
       {:error, :enoent} ->
-        with :ok <- RawFileIO.mkdir_p(state_dir) do
+        with :ok <- RawFileIO.mkdir_p(state_dir, opts) do
           RawFileIO.write(tmp_path, payload, opts)
         end
 

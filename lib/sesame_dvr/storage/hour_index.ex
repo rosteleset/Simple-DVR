@@ -169,7 +169,8 @@ defmodule SesameDvr.Storage.HourIndex do
       index_path = path(hour_path, opts)
       hidx_path = HourIndexHidx.path_for_term_path(index_path)
       reason = Keyword.get(opts, :hour_index_hidx_rewrite_reason, :save)
-      legacy_term_exists? = RawFileIO.exists?(index_path, source: :hour_index_legacy_term_exists)
+      legacy_term_exists? =
+        RawFileIO.exists?(index_path, hour_io_opts(opts, :hour_index_legacy_term_exists))
 
       with :ok <- IndexWriteBudget.charge(opts, :hour_index, hidx_estimated_bytes(index)),
            :ok <- HourIndexHidx.rewrite(hidx_path, index, opts, reason) do
@@ -266,8 +267,19 @@ defmodule SesameDvr.Storage.HourIndex do
     |> Enum.uniq()
   end
 
+  # Hour-index disk IO rides the archive_index_hour lane (scheduler + native gateway).
+  # Callers that carry :io_lane/:io_volume (the ingest fallback injects them in
+  # file_contract) keep theirs; everyone else gets the default lane with {:path, ...}
+  # volume attribution.
+  defp hour_io_opts(opts, source) do
+    opts
+    |> Keyword.take([:io_lane, :io_volume])
+    |> Keyword.put_new(:io_lane, :archive_index_hour)
+    |> Keyword.put(:source, source)
+  end
+
   defp existing_index_path?(path),
-    do: RawFileIO.regular?(path, source: :hour_index_existing_index_path)
+    do: RawFileIO.regular?(path, hour_io_opts([], :hour_index_existing_index_path))
 
   defp index_paths(hour_path) do
     hour_path
@@ -378,7 +390,7 @@ defmodule SesameDvr.Storage.HourIndex do
           :error
       end
     else
-      with {:ok, body} <- RawFileIO.read(index_path, source: :hour_index_term_load),
+      with {:ok, body} <- RawFileIO.read(index_path, hour_io_opts(opts, :hour_index_term_load)),
            {:ok, index} <- decode(body),
            :ok <- validate(index) do
         index = hydrate_loaded_summary(index, opts)
@@ -395,7 +407,7 @@ defmodule SesameDvr.Storage.HourIndex do
     if HourIndexHidx.hidx_path?(index_path) do
       HourIndexHidx.load_summary(index_path, opts)
     else
-      case load_framed_summary(index_path) do
+      case load_framed_summary(index_path, opts) do
         {:ok, index} -> {:ok, index}
         :legacy -> load_summary_index_path_from_full_term(index_path, opts)
         :error -> :error
@@ -404,7 +416,8 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp load_summary_index_path_from_full_term(index_path, opts) do
-    with {:ok, body} <- RawFileIO.read(index_path, source: :hour_index_term_summary_load),
+    with {:ok, body} <-
+           RawFileIO.read(index_path, hour_io_opts(opts, :hour_index_term_summary_load)),
          {:ok, index} <- decode_legacy_term(body),
          :ok <- validate(index) do
       index = hydrate_loaded_summary(index, opts)
@@ -440,45 +453,43 @@ defmodule SesameDvr.Storage.HourIndex do
       not Keyword.get(opts, :read_only_indexes, false)
   end
 
-  defp load_framed_summary(index_path) do
-    case :file.open(index_path, [:read, :raw, :binary]) do
-      {:ok, file} ->
-        try do
-          read_framed_summary(file)
-        after
-          _ = :file.close(file)
-        end
-
-      {:error, _reason} ->
-        :error
-    end
-  end
-
-  defp read_framed_summary(file) do
-    case :file.read(file, @framed_prefix_bytes) do
+  defp load_framed_summary(index_path, opts) do
+    # Two laned partial reads replace the raw :file.open/:file.read pair: same
+    # prefix-only IO profile, but visible to the scheduler and the native gateway.
+    case RawFileIO.read_range(
+           index_path,
+           0,
+           @framed_prefix_bytes,
+           hour_io_opts(opts, :hour_index_framed_prefix)
+         ) do
       {:ok,
        <<magic::binary-size(@framed_magic_bytes), header_bytes::unsigned-big-integer-size(32)>>}
       when magic == @framed_magic ->
-        read_framed_summary_header(file, header_bytes)
+        load_framed_summary_header(index_path, header_bytes, opts)
 
       {:ok, _other} ->
         :legacy
 
-      :eof ->
-        :error
+      {:error, :short_read} ->
+        :legacy
 
       {:error, _reason} ->
         :error
     end
   end
 
-  defp read_framed_summary_header(_file, header_bytes)
+  defp load_framed_summary_header(_index_path, header_bytes, _opts)
        when not is_integer(header_bytes) or header_bytes <= 0,
        do: :error
 
-  defp read_framed_summary_header(file, header_bytes) do
-    case :file.read(file, header_bytes) do
-      {:ok, header_payload} when byte_size(header_payload) == header_bytes ->
+  defp load_framed_summary_header(index_path, header_bytes, opts) do
+    case RawFileIO.read_range(
+           index_path,
+           @framed_prefix_bytes,
+           header_bytes,
+           hour_io_opts(opts, :hour_index_framed_header)
+         ) do
+      {:ok, header_payload} ->
         with {:ok, index} <- decode_legacy_term(header_payload),
              :ok <- validate_summary(index) do
           {:ok, index}
@@ -827,8 +838,9 @@ defmodule SesameDvr.Storage.HourIndex do
 
   defp existing_segments(segments, hour_path) do
     Enum.filter(segments, fn %{filename: filename} ->
-      RawFileIO.regular?(Path.join(hour_path, filename),
-        source: :hour_index_validate_loaded_segment
+      RawFileIO.regular?(
+        Path.join(hour_path, filename),
+        hour_io_opts([], :hour_index_validate_loaded_segment)
       )
     end)
   end
@@ -1242,8 +1254,9 @@ defmodule SesameDvr.Storage.HourIndex do
 
   defp persist_upserted_index(hour_path, index, _segments_to_upsert, _merge_mode, opts) do
     reason =
-      if not RawFileIO.exists?(hidx_path(hour_path, opts),
-           source: :hour_index_replace_hidx_exists
+      if not RawFileIO.exists?(
+           hidx_path(hour_path, opts),
+           hour_io_opts(opts, :hour_index_replace_hidx_exists)
          ) do
         :missingHidxFirstWrite
       else
@@ -1747,7 +1760,7 @@ defmodule SesameDvr.Storage.HourIndex do
     target =
       source <> ".invalid-#{System.system_time(:second)}-#{System.unique_integer([:positive])}"
 
-    case RawFileIO.rename(source, target) do
+    case RawFileIO.rename(source, target, hour_io_opts([], :hour_index_quarantine_rename)) do
       :ok -> {:cont, :ok}
       {:error, :enoent} -> {:cont, :ok}
       {:error, _reason} = error -> {:halt, error}
@@ -1755,7 +1768,7 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp scan_segments(_camera, hour_key, hour_path, opts \\ []) do
-    filenames = safe_ls(hour_path)
+    filenames = safe_ls(hour_path, opts)
     segment_total = Enum.count(filenames, &StorageLayout.segment_file?/1)
 
     emit_hour_progress(opts, %{
@@ -1808,7 +1821,8 @@ defmodule SesameDvr.Storage.HourIndex do
   defp scan_segment(hour_key, hour_path, filename, opts) do
     full_path = Path.join(hour_path, filename)
 
-    with {:ok, stat} <- RawFileIO.stat_optional(full_path, source: :hour_index_scan_segment),
+    with {:ok, stat} <-
+           RawFileIO.stat_optional(full_path, hour_io_opts(opts, :hour_index_scan_segment)),
          {:ok, entry} <- entry_from_filename(hour_key, filename) do
       segment =
         %{
@@ -1985,7 +1999,10 @@ defmodule SesameDvr.Storage.HourIndex do
   end
 
   defp stat_segment(hour_path, filename) do
-    case RawFileIO.stat(Path.join(hour_path, filename), source: :hour_index_segment_size) do
+    case RawFileIO.stat(
+           Path.join(hour_path, filename),
+           hour_io_opts([], :hour_index_segment_size)
+         ) do
       {:ok, %{size: size}} when is_integer(size) and size > 0 -> {:ok, size}
       {:error, reason} -> {:error, reason}
       _other -> {:error, :bad_segment_attrs}
@@ -2043,7 +2060,7 @@ defmodule SesameDvr.Storage.HourIndex do
 
   defp maybe_stat_hour_path(hour_path, opts) do
     if Keyword.get(opts, :fingerprint_dir_stat, true) do
-      case RawFileIO.stat_optional(hour_path, source: :hour_index_dir_fingerprint) do
+      case RawFileIO.stat_optional(hour_path, hour_io_opts(opts, :hour_index_dir_fingerprint)) do
         {:ok, stat} -> stat
         {:error, _reason} -> nil
         _missing -> nil
@@ -2067,7 +2084,10 @@ defmodule SesameDvr.Storage.HourIndex do
     |> Enum.flat_map(fn %{filename: filename} = segment ->
       full_path = Path.join(hour_path, filename)
 
-      case RawFileIO.stat_optional(full_path, source: :hour_index_sampled_file_stats) do
+      case RawFileIO.stat_optional(
+             full_path,
+             hour_io_opts([], :hour_index_sampled_file_stats)
+           ) do
         {:ok, %File.Stat{} = stat} ->
           [
             %{
@@ -2275,8 +2295,8 @@ defmodule SesameDvr.Storage.HourIndex do
       System.unique_integer([:positive, :monotonic])
   end
 
-  defp safe_ls(path) do
-    case RawFileIO.ls_optional(path, source: :hour_index_safe_ls) do
+  defp safe_ls(path, opts \\ []) do
+    case RawFileIO.ls_optional(path, hour_io_opts(opts, :hour_index_safe_ls)) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end

@@ -435,7 +435,7 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
   end
 
   defp upsert_built_hour(acc, volume, camera_name, hour_key, hour_path, kind, writer_id, opts) do
-    if RawFileIO.dir?(hour_path) do
+    if RawFileIO.dir?(hour_path, io_lane: :timelapse, source: :timelapse_timelapse_camera_index_dir) do
       case load_or_build_hour_index(volume, camera_name, hour_key, hour_path, kind, opts) do
         {:ok, %{count: count} = hour_index} when is_integer(count) and count > 0 ->
           Map.update(
@@ -454,7 +454,7 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
   end
 
   defp refresh_hour_kind(volume, camera_name, hour_key, hour_path, kind, writer_id, opts) do
-    if RawFileIO.dir?(hour_path) do
+    if RawFileIO.dir?(hour_path, io_lane: :timelapse, source: :timelapse_timelapse_camera_index_dir) do
       case TimelapseHourIndex.rebuild(
              volume,
              camera_name,
@@ -588,7 +588,7 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
 
   defp valid_read_file?(full_path, opts) do
     if Keyword.get(opts, :validate_index_files, true),
-      do: RawFileIO.regular?(full_path, source: :timelapse_camera_index_read_file_regular),
+      do: RawFileIO.regular?(full_path, io_lane: :timelapse, source: :timelapse_camera_index_read_file_regular),
       else: true
   end
 
@@ -617,7 +617,7 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
         {:ok, index}
 
       :error ->
-        if RawFileIO.dir?(hour_path) do
+        if RawFileIO.dir?(hour_path, io_lane: :timelapse, source: :timelapse_timelapse_camera_index_dir) do
           index =
             TimelapseHourIndex.build(
               volume,
@@ -814,7 +814,7 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
            PreviewIndexCache.get_or_load(
              index_path,
              fn ->
-               with {:ok, body} <- RawFileIO.read_optional(index_path),
+               with {:ok, body} <- RawFileIO.read_optional(index_path, io_lane: :timelapse, source: :timelapse_timelapse_camera_index_read_optional),
                     {:ok, index} <- decode(body) do
                  {:ok, index}
                else
@@ -853,7 +853,7 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
     if Keyword.get(opts, :assume_index_dir_exists, false) do
       RawFileIO.write(tmp_path, payload, opts)
     else
-      with :ok <- RawFileIO.mkdir_p(index_dir) do
+      with :ok <- RawFileIO.mkdir_p(index_dir, io_lane: :timelapse, source: :timelapse_timelapse_camera_index_mkdir_p) do
         RawFileIO.write(tmp_path, payload, opts)
       end
     end
@@ -875,7 +875,7 @@ defmodule SesameDvr.Storage.TimelapseCameraIndex do
   end
 
   defp safe_ls(path) do
-    case RawFileIO.ls_optional(path) do
+    case RawFileIO.ls_optional(path, io_lane: :timelapse, source: :timelapse_timelapse_camera_index_ls_optional) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end

@@ -72,7 +72,7 @@ defmodule SesameDvr.Onvif.MotionEventRangeStore do
         days
         |> Enum.flat_map(fn day_start_ms ->
           path_for_day(dir, camera, day_start_ms)
-          |> read_day(day_start_ms)
+          |> read_day(day_start_ms, dir)
         end)
         |> Enum.filter(&range_intersects?(&1, from_ms, to_ms))
         |> Enum.map(fn range ->
@@ -240,7 +240,7 @@ defmodule SesameDvr.Onvif.MotionEventRangeStore do
     trash_dir = Keyword.get(opts, :trash_dir) || Path.join(dir, ".delete-queue")
     trash_path = Path.join(trash_dir, staged_camera_dir_name(camera))
 
-    if RawFileIO.dir?(path) do
+    if RawFileIO.dir?(path, io_opts(dir)) do
       with :ok <- RawFileIO.mkdir_p(trash_dir, io_opts(dir)) do
         case RawFileIO.rename(path, trash_path, io_opts(dir)) do
           :ok -> {:ok, trash_path}
@@ -306,7 +306,10 @@ defmodule SesameDvr.Onvif.MotionEventRangeStore do
   end
 
   defp ensure_file(path, dir, day_start_ms) do
-    if RawFileIO.exists?(path, source: :motion_event_range_store_exists) do
+    if RawFileIO.exists?(
+         path,
+         Keyword.put(io_opts(dir), :source, :motion_event_range_store_exists)
+       ) do
       {:ok, false}
     else
       with :ok <- RawFileIO.mkdir_p(Path.dirname(path), io_opts(dir)) do
@@ -480,8 +483,8 @@ defmodule SesameDvr.Onvif.MotionEventRangeStore do
   defp index_day_key(day_start_ms) when is_integer(day_start_ms), do: day_key(day_start_ms)
   defp index_day_key(_day), do: nil
 
-  defp read_day(path, expected_day_start_ms) do
-    case RawFileIO.read(path) do
+  defp read_day(path, expected_day_start_ms, dir) do
+    case RawFileIO.read(path, io_opts(dir)) do
       {:ok, body} ->
         increment(:read_bytes_total, byte_size(body))
 

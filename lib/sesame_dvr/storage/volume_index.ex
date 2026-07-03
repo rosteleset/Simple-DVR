@@ -93,12 +93,15 @@ defmodule SesameDvr.Storage.VolumeIndex do
 
     camera_names =
       segments_root
-      |> safe_ls()
+      |> safe_ls(catalog_io_opts(volume, []))
       |> Enum.filter(fn camera_name ->
         MapSet.size(camera_filter) == 0 or MapSet.member?(camera_filter, camera_name)
       end)
       |> Enum.filter(
-        &RawFileIO.dir?(Path.join(segments_root, &1), source: :volume_index_camera_dir)
+        &RawFileIO.dir?(
+          Path.join(segments_root, &1),
+          catalog_io_opts(volume, source: :volume_index_camera_dir)
+        )
       )
       |> filter_hour_index_rebuild_cameras(volume, opts)
 
@@ -143,8 +146,9 @@ defmodule SesameDvr.Storage.VolumeIndex do
   end
 
   def recover_camera(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
-    if RawFileIO.dir?(ArchiveStorage.camera_path(volume, camera_name),
-         source: :volume_index_recover_camera_dir
+    if RawFileIO.dir?(
+         ArchiveStorage.camera_path(volume, camera_name),
+         catalog_io_opts(volume, source: :volume_index_recover_camera_dir)
        ) do
       opts = camera_index_rebuild_opts(opts)
 
@@ -1000,7 +1004,7 @@ defmodule SesameDvr.Storage.VolumeIndex do
         index_dir,
         fn ->
           index_dir
-          |> safe_ls()
+          |> safe_ls(catalog_io_opts(nil, []))
           |> Enum.map(&Path.join(index_dir, &1))
           |> Enum.filter(&volume_index_term_path?/1)
           |> drop_superseded_shard_index_paths()
@@ -1050,7 +1054,11 @@ defmodule SesameDvr.Storage.VolumeIndex do
     VolumeIndexCache.get_or_load(
       index_path,
       fn ->
-        with {:ok, body} <- RawFileIO.read(index_path, source: :volume_index_load),
+        with {:ok, body} <-
+               RawFileIO.read(
+                 index_path,
+                 catalog_io_opts(nil, source: :volume_index_load)
+               ),
              {:ok, index} <- decode(body),
              :ok <- validate(index, volume_id) do
           {:ok, index}
@@ -1088,8 +1096,8 @@ defmodule SesameDvr.Storage.VolumeIndex do
     ArgumentError -> :error
   end
 
-  defp safe_ls(path) do
-    case RawFileIO.ls_optional(path, source: :volume_index_safe_ls) do
+  defp safe_ls(path, opts \\ []) do
+    case RawFileIO.ls_optional(path, raw_source_opts(opts, :volume_index_safe_ls)) do
       {:ok, entries} -> Enum.sort(entries)
       {:error, _reason} -> []
     end
@@ -1098,6 +1106,16 @@ defmodule SesameDvr.Storage.VolumeIndex do
   defp raw_source_opts(opts, source) do
     Keyword.put_new(opts, :source, source)
   end
+
+  # Volume-index IO rides the catalog lane (scheduler + native gateway) instead of
+  # touching the volume directly.
+  defp catalog_io_opts(%Volume{} = volume, opts) do
+    opts
+    |> Keyword.put_new(:io_lane, :catalog_volume_index)
+    |> Keyword.put_new(:io_volume, {:volume, volume.id, volume.root})
+  end
+
+  defp catalog_io_opts(_volume, opts), do: Keyword.put_new(opts, :io_lane, :catalog_volume_index)
 
   defp emit_progress(progress, update) when is_function(progress, 1) do
     progress.(update)
