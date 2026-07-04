@@ -10,6 +10,7 @@ defmodule SesameDvr.Storage.VolumeManager do
   alias SesameDvr.Config.Storage.WritePolicy
   alias SesameDvr.Config.Store
   alias SesameDvr.EventLogStore
+  alias SesameDvr.Native.FFmpegIngest
   alias SesameDvr.Storage.CatalogReader
   alias SesameDvr.Storage.VolumeStatus
   alias SesameDvr.Storage.VolumeWriteState
@@ -547,6 +548,7 @@ defmodule SesameDvr.Storage.VolumeManager do
         Task.async(fn ->
           try do
             config = Store.get()
+            register_native_gateway_volume_devices(config)
             snapshot = VolumeStatus.snapshot(config, @target_snapshot_opts)
             {:ok, config, snapshot, System.monotonic_time(:millisecond)}
           rescue
@@ -566,6 +568,23 @@ defmodule SesameDvr.Storage.VolumeManager do
     state
     |> Map.put(:target_snapshot_refresh_task_ref, nil)
     |> Map.put(:target_snapshot_refresh_task_pid, nil)
+  end
+
+  # Refreshes the volume-id -> physical-device mapping the native gateway
+  # buckets its pressure caps by. Piggybacks on the periodic target-snapshot
+  # refresh so a remounted (or lost) volume root is re-resolved without a
+  # dedicated timer. Must never break the snapshot refresh itself.
+  defp register_native_gateway_volume_devices(%Config{} = config) do
+    config
+    |> Config.storage_volumes()
+    |> Enum.map(&{&1.id, &1.root})
+    |> FFmpegIngest.native_io_gateway_register_volumes()
+
+    :ok
+  rescue
+    _error -> :ok
+  catch
+    _kind, _reason -> :ok
   end
 
   defp apply_target_snapshot_refresh_result(state, {:ok, %Config{} = config, snapshot, now_ms}) do

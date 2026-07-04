@@ -602,6 +602,47 @@ fn native_io_gateway_bucket_for_volume_id(volume_id: &str) -> String {
         .unwrap_or_else(|| volume_id.to_string())
 }
 
+// Drops fully idle ledger buckets that can never be produced by resolution
+// again: string buckets shadowed by a later device registration (the volume
+// id is now a registry key) and dev:* buckets no device currently maps to
+// (st_dev churn across remounts on NFS/FUSE-style filesystems). Without this
+// the ledger grows without bound across remounts and a frozen shadow bucket
+// keeps duplicating a live volume in stats forever. Buckets with any active,
+// queued or inflight accounting are kept: their permits and waiters must
+// keep balancing against the entry they incremented.
+//
+// Lock nesting here and in the stats NIF is gateway state Mutex -> registry
+// RwLock(read); registry writers never take the state Mutex, so the order
+// cannot invert.
+fn native_io_gateway_prune_stale_idle_buckets(gateway: &NativeIoGateway) {
+    let mut state = match gateway.state.lock() {
+        Ok(state) => state,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let devices = NATIVE_IO_GATEWAY_VOLUME_DEVICES
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    state.volumes.retain(|bucket_key, volume| {
+        let idle = volume.active == 0
+            && volume.queued == 0
+            && volume.inflight_bytes == 0
+            && volume.queued_bytes == 0
+            && volume.archive_write_waiters == 0;
+        if !idle {
+            return true;
+        }
+
+        let shadowed_string_bucket = devices.contains_key(bucket_key);
+        let orphaned_device_bucket = bucket_key.starts_with("dev:")
+            && !devices
+                .values()
+                .any(|device| device.bucket_key == *bucket_key);
+
+        !(shadowed_string_bucket || orphaned_device_bucket)
+    });
+}
+
 // Reverse map for reporting: device bucket -> "id1+id2" (sorted). Buckets
 // without registered ids (legacy string buckets, "_unknown") keep their key.
 fn native_io_gateway_volume_display_names() -> HashMap<String, String> {
@@ -8103,6 +8144,8 @@ fn nif_native_io_gateway_register_volumes(
         }
     }
 
+    native_io_gateway_prune_stale_idle_buckets(&NATIVE_IO_GATEWAY);
+
     Ok((atoms::ok(), registered))
 }
 
@@ -8408,6 +8451,10 @@ fn nif_native_io_gateway_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
             volume_class_terms.push(native_io_gateway_class_stats_term(env, class, &stats)?);
         }
 
+        // volumeId stays the raw ledger bucket key: metric consumers join
+        // consecutive polls by it, so it must be stable and unique per row.
+        // The human-readable name (registered ids sharing the device) goes
+        // into a separate display field.
         let display_name = display_names
             .get(volume_id)
             .cloned()
@@ -8415,8 +8462,8 @@ fn nif_native_io_gateway_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
 
         volume_terms.push(
             Term::map_new(env)
-                .map_put("volumeId", display_name)?
-                .map_put("bucketKey", volume_id.clone())?
+                .map_put("volumeId", volume_id.clone())?
+                .map_put("displayName", display_name)?
                 .map_put("active", volume.active as u64)?
                 .map_put("queued", volume.queued as u64)?
                 .map_put("inflightBytes", volume.inflight_bytes as u64)?
@@ -27359,6 +27406,90 @@ mod tests {
             display_names.get("dev:test-display").map(String::as_str),
             Some("stdev-display-a+stdev-display-b")
         );
+    }
+
+    #[test]
+    fn native_io_gateway_prunes_stale_idle_buckets_after_registration() {
+        let _guard = NATIVE_IO_GATEWAY_TEST_LOCK.lock().unwrap();
+        let gateway = NativeIoGateway::new();
+        let mut config = native_io_gateway_test_config();
+        config.global_max_active = 8;
+        config.volume_max_active = 4;
+        native_io_gateway_store_config(config);
+        NATIVE_IO_GATEWAY_CONFIG_CALLS.store(1, Ordering::Relaxed);
+
+        // Boot-window shape: traffic lands in the string bucket before the
+        // volume id is registered onto a device.
+        let permit = gateway
+            .try_acquire(
+                NativeIoGatewayClass::IndexWrite,
+                "stdev-prune-shadowed",
+                1,
+                ptr::null(),
+            )
+            .expect("string-bucket permit");
+        drop(permit);
+        assert!(gateway
+            .state
+            .lock()
+            .unwrap()
+            .volumes
+            .contains_key("stdev-prune-shadowed"));
+
+        native_io_gateway_register_volume_device_key_for_test(
+            "stdev-prune-shadowed",
+            "dev:test-prune-current",
+        );
+
+        // Remount shape: the volume id used to resolve to another device.
+        native_io_gateway_register_volume_device_key_for_test(
+            "stdev-prune-remounted",
+            "dev:test-prune-old",
+        );
+        let permit = gateway
+            .try_acquire(
+                NativeIoGatewayClass::IndexWrite,
+                "stdev-prune-remounted",
+                1,
+                ptr::null(),
+            )
+            .expect("old-device permit");
+        drop(permit);
+        native_io_gateway_register_volume_device_key_for_test(
+            "stdev-prune-remounted",
+            "dev:test-prune-new",
+        );
+
+        // A busy bucket must survive even when its key is shadowed.
+        let held = gateway
+            .try_acquire(
+                NativeIoGatewayClass::IndexWrite,
+                "stdev-prune-remounted",
+                1,
+                ptr::null(),
+            )
+            .expect("live-device permit");
+
+        native_io_gateway_prune_stale_idle_buckets(&gateway);
+
+        {
+            let state = gateway.state.lock().unwrap();
+            assert!(!state.volumes.contains_key("stdev-prune-shadowed"));
+            assert!(!state.volumes.contains_key("dev:test-prune-old"));
+            assert!(state.volumes.contains_key("dev:test-prune-new"));
+        }
+
+        drop(held);
+        native_io_gateway_prune_stale_idle_buckets(&gateway);
+        assert!(gateway
+            .state
+            .lock()
+            .unwrap()
+            .volumes
+            .contains_key("dev:test-prune-new"));
+
+        native_io_gateway_store_config(native_io_gateway_env_config());
+        NATIVE_IO_GATEWAY_CONFIG_CALLS.store(0, Ordering::Relaxed);
     }
 
     #[test]

@@ -2260,6 +2260,7 @@
 
     return {
       volumeId: row.volumeId,
+      displayName: row.displayName || row.volumeId,
       active: numberOrNull(row.active),
       queued: numberOrNull(row.queued),
       inflightBytes: numberOrNull(row.inflightBytes),
@@ -2370,7 +2371,7 @@
 
     rows.forEach((row) => {
       const tr = document.createElement("tr");
-      appendCell(tr, row.volumeId || "-");
+      appendCell(tr, row.displayName || row.volumeId || "-");
       appendBarCell(
         tr,
         `${formatCount(row.active)} / ${formatCount(row.queued)}`,
