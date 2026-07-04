@@ -159,6 +159,10 @@ struct ActualHourState {
     disk_synced: bool,
     hidx_syncing: bool,
     hidx_syncing_since_ms: i64,
+    // Set when a rescued-away pass's disk write raced the current owner's:
+    // on-disk ordering is unknown, so the next ack must poison the disk
+    // baseline instead of trusting what it wrote.
+    hidx_disk_contested: bool,
     hidx_updated_while_sync: bool,
     disk_baseline: DiskBaselineState,
     last_materialized_at_ms: i64,
@@ -282,6 +286,8 @@ struct ActualCameraState {
     // otherwise clear updated_while_materializing and let an OLDER disk write ack as synced.
     materializing: bool,
     materializing_since_ms: i64,
+    // CIDX analog of hidx_disk_contested (see ActualHourState).
+    cidx_disk_contested: bool,
     // Tombstone set (under the entry lock) when the entry is removed from the domain map.
     // Writers that must not lose updates re-check it after locking and retry the map lookup,
     // closing the lookup->lock window against a concurrent evict/remove.
@@ -570,6 +576,8 @@ impl HidxDomain {
 }
 
 struct HidxCounters {
+    materializer_stale_acks: AtomicU64,
+    materializer_stale_jobs: AtomicU64,
     actual_hits: AtomicU64,
     actual_cold_loads: AtomicU64,
     actual_load_failures: AtomicU64,
@@ -729,6 +737,8 @@ fn mark_camera_cidx_mutated(camera: &mut ActualCameraState, now: i64) {
 }
 
 struct CidxCounters {
+    materializer_stale_acks: AtomicU64,
+    materializer_stale_jobs: AtomicU64,
     actual_reads: AtomicU64,
     actual_hits: AtomicU64,
     actual_misses: AtomicU64,
@@ -1011,6 +1021,7 @@ struct LoadedHidxHour {
 #[derive(Clone)]
 struct HidxMaterializeJob {
     key: HourKey,
+    take_token_ms: i64,
     volume_id: String,
     volume_root: String,
     camera: String,
@@ -1055,6 +1066,7 @@ struct HidxFullSegment {
 #[derive(Clone)]
 struct HidxFullMaterializeJob {
     key: HourKey,
+    take_token_ms: i64,
     volume_id: String,
     volume_root: String,
     camera: String,
@@ -1076,6 +1088,7 @@ struct HidxFullMaterializeJob {
 #[derive(Clone)]
 struct HidxAppendMaterializeJob {
     key: HourKey,
+    take_token_ms: i64,
     volume_id: String,
     volume_root: String,
     camera: String,
@@ -1117,6 +1130,22 @@ impl HidxMaterializePlan {
             HidxMaterializePlan::Append(job) => &job.key,
             HidxMaterializePlan::PrefixTrim(job) => &job.key,
             HidxMaterializePlan::FullRewrite(job) => &job.key,
+        }
+    }
+
+    fn take_token_ms(&self) -> i64 {
+        match self {
+            HidxMaterializePlan::Append(job) => job.take_token_ms,
+            HidxMaterializePlan::PrefixTrim(job) => job.take_token_ms,
+            HidxMaterializePlan::FullRewrite(job) => job.take_token_ms,
+        }
+    }
+
+    fn set_take_token_ms(&mut self, token: i64) {
+        match self {
+            HidxMaterializePlan::Append(job) => job.take_token_ms = token,
+            HidxMaterializePlan::PrefixTrim(job) => job.take_token_ms = token,
+            HidxMaterializePlan::FullRewrite(job) => job.take_token_ms = token,
         }
     }
 }
@@ -1286,6 +1315,7 @@ impl HidxMaterializerScheduler {
 
 #[derive(Clone)]
 struct CidxMaterializeJob {
+    take_token_ms: i64,
     volume_id: String,
     camera: String,
     writer_id: String,
@@ -1625,6 +1655,8 @@ where
 
 static HIDX_STATE: Lazy<HidxDomain> = Lazy::new(HidxDomain::new);
 static HIDX_COUNTERS: HidxCounters = HidxCounters {
+    materializer_stale_acks: AtomicU64::new(0),
+    materializer_stale_jobs: AtomicU64::new(0),
     actual_hits: AtomicU64::new(0),
     actual_cold_loads: AtomicU64::new(0),
     actual_load_failures: AtomicU64::new(0),
@@ -1639,6 +1671,8 @@ static HIDX_COUNTERS: HidxCounters = HidxCounters {
 };
 static CIDX_STATE: Lazy<CidxDomain> = Lazy::new(CidxDomain::new);
 static CIDX_COUNTERS: CidxCounters = CidxCounters {
+    materializer_stale_acks: AtomicU64::new(0),
+    materializer_stale_jobs: AtomicU64::new(0),
     actual_reads: AtomicU64::new(0),
     actual_hits: AtomicU64::new(0),
     actual_misses: AtomicU64::new(0),
@@ -2636,6 +2670,7 @@ fn new_actual_hour_state(
         disk_synced: false,
         hidx_syncing: false,
         hidx_syncing_since_ms: 0,
+        hidx_disk_contested: false,
         hidx_updated_while_sync: false,
         disk_baseline: DiskBaselineState::Unknown,
         last_materialized_at_ms: 0,
@@ -2668,6 +2703,7 @@ fn new_actual_camera_state(
         updated_while_materializing: false,
         materializing: false,
         materializing_since_ms: 0,
+        cidx_disk_contested: false,
         evicted: false,
         disk_generation: 0,
         disk_header: None,
@@ -3418,6 +3454,7 @@ fn install_cidx_snapshot(
             updated_while_materializing: false,
             materializing: false,
             materializing_since_ms: 0,
+            cidx_disk_contested: false,
             evicted: false,
             disk_generation: snapshot.generation,
             disk_header: Some(snapshot.header.clone()),
@@ -3500,6 +3537,7 @@ fn install_cidx_known_missing(
             updated_while_materializing: false,
             materializing: false,
             materializing_since_ms: 0,
+            cidx_disk_contested: false,
             evicted: false,
             disk_generation: 0,
             disk_header: None,
@@ -3561,6 +3599,7 @@ fn mark_cidx_load_failed(
             updated_while_materializing: false,
             materializing: false,
             materializing_since_ms: 0,
+            cidx_disk_contested: false,
             evicted: false,
             disk_generation: 0,
             disk_header: None,
@@ -5012,6 +5051,7 @@ pub fn mark_hour_deleted(
             disk_synced: true,
             hidx_syncing: false,
             hidx_syncing_since_ms: 0,
+            hidx_disk_contested: false,
             hidx_updated_while_sync: false,
             disk_baseline: DiskBaselineState::KnownMissing,
             last_materialized_at_ms: now,
@@ -5106,6 +5146,7 @@ pub fn cidx_restore_entries(entries: Vec<CidxRestoreEntryTerm>) -> u64 {
                 updated_while_materializing: false,
                 materializing: false,
                 materializing_since_ms: 0,
+                cidx_disk_contested: false,
                 evicted: false,
                 disk_generation: 0,
                 disk_header: None,
@@ -5746,7 +5787,7 @@ fn hidx_materialize_pending(
             Ok(Some(job)) => jobs.push(job),
             Ok(None) => {
                 let ack_started_ms = now_ms();
-                let lock_wait_ms = mark_hidx_materialized_noop(&key);
+                let lock_wait_ms = mark_hidx_materialized_noop(&key, hour.hidx_syncing_since_ms);
                 let ack_ms = elapsed_ms_since(ack_started_ms);
                 result.skipped = result.skipped.saturating_add(1);
                 result.timings.ack_ms = result.timings.ack_ms.saturating_add(ack_ms);
@@ -5762,13 +5803,15 @@ fn hidx_materialize_pending(
                 skipped_non_prefix = skipped_non_prefix.saturating_add(1);
             }
             Err(reason) if reason == "hidx_materialize_missing_seq" => {
-                let lock_wait_ms = mark_hidx_materialization_aborted(&key);
+                let lock_wait_ms =
+                    mark_hidx_materialization_aborted(&key, hour.hidx_syncing_since_ms);
                 result.timings.lock_wait_ms =
                     result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                 skipped_missing_seq = skipped_missing_seq.saturating_add(1)
             }
             Err(_reason) => {
-                let lock_wait_ms = mark_hidx_materialization_aborted(&key);
+                let lock_wait_ms =
+                    mark_hidx_materialization_aborted(&key, hour.hidx_syncing_since_ms);
                 result.timings.lock_wait_ms =
                     result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                 failures = failures.saturating_add(1);
@@ -6043,7 +6086,8 @@ fn materialize_hidx_plan_batch(
                     ready_plans.push(plan);
                 }
                 Err(reason) => {
-                    let lock_wait_ms = mark_hidx_materialization_aborted(plan.key());
+                    let lock_wait_ms =
+                        mark_hidx_materialization_aborted(plan.key(), plan.take_token_ms());
                     result.timings.lock_wait_ms =
                         result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                     result.failed = result.failed.saturating_add(1);
@@ -6081,7 +6125,8 @@ fn materialize_hidx_plan_batch(
                 .saturating_add(hint_write_ms);
             for plan in ready_plans {
                 let volume_id = plan.volume_id().to_string();
-                let lock_wait_ms = mark_hidx_materialization_aborted(plan.key());
+                let lock_wait_ms =
+                    mark_hidx_materialization_aborted(plan.key(), plan.take_token_ms());
                 result.timings.lock_wait_ms =
                     result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                 hidx_volume_stats_mut(&mut result, &volume_id)
@@ -6173,10 +6218,28 @@ fn build_hidx_recovery_hint_for_plan(
 }
 
 fn materialize_hidx_plan_after_recovery_hint(
-    plan: HidxMaterializePlan,
+    mut plan: HidxMaterializePlan,
     hidx_disk_mirror_ttl_ms: i64,
 ) -> HidxMaterializeResult {
     let mut result = HidxMaterializeResult::default();
+
+    // Re-assert ownership right before the disk write and refresh the take
+    // stamp: jobs queue behind serial per-volume execution, so a healthy
+    // pass's tail jobs can outlive the rescue window measured from take
+    // time. A job whose stamp no longer matches was rescued and re-taken —
+    // drop it without acking; the rescuer owns the hour now.
+    match hidx_reclaim_job_ownership(plan.key(), plan.take_token_ms()) {
+        Some(token) => plan.set_take_token_ms(token),
+        None => {
+            HIDX_COUNTERS
+                .materializer_stale_jobs
+                .fetch_add(1, Ordering::Relaxed);
+            result.skipped = result.skipped.saturating_add(1);
+            let stats = hidx_volume_stats_mut(&mut result, plan.volume_id());
+            stats.skipped = stats.skipped.saturating_add(1);
+            return result;
+        }
+    }
 
     match plan {
         HidxMaterializePlan::Append(job) => {
@@ -6210,7 +6273,8 @@ fn materialize_hidx_plan_after_recovery_hint(
                         stats.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                 }
                 Err(reason) => {
-                    let lock_wait_ms = mark_hidx_materialization_aborted(&job.key);
+                    let lock_wait_ms =
+                        mark_hidx_materialization_aborted(&job.key, job.take_token_ms);
                     result.timings.lock_wait_ms =
                         result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                     result.failed = result.failed.saturating_add(1);
@@ -6256,7 +6320,8 @@ fn materialize_hidx_plan_after_recovery_hint(
                         stats.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                 }
                 Err(reason) => {
-                    let lock_wait_ms = mark_hidx_materialization_aborted(&job.key);
+                    let lock_wait_ms =
+                        mark_hidx_materialization_aborted(&job.key, job.take_token_ms);
                     result.timings.lock_wait_ms =
                         result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                     result.failed = result.failed.saturating_add(1);
@@ -6302,7 +6367,8 @@ fn materialize_hidx_plan_after_recovery_hint(
                         stats.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                 }
                 Err(reason) => {
-                    let lock_wait_ms = mark_hidx_materialization_aborted(&job.key);
+                    let lock_wait_ms =
+                        mark_hidx_materialization_aborted(&job.key, job.take_token_ms);
                     result.timings.lock_wait_ms =
                         result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                     result.failed = result.failed.saturating_add(1);
@@ -6787,7 +6853,8 @@ fn cidx_materialize_pending(limit: u64) -> CidxMaterializeResult {
             Ok(Some(job)) => jobs.push(job),
             Ok(None) => {
                 let ack_started_ms = now_ms();
-                let (acked, lock_wait_ms) = mark_cidx_materialized_noop(&key);
+                let (acked, lock_wait_ms) =
+                    mark_cidx_materialized_noop(&key, camera.materializing_since_ms);
                 let ack_ms = elapsed_ms_since(ack_started_ms);
                 result.timings.ack_ms = result.timings.ack_ms.saturating_add(ack_ms);
                 result.timings.lock_wait_ms =
@@ -6808,7 +6875,8 @@ fn cidx_materialize_pending(limit: u64) -> CidxMaterializeResult {
                 }
             }
             Err(reason) if reason == "missing_cidx_path" => {
-                let lock_wait_ms = mark_cidx_materialization_aborted(&key);
+                let lock_wait_ms =
+                    mark_cidx_materialization_aborted(&key, camera.materializing_since_ms);
                 result.timings.lock_wait_ms =
                     result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                 missing_path = missing_path.saturating_add(1);
@@ -6818,7 +6886,8 @@ fn cidx_materialize_pending(limit: u64) -> CidxMaterializeResult {
                         .saturating_add(1);
             }
             Err(reason) => {
-                let lock_wait_ms = mark_cidx_materialization_aborted(&key);
+                let lock_wait_ms =
+                    mark_cidx_materialization_aborted(&key, camera.materializing_since_ms);
                 result.timings.lock_wait_ms =
                     result.timings.lock_wait_ms.saturating_add(lock_wait_ms);
                 failures = failures.saturating_add(1);
@@ -6871,11 +6940,118 @@ fn cidx_materialize_pending(limit: u64) -> CidxMaterializeResult {
 
 /// Clears the in-flight guard after a job that never reached an ack (build error or disk
 /// write failure); the camera stays dirty and is re-selected on the next pass.
-fn mark_cidx_materialization_aborted(key: &CameraKey) -> u64 {
+// Ownership tokens for the take -> write -> ack protocol. The take stamps
+// hidx_syncing_since_ms/materializing_since_ms; the stamp doubles as the
+// pass's ownership token. A pass re-asserts it right before its disk write
+// (jobs queue behind serial per-volume execution, so a stamp can age past
+// the rescue window while the pass is perfectly healthy) and validates it
+// at ack. A mismatch means the entry was rescued and re-taken by a newer
+// pass: the stale pass must not touch the flags, and any disk write it
+// completed raced the owner's with unknown on-disk ordering — the baseline
+// gets poisoned so the next materialization re-reads the file instead of
+// trusting a mirror that may not match it.
+
+fn hidx_reclaim_job_ownership(key: &HourKey, take_token_ms: i64) -> Option<i64> {
+    let (token, _lock_wait_ms) =
+        with_actual_ownership_measured(Vec::new(), vec![key.clone()], || {
+            HIDX_STATE.entry(key).and_then(|entry| {
+                let mut hour = entry.lock().unwrap();
+                if !hour.hidx_syncing || hour.hidx_syncing_since_ms != take_token_ms {
+                    return None;
+                }
+                let now = now_ms();
+                hour.hidx_syncing_since_ms = now;
+                Some(now)
+            })
+        });
+    token
+}
+
+fn cidx_reclaim_job_ownership(key: &CameraKey, take_token_ms: i64) -> Option<i64> {
+    let (token, _lock_wait_ms) =
+        with_actual_ownership_measured(vec![key.clone()], Vec::new(), || {
+            CIDX_STATE.entry(key).and_then(|entry| {
+                let mut camera = entry.lock().unwrap();
+                if !camera.materializing || camera.materializing_since_ms != take_token_ms {
+                    return None;
+                }
+                let now = now_ms();
+                camera.materializing_since_ms = now;
+                Some(now)
+            })
+        });
+    token
+}
+
+fn hidx_hour_owned_by(hour: &ActualHourState, take_token_ms: i64) -> bool {
+    hour.hidx_syncing && hour.hidx_syncing_since_ms == take_token_ms
+}
+
+fn cidx_camera_owned_by(camera: &ActualCameraState, take_token_ms: i64) -> bool {
+    camera.materializing && camera.materializing_since_ms == take_token_ms
+}
+
+// A stale (rescued-away) pass finished a disk mutation. Returns should_requeue.
+fn note_stale_hidx_disk_write(hour: &mut ActualHourState) -> bool {
+    HIDX_COUNTERS
+        .materializer_stale_acks
+        .fetch_add(1, Ordering::Relaxed);
+    if hour.hidx_syncing {
+        // The rescuing pass is still in flight: force its ack to stay dirty
+        // and leave the poison for it to consume.
+        hour.hidx_updated_while_sync = true;
+        hour.hidx_disk_contested = true;
+        false
+    } else {
+        poison_hidx_disk_baseline(hour);
+        true
+    }
+}
+
+fn note_stale_cidx_disk_write(camera: &mut ActualCameraState) -> bool {
+    CIDX_COUNTERS
+        .materializer_stale_acks
+        .fetch_add(1, Ordering::Relaxed);
+    if camera.materializing {
+        camera.updated_while_materializing = true;
+        camera.cidx_disk_contested = true;
+        false
+    } else {
+        poison_cidx_disk_baseline(camera);
+        true
+    }
+}
+
+fn poison_hidx_disk_baseline(hour: &mut ActualHourState) {
+    hour.disk_baseline = DiskBaselineState::Unknown;
+    hour.disk_header = None;
+    hour.disk_mirror = None;
+    hour.dirty_hidx = true;
+    hour.disk_synced = false;
+    hour.hidx_disk_contested = false;
+}
+
+fn poison_cidx_disk_baseline(camera: &mut ActualCameraState) {
+    camera.disk_baseline = DiskBaselineState::Unknown;
+    camera.disk_header = None;
+    camera.disk_mirror = None;
+    camera.dirty_cidx = true;
+    camera.disk_synced = false;
+    camera.cidx_disk_contested = false;
+}
+
+fn mark_cidx_materialization_aborted(key: &CameraKey, take_token_ms: i64) -> u64 {
     let (should_requeue, lock_wait_ms) =
         with_actual_ownership_measured(vec![key.clone()], Vec::new(), || {
             if let Some(entry) = CIDX_STATE.entry(key) {
                 let mut camera = entry.lock().unwrap();
+                if !cidx_camera_owned_by(&camera, take_token_ms) {
+                    // An aborted patch may still have mutated blocks in place.
+                    return note_stale_cidx_disk_write(&mut camera);
+                }
+                if camera.cidx_disk_contested {
+                    poison_cidx_disk_baseline(&mut camera);
+                }
                 camera.materializing = false;
                 return camera.dirty_cidx;
             }
@@ -6887,13 +7063,28 @@ fn mark_cidx_materialization_aborted(key: &CameraKey) -> u64 {
     lock_wait_ms
 }
 
-fn mark_cidx_materialized_noop(key: &CameraKey) -> (bool, u64) {
+fn mark_cidx_materialized_noop(key: &CameraKey, take_token_ms: i64) -> (bool, u64) {
     let (result, lock_wait_ms) =
         with_actual_ownership_measured(vec![key.clone()], Vec::new(), || {
             let Some(entry) = CIDX_STATE.entry(key) else {
                 return (false, false);
             };
             let mut camera = entry.lock().unwrap();
+            if !cidx_camera_owned_by(&camera, take_token_ms) {
+                // Nothing was written: a stale noop simply vanishes.
+                CIDX_COUNTERS
+                    .materializer_stale_acks
+                    .fetch_add(1, Ordering::Relaxed);
+                return (false, false);
+            }
+            if camera.cidx_disk_contested {
+                // A stale pass patched the file while we concluded "no delta".
+                poison_cidx_disk_baseline(&mut camera);
+                camera.materializing = false;
+                camera.updated_while_materializing = false;
+                camera.last_materialized_at_ms = now_ms();
+                return (false, true);
+            }
             camera.materializing = false;
             // The snapshot produced no delta against the mirror. If nothing was mutated since
             // the snapshot either, actual == disk: converge and drop the mirror (the next
@@ -7024,7 +7215,7 @@ fn cidx_volume_stats_mut<'a>(
         })
 }
 
-fn materialize_cidx_job_owned(job: CidxMaterializeJob) -> CidxMaterializeResult {
+fn materialize_cidx_job_owned(mut job: CidxMaterializeJob) -> CidxMaterializeResult {
     let mut result = CidxMaterializeResult {
         attempted: 1,
         ..CidxMaterializeResult::default()
@@ -7033,6 +7224,27 @@ fn materialize_cidx_job_owned(job: CidxMaterializeJob) -> CidxMaterializeResult 
         cidx_volume_stats_mut(&mut result, &job.volume_id)
             .attempted
             .saturating_add(1);
+
+    // See materialize_hidx_plan_after_recovery_hint: re-assert ownership and
+    // refresh the take stamp before patching the file.
+    let reclaim_key = CameraKey {
+        volume_id: job.volume_id.clone(),
+        camera: job.camera.clone(),
+    };
+    match cidx_reclaim_job_ownership(&reclaim_key, job.take_token_ms) {
+        Some(token) => job.take_token_ms = token,
+        None => {
+            CIDX_COUNTERS
+                .materializer_stale_jobs
+                .fetch_add(1, Ordering::Relaxed);
+            result.skipped = result.skipped.saturating_add(1);
+            cidx_volume_stats_mut(&mut result, &job.volume_id).skipped =
+                cidx_volume_stats_mut(&mut result, &job.volume_id)
+                    .skipped
+                    .saturating_add(1);
+            return result;
+        }
+    }
     let request = CidxNativeRequest {
         path: job.cidx_path.clone(),
         _volume_id: job.volume_id.clone(),
@@ -7087,7 +7299,7 @@ fn materialize_cidx_job_owned(job: CidxMaterializeJob) -> CidxMaterializeResult 
                 volume_id: job.volume_id.clone(),
                 camera: job.camera.clone(),
             };
-            mark_cidx_materialization_aborted(&key);
+            mark_cidx_materialization_aborted(&key, job.take_token_ms);
             result.failed = result.failed.saturating_add(1);
             cidx_volume_stats_mut(&mut result, &job.volume_id).failed =
                 cidx_volume_stats_mut(&mut result, &job.volume_id)
@@ -7368,6 +7580,7 @@ fn cidx_materialize_job(
     updates.sort_by(|left, right| left.0.cmp(&right.0));
 
     Ok(Some(CidxMaterializeJob {
+        take_token_ms: camera.materializing_since_ms,
         volume_id: camera.volume_id.clone(),
         camera: camera.camera.clone(),
         writer_id: camera.writer_id.clone(),
@@ -7412,12 +7625,28 @@ fn mark_cidx_materialized_job(job: &CidxMaterializeJob, result: CidxPatchResult)
     let now = now_ms();
     let disk_header = result.disk_header.clone();
 
-    let (acked, lock_wait_ms) =
+    let ((acked, requeue_now), lock_wait_ms) =
         with_actual_ownership_measured(vec![key.clone()], Vec::new(), || {
             let Some(entry) = CIDX_STATE.entry(&key) else {
-                return false;
+                return (false, false);
             };
             let mut camera_state = entry.lock().unwrap();
+
+            if !cidx_camera_owned_by(&camera_state, job.take_token_ms) {
+                // Rescued away mid-patch: our in-place block writes raced the
+                // rescuing pass's with unknown ordering.
+                return (false, note_stale_cidx_disk_write(&mut camera_state));
+            }
+            if camera_state.cidx_disk_contested {
+                poison_cidx_disk_baseline(&mut camera_state);
+                camera_state.materializing = false;
+                camera_state.updated_while_materializing = false;
+                camera_state.last_materialized_at_ms = now;
+                CIDX_COUNTERS
+                    .materializer_acks
+                    .fetch_add(1, Ordering::Relaxed);
+                return (false, true);
+            }
 
             // tmp_copy -> disk: what the write left on disk is exactly the previous mirror
             // with the job's delta applied (O(changed hours) in-place Arc delta).
@@ -7453,8 +7682,11 @@ fn mark_cidx_materialized_job(job: &CidxMaterializeJob, result: CidxPatchResult)
             CIDX_COUNTERS
                 .materializer_acks
                 .fetch_add(1, Ordering::Relaxed);
-            true
+            (true, false)
         });
+    if requeue_now {
+        enqueue_cidx_materialization_for_key(&key);
+    }
     if acked {
         let should_requeue = CIDX_STATE.entry(&key).is_some_and(|entry| {
             let camera = entry.lock().unwrap();
@@ -7664,6 +7896,7 @@ fn hidx_materialize_job(
 
     Ok(Some(HidxMaterializePlan::PrefixTrim(HidxMaterializeJob {
         key: key.clone(),
+        take_token_ms: hour.hidx_syncing_since_ms,
         volume_id: hour.volume_id.clone(),
         volume_root: hour.volume_root.clone(),
         camera: hour.camera.clone(),
@@ -7745,6 +7978,7 @@ fn hidx_append_materialize_job(
     Ok(Some(HidxMaterializePlan::Append(
         HidxAppendMaterializeJob {
             key: key.clone(),
+            take_token_ms: hour.hidx_syncing_since_ms,
             volume_id: hour.volume_id.clone(),
             volume_root: hour.volume_root.clone(),
             camera: hour.camera.clone(),
@@ -7851,6 +8085,7 @@ fn hidx_full_materialize_job(
     Ok(Some(HidxMaterializePlan::FullRewrite(
         HidxFullMaterializeJob {
             key: key.clone(),
+            take_token_ms: hour.hidx_syncing_since_ms,
             volume_id: hour.volume_id.clone(),
             volume_root: hour.volume_root.clone(),
             camera: hour.camera.clone(),
@@ -8083,6 +8318,7 @@ fn materialize_hidx_full_rewrite(
 
 fn mark_hidx_materialized_detached<F>(
     key: HourKey,
+    take_token_ms: i64,
     output: HidxMaterializedOutput,
     update_hour: F,
 ) -> u64
@@ -8098,6 +8334,27 @@ where
             };
             let mut hour_guard = entry.lock().unwrap();
             let hour = &mut *hour_guard;
+
+            if !hidx_hour_owned_by(hour, take_token_ms) {
+                // Rescued away mid-write: a newer pass owns the hour (or already
+                // finished). Our bytes may sit over its newer write on disk.
+                return note_stale_hidx_disk_write(hour);
+            }
+            if hour.hidx_disk_contested {
+                // A stale pass's write raced ours on disk with unknown ordering:
+                // do not install what we think we wrote as the baseline.
+                poison_hidx_disk_baseline(hour);
+                hour.hidx_syncing = false;
+                hour.hidx_updated_while_sync = false;
+                hour.last_materialized_at_ms = now;
+                HIDX_COUNTERS
+                    .materializer_writes
+                    .fetch_add(1, Ordering::Relaxed);
+                HIDX_COUNTERS
+                    .materializer_acks
+                    .fetch_add(1, Ordering::Relaxed);
+                return true;
+            }
 
             // The 3-copy ack: the flag says whether the actual changed since the tmp_copy
             // snapshot. Clear => synced, mirror dropped; set => stay dirty and the just-
@@ -8133,7 +8390,7 @@ where
     lock_wait_ms
 }
 
-fn mark_hidx_materialized_noop(key: &HourKey) -> u64 {
+fn mark_hidx_materialized_noop(key: &HourKey, take_token_ms: i64) -> u64 {
     let now = now_ms();
 
     let (should_requeue, lock_wait_ms) =
@@ -8142,6 +8399,22 @@ fn mark_hidx_materialized_noop(key: &HourKey) -> u64 {
                 return false;
             };
             let mut hour = entry.lock().unwrap();
+            if !hidx_hour_owned_by(&hour, take_token_ms) {
+                // Nothing was written: a stale noop simply vanishes.
+                HIDX_COUNTERS
+                    .materializer_stale_acks
+                    .fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
+            if hour.hidx_disk_contested {
+                // A stale pass wrote to disk while we concluded "no delta":
+                // the mirror can no longer be trusted.
+                poison_hidx_disk_baseline(&mut hour);
+                hour.hidx_syncing = false;
+                hour.hidx_updated_while_sync = false;
+                hour.last_materialized_at_ms = now;
+                return true;
+            }
             if hour.hidx_updated_while_sync {
                 hour.dirty_hidx = true;
                 hour.disk_synced = false;
@@ -8164,16 +8437,24 @@ fn mark_hidx_materialized_noop(key: &HourKey) -> u64 {
     lock_wait_ms
 }
 
-fn mark_hidx_materialization_aborted(key: &HourKey) -> u64 {
+fn mark_hidx_materialization_aborted(key: &HourKey, take_token_ms: i64) -> u64 {
     let (should_requeue, lock_wait_ms) =
         with_actual_ownership_measured(Vec::new(), vec![key.clone()], || {
             let Some(entry) = HIDX_STATE.entry(key) else {
                 return false;
             };
             let mut hour = entry.lock().unwrap();
+            if !hidx_hour_owned_by(&hour, take_token_ms) {
+                // An aborted write may still have mutated the file (partial
+                // append), so treat it like a stale disk write.
+                return note_stale_hidx_disk_write(&mut hour);
+            }
             if hour.hidx_updated_while_sync {
                 hour.dirty_hidx = true;
                 hour.disk_synced = false;
+            }
+            if hour.hidx_disk_contested {
+                poison_hidx_disk_baseline(&mut hour);
             }
             hour.hidx_syncing = false;
             hour.hidx_updated_while_sync = false;
@@ -8187,8 +8468,9 @@ fn mark_hidx_materialization_aborted(key: &HourKey) -> u64 {
 
 fn mark_hidx_materialized_job(job: HidxMaterializeJob, output: HidxMaterializedOutput) -> u64 {
     let key = job.key.clone();
+    let take_token_ms = job.take_token_ms;
     let deleted_segment_ids = job.deleted_segment_ids.clone();
-    mark_hidx_materialized_detached(key, output, move |hour, _updated_while_sync| {
+    mark_hidx_materialized_detached(key, take_token_ms, output, move |hour, _updated_while_sync| {
         for segment_id in &deleted_segment_ids {
             if matches!(
                 hour.segments.get(segment_id).map(|segment| segment.status),
@@ -8205,7 +8487,7 @@ fn mark_hidx_append_materialized_job(
     job: HidxAppendMaterializeJob,
     output: HidxMaterializedOutput,
 ) -> u64 {
-    mark_hidx_materialized_detached(job.key, output, |_hour, _updated_while_sync| {})
+    mark_hidx_materialized_detached(job.key, job.take_token_ms, output, |_hour, _updated_while_sync| {})
 }
 
 fn mark_hidx_full_materialized_job(
@@ -8217,7 +8499,7 @@ fn mark_hidx_full_materialized_job(
         .iter()
         .map(|segment| (segment.segment_id.clone(), segment.seq))
         .collect::<HashMap<_, _>>();
-    mark_hidx_materialized_detached(job.key, output, move |hour, updated_while_sync| {
+    mark_hidx_materialized_detached(job.key, job.take_token_ms, output, move |hour, updated_while_sync| {
         if !updated_while_sync {
             Arc::make_mut(&mut hour.segments).retain(|segment_id, segment| {
                 segment.status == SegmentStatus::Present
@@ -8759,6 +9041,7 @@ fn install_repair_file_hour(
         disk_synced: false,
         hidx_syncing: false,
         hidx_syncing_since_ms: 0,
+        hidx_disk_contested: false,
         hidx_updated_while_sync: false,
         disk_baseline: DiskBaselineState::Unknown,
         last_materialized_at_ms: 0,
@@ -8798,10 +9081,12 @@ fn install_repair_file_hour(
             let hidx_syncing = existing.hidx_syncing;
             let hidx_syncing_since_ms = existing.hidx_syncing_since_ms;
             let updated_while_sync = existing.hidx_updated_while_sync;
+            let disk_contested = existing.hidx_disk_contested;
             *existing = hour.clone();
             existing.hidx_syncing = hidx_syncing;
             existing.hidx_syncing_since_ms = hidx_syncing_since_ms;
             existing.hidx_updated_while_sync = updated_while_sync;
+            existing.hidx_disk_contested = disk_contested;
             if existing.dirty_hidx && existing.hidx_syncing {
                 existing.hidx_updated_while_sync = true;
             }
@@ -9742,6 +10027,7 @@ fn install_loaded_hidx_hour(
         disk_synced: true,
         hidx_syncing: false,
         hidx_syncing_since_ms: 0,
+        hidx_disk_contested: false,
         hidx_updated_while_sync: false,
         disk_baseline: DiskBaselineState::Present,
         last_materialized_at_ms: now,
@@ -9775,6 +10061,7 @@ fn install_loaded_hidx_hour(
             // and a second materializer pass would re-take the live hour.
             hour.hidx_syncing_since_ms = existing.hidx_syncing_since_ms;
             hour.hidx_updated_while_sync = existing.hidx_updated_while_sync;
+            hour.hidx_disk_contested = existing.hidx_disk_contested;
             for (segment_id, segment) in existing.segments.iter() {
                 if segment.hidx_seq == 0 || segment.status != SegmentStatus::Present {
                     Arc::make_mut(&mut hour.segments).insert(segment_id.clone(), segment.clone());
@@ -9927,6 +10214,7 @@ fn install_known_absent_hidx_hour(
         disk_synced: true,
         hidx_syncing: false,
         hidx_syncing_since_ms: 0,
+        hidx_disk_contested: false,
         hidx_updated_while_sync: false,
         disk_baseline: DiskBaselineState::KnownMissing,
         last_materialized_at_ms: now,
@@ -9985,6 +10273,7 @@ fn install_empty_hidx_baseline_hour(
         disk_synced: disk_baseline == DiskBaselineState::KnownMissing,
         hidx_syncing: false,
         hidx_syncing_since_ms: 0,
+        hidx_disk_contested: false,
         hidx_updated_while_sync: false,
         disk_baseline,
         last_materialized_at_ms: 0,
@@ -13210,6 +13499,7 @@ mod tests {
             disk_synced: false,
             hidx_syncing: false,
             hidx_syncing_since_ms: 0,
+            hidx_disk_contested: false,
             hidx_updated_while_sync: false,
             disk_baseline: DiskBaselineState::KnownMissing,
             last_materialized_at_ms: 0,
@@ -13718,6 +14008,7 @@ mod tests {
                 updated_while_materializing: true,
                 materializing: false,
                 materializing_since_ms: 0,
+                cidx_disk_contested: false,
                 evicted: false,
                 disk_generation: 0,
                 disk_header: None,
@@ -13897,6 +14188,7 @@ mod tests {
                 camera: "cam1".to_string(),
                 hour_key: hour_key.to_string(),
             },
+            take_token_ms: 0,
             volume_id: "test-volume".to_string(),
             volume_root: std::env::temp_dir().to_string_lossy().to_string(),
             camera: "cam1".to_string(),
@@ -14030,6 +14322,7 @@ mod tests {
             disk_synced: false,
             hidx_syncing: false,
             hidx_syncing_since_ms: 0,
+            hidx_disk_contested: false,
             hidx_updated_while_sync: false,
             disk_baseline: DiskBaselineState::Present,
             last_materialized_at_ms: 0,
@@ -14168,6 +14461,7 @@ mod tests {
                 disk_synced: false,
                 hidx_syncing: false,
                 hidx_syncing_since_ms: 0,
+                hidx_disk_contested: false,
                 hidx_updated_while_sync: false,
                 disk_baseline: DiskBaselineState::Present,
                 last_materialized_at_ms: 0,
@@ -14209,6 +14503,7 @@ mod tests {
                     updated_while_materializing: true,
                     materializing: false,
                     materializing_since_ms: 0,
+                    cidx_disk_contested: false,
                     evicted: false,
                     disk_generation: 7,
                     disk_header: Some(cidx_header.clone()),
@@ -14264,6 +14559,145 @@ mod tests {
     }
 
     #[test]
+    fn hidx_ack_token_mismatch_is_stale_and_contests_disk() {
+        let _guard = ACTUAL_INDEX_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let suffix = next_generation();
+        let key = HourKey {
+            volume_id: format!("test-volume-{suffix}"),
+            camera: format!("test-camera-{suffix}"),
+            hour_key: "2026/06/26/14".to_string(),
+        };
+        let written_header = test_hidx_header(100);
+        let written_mirror = HidxDiskMirrorState {
+            volume_id: key.volume_id.clone(),
+            camera: key.camera.clone(),
+            hour_key: key.hour_key.clone(),
+            hour_path: "/tmp/test/cam/2026/06/26/14".to_string(),
+            hidx_path: "/tmp/test/cam/2026/06/26/14/.hour_index.hidx".to_string(),
+            generation: written_header.generation,
+            header: written_header.clone(),
+            segments: Arc::new(HashMap::new()),
+            bytes: 0,
+            loaded_at_ms: 0,
+            updated_ms: 0,
+            expires_at_ms: TTL_INFINITY_MS,
+            is_head: false,
+        };
+
+        // The hour is owned by a NEWER pass (take stamp 5_000); a stale pass
+        // acks with its old token 4_000: flags must stay, the disk becomes
+        // contested and the header must NOT be installed.
+        let mut hour = test_dirty_hidx_hour(&key.volume_id, &key.camera, &key.hour_key, 1_000);
+        hour.disk_baseline = DiskBaselineState::Present;
+        hour.disk_header = Some(test_hidx_header(99));
+        hour.disk_generation = 99;
+        hour.hidx_syncing = true;
+        hour.hidx_syncing_since_ms = 5_000;
+        hour.hidx_updated_while_sync = false;
+        test_insert_hidx_hour(&key, hour.clone());
+
+        mark_hidx_materialized_detached(
+            key.clone(),
+            4_000,
+            HidxMaterializedOutput {
+                header: written_header.clone(),
+                written_mirror: written_mirror.clone(),
+            },
+            |_hour, _updated_while_sync| {},
+        );
+
+        {
+            let hour = test_hidx_hour(&key).unwrap();
+            assert!(hour.hidx_syncing);
+            assert_eq!(hour.hidx_syncing_since_ms, 5_000);
+            assert!(hour.hidx_updated_while_sync);
+            assert!(hour.hidx_disk_contested);
+            assert_eq!(hour.disk_generation, 99);
+            assert!(hour.dirty_hidx);
+        }
+
+        // The owner's ack then consumes the contest: it must not trust its
+        // own write either — baseline poisoned, hour stays dirty.
+        mark_hidx_materialized_detached(
+            key.clone(),
+            5_000,
+            HidxMaterializedOutput {
+                header: written_header.clone(),
+                written_mirror: written_mirror.clone(),
+            },
+            |_hour, _updated_while_sync| {},
+        );
+
+        {
+            let hour = test_hidx_hour(&key).unwrap();
+            assert!(!hour.hidx_syncing);
+            assert!(!hour.hidx_disk_contested);
+            assert!(matches!(hour.disk_baseline, DiskBaselineState::Unknown));
+            assert!(hour.disk_header.is_none());
+            assert!(hour.disk_mirror.is_none());
+            assert!(hour.dirty_hidx);
+            assert!(!hour.disk_synced);
+        }
+
+        // A stale ack landing AFTER the rescuer already finished must poison
+        // the baseline immediately (no one left to consume a contest flag).
+        let mut finished = test_dirty_hidx_hour(&key.volume_id, &key.camera, &key.hour_key, 2_000);
+        finished.dirty_hidx = false;
+        finished.disk_synced = true;
+        finished.disk_baseline = DiskBaselineState::Present;
+        finished.disk_header = Some(test_hidx_header(101));
+        finished.hidx_syncing = false;
+        test_insert_hidx_hour(&key, finished);
+
+        mark_hidx_materialized_detached(
+            key.clone(),
+            4_000,
+            HidxMaterializedOutput {
+                header: written_header,
+                written_mirror,
+            },
+            |_hour, _updated_while_sync| {},
+        );
+
+        let hour = test_hidx_hour(&key).unwrap();
+        assert!(matches!(hour.disk_baseline, DiskBaselineState::Unknown));
+        assert!(hour.disk_header.is_none());
+        assert!(hour.dirty_hidx);
+        assert!(!hour.disk_synced);
+    }
+
+    #[test]
+    fn hidx_reclaim_job_ownership_refreshes_stamp_and_rejects_stale() {
+        let _guard = ACTUAL_INDEX_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let suffix = next_generation();
+        let key = HourKey {
+            volume_id: format!("test-volume-{suffix}"),
+            camera: format!("test-camera-{suffix}"),
+            hour_key: "2026/06/26/15".to_string(),
+        };
+        let mut hour = test_dirty_hidx_hour(&key.volume_id, &key.camera, &key.hour_key, 1_000);
+        hour.hidx_syncing = true;
+        hour.hidx_syncing_since_ms = 5_000;
+        test_insert_hidx_hour(&key, hour);
+
+        assert!(hidx_reclaim_job_ownership(&key, 4_000).is_none());
+        let refreshed = hidx_reclaim_job_ownership(&key, 5_000).expect("owner reclaims");
+        assert!(refreshed >= 5_000);
+        let hour = test_hidx_hour(&key).unwrap();
+        assert_eq!(hour.hidx_syncing_since_ms, refreshed);
+
+        // Once the pass is done (flag dropped), nothing can be reclaimed.
+        HIDX_STATE.with_existing_entry_mut(&key, |hour| {
+            hour.hidx_syncing = false;
+        });
+        assert!(hidx_reclaim_job_ownership(&key, refreshed).is_none());
+    }
+
+    #[test]
     fn hidx_materialized_ack_uses_sync_flag_for_mirror_decision() {
         let _guard = ACTUAL_INDEX_STATE_TEST_LOCK
             .lock()
@@ -14309,6 +14743,7 @@ mod tests {
 
         mark_hidx_materialized_detached(
             key.clone(),
+            0,
             HidxMaterializedOutput {
                 header: written_header.clone(),
                 written_mirror: written_mirror.clone(),
@@ -14336,6 +14771,7 @@ mod tests {
 
         mark_hidx_materialized_detached(
             key.clone(),
+            0,
             HidxMaterializedOutput {
                 header: written_header,
                 written_mirror: written_mirror.clone(),
@@ -14382,6 +14818,7 @@ mod tests {
             updated_while_materializing: true,
             materializing: false,
             materializing_since_ms: 0,
+            cidx_disk_contested: false,
             evicted: false,
             disk_generation: 42,
             disk_header: Some(crate::cidx_empty_header()),
@@ -14456,6 +14893,7 @@ mod tests {
                     updated_while_materializing: true,
                     materializing: false,
                     materializing_since_ms: 0,
+                    cidx_disk_contested: false,
                     evicted: false,
                     disk_generation: 42,
                     disk_header: Some(crate::cidx_empty_header()),
@@ -14535,6 +14973,7 @@ mod tests {
                 updated_while_materializing: true,
                 materializing: false,
                 materializing_since_ms: 0,
+                cidx_disk_contested: false,
                 evicted: false,
                 disk_generation: 1,
                 disk_header: Some(crate::cidx_empty_header()),
@@ -14756,6 +15195,7 @@ mod tests {
             disk_synced: false,
             hidx_syncing: false,
             hidx_syncing_since_ms: 0,
+            hidx_disk_contested: false,
             hidx_updated_while_sync: false,
             disk_baseline: DiskBaselineState::Present,
             last_materialized_at_ms: 0,
@@ -14837,6 +15277,7 @@ mod tests {
             disk_synced: true,
             hidx_syncing: false,
             hidx_syncing_since_ms: 0,
+            hidx_disk_contested: false,
             hidx_updated_while_sync: false,
             disk_baseline: DiskBaselineState::Present,
             last_materialized_at_ms: 0,
@@ -14916,6 +15357,7 @@ mod tests {
                 updated_while_materializing: false,
                 materializing: false,
                 materializing_since_ms: 0,
+                cidx_disk_contested: false,
                 evicted: false,
                 disk_generation: 42,
                 disk_header: Some(header),
@@ -14971,6 +15413,7 @@ mod tests {
             updated_while_materializing: false,
             materializing: false,
             materializing_since_ms: 0,
+            cidx_disk_contested: false,
             evicted: false,
             disk_generation: 0,
             disk_header: None,
@@ -15044,6 +15487,7 @@ mod tests {
             updated_while_materializing: false,
             materializing: false,
             materializing_since_ms: 0,
+            cidx_disk_contested: false,
             evicted: false,
             disk_generation: 0,
             disk_header: None,
@@ -15144,6 +15588,7 @@ mod tests {
             updated_while_materializing: false,
             materializing: false,
             materializing_since_ms: 0,
+            cidx_disk_contested: false,
             evicted: false,
             disk_generation: 0,
             disk_header: None,
@@ -15195,6 +15640,7 @@ mod tests {
             disk_synced: true,
             hidx_syncing: false,
             hidx_syncing_since_ms: 0,
+            hidx_disk_contested: false,
             hidx_updated_while_sync: false,
             disk_baseline: DiskBaselineState::Present,
             last_materialized_at_ms: 0,
@@ -15424,6 +15870,7 @@ mod tests {
                 updated_while_materializing: true,
                 materializing: false,
                 materializing_since_ms: 0,
+                cidx_disk_contested: false,
                 evicted: false,
                 disk_generation: 0,
                 disk_header: None,
@@ -15538,6 +15985,7 @@ mod tests {
             disk_synced: true,
             hidx_syncing: false,
             hidx_syncing_since_ms: 0,
+            hidx_disk_contested: false,
             hidx_updated_while_sync: false,
             disk_baseline: DiskBaselineState::Present,
             last_materialized_at_ms: 0,
@@ -15567,6 +16015,7 @@ mod tests {
                 updated_while_materializing: false,
                 materializing: false,
                 materializing_since_ms: 0,
+                cidx_disk_contested: false,
                 evicted: false,
                 disk_generation: 42,
                 disk_header: Some(crate::cidx_empty_header()),
