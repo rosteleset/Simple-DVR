@@ -6848,6 +6848,11 @@ fn cidx_materialize_pending(limit: u64) -> CidxMaterializeResult {
         let Some((camera, mirror)) = snapshot else {
             continue;
         };
+        if !camera.dirty_cidx {
+            // The take did not stamp (already clean): running the job would
+            // ack with a leftover token and count a phantom stale ack.
+            continue;
+        }
 
         match cidx_materialize_job(&key, &camera, mirror.as_ref()) {
             Ok(Some(job)) => jobs.push(job),
@@ -7628,14 +7633,22 @@ fn mark_cidx_materialized_job(job: &CidxMaterializeJob, result: CidxPatchResult)
     let ((acked, requeue_now), lock_wait_ms) =
         with_actual_ownership_measured(vec![key.clone()], Vec::new(), || {
             let Some(entry) = CIDX_STATE.entry(&key) else {
+                // See the HIDX detached ack: evicted mid-flight, count only.
+                CIDX_COUNTERS
+                    .materializer_stale_acks
+                    .fetch_add(1, Ordering::Relaxed);
                 return (false, false);
             };
             let mut camera_state = entry.lock().unwrap();
 
             if !cidx_camera_owned_by(&camera_state, job.take_token_ms) {
                 // Rescued away mid-patch: our in-place block writes raced the
-                // rescuing pass's with unknown ordering.
-                return (false, note_stale_cidx_disk_write(&mut camera_state));
+                // rescuing pass's with unknown ordering. The write itself
+                // landed and the episode is fully handled — acked=true keeps
+                // the caller from reporting a phantom ack_failed failure
+                // (acked=false means the entry vanished, as before the token
+                // protocol).
+                return (true, note_stale_cidx_disk_write(&mut camera_state));
             }
             if camera_state.cidx_disk_contested {
                 poison_cidx_disk_baseline(&mut camera_state);
@@ -7645,7 +7658,7 @@ fn mark_cidx_materialized_job(job: &CidxMaterializeJob, result: CidxPatchResult)
                 CIDX_COUNTERS
                     .materializer_acks
                     .fetch_add(1, Ordering::Relaxed);
-                return (false, true);
+                return (true, true);
             }
 
             // tmp_copy -> disk: what the write left on disk is exactly the previous mirror
@@ -8330,6 +8343,13 @@ where
     let (should_requeue, lock_wait_ms) =
         with_actual_ownership_measured(Vec::new(), vec![key.clone()], || {
             let Some(entry) = HIDX_STATE.entry(&key) else {
+                // The entry was evicted while our write was in flight: the
+                // contest cannot be recorded against state anymore, only
+                // counted. The rescue-window eviction hold makes this need a
+                // pass stalled past the window twice over.
+                HIDX_COUNTERS
+                    .materializer_stale_acks
+                    .fetch_add(1, Ordering::Relaxed);
                 return false;
             };
             let mut hour_guard = entry.lock().unwrap();
@@ -10065,6 +10085,16 @@ fn install_loaded_hidx_hour(
             for (segment_id, segment) in existing.segments.iter() {
                 if segment.hidx_seq == 0 || segment.status != SegmentStatus::Present {
                     Arc::make_mut(&mut hour.segments).insert(segment_id.clone(), segment.clone());
+                } else if !hour.segments.contains_key(segment_id) {
+                    // A seq'd Present segment the file on disk does NOT hold:
+                    // possible after a contested stale write replaced a newer
+                    // file (baseline was poisoned to Unknown). The seq encodes
+                    // a record position that no longer exists — reset it so
+                    // the next materialization re-appends the segment against
+                    // the reloaded baseline instead of silently dropping it.
+                    let mut recovered = segment.clone();
+                    recovered.hidx_seq = 0;
+                    Arc::make_mut(&mut hour.segments).insert(segment_id.clone(), recovered);
                 }
             }
             assign_missing_hidx_seq(&mut hour, now);
@@ -12126,6 +12156,18 @@ fn hidx_materializer_stats<'a>(
             HIDX_COUNTERS.materializer_writes.load(Ordering::Relaxed),
         )?
         .map_put(
+            "staleAcks",
+            HIDX_COUNTERS
+                .materializer_stale_acks
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "staleJobs",
+            HIDX_COUNTERS
+                .materializer_stale_jobs
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
             "skippedNonPrefix",
             HIDX_COUNTERS
                 .materializer_skipped_non_prefix
@@ -12309,6 +12351,18 @@ fn cidx_materializer_stats<'a>(
         .map_put(
             "failures",
             CIDX_COUNTERS.materializer_failures.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "staleAcks",
+            CIDX_COUNTERS
+                .materializer_stale_acks
+                .load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "staleJobs",
+            CIDX_COUNTERS
+                .materializer_stale_jobs
+                .load(Ordering::Relaxed),
         )?
         .map_put(
             "missingPath",
@@ -13176,10 +13230,11 @@ fn combined_cache_limit(primary: u64, secondary: u64) -> u64 {
 }
 
 fn evict_one_cidx_camera_pair() -> Option<(u64, u64)> {
+    let now = now_ms();
     let mut best: Option<(i64, i64, CameraKey)> = None;
     for (camera_key, entry) in CIDX_STATE.snapshot() {
         let camera = entry.lock().unwrap();
-        if !cidx_camera_pair_evictable(&camera) {
+        if !cidx_camera_pair_evictable(&camera, now) {
             continue;
         }
         let rank = (camera.expires_at_ms, camera.updated_ms);
@@ -13216,7 +13271,7 @@ fn evict_one_cidx_camera_pair() -> Option<(u64, u64)> {
     // Atomic re-check + removal: the evictability predicate is verified under the entry
     // lock together with the tombstone, so a commit dirtying the camera after the scan
     // makes the removal a no-op instead of discarding its update.
-    if CIDX_STATE.remove_if(&camera_key, cidx_camera_pair_evictable) {
+    if CIDX_STATE.remove_if(&camera_key, |camera| cidx_camera_pair_evictable(camera, now)) {
         Some(estimate.unwrap_or((0, 0)))
     } else {
         // Stopped being evictable mid-flight: report zero progress so the caller stops
@@ -13265,8 +13320,12 @@ fn prune_empty_clean_camera(camera_key: &CameraKey) {
     });
 }
 
-fn hidx_actual_clean_evictable(hour: &ActualHourState) -> bool {
+fn hidx_actual_clean_evictable(hour: &ActualHourState, now: i64) -> bool {
+    // Keep entries whose last take is inside the rescue window: a rescued-away
+    // pass may still complete a disk write, and only a live entry can record
+    // the contest (an ack against a pruned entry is silently unverifiable).
     !hour.dirty_hidx
+        && now.saturating_sub(hour.hidx_syncing_since_ms) >= ACTUAL_INDEX_INFLIGHT_RESCUE_MS
         && hour
             .segments
             .values()
@@ -13278,11 +13337,14 @@ fn hidx_disk_mirror_pair_evictable(
     mirror: &HidxDiskMirrorState,
     now: i64,
 ) -> bool {
-    (!mirror.is_head || is_expired(mirror.expires_at_ms, now)) && hidx_actual_clean_evictable(hour)
+    (!mirror.is_head || is_expired(mirror.expires_at_ms, now))
+        && hidx_actual_clean_evictable(hour, now)
 }
 
-fn cidx_camera_pair_evictable(camera: &ActualCameraState) -> bool {
+fn cidx_camera_pair_evictable(camera: &ActualCameraState, now: i64) -> bool {
+    // Same rescue-window hold as hidx_actual_clean_evictable.
     !camera.dirty_cidx
+        && now.saturating_sub(camera.materializing_since_ms) >= ACTUAL_INDEX_INFLIGHT_RESCUE_MS
 }
 
 fn cidx_summary_evictable(
@@ -13338,13 +13400,13 @@ fn maybe_prune_state(now: i64) {
 }
 
 fn hidx_actual_head_expired(hour: &ActualHourState, now: i64) -> bool {
-    hour.is_head && is_expired(hour.expires_at_ms, now) && hidx_actual_clean_evictable(hour)
+    hour.is_head && is_expired(hour.expires_at_ms, now) && hidx_actual_clean_evictable(hour, now)
 }
 
 fn prune_cidx_disk_mirror(now: i64) {
     for (key, _entry) in CIDX_STATE.snapshot() {
         CIDX_STATE.remove_if(&key, |camera| {
-            !camera.dirty_cidx
+            cidx_camera_pair_evictable(camera, now)
                 && camera
                     .disk_mirror
                     .as_ref()
@@ -13699,6 +13761,9 @@ mod tests {
 
     #[test]
     fn disk_live_buffer_delete_done_compacts_actual_segment() {
+        let _guard = ACTUAL_INDEX_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let volume_id = "live-buffer-disk:test".to_string();
         let camera = format!("test-disk-live-buffer-{}", now_ms());
         let old_hour_key = "2026/06/29/14".to_string();
@@ -14666,6 +14731,8 @@ mod tests {
         assert!(hour.disk_header.is_none());
         assert!(hour.dirty_hidx);
         assert!(!hour.disk_synced);
+
+        remove_hidx_actual_and_mirror(&key);
     }
 
     #[test]
@@ -14695,6 +14762,8 @@ mod tests {
             hour.hidx_syncing = false;
         });
         assert!(hidx_reclaim_job_ownership(&key, refreshed).is_none());
+
+        remove_hidx_actual_and_mirror(&key);
     }
 
     #[test]
@@ -15327,6 +15396,9 @@ mod tests {
 
     #[test]
     fn synced_cidx_actual_creates_disk_mirror_only_on_mutation() {
+        let _guard = ACTUAL_INDEX_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let suffix = next_generation();
         let key = CameraKey {
             volume_id: format!("test-volume-{suffix}"),
@@ -15719,6 +15791,9 @@ mod tests {
 
     #[test]
     fn whole_hour_delete_marks_hidx_absent_and_cidx_materializable() {
+        let _guard = ACTUAL_INDEX_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let suffix = next_generation();
         let volume_id = format!("test-volume-{suffix}");
         let camera = format!("test-camera-{suffix}");
