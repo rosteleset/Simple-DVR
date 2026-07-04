@@ -13454,11 +13454,13 @@ mod tests {
         enqueue_hidx_materialization_for_key(&middle);
         enqueue_hidx_materialization_for_key(&newest);
 
-        let selected = hidx_dirty_hour_keys_by_oldest_dirty(usize::MAX);
-        assert_eq!(
-            selected,
-            vec![oldest.clone(), middle.clone(), newest.clone()]
-        );
+        // The queue is global and concurrent tests enqueue without the test lock: keep
+        // only THIS test's keys before asserting the order.
+        let ours: Vec<_> = hidx_dirty_hour_keys_by_oldest_dirty(usize::MAX)
+            .into_iter()
+            .filter(|key| *key == oldest || *key == middle || *key == newest)
+            .collect();
+        assert_eq!(ours, vec![oldest.clone(), middle.clone(), newest.clone()]);
         remove_hidx_actual_and_mirror(&oldest);
         remove_hidx_actual_and_mirror(&middle);
         remove_hidx_actual_and_mirror(&newest);
@@ -13486,7 +13488,11 @@ mod tests {
         enqueue_hidx_materialization_entry(&key, &entry, 999);
         enqueue_hidx_materialization_entry(&key, &entry, 1_000);
 
-        assert_eq!(hidx_dirty_hour_keys_from_queue(1), vec![key.clone()]);
+        let ours: Vec<_> = hidx_dirty_hour_keys_from_queue(usize::MAX)
+            .into_iter()
+            .filter(|candidate| *candidate == key)
+            .collect();
+        assert_eq!(ours, vec![key.clone()]);
 
         remove_hidx_actual_and_mirror(&key);
         drain_materialization_queues_for_tests();
@@ -13514,9 +13520,12 @@ mod tests {
         test_insert_hidx_hour(&key, hour);
         enqueue_hidx_materialization_for_key(&key);
 
-        let selected = hidx_dirty_hour_keys_by_oldest_dirty(usize::MAX);
+        let ours: Vec<_> = hidx_dirty_hour_keys_by_oldest_dirty(usize::MAX)
+            .into_iter()
+            .filter(|candidate| *candidate == key)
+            .collect();
         assert_eq!(
-            selected,
+            ours,
             vec![key.clone()],
             "unknown-baseline dirty hour must be a materialization candidate once enqueued"
         );
@@ -14022,6 +14031,9 @@ mod tests {
                 .expect("hidx disk mirror baseline");
             hour.disk_mirror = Some(mirror);
             test_insert_hidx_hour(&key, hour);
+            // Queue-based candidate selection (179bd5a1) sees only enqueued events; a
+            // direct map insert alone is invisible to the materializer.
+            enqueue_hidx_materialization_for_key(&key);
             enqueue_hidx_materialization_for_key(&key);
             test_insert_cidx_camera(
                 &camera_key,
@@ -14385,10 +14397,11 @@ mod tests {
         enqueue_cidx_materialization_entry(&key, &entry, 999);
         enqueue_cidx_materialization_entry(&key, &entry, 1_000);
 
-        assert_eq!(
-            cidx_materializable_camera_keys_from_queue(1),
-            vec![key.clone()]
-        );
+        let ours: Vec<_> = cidx_materializable_camera_keys_from_queue(usize::MAX)
+            .into_iter()
+            .filter(|candidate| *candidate == key)
+            .collect();
+        assert_eq!(ours, vec![key.clone()]);
 
         remove_cidx_actual_and_mirror(&key);
         drain_materialization_queues_for_tests();
