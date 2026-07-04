@@ -1820,7 +1820,7 @@ fn write_camera_catalog_snapshot(snapshot: &PidxCameraCatalogSnapshot) -> Result
         Some(body) => {
             // Preview-index disk IO goes through the native gateway (background class)
             // so it cannot compete invisibly with segment writes on the same disks.
-            let _io_permit = crate::NATIVE_IO_GATEWAY.acquire(
+            let _io_permit = crate::native_io_gateway_bounded_acquire(
                 crate::NativeIoGatewayClass::RepairBackground,
                 &snapshot.volume_id,
                 body.len(),
@@ -2173,7 +2173,7 @@ fn prepare_day_snapshot(key: &DayKey, day: &PidxDayState) -> Result<PidxPrepared
 fn write_prepared_snapshot(snapshot: &PidxPreparedSnapshot, volume_id: &str) -> Result<(), String> {
     match &snapshot.body {
         Some(body) => {
-            let _io_permit = crate::NATIVE_IO_GATEWAY.acquire(
+            let _io_permit = crate::native_io_gateway_bounded_acquire(
                 crate::NativeIoGatewayClass::RepairBackground,
                 volume_id,
                 body.len(),
@@ -2203,10 +2203,11 @@ fn write_prepared_snapshot(snapshot: &PidxPreparedSnapshot, volume_id: &str) -> 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pidx_read_permit(volume_id: &str) -> crate::NativeIoGatewayPermit<'static> {
+fn pidx_read_permit(volume_id: &str) -> Option<crate::NativeIoGatewayPermit<'static>> {
     // PIDX baseline reads are governed like the HIDX/CIDX cold-loads (IndexRead): preview
-    // read/planner paths used to hit cold volumes invisibly.
-    crate::NATIVE_IO_GATEWAY.acquire(
+    // read/planner paths used to hit cold volumes invisibly. NIF-reachable, so
+    // the wait is bounded (fail-open on timeout).
+    crate::native_io_gateway_bounded_acquire(
         crate::NativeIoGatewayClass::IndexRead,
         volume_id,
         1,
@@ -2815,7 +2816,7 @@ fn legacy_preview_camera_read_paths(
 }
 
 fn relocate_legacy_camera_pidx_for_migration(path: &str) -> Option<String> {
-    let _io_permit = crate::NATIVE_IO_GATEWAY.acquire(
+    let _io_permit = crate::native_io_gateway_bounded_acquire(
         crate::NativeIoGatewayClass::RepairBackground,
         "",
         1,
@@ -2887,7 +2888,7 @@ fn load_legacy_camera_term_summaries(
     path: &str,
     writer_id: &str,
 ) -> Result<HashMap<String, PreviewHourSummary>, String> {
-    let _io_permit = crate::NATIVE_IO_GATEWAY.acquire(
+    let _io_permit = crate::native_io_gateway_bounded_acquire(
         crate::NativeIoGatewayClass::RepairBackground,
         "",
         1,
@@ -3005,7 +3006,7 @@ fn load_legacy_hour_term_previews(
     volume_root: &str,
     camera: &str,
 ) -> Result<Vec<PreviewEntry>, String> {
-    let _io_permit = crate::NATIVE_IO_GATEWAY.acquire(
+    let _io_permit = crate::native_io_gateway_bounded_acquire(
         crate::NativeIoGatewayClass::RepairBackground,
         "",
         1,
@@ -3198,7 +3199,7 @@ fn load_legacy_pidx_record_terms<'a>(
     path: &str,
     kind_id: u8,
 ) -> Result<(LegacyPidxHeader, Vec<Term<'a>>, u64), String> {
-    let _io_permit = crate::NATIVE_IO_GATEWAY.acquire(
+    let _io_permit = crate::native_io_gateway_bounded_acquire(
         crate::NativeIoGatewayClass::RepairBackground,
         "",
         1,

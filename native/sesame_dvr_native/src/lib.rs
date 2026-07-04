@@ -183,6 +183,8 @@ const NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_ENV: &str =
     "SESAME_DVR_NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT";
 const NATIVE_IO_GATEWAY_PREVIEW_JPEG_WEIGHT_ENV: &str =
     "SESAME_DVR_NATIVE_IO_GATEWAY_PREVIEW_JPEG_WEIGHT";
+const NATIVE_IO_GATEWAY_BOUNDED_ACQUIRE_TIMEOUT_MS_ENV: &str =
+    "SESAME_DVR_NATIVE_IO_GATEWAY_BOUNDED_ACQUIRE_TIMEOUT_MS";
 const NATIVE_IO_GATEWAY_GLOBAL_MAX_ACTIVE_DEFAULT: usize = 256;
 const NATIVE_IO_GATEWAY_VOLUME_MAX_ACTIVE_DEFAULT: usize = 32;
 const NATIVE_IO_GATEWAY_GLOBAL_MAX_QUEUED_DEFAULT: usize = 0;
@@ -192,6 +194,7 @@ const NATIVE_IO_GATEWAY_VOLUME_MAX_QUEUED_BYTES_DEFAULT: usize = 0;
 const NATIVE_IO_GATEWAY_GLOBAL_MAX_INFLIGHT_BYTES_DEFAULT: usize = 64 * 1024 * 1024;
 const NATIVE_IO_GATEWAY_VOLUME_MAX_INFLIGHT_BYTES_DEFAULT: usize = 8 * 1024 * 1024;
 const NATIVE_IO_GATEWAY_ARCHIVE_WRITE_ACQUIRE_TIMEOUT_MS_DEFAULT: u64 = 0;
+const NATIVE_IO_GATEWAY_BOUNDED_ACQUIRE_TIMEOUT_MS_DEFAULT: u64 = 15_000;
 const NATIVE_IO_GATEWAY_ARCHIVE_WRITE_WEIGHT_DEFAULT: usize = 16;
 const NATIVE_IO_GATEWAY_ARCHIVE_COMMIT_WEIGHT_DEFAULT: usize = 4;
 const NATIVE_IO_GATEWAY_INDEX_WRITE_WEIGHT_DEFAULT: usize = 3;
@@ -322,6 +325,21 @@ static DIRECT_ARCHIVE_WRITEBACK_PIPELINE_ENABLED: AtomicBool = AtomicBool::new(f
 static DIRECT_ARCHIVE_WRITEBACK_CHUNK_BYTES: AtomicU64 =
     AtomicU64::new(DIRECT_ARCHIVE_WRITEBACK_CHUNK_BYTES_DEFAULT);
 static NATIVE_IO_GATEWAY: Lazy<NativeIoGateway> = Lazy::new(NativeIoGateway::new);
+// Wait bound for gateway acquires on paths reachable from NIF context. An
+// unbounded Condvar park there wedges BEAM (dirty) scheduler threads for as
+// long as one saturated disk holds the class full — enough parked NIFs and
+// the whole scheduler pool is gone, stalling IO for every healthy volume
+// too. Bounded waiters that time out proceed WITHOUT a permit (fail-open,
+// counted below): after this long a wait the system is already in incident
+// mode and finishing the operation beats amplifying the stall. 0 disables
+// the bound (legacy unbounded behavior).
+static NATIVE_IO_GATEWAY_BOUNDED_ACQUIRE_TIMEOUT_MS: Lazy<u64> = Lazy::new(|| {
+    env_u64(
+        NATIVE_IO_GATEWAY_BOUNDED_ACQUIRE_TIMEOUT_MS_ENV,
+        NATIVE_IO_GATEWAY_BOUNDED_ACQUIRE_TIMEOUT_MS_DEFAULT,
+    )
+});
+static NATIVE_IO_GATEWAY_BOUNDED_ACQUIRE_TIMEOUTS: AtomicU64 = AtomicU64::new(0);
 // Volume-id -> physical-device mapping for the gateway ledger. Per-volume caps
 // model what one physical disk can absorb, so two configured volumes that end
 // up on the same device (lost mount falling back to the root disk, nested
@@ -665,6 +683,53 @@ fn native_io_gateway_volume_display_names() -> HashMap<String, String> {
             (bucket_key, ids.join("+"))
         })
         .collect()
+}
+
+// Bounded gateway acquire for NIF-reachable paths (see the timeout static).
+// Returns None on timeout: the caller proceeds ungated. Native-thread-only
+// paths (ingest writers, close/flush, archive mkdir) keep the unbounded
+// acquire on purpose — blocking THERE is the ingest backpressure itself.
+fn native_io_gateway_bounded_acquire(
+    class: NativeIoGatewayClass,
+    volume_id: &str,
+    bytes: usize,
+    stats: *const IngestStats,
+) -> Option<NativeIoGatewayPermit<'static>> {
+    native_io_gateway_bounded_acquire_with(
+        &NATIVE_IO_GATEWAY,
+        class,
+        volume_id,
+        bytes,
+        stats,
+        *NATIVE_IO_GATEWAY_BOUNDED_ACQUIRE_TIMEOUT_MS,
+    )
+}
+
+fn native_io_gateway_bounded_acquire_with<'a>(
+    gateway: &'a NativeIoGateway,
+    class: NativeIoGatewayClass,
+    volume_id: &str,
+    bytes: usize,
+    stats: *const IngestStats,
+    timeout_ms: u64,
+) -> Option<NativeIoGatewayPermit<'a>> {
+    if timeout_ms == 0 {
+        return Some(gateway.acquire(class, volume_id, bytes, stats));
+    }
+
+    match gateway.acquire_with_timeout(
+        class,
+        volume_id,
+        bytes,
+        stats,
+        Duration::from_millis(timeout_ms),
+    ) {
+        Some(permit) => Some(permit),
+        None => {
+            NATIVE_IO_GATEWAY_BOUNDED_ACQUIRE_TIMEOUTS.fetch_add(1, Ordering::Relaxed);
+            None
+        }
+    }
 }
 
 struct NativeIoGateway {
@@ -3955,7 +4020,7 @@ pub(crate) fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPat
     let mut header = match request.disk_header {
         Some(header) => header,
         None => {
-            let _read_permit = NATIVE_IO_GATEWAY.acquire(
+            let _read_permit = native_io_gateway_bounded_acquire(
                 NativeIoGatewayClass::IndexRead,
                 &request._volume_id,
                 CIDX_HEADER_SIZE,
@@ -4055,7 +4120,7 @@ pub(crate) fn cidx_patch_one_owned(request: CidxNativeRequest) -> Result<CidxPat
     // Materializer disk IO goes through the native gateway (IndexWrite) so cidx patch
     // bursts appear in the ledger that arbitrates segment writes instead of saturating
     // the disks invisibly (the burst engine used to bypass all governance).
-    let _io_permit = NATIVE_IO_GATEWAY.acquire(
+    let _io_permit = native_io_gateway_bounded_acquire(
         NativeIoGatewayClass::IndexWrite,
         &request._volume_id,
         header_payload.len().saturating_add(
@@ -4220,7 +4285,7 @@ pub(crate) fn cidx_load_snapshot(
 ) -> Result<Option<CidxSnapshot>, String> {
     // Baseline cold-load reads go through the gateway (IndexRead) like every other disk
     // touch: after a restart hundreds of these can queue at once on cold caches.
-    let _io_permit = NATIVE_IO_GATEWAY.acquire(
+    let _io_permit = native_io_gateway_bounded_acquire(
         NativeIoGatewayClass::IndexRead,
         volume_id,
         CIDX_HEADER_SIZE,
@@ -8507,6 +8572,14 @@ fn nif_native_io_gateway_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
             "globalArchiveWriteWaiters",
             state.global_archive_write_waiters as u64,
         )?
+        .map_put(
+            "boundedAcquireTimeoutMs",
+            *NATIVE_IO_GATEWAY_BOUNDED_ACQUIRE_TIMEOUT_MS,
+        )?
+        .map_put(
+            "boundedAcquireTimeouts",
+            NATIVE_IO_GATEWAY_BOUNDED_ACQUIRE_TIMEOUTS.load(Ordering::Relaxed),
+        )?
         .map_put("phaseWindowMs", native_io_gateway_phase_window_ms())?
         .map_put(
             "phaseBucketCount",
@@ -8850,7 +8923,7 @@ fn actual_segment_commit_context_from_term(
     term.decode()
 }
 
-#[rustler::nif]
+#[rustler::nif(schedule = "DirtyIo")]
 fn nif_actual_index_hidx_hour_snapshot<'a>(
     env: Env<'a>,
     volume_id: String,
@@ -9121,7 +9194,7 @@ fn nif_actual_index_cidx_restore_entries(
     actual_index_state::cidx_restore_entries(entries)
 }
 
-#[rustler::nif]
+#[rustler::nif(schedule = "DirtyIo")]
 fn nif_actual_index_cidx_camera_snapshot<'a>(
     env: Env<'a>,
     volume_id: String,
@@ -13495,7 +13568,7 @@ fn segment_commit_to_actual(
     if final_bytes == 0 {
         // Rare fallback stat (callers normally pass the size). ArchiveCommit keeps the
         // commit path exempt from lower-class queues while still visible in the ledger.
-        let _io_permit = NATIVE_IO_GATEWAY.acquire(
+        let _io_permit = native_io_gateway_bounded_acquire(
             NativeIoGatewayClass::ArchiveCommit,
             &volume_id,
             1,
@@ -14899,7 +14972,7 @@ fn nif_export_jpeg<'a>(
         return Ok((atoms::error(), e.clone()).encode(env));
     }
 
-    let _io_permit = NATIVE_IO_GATEWAY.acquire(
+    let _io_permit = native_io_gateway_bounded_acquire(
         NativeIoGatewayClass::PreviewJpeg,
         "",
         NATIVE_IO_GATEWAY_PREVIEW_WRITE_BYTES_MIN,
@@ -20010,7 +20083,7 @@ fn native_io_gateway_preview_write_bytes(source_segment_path: &str) -> usize {
 fn preview_archive_write_gateway_permit(
     volume_id: &str,
     source_segment_path: &str,
-) -> NativeIoGatewayPermit<'static> {
+) -> Option<NativeIoGatewayPermit<'static>> {
     preview_file_gateway_permit("mp4", volume_id, source_segment_path)
 }
 
@@ -20018,13 +20091,15 @@ fn preview_file_gateway_permit(
     format: &str,
     volume_id: &str,
     source_segment_path: &str,
-) -> NativeIoGatewayPermit<'static> {
+) -> Option<NativeIoGatewayPermit<'static>> {
     let class = match format {
         "jpg" => NativeIoGatewayClass::PreviewJpeg,
         _other => NativeIoGatewayClass::ArchiveWrite,
     };
 
-    NATIVE_IO_GATEWAY.acquire(
+    // Reachable both from NIF export paths and ingest preview generation;
+    // bounded (fail-open) keeps the NIF side from wedging a scheduler.
+    native_io_gateway_bounded_acquire(
         class,
         volume_id,
         native_io_gateway_preview_write_bytes(source_segment_path),
@@ -27487,6 +27562,76 @@ mod tests {
             .unwrap()
             .volumes
             .contains_key("dev:test-prune-new"));
+
+        native_io_gateway_store_config(native_io_gateway_env_config());
+        NATIVE_IO_GATEWAY_CONFIG_CALLS.store(0, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn native_io_gateway_bounded_acquire_times_out_and_counts_when_saturated() {
+        let _guard = NATIVE_IO_GATEWAY_TEST_LOCK.lock().unwrap();
+        let gateway = NativeIoGateway::new();
+        let mut config = native_io_gateway_test_config();
+        config.global_max_active = 1;
+        config.volume_max_active = 1;
+        config.global_max_queued = 8;
+        config.volume_max_queued = 8;
+        native_io_gateway_store_config(config);
+        NATIVE_IO_GATEWAY_CONFIG_CALLS.store(1, Ordering::Relaxed);
+
+        // Free capacity: bounded acquire grants immediately.
+        let first = native_io_gateway_bounded_acquire_with(
+            &gateway,
+            NativeIoGatewayClass::IndexWrite,
+            "stdev-bounded",
+            1,
+            ptr::null(),
+            50,
+        )
+        .expect("bounded acquire with free capacity");
+
+        // Saturated: bounded acquire returns None after ~timeout and counts it.
+        let timeouts_before = NATIVE_IO_GATEWAY_BOUNDED_ACQUIRE_TIMEOUTS.load(Ordering::Relaxed);
+        let started = Instant::now();
+        let second = native_io_gateway_bounded_acquire_with(
+            &gateway,
+            NativeIoGatewayClass::IndexWrite,
+            "stdev-bounded",
+            1,
+            ptr::null(),
+            50,
+        );
+        assert!(second.is_none());
+        assert!(started.elapsed() >= Duration::from_millis(45));
+        assert_eq!(
+            NATIVE_IO_GATEWAY_BOUNDED_ACQUIRE_TIMEOUTS.load(Ordering::Relaxed),
+            timeouts_before + 1
+        );
+
+        // The timed-out waiter must not leave queue accounting behind.
+        {
+            let state = gateway.state.lock().unwrap();
+            assert_eq!(state.global_queued, 0);
+            assert_eq!(
+                state
+                    .volumes
+                    .get("stdev-bounded")
+                    .map(|volume| volume.queued)
+                    .unwrap_or_default(),
+                0
+            );
+        }
+
+        drop(first);
+        assert!(native_io_gateway_bounded_acquire_with(
+            &gateway,
+            NativeIoGatewayClass::IndexWrite,
+            "stdev-bounded",
+            1,
+            ptr::null(),
+            50,
+        )
+        .is_some());
 
         native_io_gateway_store_config(native_io_gateway_env_config());
         NATIVE_IO_GATEWAY_CONFIG_CALLS.store(0, Ordering::Relaxed);
