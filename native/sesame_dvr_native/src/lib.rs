@@ -204,6 +204,7 @@ const NATIVE_IO_GATEWAY_DELETE_DIR_WEIGHT_DEFAULT: usize = 1;
 const NATIVE_IO_GATEWAY_REPAIR_BACKGROUND_WEIGHT_DEFAULT: usize = 1;
 const NATIVE_IO_GATEWAY_PREVIEW_JPEG_WEIGHT_DEFAULT: usize = 1;
 const RAW_FILE_IO_WORKERS_ENV: &str = "SESAME_DVR_RAW_FILE_IO_WORKERS";
+const RAW_FILE_IO_BULK_WORKERS_ENV: &str = "SESAME_DVR_RAW_FILE_IO_BULK_WORKERS";
 const RAW_FILE_IO_WORKERS_DEFAULT: usize = 16;
 const RAW_FILE_IO_WORKERS_MAX: usize = 128;
 const NATIVE_IO_GATEWAY_PHASE_BUCKET_COUNT: usize = 64;
@@ -2146,30 +2147,174 @@ enum RawFileIoJob {
     },
 }
 
+// Two service tiers in one pool. Latency jobs (writeback pwrites on the
+// segment-close path) must never queue behind bulk work (retention delete
+// batches, rm batches: hundreds of unlinks against possibly saturated
+// disks). Workers always drain the latency queue first and take bulk jobs
+// only while fewer than the bulk cap are already running.
+struct RawFileIoTwoTierQueues<T> {
+    latency: VecDeque<T>,
+    bulk: VecDeque<T>,
+    bulk_in_flight: usize,
+}
+
+impl<T> RawFileIoTwoTierQueues<T> {
+    fn new() -> Self {
+        Self {
+            latency: VecDeque::new(),
+            bulk: VecDeque::new(),
+            bulk_in_flight: 0,
+        }
+    }
+
+    // The pop decision: latency first; bulk only under the cap. The cap is
+    // a closure so the (registry-reading) computation only runs when a bulk
+    // pop is actually considered. The bool in the result marks a bulk job so
+    // the worker can release its slot.
+    fn pop_next(&mut self, bulk_cap: impl FnOnce() -> usize) -> Option<(T, bool)> {
+        if let Some(job) = self.latency.pop_front() {
+            return Some((job, false));
+        }
+        if self.bulk.is_empty() {
+            return None;
+        }
+        if self.bulk_in_flight < bulk_cap().max(1) {
+            if let Some(job) = self.bulk.pop_front() {
+                self.bulk_in_flight = self.bulk_in_flight.saturating_add(1);
+                return Some((job, true));
+            }
+        }
+        None
+    }
+
+    fn release_bulk(&mut self) {
+        self.bulk_in_flight = self.bulk_in_flight.saturating_sub(1);
+    }
+}
+
 struct RawFileIoWorkerPool {
-    sender: mpsc::Sender<RawFileIoJob>,
+    queues: Arc<(Mutex<RawFileIoTwoTierQueues<RawFileIoJob>>, Condvar)>,
+    worker_count: usize,
+    live_workers: Arc<AtomicUsize>,
 }
 
 impl RawFileIoWorkerPool {
     fn new() -> Self {
-        let (sender, receiver) = mpsc::channel();
-        let receiver = Arc::new(Mutex::new(receiver));
+        let queues = Arc::new((
+            Mutex::new(RawFileIoTwoTierQueues::new()),
+            Condvar::new(),
+        ));
         let worker_count = raw_file_io_worker_count();
+        let live_workers = Arc::new(AtomicUsize::new(0));
 
         for index in 0..worker_count {
-            let receiver = Arc::clone(&receiver);
-            let _ = thread::Builder::new()
+            let queues = Arc::clone(&queues);
+            let worker_live = Arc::clone(&live_workers);
+            let spawned = thread::Builder::new()
                 .name(format!("sesame-raw-file-io-{index}"))
                 .stack_size(NIF_THREAD_STACK_SIZE)
-                .spawn(move || raw_file_io_worker_loop(receiver));
+                .spawn(move || {
+                    raw_file_io_worker_loop(queues, worker_count);
+                    // Only reached if the loop somehow exits (it should not):
+                    // keep the liveness count honest so enqueue can fail fast
+                    // instead of blackholing jobs into a dead pool.
+                    worker_live.fetch_sub(1, Ordering::Relaxed);
+                });
+            if spawned.is_ok() {
+                live_workers.fetch_add(1, Ordering::Relaxed);
+            }
         }
 
-        Self { sender }
+        Self {
+            queues,
+            worker_count,
+            live_workers,
+        }
     }
 
-    fn enqueue(&self, job: RawFileIoJob) -> Result<(), mpsc::SendError<RawFileIoJob>> {
-        self.sender.send(job)
+    fn enqueue(&self, job: RawFileIoJob) -> Result<(), ()> {
+        if self.live_workers.load(Ordering::Relaxed) == 0 {
+            // No worker will ever pop this: fail fast like the old mpsc
+            // SendError did, so callers get eio instead of a 120s timeout.
+            return Err(());
+        }
+        let bulk = raw_file_io_job_is_bulk(&job);
+        let (queues, condvar) = &*self.queues;
+        let mut queues = match queues.lock() {
+            Ok(queues) => queues,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if bulk {
+            queues.bulk.push_back(job);
+        } else {
+            queues.latency.push_back(job);
+        }
+        drop(queues);
+        if bulk {
+            // Bulk admission depends on the cap: a single woken worker might
+            // be unable to take the job, so wake everyone to recheck.
+            condvar.notify_all();
+        } else {
+            // Latency jobs are never gated: any single waiter can take one.
+            // notify_one keeps the segment-close hot path from thundering
+            // the whole pool awake per pwrite.
+            condvar.notify_one();
+        }
+        Ok(())
     }
+
+    // Wakes sleeping workers to re-read the bulk cap. Called after volume
+    // registration changes the device registry: a raised cap can make queued
+    // bulk jobs poppable without any new enqueue arriving.
+    fn kick(&self) {
+        self.queues.1.notify_all();
+    }
+}
+
+fn raw_file_io_job_is_bulk(job: &RawFileIoJob) -> bool {
+    matches!(
+        job,
+        RawFileIoJob::RmBatch { .. } | RawFileIoJob::RetentionDeleteBatch { .. }
+    )
+}
+
+// How many pool workers may run bulk jobs at once. One delete stream per
+// physical disk is the useful parallelism ceiling on HDDs (more just seek-
+// thrashes), so the cap follows the st_dev registry and adapts to remounts;
+// half the pool is always reserved for latency work. Before the first volume
+// registration the registry is empty — fall back to a quarter of the pool.
+fn raw_file_io_bulk_worker_cap(worker_count: usize) -> usize {
+    let ceiling = (worker_count / 2).max(1);
+    if let Some(configured) = *RAW_FILE_IO_BULK_WORKERS_OVERRIDE {
+        // Explicit override wins over the device formula but must leave at
+        // least one worker for latency jobs.
+        return configured.clamp(1, worker_count.saturating_sub(1).max(1));
+    }
+
+    let devices = native_io_gateway_registered_device_count();
+    if devices == 0 {
+        (worker_count / 4).max(1)
+    } else {
+        devices.min(ceiling)
+    }
+}
+
+static RAW_FILE_IO_BULK_WORKERS_OVERRIDE: Lazy<Option<usize>> = Lazy::new(|| {
+    std::env::var(RAW_FILE_IO_BULK_WORKERS_ENV)
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|value| *value > 0)
+});
+
+fn native_io_gateway_registered_device_count() -> usize {
+    let devices = NATIVE_IO_GATEWAY_VOLUME_DEVICES
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    devices
+        .values()
+        .map(|device| device.bucket_key.as_str())
+        .collect::<std::collections::HashSet<_>>()
+        .len()
 }
 
 fn raw_file_io_worker_count() -> usize {
@@ -2181,23 +2326,66 @@ fn raw_file_io_worker_count() -> usize {
         .min(RAW_FILE_IO_WORKERS_MAX)
 }
 
-fn raw_file_io_worker_loop(receiver: Arc<Mutex<mpsc::Receiver<RawFileIoJob>>>) {
+// Releases a bulk admission slot even when the job panics: a leaked slot
+// would permanently shrink (at cap=1: wedge) the bulk tier.
+struct RawFileIoBulkSlotGuard<'a> {
+    queues: &'a Mutex<RawFileIoTwoTierQueues<RawFileIoJob>>,
+    condvar: &'a Condvar,
+}
+
+impl Drop for RawFileIoBulkSlotGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = match self.queues.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.release_bulk();
+        drop(guard);
+        self.condvar.notify_all();
+    }
+}
+
+fn raw_file_io_worker_loop(
+    queues: Arc<(Mutex<RawFileIoTwoTierQueues<RawFileIoJob>>, Condvar)>,
+    worker_count: usize,
+) {
+    let (queues, condvar) = &*queues;
     loop {
-        let job = {
-            let receiver = match receiver.lock() {
-                Ok(receiver) => receiver,
+        let (job, bulk) = {
+            let mut guard = match queues.lock() {
+                Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
             };
-
-            receiver.recv()
+            loop {
+                // The cap closure is re-evaluated on every bulk-pop attempt:
+                // the device registry changes with remounts and the first
+                // registration. Latency pops never pay for it.
+                if let Some(next) =
+                    guard.pop_next(|| raw_file_io_bulk_worker_cap(worker_count))
+                {
+                    break next;
+                }
+                guard = match condvar.wait(guard) {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+            }
         };
 
-        match job {
-            Ok(job) => raw_file_io_run_job(job),
-            Err(_) => break,
+        let _slot_guard = bulk.then(|| RawFileIoBulkSlotGuard { queues, condvar });
+
+        // A panicking job must cost neither the worker thread nor (via the
+        // guard above) the bulk admission slot.
+        let job_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            raw_file_io_run_job(job);
+        }));
+        if job_result.is_err() {
+            RAW_FILE_IO_JOB_PANICS.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
+
+static RAW_FILE_IO_JOB_PANICS: AtomicU64 = AtomicU64::new(0);
 
 fn raw_file_io_run_job(job: RawFileIoJob) {
     match job {
@@ -8274,6 +8462,10 @@ fn nif_native_io_gateway_register_volumes(
     }
 
     native_io_gateway_prune_stale_idle_buckets(&NATIVE_IO_GATEWAY);
+    // A registration can raise the bulk-worker cap; wake sleeping pool
+    // workers so already-queued bulk jobs become poppable without waiting
+    // for the next enqueue.
+    RAW_FILE_IO_WORKER_POOL.kick();
 
     Ok((atoms::ok(), registered))
 }
@@ -8643,6 +8835,10 @@ fn nif_native_io_gateway_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         .map_put(
             "boundedAcquireTimeouts",
             NATIVE_IO_GATEWAY_BOUNDED_ACQUIRE_TIMEOUTS.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "rawFileIoJobPanics",
+            RAW_FILE_IO_JOB_PANICS.load(Ordering::Relaxed),
         )?
         .map_put("phaseWindowMs", native_io_gateway_phase_window_ms())?
         .map_put(
@@ -27661,6 +27857,60 @@ mod tests {
 
         native_io_gateway_store_config(native_io_gateway_env_config());
         NATIVE_IO_GATEWAY_CONFIG_CALLS.store(0, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn raw_file_io_two_tier_queues_prefer_latency_and_cap_bulk() {
+        let mut queues: RawFileIoTwoTierQueues<u32> = RawFileIoTwoTierQueues::new();
+        queues.bulk.push_back(10);
+        queues.bulk.push_back(11);
+        queues.latency.push_back(1);
+        queues.latency.push_back(2);
+
+        // Latency drains first even though bulk was enqueued earlier.
+        assert_eq!(queues.pop_next(|| 1), Some((1, false)));
+        assert_eq!(queues.pop_next(|| 1), Some((2, false)));
+
+        // Bulk respects the in-flight cap.
+        assert_eq!(queues.pop_next(|| 1), Some((10, true)));
+        assert_eq!(queues.pop_next(|| 1), None);
+        queues.release_bulk();
+        assert_eq!(queues.pop_next(|| 1), Some((11, true)));
+        assert_eq!(queues.pop_next(|| 1), None);
+        queues.release_bulk();
+        assert_eq!(queues.pop_next(|| 1), None);
+
+        // A zero cap still admits one bulk job: deletes must not starve.
+        queues.bulk.push_back(12);
+        assert_eq!(queues.pop_next(|| 0), Some((12, true)));
+    }
+
+    #[test]
+    fn raw_file_io_bulk_worker_cap_follows_registered_devices() {
+        let _guard = NATIVE_IO_GATEWAY_TEST_LOCK.lock().unwrap();
+        if RAW_FILE_IO_BULK_WORKERS_OVERRIDE.is_some() {
+            // Explicit env override in this environment: the formula is
+            // bypassed by design, nothing to assert.
+            return;
+        }
+
+        // The registry is shared across tests: register a known set of
+        // devices and assert against the count observed right afterwards.
+        native_io_gateway_register_volume_device_key_for_test(
+            "bulk-cap-a",
+            "dev:test-bulk-cap-1",
+        );
+        native_io_gateway_register_volume_device_key_for_test(
+            "bulk-cap-b",
+            "dev:test-bulk-cap-2",
+        );
+        let devices = native_io_gateway_registered_device_count();
+        assert!(devices >= 2);
+
+        let cap = raw_file_io_bulk_worker_cap(16);
+        assert_eq!(cap, devices.min(8));
+        // A tiny pool still reserves a latency worker.
+        assert_eq!(raw_file_io_bulk_worker_cap(2), 1);
     }
 
     #[test]
