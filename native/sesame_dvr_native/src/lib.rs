@@ -2137,6 +2137,13 @@ enum RawFileIoJob {
         paths: Vec<String>,
         recursive: bool,
     },
+    RetentionDeleteBatch {
+        request_id: u64,
+        pid: LocalPid,
+        tasks: Vec<actual_index_state::RetentionDeleteTaskTerm>,
+        hidx_actual_tail_ttl_ms: i64,
+        cidx_actual_ttl_ms: i64,
+    },
 }
 
 struct RawFileIoWorkerPool {
@@ -2220,6 +2227,21 @@ fn raw_file_io_run_job(job: RawFileIoJob) {
             let result = raw_file_rm_batch_owned(paths, recursive);
             raw_file_io_send_rm_batch_result(pid, request_id, result);
         }
+        RawFileIoJob::RetentionDeleteBatch {
+            request_id,
+            pid,
+            tasks,
+            hidx_actual_tail_ttl_ms,
+            cidx_actual_ttl_ms,
+        } => {
+            raw_file_io_send_retention_delete_batch_result(
+                pid,
+                request_id,
+                tasks,
+                hidx_actual_tail_ttl_ms,
+                cidx_actual_ttl_ms,
+            );
+        }
     }
 }
 
@@ -2251,6 +2273,47 @@ fn raw_file_io_send_rm_batch_result(
         )
             .encode(env)
     });
+}
+
+fn raw_file_io_send_retention_delete_batch_result(
+    pid: LocalPid,
+    request_id: u64,
+    tasks: Vec<actual_index_state::RetentionDeleteTaskTerm>,
+    hidx_actual_tail_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+) {
+    let mut env = OwnedEnv::new();
+    let _ = env.send_and_clear(&pid, |env| {
+        let result_term = actual_index_retention_delete_batch_result_term(
+            env,
+            tasks,
+            hidx_actual_tail_ttl_ms,
+            cidx_actual_ttl_ms,
+        );
+
+        (
+            atoms::sesame_dvr_raw_file_io_result(),
+            request_id,
+            result_term,
+        )
+            .encode(env)
+    });
+}
+
+fn actual_index_retention_delete_batch_result_term<'a>(
+    env: Env<'a>,
+    tasks: Vec<actual_index_state::RetentionDeleteTaskTerm>,
+    hidx_actual_tail_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+) -> Term<'a> {
+    let (marked, failures) = actual_index_retention_delete_batch_run(
+        env,
+        tasks,
+        hidx_actual_tail_ttl_ms,
+        cidx_actual_ttl_ms,
+    );
+
+    (atoms::ok(), marked, failures).encode(env)
 }
 
 fn raw_file_pwrite_owned(path: &str, writes: Vec<(u64, Vec<u8>)>) -> std::io::Result<()> {
@@ -9080,13 +9143,12 @@ fn nif_actual_index_mark_delete_done(delete_task_id: String) -> u64 {
     actual_index_state::mark_delete_done(delete_task_id)
 }
 
-#[rustler::nif(schedule = "DirtyIo")]
-fn nif_actual_index_retention_delete_batch<'a>(
+fn actual_index_retention_delete_batch_run<'a>(
     env: Env<'a>,
     tasks: Vec<actual_index_state::RetentionDeleteTaskTerm>,
     hidx_actual_tail_ttl_ms: i64,
     cidx_actual_ttl_ms: i64,
-) -> NifResult<Term<'a>> {
+) -> (u64, Vec<(String, Atom)>) {
     let mut successful_actual = Vec::new();
     let mut successful_previews = Vec::new();
     let mut failures: Vec<(String, Atom)> = Vec::new();
@@ -9158,12 +9220,45 @@ fn nif_actual_index_retention_delete_batch<'a>(
         }
     }
 
-    Ok((
-        atoms::ok(),
-        actual_marked.saturating_add(preview_marked),
-        failures,
-    )
-        .encode(env))
+    (actual_marked.saturating_add(preview_marked), failures)
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_actual_index_retention_delete_batch<'a>(
+    env: Env<'a>,
+    tasks: Vec<actual_index_state::RetentionDeleteTaskTerm>,
+    hidx_actual_tail_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    Ok(actual_index_retention_delete_batch_result_term(
+        env,
+        tasks,
+        hidx_actual_tail_ttl_ms,
+        cidx_actual_ttl_ms,
+    ))
+}
+
+#[rustler::nif]
+fn nif_actual_index_retention_delete_batch_async<'a>(
+    env: Env<'a>,
+    tasks: Vec<actual_index_state::RetentionDeleteTaskTerm>,
+    hidx_actual_tail_ttl_ms: i64,
+    cidx_actual_ttl_ms: i64,
+) -> NifResult<Term<'a>> {
+    let request_id = RAW_FILE_IO_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+    let pid = env.pid();
+    let job = RawFileIoJob::RetentionDeleteBatch {
+        request_id,
+        pid,
+        tasks,
+        hidx_actual_tail_ttl_ms,
+        cidx_actual_ttl_ms,
+    };
+
+    match RAW_FILE_IO_WORKER_POOL.enqueue(job) {
+        Ok(()) => Ok((atoms::ok(), request_id).encode(env)),
+        Err(_) => Ok((atoms::error(), atoms::eio()).encode(env)),
+    }
 }
 
 #[rustler::nif]
