@@ -47,6 +47,26 @@ defmodule SesameDvr.Native.FFmpegIngest do
     :exit, _reason -> :ok
   end
 
+  # Teaches the native gateway which physical device each volume id lives on
+  # (st_dev of the volume root), so per-volume pressure caps follow physical
+  # disks instead of config names. Fail-open: ids whose root does not stat
+  # keep string-keyed accounting.
+  def native_io_gateway_register_volumes(volumes) when is_list(volumes) do
+    volumes =
+      for {id, root} <- volumes, is_binary(id) and id != "" and is_binary(root) and root != "" do
+        {id, root}
+      end
+
+    case nif_native_io_gateway_register_volumes(volumes) do
+      {:ok, registered} when is_integer(registered) -> {:ok, registered}
+      other -> {:error, {:unexpected_result, other}}
+    end
+  rescue
+    _error -> :disabled
+  catch
+    :exit, _reason -> :disabled
+  end
+
   def native_io_gateway_stats do
     case nif_native_io_gateway_stats() do
       %{} = stats -> stats
@@ -1190,7 +1210,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
            |> to_string(),
            int_value(config, :direct_archive_segment_close_jitter_ms, 0),
            bool_value(config, :native_direct_write_cpu_profile_enabled, false),
-           bool_value(config, :native_direct_archive_mux_guard_enabled, true)
+           bool_value(config, :native_direct_archive_mux_guard_enabled, true),
+           bool_value(config, :direct_archive_writeback_pipeline_enabled, false),
+           int_value(config, :direct_archive_writeback_chunk_bytes, 16 * 1024 * 1024)
          ) do
       :ok -> :ok
       other -> {:error, other}
@@ -2801,6 +2823,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
 
   defp nif_native_io_gateway_release(_permit), do: :erlang.nif_error(:nif_not_loaded)
 
+  defp nif_native_io_gateway_register_volumes(_volumes),
+    do: :erlang.nif_error(:nif_not_loaded)
+
   defp nif_native_io_gateway_stats, do: :erlang.nif_error(:nif_not_loaded)
 
   defp nif_native_hour_index_stats, do: :erlang.nif_error(:nif_not_loaded)
@@ -3255,7 +3280,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
          _video_timeline_repair_mode,
          _direct_archive_segment_close_jitter_ms,
          _direct_write_cpu_profile_enabled,
-         _direct_archive_mux_guard_enabled
+         _direct_archive_mux_guard_enabled,
+         _writeback_pipeline_enabled,
+         _writeback_chunk_bytes
        ),
        do: :erlang.nif_error(:nif_not_loaded)
 
@@ -3999,6 +4026,9 @@ defmodule SesameDvr.Native.FFmpegIngest do
       directArchiveDroppedSegments:
         non_negative_int(get_stat(stats, "directArchiveDroppedSegments")),
       directArchiveDroppedBytes: non_negative_int(get_stat(stats, "directArchiveDroppedBytes")),
+      directWritebackKicks: non_negative_int(get_stat(stats, "directWritebackKicks")),
+      directWritebackWaits: non_negative_int(get_stat(stats, "directWritebackWaits")),
+      directWritebackWaitNs: non_negative_int(get_stat(stats, "directWritebackWaitNs")),
       directIoGatewayCommitPermits:
         non_negative_int(get_stat(stats, "directIoGatewayCommitPermits")),
       directIoGatewayCommitWaits: non_negative_int(get_stat(stats, "directIoGatewayCommitWaits")),

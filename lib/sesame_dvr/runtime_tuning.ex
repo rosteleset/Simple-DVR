@@ -270,6 +270,23 @@ defmodule SesameDvr.RuntimeTuning do
       apply: :env
     },
     %{
+      key: "direct_archive_writeback_pipeline_enabled",
+      label: "Writeback pipeline",
+      type: :boolean,
+      default: false,
+      env_name: "SESAME_DVR_DIRECT_ARCHIVE_WRITEBACK_PIPELINE",
+      apply: :env
+    },
+    %{
+      key: "direct_archive_writeback_chunk_bytes",
+      label: "Writeback chunk, bytes",
+      type: :integer,
+      min: 0,
+      default: 16 * 1024 * 1024,
+      env_name: "SESAME_DVR_DIRECT_ARCHIVE_WRITEBACK_CHUNK_BYTES",
+      apply: :env
+    },
+    %{
       key: "native_direct_write_cpu_profile_enabled",
       label: "Native direct write CPU profile",
       type: :boolean,
@@ -1106,6 +1123,10 @@ defmodule SesameDvr.RuntimeTuning do
       "Вес генерации JPEG preview в общем native gateway. Держите ниже archive_write, чтобы JPEG не конкурировал с записью архива.",
     "directArchive.direct_archive_video_timeline_repair_mode" =>
       "Управляет video timeline patch на закрытии direct archive segment. auto запускает patch только после обнаруженных timestamp/duration repairs; always запускает для video streams с duration cap; off отключает patch.",
+    "directArchive.direct_archive_writeback_pipeline_enabled" =>
+      "Конвейер writeback для direct archive сегментов: на close(N) — async sync_file_range(WRITE) kick для N; на close(N+1) — WAIT_BEFORE|WRITE|WAIT_AFTER + POSIX_FADV_DONTNEED для N. Превращает burst-writeback ядра в ровный слив и реально освобождает page cache (без него DONTNEED холостой на dirty-страницах). Ожидание WAIT-ступени видно в directWritebackWaitNs — это же датчик реального отставания тома. По умолчанию выключен: поведение байт-в-байт как раньше.",
+    "directArchive.direct_archive_writeback_chunk_bytes" =>
+      "Размер порции для внутрифайлового async kick (только при включённом конвейере; актуально для сегментов крупнее порции, например 4K потоков). 0 отключает внутрифайловую ступень, оставляя kick только на close.",
     "directArchive.direct_archive_segment_close_jitter_ms" =>
       "Стабильный jitter окна закрытия direct archive/live-buffer сегментов по имени камеры. 0 выключает; для 8-секундных сегментов обычно проверять 8000 ms. Первый неполный фазовый кусок пропускается, чтобы сегменты оставались полноценными.",
     "directArchive.native_direct_write_cpu_profile_enabled" =>

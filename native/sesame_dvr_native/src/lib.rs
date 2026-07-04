@@ -95,6 +95,10 @@ const DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE_ENV: &str =
     "SESAME_DVR_DIRECT_ARCHIVE_VIDEO_TIMELINE_REPAIR_MODE";
 const DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_ENV: &str =
     "SESAME_DVR_DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS";
+const DIRECT_ARCHIVE_WRITEBACK_PIPELINE_ENV: &str = "SESAME_DVR_DIRECT_ARCHIVE_WRITEBACK_PIPELINE";
+const DIRECT_ARCHIVE_WRITEBACK_CHUNK_BYTES_ENV: &str =
+    "SESAME_DVR_DIRECT_ARCHIVE_WRITEBACK_CHUNK_BYTES";
+const DIRECT_ARCHIVE_WRITEBACK_CHUNK_BYTES_DEFAULT: u64 = 16 * 1024 * 1024;
 const DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_DEFAULT: u64 = 0;
 const DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_MAX: u64 = 60_000;
 const NATIVE_FFMPEG_LOG_LEVEL_ENV: &str = "SESAME_DVR_NATIVE_FFMPEG_LOG_LEVEL";
@@ -305,7 +309,28 @@ static DIRECT_OUTPUT_WRITE_CPU_PROFILE_RUNTIME_OVERRIDE: AtomicBool = AtomicBool
 static DIRECT_ARCHIVE_MUX_GUARD_ENABLED: AtomicBool = AtomicBool::new(true);
 static DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS: AtomicU64 =
     AtomicU64::new(DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_DEFAULT);
+// Writeback pipeline (default OFF = exact historical behavior). When enabled, finished
+// segments are staged through sync_file_range so the kernel writes them back as a smooth
+// stream instead of deadline-driven bursts, and the page cache is actually released:
+//   close(N):   async SYNC_FILE_RANGE_WRITE kick for N (after the last data touch), then
+//               WAIT_BEFORE|WRITE|WAIT_AFTER + POSIX_FADV_DONTNEED for N-1 (whose writeback
+//               had a whole segment interval to complete in background, so the wait is ~0
+//               on a healthy volume and becomes honest, bounded back-pressure on a slow one).
+//   in-file:    every WRITEBACK_CHUNK_BYTES written, an async kick for the accumulated
+//               range (matters only for segments larger than the chunk size).
+static DIRECT_ARCHIVE_WRITEBACK_PIPELINE_ENABLED: AtomicBool = AtomicBool::new(false);
+static DIRECT_ARCHIVE_WRITEBACK_CHUNK_BYTES: AtomicU64 =
+    AtomicU64::new(DIRECT_ARCHIVE_WRITEBACK_CHUNK_BYTES_DEFAULT);
 static NATIVE_IO_GATEWAY: Lazy<NativeIoGateway> = Lazy::new(NativeIoGateway::new);
+// Volume-id -> physical-device mapping for the gateway ledger. Per-volume caps
+// model what one physical disk can absorb, so two configured volumes that end
+// up on the same device (lost mount falling back to the root disk, nested
+// mount points, duplicate roots) must share one ledger bucket instead of each
+// getting a full cap. Registration is fail-open: unresolved ids keep using
+// the raw volume-id string as their bucket, exactly like before.
+static NATIVE_IO_GATEWAY_VOLUME_DEVICES: Lazy<
+    std::sync::RwLock<HashMap<String, NativeIoGatewayVolumeDevice>>,
+> = Lazy::new(|| std::sync::RwLock::new(HashMap::new()));
 static RAW_FILE_IO_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 static RAW_FILE_IO_WORKER_POOL: Lazy<RawFileIoWorkerPool> = Lazy::new(RawFileIoWorkerPool::new);
 static NATIVE_IO_GATEWAY_CONFIG_CALLS: AtomicU64 = AtomicU64::new(0);
@@ -497,6 +522,110 @@ struct NativeIoGatewayBlockReasons {
     archive_write_priority: bool,
 }
 
+struct NativeIoGatewayVolumeDevice {
+    bucket_key: String,
+    volume_root: String,
+}
+
+fn native_io_gateway_device_bucket_for_root(volume_root: &str) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let volume_root = volume_root.trim();
+    if volume_root.is_empty() {
+        return None;
+    }
+
+    fs::metadata(volume_root)
+        .ok()
+        .map(|meta| format!("dev:{}", meta.dev()))
+}
+
+fn native_io_gateway_register_volume_device(volume_id: &str, volume_root: &str) -> bool {
+    let volume_id = volume_id.trim();
+    if volume_id.is_empty() {
+        return false;
+    }
+
+    // Stat outside the registry lock: a stalled disk must not block acquire
+    // resolution for every other volume.
+    let bucket_key = native_io_gateway_device_bucket_for_root(volume_root);
+    let mut devices = NATIVE_IO_GATEWAY_VOLUME_DEVICES
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    match bucket_key {
+        Some(bucket_key) => {
+            devices.insert(
+                volume_id.to_string(),
+                NativeIoGatewayVolumeDevice {
+                    bucket_key,
+                    volume_root: volume_root.trim().to_string(),
+                },
+            );
+            true
+        }
+        None => {
+            // An unresolvable root must not pin the device it used to be on:
+            // fall back to string bucketing until the root stats again.
+            devices.remove(volume_id);
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+fn native_io_gateway_register_volume_device_key_for_test(volume_id: &str, bucket_key: &str) {
+    let mut devices = NATIVE_IO_GATEWAY_VOLUME_DEVICES
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    devices.insert(
+        volume_id.to_string(),
+        NativeIoGatewayVolumeDevice {
+            bucket_key: bucket_key.to_string(),
+            volume_root: String::new(),
+        },
+    );
+}
+
+fn native_io_gateway_bucket_for_volume_id(volume_id: &str) -> String {
+    if volume_id.is_empty() {
+        return "_unknown".to_string();
+    }
+
+    let devices = NATIVE_IO_GATEWAY_VOLUME_DEVICES
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    devices
+        .get(volume_id)
+        .map(|device| device.bucket_key.clone())
+        .unwrap_or_else(|| volume_id.to_string())
+}
+
+// Reverse map for reporting: device bucket -> "id1+id2" (sorted). Buckets
+// without registered ids (legacy string buckets, "_unknown") keep their key.
+fn native_io_gateway_volume_display_names() -> HashMap<String, String> {
+    let devices = NATIVE_IO_GATEWAY_VOLUME_DEVICES
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+    let mut ids_by_bucket: HashMap<String, Vec<&str>> = HashMap::new();
+    for (volume_id, device) in devices.iter() {
+        ids_by_bucket
+            .entry(device.bucket_key.clone())
+            .or_default()
+            .push(volume_id.as_str());
+    }
+
+    ids_by_bucket
+        .into_iter()
+        .map(|(bucket_key, mut ids)| {
+            ids.sort_unstable();
+            (bucket_key, ids.join("+"))
+        })
+        .collect()
+}
+
 struct NativeIoGateway {
     state: Mutex<NativeIoGatewayState>,
     condvar: Condvar,
@@ -623,11 +752,10 @@ impl NativeIoGateway {
     ) -> Option<NativeIoGatewayPermit<'_>> {
         let mut config = native_io_gateway_config();
 
-        let volume_id = if volume_id.is_empty() {
-            "_unknown".to_string()
-        } else {
-            volume_id.to_string()
-        };
+        // Resolved once per acquire: waiter bookkeeping, the grant and the
+        // permit release all use this bucket even if the device registry is
+        // updated while we wait or hold the permit.
+        let volume_id = native_io_gateway_bucket_for_volume_id(volume_id);
         let bytes = bytes.max(1);
         let wait_start = Instant::now();
         let mut waited = false;
@@ -758,11 +886,7 @@ impl NativeIoGateway {
         stats: *const IngestStats,
     ) -> Option<NativeIoGatewayPermit<'_>> {
         let config = native_io_gateway_config();
-        let volume_id = if volume_id.is_empty() {
-            "_unknown".to_string()
-        } else {
-            volume_id.to_string()
-        };
+        let volume_id = native_io_gateway_bucket_for_volume_id(volume_id);
         let bytes = bytes.max(1);
         let mut state = match self.state.lock() {
             Ok(state) => state,
@@ -5150,6 +5274,7 @@ impl CustomAvioOutput {
                 path: path.to_string(),
                 stats,
                 position: 0,
+                writeback_kicked_offset: 0,
                 mp4_metadata_capture: Mp4MetadataCapture::default(),
                 aborted_reason: None,
             }),
@@ -5333,6 +5458,10 @@ struct AvioFileWriter {
     path: String,
     stats: *const IngestStats,
     position: u64,
+    // Writeback pipeline: everything below this offset has already been handed to the
+    // kernel via an async SYNC_FILE_RANGE_WRITE kick (only advances when the pipeline is
+    // enabled and the file outgrows the chunk size).
+    writeback_kicked_offset: u64,
     mp4_metadata_capture: Mp4MetadataCapture,
     aborted_reason: Option<String>,
 }
@@ -5590,6 +5719,29 @@ unsafe extern "C" fn avio_file_write_packet(
                         .mp4_metadata_capture
                         .observe_write(write_offset, data);
                     writer.position = write_offset.saturating_add(data.len() as u64);
+                    if direct_archive_writeback_pipeline_enabled() {
+                        let chunk_bytes = direct_archive_writeback_chunk_bytes();
+                        if chunk_bytes > 0
+                            && writer
+                                .position
+                                .saturating_sub(writer.writeback_kicked_offset)
+                                >= chunk_bytes
+                        {
+                            // Async kick of the accumulated range: hands the chunk to the
+                            // kernel elevator now instead of letting the whole file land on
+                            // the writeback deadline as one burst. Never blocks.
+                            writeback_kick_range(
+                                &writer.file,
+                                writer.writeback_kicked_offset,
+                                writer.position - writer.writeback_kicked_offset,
+                            );
+                            writer.writeback_kicked_offset = writer.position;
+                            if !writer.stats.is_null() {
+                                let stats = &*writer.stats;
+                                stats.direct_writeback_kicks.fetch_add(1, Ordering::Relaxed);
+                            }
+                        }
+                    }
                     buf_size
                 }
                 Err(error) => avio_error_code(&error),
@@ -6112,6 +6264,9 @@ struct DirectArchiveTimelineState {
     next_decode_time_by_stream: Vec<Option<u64>>,
     mux_mode: DirectArchiveMuxMode,
     last_segment_received_at: Option<Instant>,
+    // Writeback pipeline stage N-1: the previous finalized segment path, waiting for its
+    // WAIT_BEFORE|WRITE|WAIT_AFTER + DONTNEED at the next segment close.
+    writeback_prev_segment_path: Option<String>,
 }
 
 impl DirectArchiveTimelineState {
@@ -6121,6 +6276,7 @@ impl DirectArchiveTimelineState {
             next_decode_time_by_stream: vec![None; stream_count],
             mux_mode: DirectArchiveMuxMode::Fast,
             last_segment_received_at: None,
+            writeback_prev_segment_path: None,
         }
     }
 }
@@ -6557,6 +6713,9 @@ struct IngestStats {
     direct_io_gateway_write_timeouts: AtomicU64,
     direct_archive_dropped_segments: AtomicU64,
     direct_archive_dropped_bytes: AtomicU64,
+    direct_writeback_kicks: AtomicU64,
+    direct_writeback_waits: AtomicU64,
+    direct_writeback_wait_ns: AtomicU64,
     direct_io_gateway_global_queued_bytes_max: AtomicU64,
     direct_io_gateway_volume_queued_bytes_max: AtomicU64,
     direct_io_gateway_global_inflight_bytes_max: AtomicU64,
@@ -6737,6 +6896,9 @@ impl IngestStats {
             direct_io_gateway_write_timeouts: AtomicU64::new(0),
             direct_archive_dropped_segments: AtomicU64::new(0),
             direct_archive_dropped_bytes: AtomicU64::new(0),
+            direct_writeback_kicks: AtomicU64::new(0),
+            direct_writeback_waits: AtomicU64::new(0),
+            direct_writeback_wait_ns: AtomicU64::new(0),
             direct_io_gateway_global_queued_bytes_max: AtomicU64::new(0),
             direct_io_gateway_volume_queued_bytes_max: AtomicU64::new(0),
             direct_io_gateway_global_inflight_bytes_max: AtomicU64::new(0),
@@ -7881,6 +8043,13 @@ fn load(env: Env, _term: Term) -> bool {
         DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_ENV,
         DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_DEFAULT,
     ));
+    direct_archive_store_writeback_pipeline_enabled(env_truthy(
+        DIRECT_ARCHIVE_WRITEBACK_PIPELINE_ENV,
+    ));
+    direct_archive_store_writeback_chunk_bytes(env_u64(
+        DIRECT_ARCHIVE_WRITEBACK_CHUNK_BYTES_ENV,
+        DIRECT_ARCHIVE_WRITEBACK_CHUNK_BYTES_DEFAULT,
+    ));
     true
 }
 
@@ -7920,6 +8089,21 @@ fn nif_native_io_gateway_acquire<'a>(
         }
         None => Ok(atoms::busy().encode(env)),
     }
+}
+
+#[rustler::nif(schedule = "DirtyIo")]
+fn nif_native_io_gateway_register_volumes(
+    volumes: Vec<(String, String)>,
+) -> NifResult<(Atom, u64)> {
+    let mut registered: u64 = 0;
+
+    for (volume_id, volume_root) in volumes {
+        if native_io_gateway_register_volume_device(&volume_id, &volume_root) {
+            registered = registered.saturating_add(1);
+        }
+    }
+
+    Ok((atoms::ok(), registered))
 }
 
 #[rustler::nif]
@@ -7981,6 +8165,8 @@ fn nif_direct_archive_configure(
     segment_close_jitter_ms: u64,
     direct_write_cpu_profile_enabled: bool,
     direct_archive_mux_guard_enabled: bool,
+    writeback_pipeline_enabled: bool,
+    writeback_chunk_bytes: u64,
 ) -> Atom {
     direct_archive_store_video_timeline_repair_mode(
         direct_archive_video_timeline_repair_mode_from_value(Some(&video_timeline_repair_mode)),
@@ -7988,6 +8174,8 @@ fn nif_direct_archive_configure(
     direct_archive_store_segment_close_jitter_ms(segment_close_jitter_ms);
     direct_output_write_store_cpu_profile_enabled(direct_write_cpu_profile_enabled);
     direct_archive_store_mux_guard_enabled(direct_archive_mux_guard_enabled);
+    direct_archive_store_writeback_pipeline_enabled(writeback_pipeline_enabled);
+    direct_archive_store_writeback_chunk_bytes(writeback_chunk_bytes);
 
     atoms::ok()
 }
@@ -8211,6 +8399,8 @@ fn nif_native_io_gateway_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
             .then_with(|| left.0.cmp(right.0))
     });
 
+    let display_names = native_io_gateway_volume_display_names();
+
     for (volume_id, volume) in volumes {
         let mut volume_class_terms = Vec::new();
         for class in NativeIoGatewayClass::all() {
@@ -8218,9 +8408,15 @@ fn nif_native_io_gateway_stats<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
             volume_class_terms.push(native_io_gateway_class_stats_term(env, class, &stats)?);
         }
 
+        let display_name = display_names
+            .get(volume_id)
+            .cloned()
+            .unwrap_or_else(|| volume_id.clone());
+
         volume_terms.push(
             Term::map_new(env)
-                .map_put("volumeId", volume_id.clone())?
+                .map_put("volumeId", display_name)?
+                .map_put("bucketKey", volume_id.clone())?
                 .map_put("active", volume.active as u64)?
                 .map_put("queued", volume.queued as u64)?
                 .map_put("inflightBytes", volume.inflight_bytes as u64)?
@@ -11153,6 +11349,18 @@ fn ingest_metrics_term<'a>(env: Env<'a>, stats: &IngestStats) -> NifResult<Term<
             stats.direct_archive_dropped_bytes.load(Ordering::Relaxed),
         )?
         .map_put(
+            "directWritebackKicks",
+            stats.direct_writeback_kicks.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directWritebackWaits",
+            stats.direct_writeback_waits.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directWritebackWaitNs",
+            stats.direct_writeback_wait_ns.load(Ordering::Relaxed),
+        )?
+        .map_put(
             "directIoGatewayCommitPermits",
             stats
                 .direct_io_gateway_commit_permits
@@ -11825,6 +12033,18 @@ fn nif_stats<'a>(env: Env<'a>, resource: ResourceArc<IngestResource>) -> NifResu
         .map_put(
             "directArchiveDroppedBytes",
             stats.direct_archive_dropped_bytes.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directWritebackKicks",
+            stats.direct_writeback_kicks.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directWritebackWaits",
+            stats.direct_writeback_waits.load(Ordering::Relaxed),
+        )?
+        .map_put(
+            "directWritebackWaitNs",
+            stats.direct_writeback_wait_ns.load(Ordering::Relaxed),
         )?
         .map_put(
             "directIoGatewayCommitPermits",
@@ -19585,7 +19805,40 @@ fn close_direct_archive_segment(
         drop(_permit);
     }
     if !segment.target.memory_avio {
-        advise_path_dontneed(&segment.target.segment_path);
+        if direct_archive_writeback_pipeline_enabled() {
+            // Stage 1 for THIS segment (all data touches, including the mp4 patches on the
+            // tmp path, happened before the rename): async writeback kick, never blocks.
+            if let Ok(file) = fs::File::open(&segment.target.segment_path) {
+                writeback_kick_range(&file, 0, 0);
+                shared
+                    .stats
+                    .direct_writeback_kicks
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            // Stage 2 for the PREVIOUS segment: its kick ran a full segment interval ago,
+            // so waiting for writeback completion is ~free on a healthy volume and honest
+            // bounded back-pressure on a lagging one; only then DONTNEED actually releases
+            // the (now clean) pages.
+            if let Some(prev_path) = timeline_state.writeback_prev_segment_path.take() {
+                if let Ok(file) = fs::File::open(&prev_path) {
+                    let wait_start = Instant::now();
+                    writeback_wait_file(&file);
+                    let wait_ns = duration_to_ns(wait_start.elapsed());
+                    shared
+                        .stats
+                        .direct_writeback_waits
+                        .fetch_add(1, Ordering::Relaxed);
+                    shared
+                        .stats
+                        .direct_writeback_wait_ns
+                        .fetch_add(wait_ns, Ordering::Relaxed);
+                    advise_file_dontneed(&file);
+                }
+            }
+            timeline_state.writeback_prev_segment_path = Some(segment.target.segment_path.clone());
+        } else {
+            advise_path_dontneed(&segment.target.segment_path);
+        }
     }
 
     let duration = if segment.duration_seconds > 0.0 {
@@ -21368,6 +21621,44 @@ fn patch_direct_archive_mfhd_sequence_inner(
     }
     result
 }
+
+/// Non-blocking writeback kick: start writing the given byte range (0 len = whole file)
+/// without waiting. Linux-only; a no-op elsewhere.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn writeback_kick_range(file: &fs::File, offset: u64, nbytes: u64) {
+    unsafe {
+        let _ = libc::sync_file_range(
+            file.as_raw_fd(),
+            offset as libc::off64_t,
+            nbytes as libc::off64_t,
+            libc::SYNC_FILE_RANGE_WRITE,
+        );
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn writeback_kick_range(_file: &fs::File, _offset: u64, _nbytes: u64) {}
+
+/// Blocking writeback completion for the whole file (WAIT_BEFORE|WRITE|WAIT_AFTER): after
+/// it returns, the file's data pages are clean and POSIX_FADV_DONTNEED can actually drop
+/// them. Bounded back-pressure: on a healthy volume the previous segment has already been
+/// written back in the background and this returns immediately.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn writeback_wait_file(file: &fs::File) {
+    unsafe {
+        let _ = libc::sync_file_range(
+            file.as_raw_fd(),
+            0,
+            0,
+            libc::SYNC_FILE_RANGE_WAIT_BEFORE
+                | libc::SYNC_FILE_RANGE_WRITE
+                | libc::SYNC_FILE_RANGE_WAIT_AFTER,
+        );
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn writeback_wait_file(_file: &fs::File) {}
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn advise_file_dontneed(file: &fs::File) {
@@ -25817,6 +26108,22 @@ fn direct_archive_mux_guard_enabled() -> bool {
     DIRECT_ARCHIVE_MUX_GUARD_ENABLED.load(Ordering::Relaxed)
 }
 
+fn direct_archive_writeback_pipeline_enabled() -> bool {
+    DIRECT_ARCHIVE_WRITEBACK_PIPELINE_ENABLED.load(Ordering::Relaxed)
+}
+
+fn direct_archive_store_writeback_pipeline_enabled(value: bool) {
+    DIRECT_ARCHIVE_WRITEBACK_PIPELINE_ENABLED.store(value, Ordering::Relaxed);
+}
+
+fn direct_archive_writeback_chunk_bytes() -> u64 {
+    DIRECT_ARCHIVE_WRITEBACK_CHUNK_BYTES.load(Ordering::Relaxed)
+}
+
+fn direct_archive_store_writeback_chunk_bytes(value: u64) {
+    DIRECT_ARCHIVE_WRITEBACK_CHUNK_BYTES.store(value, Ordering::Relaxed);
+}
+
 fn direct_archive_store_segment_close_jitter_ms(value: u64) {
     DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS.store(
         value.min(DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_MAX),
@@ -26915,6 +27222,143 @@ mod tests {
 
         native_io_gateway_store_config(native_io_gateway_env_config());
         NATIVE_IO_GATEWAY_CONFIG_CALLS.store(0, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn native_io_gateway_bucket_resolution_uses_registered_device() {
+        let _guard = NATIVE_IO_GATEWAY_TEST_LOCK.lock().unwrap();
+        let temp_root = std::env::temp_dir();
+        let temp_root = temp_root.to_string_lossy();
+
+        assert!(native_io_gateway_register_volume_device(
+            "stdev-resolve-a",
+            &temp_root
+        ));
+        assert!(native_io_gateway_register_volume_device(
+            "stdev-resolve-b",
+            &temp_root
+        ));
+
+        let bucket_a = native_io_gateway_bucket_for_volume_id("stdev-resolve-a");
+        let bucket_b = native_io_gateway_bucket_for_volume_id("stdev-resolve-b");
+        assert!(bucket_a.starts_with("dev:"));
+        assert_eq!(bucket_a, bucket_b);
+
+        assert_eq!(
+            native_io_gateway_bucket_for_volume_id("stdev-resolve-unregistered"),
+            "stdev-resolve-unregistered"
+        );
+        assert_eq!(native_io_gateway_bucket_for_volume_id(""), "_unknown");
+    }
+
+    #[test]
+    fn native_io_gateway_register_volume_device_drops_unresolvable_root() {
+        let _guard = NATIVE_IO_GATEWAY_TEST_LOCK.lock().unwrap();
+        let temp_root = std::env::temp_dir();
+        let temp_root = temp_root.to_string_lossy();
+
+        assert!(native_io_gateway_register_volume_device(
+            "stdev-lost-mount",
+            &temp_root
+        ));
+        assert!(native_io_gateway_bucket_for_volume_id("stdev-lost-mount").starts_with("dev:"));
+
+        assert!(!native_io_gateway_register_volume_device(
+            "stdev-lost-mount",
+            "/nonexistent/sesame-dvr-stdev-test"
+        ));
+        assert_eq!(
+            native_io_gateway_bucket_for_volume_id("stdev-lost-mount"),
+            "stdev-lost-mount"
+        );
+    }
+
+    #[test]
+    fn native_io_gateway_volumes_on_same_device_share_ledger_bucket() {
+        let _guard = NATIVE_IO_GATEWAY_TEST_LOCK.lock().unwrap();
+        let gateway = NativeIoGateway::new();
+        let mut config = native_io_gateway_test_config();
+        config.global_max_active = 8;
+        config.volume_max_active = 1;
+        config.global_max_queued = 8;
+        config.volume_max_queued = 8;
+        native_io_gateway_store_config(config);
+        NATIVE_IO_GATEWAY_CONFIG_CALLS.store(1, Ordering::Relaxed);
+
+        native_io_gateway_register_volume_device_key_for_test(
+            "stdev-shared-a",
+            "dev:test-shared-ledger",
+        );
+        native_io_gateway_register_volume_device_key_for_test(
+            "stdev-shared-b",
+            "dev:test-shared-ledger",
+        );
+
+        let first = gateway
+            .try_acquire(
+                NativeIoGatewayClass::IndexWrite,
+                "stdev-shared-a",
+                1,
+                ptr::null(),
+            )
+            .expect("first permit under shared device bucket");
+
+        // Different volume id, same physical device: the per-volume cap must
+        // apply to the shared bucket, not to each configured id separately.
+        assert!(gateway
+            .try_acquire(
+                NativeIoGatewayClass::IndexWrite,
+                "stdev-shared-b",
+                1,
+                ptr::null(),
+            )
+            .is_none());
+
+        {
+            let state = gateway.state.lock().unwrap();
+            assert_eq!(
+                state
+                    .volumes
+                    .get("dev:test-shared-ledger")
+                    .map(|volume| volume.active),
+                Some(1)
+            );
+            assert!(!state.volumes.contains_key("stdev-shared-a"));
+            assert!(!state.volumes.contains_key("stdev-shared-b"));
+        }
+
+        drop(first);
+
+        assert!(gateway
+            .try_acquire(
+                NativeIoGatewayClass::IndexWrite,
+                "stdev-shared-b",
+                1,
+                ptr::null(),
+            )
+            .is_some());
+
+        native_io_gateway_store_config(native_io_gateway_env_config());
+        NATIVE_IO_GATEWAY_CONFIG_CALLS.store(0, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn native_io_gateway_volume_display_names_merge_registered_ids() {
+        let _guard = NATIVE_IO_GATEWAY_TEST_LOCK.lock().unwrap();
+        native_io_gateway_register_volume_device_key_for_test(
+            "stdev-display-b",
+            "dev:test-display",
+        );
+        native_io_gateway_register_volume_device_key_for_test(
+            "stdev-display-a",
+            "dev:test-display",
+        );
+
+        let display_names = native_io_gateway_volume_display_names();
+        assert_eq!(
+            display_names.get("dev:test-display").map(String::as_str),
+            Some("stdev-display-a+stdev-display-b")
+        );
     }
 
     #[test]
@@ -28338,6 +28782,7 @@ mod tests {
             next_decode_time_by_stream: vec![Some(1_000)],
             mux_mode: DirectArchiveMuxMode::Fast,
             last_segment_received_at: None,
+            writeback_prev_segment_path: None,
         };
 
         let info =
