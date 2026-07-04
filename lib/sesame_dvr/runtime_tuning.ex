@@ -273,7 +273,7 @@ defmodule SesameDvr.RuntimeTuning do
       key: "direct_archive_writeback_pipeline_enabled",
       label: "Writeback pipeline",
       type: :boolean,
-      default: false,
+      default: true,
       env_name: "SESAME_DVR_DIRECT_ARCHIVE_WRITEBACK_PIPELINE",
       apply: :env
     },

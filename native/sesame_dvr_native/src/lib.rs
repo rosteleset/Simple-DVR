@@ -312,7 +312,7 @@ static DIRECT_OUTPUT_WRITE_CPU_PROFILE_RUNTIME_OVERRIDE: AtomicBool = AtomicBool
 static DIRECT_ARCHIVE_MUX_GUARD_ENABLED: AtomicBool = AtomicBool::new(true);
 static DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS: AtomicU64 =
     AtomicU64::new(DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_DEFAULT);
-// Writeback pipeline (default OFF = exact historical behavior). When enabled, finished
+// Writeback pipeline (default ON; set the env/runtime flag false to disable). Finished
 // segments are staged through sync_file_range so the kernel writes them back as a smooth
 // stream instead of deadline-driven bursts, and the page cache is actually released:
 //   close(N):   async SYNC_FILE_RANGE_WRITE kick for N (after the last data touch), then
@@ -321,7 +321,7 @@ static DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS: AtomicU64 =
 //               on a healthy volume and becomes honest, bounded back-pressure on a slow one).
 //   in-file:    every WRITEBACK_CHUNK_BYTES written, an async kick for the accumulated
 //               range (matters only for segments larger than the chunk size).
-static DIRECT_ARCHIVE_WRITEBACK_PIPELINE_ENABLED: AtomicBool = AtomicBool::new(false);
+static DIRECT_ARCHIVE_WRITEBACK_PIPELINE_ENABLED: AtomicBool = AtomicBool::new(true);
 static DIRECT_ARCHIVE_WRITEBACK_CHUNK_BYTES: AtomicU64 =
     AtomicU64::new(DIRECT_ARCHIVE_WRITEBACK_CHUNK_BYTES_DEFAULT);
 static NATIVE_IO_GATEWAY: Lazy<NativeIoGateway> = Lazy::new(NativeIoGateway::new);
@@ -8149,8 +8149,9 @@ fn load(env: Env, _term: Term) -> bool {
         DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_ENV,
         DIRECT_ARCHIVE_SEGMENT_CLOSE_JITTER_MS_DEFAULT,
     ));
-    direct_archive_store_writeback_pipeline_enabled(env_truthy(
+    direct_archive_store_writeback_pipeline_enabled(env_truthy_default(
         DIRECT_ARCHIVE_WRITEBACK_PIPELINE_ENV,
+        true,
     ));
     direct_archive_store_writeback_chunk_bytes(env_u64(
         DIRECT_ARCHIVE_WRITEBACK_CHUNK_BYTES_ENV,

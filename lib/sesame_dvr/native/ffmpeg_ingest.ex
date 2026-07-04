@@ -1211,7 +1211,7 @@ defmodule SesameDvr.Native.FFmpegIngest do
            int_value(config, :direct_archive_segment_close_jitter_ms, 0),
            bool_value(config, :native_direct_write_cpu_profile_enabled, false),
            bool_value(config, :native_direct_archive_mux_guard_enabled, true),
-           bool_value(config, :direct_archive_writeback_pipeline_enabled, false),
+           bool_value(config, :direct_archive_writeback_pipeline_enabled, true),
            int_value(config, :direct_archive_writeback_chunk_bytes, 16 * 1024 * 1024)
          ) do
       :ok -> :ok
