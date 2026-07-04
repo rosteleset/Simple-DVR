@@ -42,17 +42,17 @@ defmodule SesameDvr.RuntimeTuning do
 
   @delete_queue_defaults %{
     "enabled" => true,
-    "max_active_tasks" => 256,
-    "max_active_dirs" => 1,
+    "max_active_tasks" => 96,
+    "max_active_dirs" => 12,
     "max_active_dirs_per_volume" => 1,
-    "max_tasks_per_worker" => 256,
-    "max_dirs_per_worker" => 16,
-    "max_ops_per_drain" => 5_000,
-    "max_dirs_per_drain" => 256,
-    "max_drain_ms" => 2_000,
-    "drain_interval_ms" => 15_000,
+    "max_tasks_per_worker" => 8,
+    "max_dirs_per_worker" => 1,
+    "max_ops_per_drain" => 512,
+    "max_dirs_per_drain" => 24,
+    "max_drain_ms" => 1_000,
+    "drain_interval_ms" => 500,
     "fast_drain_pending" => 5_000,
-    "fast_drain_interval_ms" => 3_000,
+    "fast_drain_interval_ms" => 500,
     "max_queued_files" => 0,
     "max_queued_dirs" => 0
   }

@@ -17,23 +17,20 @@ defmodule SesameDvr.Retention.DeleteQueue do
 
   # Retention first removes entries from indexes, then this queue removes the
   # physical files. Dense nodes with sub-hour retention can enqueue thousands of
-  # already-expired segments in one pass; these defaults keep normal drain work
-  # paced while switching to a shorter cadence before the backlog can fill the
-  # DVR volume. Directory deletes are capped separately below: one rm_rf(hour)
-  # task can touch hundreds of metadata entries, so counting it as one generic
-  # op makes retention compete too aggressively with ingest writes.
-  @default_drain_interval_ms 15_000
-  @default_max_ops_per_drain 5_000
-  @default_max_dirs_per_drain 256
-  @default_max_drain_ms 2_000
+  # Keep deletes flowing continuously across volumes, but cap each drain/worker
+  # batch so physical removal does not monopolize a disk for too long.
+  @default_drain_interval_ms 500
+  @default_max_ops_per_drain 512
+  @default_max_dirs_per_drain 24
+  @default_max_drain_ms 1_000
   @default_max_workers 1
-  @default_max_tasks_per_worker 256
-  @default_max_dirs_per_worker 16
-  @default_max_active_tasks @default_max_tasks_per_worker
-  @default_max_active_dirs 1
+  @default_max_tasks_per_worker 8
+  @default_max_dirs_per_worker 1
+  @default_max_active_tasks 96
+  @default_max_active_dirs 12
   @default_max_active_dirs_per_volume 1
   @default_fast_drain_pending 5_000
-  @default_fast_drain_interval_ms 3_000
+  @default_fast_drain_interval_ms 500
   @default_max_queued_files 0
   @default_max_queued_dirs 0
   @default_volume_refresh_interval_ms 5_000
