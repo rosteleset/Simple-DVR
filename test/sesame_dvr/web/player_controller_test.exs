@@ -117,6 +117,8 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert js_conn.resp_body =~ "navigationUI"
     assert js_conn.resp_body =~ "syncFullscreenState"
     assert js_conn.resp_body =~ "back_url"
+    assert js_conn.resp_body =~ "settings_url"
+    assert js_conn.resp_body =~ "data-external-url"
     assert js_conn.resp_body =~ "configureBackButton"
     assert js_conn.resp_body =~ "applyCameraTitle"
 
@@ -124,6 +126,7 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
     assert css_conn.resp_body =~ ".timeline"
     assert css_conn.resp_body =~ ".playback-mode-menu"
+    assert css_conn.resp_body =~ ".playback-mode-option"
     assert css_conn.resp_body =~ ".timeline-selection"
     assert css_conn.resp_body =~ ".selection-toggle.is-active"
     assert css_conn.resp_body =~ ".video-overlay-actions:hover .overlay-button"

@@ -255,14 +255,19 @@ video {
 }
 
 .playback-mode-option {
+  display: block;
   width: 100%;
   border: 0;
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 0;
   background: transparent;
+  color: inherit;
+  font: inherit;
   padding: 9px 12px;
   text-align: left;
+  text-decoration: none;
   white-space: nowrap;
+  cursor: pointer;
 }
 
 .playback-mode-option:last-child {

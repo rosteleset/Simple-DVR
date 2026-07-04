@@ -77,6 +77,8 @@
     playbackInfoLoading: null,
     backUrl: "",
     backLabel: "Back",
+    settingsUrl: "",
+    settingsLabel: "Settings",
     webrtcContext: null,
     webrtcRuntimeUnavailable: false,
     webrtcWatchdogTimer: null,
@@ -256,6 +258,8 @@
     state.requestedStart = parseRequestTime(params.get("from") || params.get("start"));
     state.backUrl = safeNavigationUrl(params.get("back_url") || params.get("return_url") || "");
     state.backLabel = (params.get("back_label") || "Back").trim().slice(0, 40) || "Back";
+    state.settingsUrl = safeNavigationUrl(params.get("settings_url") || "");
+    state.settingsLabel = (params.get("settings_label") || "Settings").trim().slice(0, 40) || "Settings";
 
     const duration = Number(params.get("play_duration") || params.get("duration"));
     if (Number.isFinite(duration) && duration > 0) {
@@ -633,6 +637,11 @@
     });
     els.playbackModeMenu?.addEventListener("click", (event) => {
       event.stopPropagation();
+      const externalLink = event.target.closest("[data-external-url]");
+      if (externalLink) {
+        closePlaybackModeMenu();
+        return;
+      }
       const button = event.target.closest("[data-playback-mode]");
       if (button) guarded(() => selectPlaybackMode(button.dataset.playbackMode));
     });
@@ -3308,18 +3317,30 @@
     if (webRtcLiveAvailable()) options.push({ mode: "live-webrtc", label: "Live WebRTC" });
 
     const activeMode = currentPlaybackMode();
-    els.playbackModeMenu.replaceChildren(
-      ...options.map((option) => {
-        const button = document.createElement("button");
-        button.type = "button";
-        button.setAttribute("role", "menuitem");
-        button.dataset.playbackMode = option.mode;
-        button.className = "playback-mode-option";
-        if (option.mode === activeMode) button.classList.add("is-active");
-        button.textContent = option.label;
-        return button;
-      })
-    );
+    const items = options.map((option) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.setAttribute("role", "menuitem");
+      button.dataset.playbackMode = option.mode;
+      button.className = "playback-mode-option";
+      if (option.mode === activeMode) button.classList.add("is-active");
+      button.textContent = option.label;
+      return button;
+    });
+
+    if (state.settingsUrl) {
+      const link = document.createElement("a");
+      link.href = state.settingsUrl;
+      link.target = "_top";
+      link.rel = "noopener";
+      link.setAttribute("role", "menuitem");
+      link.dataset.externalUrl = "settings";
+      link.className = "playback-mode-option playback-mode-link";
+      link.textContent = state.settingsLabel;
+      items.push(link);
+    }
+
+    els.playbackModeMenu.replaceChildren(...items);
   }
 
   function currentPlaybackMode() {
