@@ -444,9 +444,15 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
       retention: %{
         deleteQueue: %{
           pending: 30,
+          pendingFileDeletes: 21,
+          pendingDirDeletes: 9,
           queuedDeletes: 20,
+          queuedFileDeletes: 13,
+          queuedDirDeletes: 7,
           activeDeletes: 2,
           activeDeleteTasks: 10,
+          activeFileDeletes: 8,
+          activeDirDeletes: 2,
           failures: 3,
           retries: 4,
           pathDeleteBlockSkips: 5,
@@ -616,9 +622,15 @@ defmodule SesameDvr.SystemMetricsHistoryTest do
     assert sample.deleteQueueCrashRecoveredPendingDeletes == 14
     assert sample.deleteQueueCrashRecoveredCompletedDeletes == 15
     assert sample.deleteQueuePendingTasks == 30
+    assert sample.deleteQueuePendingFileDeletes == 21
+    assert sample.deleteQueuePendingDirDeletes == 9
     assert sample.deleteQueueQueuedTasks == 20
+    assert sample.deleteQueueQueuedFileDeletes == 13
+    assert sample.deleteQueueQueuedDirDeletes == 7
     assert sample.deleteQueueActiveWorkers == 2
     assert sample.deleteQueueActiveTasks == 10
+    assert sample.deleteQueueActiveFileDeletes == 8
+    assert sample.deleteQueueActiveDirDeletes == 2
     assert sample.deleteQueueFailures == 3
     assert sample.deleteQueueFailuresPerSecond == 1.0
     assert sample.deleteQueueRetries == 4

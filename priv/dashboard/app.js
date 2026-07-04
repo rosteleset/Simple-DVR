@@ -1530,9 +1530,12 @@
     drawTimeChart(els.retentionBacklogHistoryChart, samples, {
       unit: tr("tasksUnit", "заданий"),
       series: [
-        { key: "deleteQueuePendingTasks", label: "Pending", color: "#b96500", format: formatCount },
-        { key: "deleteQueueQueuedTasks", label: "Queued", color: "#5b84ff", format: formatCount },
-        { key: "deleteQueueActiveTasks", label: "Active tasks", color: "#2aa876", format: formatCount },
+        { key: "deleteQueuePendingFileDeletes", label: "Pending files", color: "#b96500", format: formatCount },
+        { key: "deleteQueuePendingDirDeletes", label: "Pending dirs", color: "#d89500", format: formatCount, dash: [6, 4] },
+        { key: "deleteQueueQueuedFileDeletes", label: "Queued files", color: "#5b84ff", format: formatCount },
+        { key: "deleteQueueQueuedDirDeletes", label: "Queued dirs", color: "#8aa5ff", format: formatCount, dash: [6, 4] },
+        { key: "deleteQueueActiveFileDeletes", label: "Active files", color: "#2aa876", format: formatCount },
+        { key: "deleteQueueActiveDirDeletes", label: "Active dirs", color: "#0d9488", format: formatCount, dash: [6, 4] },
         { key: "deleteQueueActiveWorkers", label: "Workers", color: "#7c5cff", format: formatCount },
         { key: "deleteQueueFailuresPerSecond", label: "Failures/s", color: "#d6534a", format: formatRate, dash: [5, 4] }
       ]
@@ -6486,8 +6489,9 @@
     if (!row) return "-";
 
     return [
-      `queued ${formatCount(row.deleteQueueQueuedTasks)}`,
-      `active ${formatCount(row.deleteQueueActiveTasks)}`,
+      deleteQueueHistorySplitText(row, "pending", row.deleteQueuePendingTasks, row.deleteQueuePendingFileDeletes, row.deleteQueuePendingDirDeletes),
+      deleteQueueHistorySplitText(row, "queued", row.deleteQueueQueuedTasks, row.deleteQueueQueuedFileDeletes, row.deleteQueueQueuedDirDeletes),
+      deleteQueueHistorySplitText(row, "active", row.deleteQueueActiveTasks, row.deleteQueueActiveFileDeletes, row.deleteQueueActiveDirDeletes),
       `workers ${formatCount(row.deleteQueueActiveWorkers)}`,
       row.deleteQueuePathBlockEntries != null ? `path block ${formatCount(row.deleteQueuePathBlockEntries)}` : null,
       row.deleteQueueCrashRecoveredPendingDeletes != null ? `recovered queued ${formatCount(row.deleteQueueCrashRecoveredPendingDeletes)}` : null,
@@ -6495,6 +6499,13 @@
       `retries ${formatCount(row.deleteQueueRetries)}`,
       `failures ${formatCount(row.deleteQueueFailures)}`
     ].filter(Boolean).join(" · ");
+  }
+
+  function deleteQueueHistorySplitText(row, label, total, files, dirs) {
+    const hasSplit = files != null || dirs != null;
+    if (!hasSplit) return `${label} ${formatCount(total)}`;
+
+    return `${label} files ${formatCount(files || 0)} / dirs ${formatCount(dirs || 0)}`;
   }
 
   function historyWriteQueueNote(row) {
