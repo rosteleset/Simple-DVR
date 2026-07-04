@@ -170,7 +170,8 @@
     videoZoomY: 0,
     videoZoomPointers: new Map(),
     videoZoomPinch: null,
-    videoZoomDrag: null
+    videoZoomDrag: null,
+    videoZoomTouch: null
   };
 
   const els = {
@@ -498,6 +499,7 @@
 
   function handleVideoZoomPointerDown(event) {
     if (!els.stage || videoZoomInteractiveTarget(event)) return;
+    if (event.pointerType === "touch" && videoZoomTouchEventsAvailable()) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
 
     rememberVideoZoomPointer(event);
@@ -524,6 +526,7 @@
   }
 
   function handleVideoZoomPointerMove(event) {
+    if (event.pointerType === "touch" && videoZoomTouchEventsAvailable()) return;
     if (!state.videoZoomPointers.has(event.pointerId) && state.videoZoomDrag?.pointerId !== event.pointerId) return;
 
     rememberVideoZoomPointer(event);
@@ -541,6 +544,7 @@
   }
 
   function handleVideoZoomPointerUp(event) {
+    if (event.pointerType === "touch" && videoZoomTouchEventsAvailable()) return;
     const wasPinching = state.videoZoomPinch?.pointerIds.includes(event.pointerId);
     const wasDragging = state.videoZoomDrag?.pointerId === event.pointerId;
 
@@ -560,6 +564,7 @@
   }
 
   function handleVideoZoomPointerCancel(event) {
+    if (event?.pointerType === "touch" && videoZoomTouchEventsAvailable()) return;
     if (event) forgetVideoZoomPointer(event);
     if (!event || state.videoZoomPinch?.pointerIds.includes(event.pointerId)) state.videoZoomPinch = null;
     if (!event || state.videoZoomDrag?.pointerId === event.pointerId) state.videoZoomDrag = null;
@@ -578,6 +583,138 @@
     const dy = event.clientY - drag.startClientY;
     drag.moved = drag.moved || Math.hypot(dx, dy) >= TIMELINE_DRAG_THRESHOLD_PX;
     setVideoZoomState(state.videoZoomScale, drag.zoomX + dx, drag.zoomY + dy);
+  }
+
+  function handleVideoZoomTouchStart(event) {
+    if (!els.stage || videoZoomInteractiveTarget(event)) return;
+
+    if (event.touches.length >= 2) {
+      event.preventDefault();
+      beginVideoZoomTouchPinch(event);
+      return;
+    }
+
+    if (event.touches.length === 1 && state.videoZoomScale > VIDEO_ZOOM_MIN + 0.001) {
+      event.preventDefault();
+      beginVideoZoomTouchDrag(event.touches[0]);
+    }
+  }
+
+  function handleVideoZoomTouchMove(event) {
+    const gesture = state.videoZoomTouch;
+    if (!gesture) return;
+
+    if (gesture.mode === "pinch") {
+      event.preventDefault();
+      handleVideoZoomTouchPinchMove(event);
+      return;
+    }
+
+    if (gesture.mode === "drag") {
+      event.preventDefault();
+      handleVideoZoomTouchDragMove(event);
+    }
+  }
+
+  function handleVideoZoomTouchEnd(event) {
+    if (!state.videoZoomTouch) return;
+    event.preventDefault();
+
+    if (event.touches.length >= 2) {
+      beginVideoZoomTouchPinch(event);
+      return;
+    }
+
+    if (event.touches.length === 1 && state.videoZoomScale > VIDEO_ZOOM_MIN + 0.001) {
+      beginVideoZoomTouchDrag(event.touches[0]);
+      return;
+    }
+
+    state.videoZoomTouch = null;
+    applyVideoZoomTransform();
+  }
+
+  function handleVideoZoomTouchCancel(event) {
+    if (!state.videoZoomTouch) return;
+    event.preventDefault();
+    state.videoZoomTouch = null;
+    applyVideoZoomTransform();
+  }
+
+  function beginVideoZoomTouchPinch(event) {
+    const points = videoZoomTouchPoints(event).slice(0, 2);
+    if (points.length < 2) return false;
+
+    const distance = videoZoomPointerDistance(points);
+    if (distance < VIDEO_ZOOM_POINTER_MIN_DISTANCE) return false;
+
+    const center = videoZoomPointsCenter(points);
+    const anchor = videoZoomStagePoint(center.clientX, center.clientY);
+    const scale = Math.max(state.videoZoomScale, VIDEO_ZOOM_MIN);
+    state.videoZoomTouch = {
+      mode: "pinch",
+      touchIds: points.map((point) => point.pointerId),
+      startDistance: distance,
+      startScale: scale,
+      anchorContentX: (anchor.x - state.videoZoomX) / scale,
+      anchorContentY: (anchor.y - state.videoZoomY) / scale
+    };
+    state.videoZoomDrag = null;
+    state.videoZoomPinch = null;
+    applyVideoZoomTransform();
+    return true;
+  }
+
+  function handleVideoZoomTouchPinchMove(event) {
+    const gesture = state.videoZoomTouch;
+    if (!gesture || gesture.mode !== "pinch") return;
+
+    const points = gesture.touchIds
+      .map((touchId) => videoZoomTouchById(event.touches, touchId))
+      .filter(Boolean);
+    if (points.length < 2) {
+      beginVideoZoomTouchPinch(event);
+      return;
+    }
+
+    const distance = videoZoomPointerDistance(points);
+    if (distance < VIDEO_ZOOM_POINTER_MIN_DISTANCE) return;
+
+    const center = videoZoomPointsCenter(points);
+    const anchor = videoZoomStagePoint(center.clientX, center.clientY);
+    const nextScale = clampVideoZoomScale(gesture.startScale * (distance / gesture.startDistance));
+    setVideoZoomState(
+      nextScale,
+      anchor.x - gesture.anchorContentX * nextScale,
+      anchor.y - gesture.anchorContentY * nextScale
+    );
+  }
+
+  function beginVideoZoomTouchDrag(touch) {
+    const point = videoZoomTouchPoint(touch);
+    state.videoZoomTouch = {
+      mode: "drag",
+      touchId: point.pointerId,
+      startClientX: point.clientX,
+      startClientY: point.clientY,
+      zoomX: state.videoZoomX,
+      zoomY: state.videoZoomY,
+      moved: false
+    };
+    applyVideoZoomTransform();
+  }
+
+  function handleVideoZoomTouchDragMove(event) {
+    const gesture = state.videoZoomTouch;
+    if (!gesture || gesture.mode !== "drag") return;
+
+    const point = videoZoomTouchById(event.touches, gesture.touchId);
+    if (!point) return;
+
+    const dx = point.clientX - gesture.startClientX;
+    const dy = point.clientY - gesture.startClientY;
+    gesture.moved = gesture.moved || Math.hypot(dx, dy) >= TIMELINE_DRAG_THRESHOLD_PX;
+    setVideoZoomState(state.videoZoomScale, gesture.zoomX + dx, gesture.zoomY + dy);
   }
 
   function beginVideoZoomPinch() {
@@ -679,7 +816,7 @@
     els.stage.style.setProperty("--video-zoom-x", `${Math.round(state.videoZoomX * 100) / 100}px`);
     els.stage.style.setProperty("--video-zoom-y", `${Math.round(state.videoZoomY * 100) / 100}px`);
     els.stage.classList.toggle("is-video-zoomed", state.videoZoomScale > VIDEO_ZOOM_MIN + 0.001);
-    els.stage.classList.toggle("is-video-panning", Boolean(state.videoZoomDrag?.moved));
+    els.stage.classList.toggle("is-video-panning", Boolean(state.videoZoomDrag?.moved || state.videoZoomTouch?.moved));
   }
 
   function clampVideoZoomToStage() {
@@ -723,6 +860,25 @@
     return Math.hypot(points[1].clientX - points[0].clientX, points[1].clientY - points[0].clientY);
   }
 
+  function videoZoomTouchPoints(event) {
+    return Array.from(event.touches || []).map(videoZoomTouchPoint);
+  }
+
+  function videoZoomTouchPoint(touch) {
+    return {
+      pointerId: touch.identifier,
+      clientX: touch.clientX,
+      clientY: touch.clientY
+    };
+  }
+
+  function videoZoomTouchById(touches, touchId) {
+    for (const touch of Array.from(touches || [])) {
+      if (touch.identifier === touchId) return videoZoomTouchPoint(touch);
+    }
+    return null;
+  }
+
   function rememberVideoZoomPointer(event) {
     state.videoZoomPointers.set(event.pointerId, {
       pointerId: event.pointerId,
@@ -754,6 +910,10 @@
 
   function videoZoomInteractiveTarget(event) {
     return Boolean(event.target?.closest?.("button, input, select, textarea, a, [role='button'], [role='menuitem']"));
+  }
+
+  function videoZoomTouchEventsAvailable() {
+    return typeof window.TouchEvent === "function";
   }
 
   function handlePlaybackOsdState() {
@@ -941,6 +1101,10 @@
     els.stage?.addEventListener("pointerup", handleVideoZoomPointerUp);
     els.stage?.addEventListener("pointercancel", handleVideoZoomPointerCancel);
     els.stage?.addEventListener("lostpointercapture", handleVideoZoomPointerCancel);
+    els.stage?.addEventListener("touchstart", handleVideoZoomTouchStart, { passive: false });
+    els.stage?.addEventListener("touchmove", handleVideoZoomTouchMove, { passive: false });
+    els.stage?.addEventListener("touchend", handleVideoZoomTouchEnd, { passive: false });
+    els.stage?.addEventListener("touchcancel", handleVideoZoomTouchCancel, { passive: false });
     [els.muteToggle, els.muteOverlayToggle].forEach((button) => {
       button?.addEventListener("click", toggleMute);
     });

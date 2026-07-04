@@ -121,6 +121,8 @@ video,
   display: block;
   width: 100%;
   height: 100%;
+  touch-action: none;
+  user-select: none;
   transform: translate3d(var(--video-zoom-x), var(--video-zoom-y), 0) scale(var(--video-zoom-scale));
   transform-origin: 50% 50%;
   will-change: transform;

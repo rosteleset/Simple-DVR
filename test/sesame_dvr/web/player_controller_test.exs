@@ -124,6 +124,8 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert js_conn.resp_body =~ "VIDEO_ZOOM_MAX = 8"
     assert js_conn.resp_body =~ "handleStageWheelZoom"
     assert js_conn.resp_body =~ "applyVideoZoomTransform"
+    assert js_conn.resp_body =~ "handleVideoZoomTouchMove"
+    assert js_conn.resp_body =~ ~s|"touchmove"|
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
@@ -143,6 +145,7 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert css_conn.resp_body =~ ".embed-back-button"
     assert css_conn.resp_body =~ "--video-zoom-scale"
     assert css_conn.resp_body =~ ".stage.is-video-zoomed"
+    assert css_conn.resp_body =~ "touch-action: none"
     assert css_conn.resp_body =~ "[hidden]"
     assert css_conn.resp_body =~ "display: none !important"
     refute css_conn.resp_body =~ ".player-copyright"
