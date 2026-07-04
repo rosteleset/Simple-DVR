@@ -8791,11 +8791,16 @@ fn install_repair_file_hour(
         || hour.clone(),
         |existing| {
             // Preserve the in-flight materialization markers: overwriting them would let a
-            // concurrent ack mark the freshly repaired (dirty) hour as synced.
+            // concurrent ack mark the freshly repaired (dirty) hour as synced. The take
+            // timestamp is part of the marker — dropping it to 0 makes
+            // hidx_syncing_in_flight() report the pass as rescuable immediately and a
+            // second pass would re-take the hour out from under the live one.
             let hidx_syncing = existing.hidx_syncing;
+            let hidx_syncing_since_ms = existing.hidx_syncing_since_ms;
             let updated_while_sync = existing.hidx_updated_while_sync;
             *existing = hour.clone();
             existing.hidx_syncing = hidx_syncing;
+            existing.hidx_syncing_since_ms = hidx_syncing_since_ms;
             existing.hidx_updated_while_sync = updated_while_sync;
             if existing.dirty_hidx && existing.hidx_syncing {
                 existing.hidx_updated_while_sync = true;
@@ -9765,6 +9770,10 @@ fn install_loaded_hidx_hour(
             hour.is_head = existing.is_head;
             hour.updated_ms = hour.updated_ms.max(existing.updated_ms);
             hour.hidx_syncing = existing.hidx_syncing;
+            // Carry the take timestamp with the flag: a merged entry with
+            // hidx_syncing=true but since_ms=0 reads as instantly rescuable
+            // and a second materializer pass would re-take the live hour.
+            hour.hidx_syncing_since_ms = existing.hidx_syncing_since_ms;
             hour.hidx_updated_while_sync = existing.hidx_updated_while_sync;
             for (segment_id, segment) in existing.segments.iter() {
                 if segment.hidx_seq == 0 || segment.status != SegmentStatus::Present {
