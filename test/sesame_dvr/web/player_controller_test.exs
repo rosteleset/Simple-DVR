@@ -121,6 +121,9 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert js_conn.resp_body =~ "data-external-url"
     assert js_conn.resp_body =~ "configureBackButton"
     assert js_conn.resp_body =~ "applyCameraTitle"
+    assert js_conn.resp_body =~ "VIDEO_ZOOM_MAX = 8"
+    assert js_conn.resp_body =~ "handleStageWheelZoom"
+    assert js_conn.resp_body =~ "applyVideoZoomTransform"
 
     assert css_conn.status == 200
     assert get_resp_header(css_conn, "content-type") == ["text/css; charset=utf-8"]
@@ -138,6 +141,8 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     assert css_conn.resp_body =~ ".player-app:fullscreen"
     assert css_conn.resp_body =~ ".player-app.is-fullscreen-fallback"
     assert css_conn.resp_body =~ ".embed-back-button"
+    assert css_conn.resp_body =~ "--video-zoom-scale"
+    assert css_conn.resp_body =~ ".stage.is-video-zoomed"
     assert css_conn.resp_body =~ "[hidden]"
     assert css_conn.resp_body =~ "display: none !important"
     refute css_conn.resp_body =~ ".player-copyright"

@@ -50,6 +50,10 @@
   const KEYBOARD_SEEK_SECONDS = 15;
   const TIMELINE_MIN_WINDOW_SECONDS = 60;
   const TIMELINE_DRAG_THRESHOLD_PX = 4;
+  const VIDEO_ZOOM_MIN = 1;
+  const VIDEO_ZOOM_MAX = 8;
+  const VIDEO_ZOOM_WHEEL_STEP = 0.0015;
+  const VIDEO_ZOOM_POINTER_MIN_DISTANCE = 8;
   const LIVE_EDGE_FOLLOW_SECONDS = 15;
   const TICK_MIN_SPACING_PX = 118;
   const TICK_INTERVALS = [
@@ -160,7 +164,13 @@
     videoFrameRequest: null,
     videoFrameGeneration: 0,
     videoFrameMediaTime: null,
-    videoFrameObservedAt: 0
+    videoFrameObservedAt: 0,
+    videoZoomScale: 1,
+    videoZoomX: 0,
+    videoZoomY: 0,
+    videoZoomPointers: new Map(),
+    videoZoomPinch: null,
+    videoZoomDrag: null
   };
 
   const els = {
@@ -477,6 +487,275 @@
     if (fullscreenTouchControlsMode()) showFullscreenControlsTemporarily();
   }
 
+  function handleStageWheelZoom(event) {
+    if (!els.stage || videoZoomInteractiveTarget(event)) return;
+
+    event.preventDefault();
+    const deltaY = Math.min(Math.max(normalizedWheelDelta(event), -600), 600);
+    const nextScale = state.videoZoomScale * Math.exp(-deltaY * VIDEO_ZOOM_WHEEL_STEP);
+    zoomVideoAt(event.clientX, event.clientY, nextScale);
+  }
+
+  function handleVideoZoomPointerDown(event) {
+    if (!els.stage || videoZoomInteractiveTarget(event)) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+
+    rememberVideoZoomPointer(event);
+    setVideoZoomPointerCapture(event.pointerId);
+
+    if (event.pointerType === "touch" && state.videoZoomPointers.size >= 2) {
+      event.preventDefault();
+      if (!state.videoZoomPinch) beginVideoZoomPinch();
+      return;
+    }
+
+    if (state.videoZoomScale <= VIDEO_ZOOM_MIN + 0.001) return;
+
+    event.preventDefault();
+    state.videoZoomDrag = {
+      pointerId: event.pointerId,
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      zoomX: state.videoZoomX,
+      zoomY: state.videoZoomY,
+      moved: false
+    };
+    applyVideoZoomTransform();
+  }
+
+  function handleVideoZoomPointerMove(event) {
+    if (!state.videoZoomPointers.has(event.pointerId) && state.videoZoomDrag?.pointerId !== event.pointerId) return;
+
+    rememberVideoZoomPointer(event);
+
+    if (state.videoZoomPinch?.pointerIds.includes(event.pointerId)) {
+      event.preventDefault();
+      handleVideoZoomPinchMove();
+      return;
+    }
+
+    if (state.videoZoomDrag?.pointerId === event.pointerId) {
+      event.preventDefault();
+      handleVideoZoomDragMove(event);
+    }
+  }
+
+  function handleVideoZoomPointerUp(event) {
+    const wasPinching = state.videoZoomPinch?.pointerIds.includes(event.pointerId);
+    const wasDragging = state.videoZoomDrag?.pointerId === event.pointerId;
+
+    forgetVideoZoomPointer(event);
+
+    if (wasPinching) {
+      event.preventDefault();
+      endVideoZoomPinch({ resumeDrag: true });
+      return;
+    }
+
+    if (wasDragging) {
+      event.preventDefault();
+      state.videoZoomDrag = null;
+      applyVideoZoomTransform();
+    }
+  }
+
+  function handleVideoZoomPointerCancel(event) {
+    if (event) forgetVideoZoomPointer(event);
+    if (!event || state.videoZoomPinch?.pointerIds.includes(event.pointerId)) state.videoZoomPinch = null;
+    if (!event || state.videoZoomDrag?.pointerId === event.pointerId) state.videoZoomDrag = null;
+    if (!event) {
+      for (const pointerId of Array.from(state.videoZoomPointers.keys())) releaseVideoZoomPointerCapture(pointerId);
+      state.videoZoomPointers.clear();
+    }
+    applyVideoZoomTransform();
+  }
+
+  function handleVideoZoomDragMove(event) {
+    const drag = state.videoZoomDrag;
+    if (!drag) return;
+
+    const dx = event.clientX - drag.startClientX;
+    const dy = event.clientY - drag.startClientY;
+    drag.moved = drag.moved || Math.hypot(dx, dy) >= TIMELINE_DRAG_THRESHOLD_PX;
+    setVideoZoomState(state.videoZoomScale, drag.zoomX + dx, drag.zoomY + dy);
+  }
+
+  function beginVideoZoomPinch() {
+    const points = Array.from(state.videoZoomPointers.values()).slice(0, 2);
+    if (points.length < 2) return false;
+
+    const distance = videoZoomPointerDistance(points);
+    if (distance < VIDEO_ZOOM_POINTER_MIN_DISTANCE) return false;
+
+    const center = videoZoomPointsCenter(points);
+    const anchor = videoZoomStagePoint(center.clientX, center.clientY);
+    const scale = Math.max(state.videoZoomScale, VIDEO_ZOOM_MIN);
+    state.videoZoomPinch = {
+      pointerIds: points.map((point) => point.pointerId),
+      startDistance: distance,
+      startScale: scale,
+      anchorContentX: (anchor.x - state.videoZoomX) / scale,
+      anchorContentY: (anchor.y - state.videoZoomY) / scale
+    };
+    state.videoZoomDrag = null;
+    applyVideoZoomTransform();
+    return true;
+  }
+
+  function handleVideoZoomPinchMove() {
+    const pinch = state.videoZoomPinch;
+    if (!pinch) return;
+
+    const points = pinch.pointerIds.map((pointerId) => state.videoZoomPointers.get(pointerId)).filter(Boolean);
+    if (points.length < 2) return;
+
+    const distance = videoZoomPointerDistance(points);
+    if (distance < VIDEO_ZOOM_POINTER_MIN_DISTANCE) return;
+
+    const center = videoZoomPointsCenter(points);
+    const anchor = videoZoomStagePoint(center.clientX, center.clientY);
+    const nextScale = clampVideoZoomScale(pinch.startScale * (distance / pinch.startDistance));
+    setVideoZoomState(
+      nextScale,
+      anchor.x - pinch.anchorContentX * nextScale,
+      anchor.y - pinch.anchorContentY * nextScale
+    );
+  }
+
+  function endVideoZoomPinch({ resumeDrag = false } = {}) {
+    if (!state.videoZoomPinch) return;
+    state.videoZoomPinch = null;
+    state.videoZoomDrag = null;
+
+    if (resumeDrag && state.videoZoomScale > VIDEO_ZOOM_MIN + 0.001 && state.videoZoomPointers.size === 1) {
+      const point = Array.from(state.videoZoomPointers.values())[0];
+      state.videoZoomDrag = {
+        pointerId: point.pointerId,
+        startClientX: point.clientX,
+        startClientY: point.clientY,
+        zoomX: state.videoZoomX,
+        zoomY: state.videoZoomY,
+        moved: false
+      };
+    }
+
+    applyVideoZoomTransform();
+  }
+
+  function zoomVideoAt(clientX, clientY, nextScale) {
+    const currentScale = Math.max(state.videoZoomScale, VIDEO_ZOOM_MIN);
+    const scale = clampVideoZoomScale(nextScale);
+    const anchor = videoZoomStagePoint(clientX, clientY);
+    const contentX = (anchor.x - state.videoZoomX) / currentScale;
+    const contentY = (anchor.y - state.videoZoomY) / currentScale;
+    setVideoZoomState(scale, anchor.x - contentX * scale, anchor.y - contentY * scale);
+  }
+
+  function setVideoZoomState(scale, x, y) {
+    state.videoZoomScale = clampVideoZoomScale(scale);
+    const clamped = clampVideoZoomTranslation(x, y, state.videoZoomScale);
+    state.videoZoomX = clamped.x;
+    state.videoZoomY = clamped.y;
+    applyVideoZoomTransform();
+  }
+
+  function applyVideoZoomTransform() {
+    if (!els.stage) return;
+
+    state.videoZoomScale = clampVideoZoomScale(state.videoZoomScale);
+    if (state.videoZoomScale <= VIDEO_ZOOM_MIN + 0.001) {
+      state.videoZoomScale = VIDEO_ZOOM_MIN;
+      state.videoZoomX = 0;
+      state.videoZoomY = 0;
+      state.videoZoomDrag = null;
+      state.videoZoomPinch = null;
+    } else {
+      const clamped = clampVideoZoomTranslation(state.videoZoomX, state.videoZoomY, state.videoZoomScale);
+      state.videoZoomX = clamped.x;
+      state.videoZoomY = clamped.y;
+    }
+
+    els.stage.style.setProperty("--video-zoom-scale", state.videoZoomScale.toFixed(4));
+    els.stage.style.setProperty("--video-zoom-x", `${Math.round(state.videoZoomX * 100) / 100}px`);
+    els.stage.style.setProperty("--video-zoom-y", `${Math.round(state.videoZoomY * 100) / 100}px`);
+    els.stage.classList.toggle("is-video-zoomed", state.videoZoomScale > VIDEO_ZOOM_MIN + 0.001);
+    els.stage.classList.toggle("is-video-panning", Boolean(state.videoZoomDrag?.moved));
+  }
+
+  function clampVideoZoomToStage() {
+    applyVideoZoomTransform();
+  }
+
+  function clampVideoZoomScale(scale) {
+    const value = Number(scale);
+    if (!Number.isFinite(value)) return VIDEO_ZOOM_MIN;
+    return Math.min(Math.max(value, VIDEO_ZOOM_MIN), VIDEO_ZOOM_MAX);
+  }
+
+  function clampVideoZoomTranslation(x, y, scale = state.videoZoomScale) {
+    if (!els.stage || scale <= VIDEO_ZOOM_MIN + 0.001) return { x: 0, y: 0 };
+
+    const rect = els.stage.getBoundingClientRect();
+    const maxX = Math.max(0, (rect.width * scale - rect.width) / 2);
+    const maxY = Math.max(0, (rect.height * scale - rect.height) / 2);
+    return {
+      x: Math.min(Math.max(Number(x) || 0, -maxX), maxX),
+      y: Math.min(Math.max(Number(y) || 0, -maxY), maxY)
+    };
+  }
+
+  function videoZoomStagePoint(clientX, clientY) {
+    const rect = els.stage.getBoundingClientRect();
+    return {
+      x: clientX - rect.left - rect.width / 2,
+      y: clientY - rect.top - rect.height / 2
+    };
+  }
+
+  function videoZoomPointsCenter(points) {
+    return {
+      clientX: (points[0].clientX + points[1].clientX) / 2,
+      clientY: (points[0].clientY + points[1].clientY) / 2
+    };
+  }
+
+  function videoZoomPointerDistance(points) {
+    return Math.hypot(points[1].clientX - points[0].clientX, points[1].clientY - points[0].clientY);
+  }
+
+  function rememberVideoZoomPointer(event) {
+    state.videoZoomPointers.set(event.pointerId, {
+      pointerId: event.pointerId,
+      clientX: event.clientX,
+      clientY: event.clientY
+    });
+  }
+
+  function forgetVideoZoomPointer(event) {
+    state.videoZoomPointers.delete(event.pointerId);
+    releaseVideoZoomPointerCapture(event.pointerId);
+  }
+
+  function setVideoZoomPointerCapture(pointerId) {
+    try {
+      els.stage?.setPointerCapture(pointerId);
+    } catch (_error) {
+      // Some mobile browsers can reject capture during multi-touch transitions.
+    }
+  }
+
+  function releaseVideoZoomPointerCapture(pointerId) {
+    try {
+      if (els.stage?.hasPointerCapture(pointerId)) els.stage.releasePointerCapture(pointerId);
+    } catch (_error) {
+      // Ignore stale captures from cancelled touch gestures.
+    }
+  }
+
+  function videoZoomInteractiveTarget(event) {
+    return Boolean(event.target?.closest?.("button, input, select, textarea, a, [role='button'], [role='menuitem']"));
+  }
+
   function handlePlaybackOsdState() {
     showOsd();
     if (fullscreenTouchControlsMode()) showFullscreenControlsTemporarily();
@@ -656,6 +935,12 @@
     els.controls?.addEventListener("pointerdown", handleControlsPointerActivity, { passive: true });
     els.stage?.addEventListener("pointermove", handleStagePointerActivity, { passive: true });
     els.stage?.addEventListener("pointerdown", handleStagePointerActivity, { passive: true });
+    els.stage?.addEventListener("wheel", handleStageWheelZoom, { passive: false });
+    els.stage?.addEventListener("pointerdown", handleVideoZoomPointerDown);
+    els.stage?.addEventListener("pointermove", handleVideoZoomPointerMove);
+    els.stage?.addEventListener("pointerup", handleVideoZoomPointerUp);
+    els.stage?.addEventListener("pointercancel", handleVideoZoomPointerCancel);
+    els.stage?.addEventListener("lostpointercapture", handleVideoZoomPointerCancel);
     [els.muteToggle, els.muteOverlayToggle].forEach((button) => {
       button?.addEventListener("click", toggleMute);
     });
@@ -724,6 +1009,7 @@
     window.addEventListener("resize", updateViewportHeight);
     window.visualViewport?.addEventListener("resize", updateViewportHeight);
     window.visualViewport?.addEventListener("scroll", updateViewportHeight);
+    window.addEventListener("resize", clampVideoZoomToStage);
     window.addEventListener("resize", updateControlsPanelHeight);
     window.addEventListener("resize", updateFullscreenControlsVisibility);
     window.addEventListener("pagehide", handlePageHide);
