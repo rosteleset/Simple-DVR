@@ -2720,7 +2720,6 @@
     }
 
     state.allStart = recordingStart;
-    const archiveAllEnd = timelineArchiveAllEnd(recordingEnd);
     const currentSpan = state.viewStart && state.viewEnd ? state.viewEnd - state.viewStart : null;
 
     if (state.mode === "live" && state.liveFollow) {
@@ -2731,9 +2730,7 @@
     }
 
     if (state.timelineWindow === "all") {
-      state.allEnd = archiveAllEnd;
-      state.viewStart = state.allStart;
-      state.viewEnd = state.allEnd;
+      setFullArchiveTimelineView();
       return;
     }
 
@@ -2756,6 +2753,21 @@
       : rangeListEnd(state.ranges);
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
     return { start, end };
+  }
+
+  function setFullArchiveTimelineView() {
+    const bounds = archiveTimelineBounds();
+    if (!bounds) return false;
+
+    const archiveSpan = Math.max(1, Math.round(bounds.end - bounds.start));
+    const viewSpan = Math.max(TIMELINE_MIN_WINDOW_SECONDS, archiveSpan * 2);
+
+    state.timelineWindow = "all";
+    state.allStart = bounds.start;
+    state.allEnd = bounds.start + viewSpan;
+    state.viewStart = bounds.start;
+    state.viewEnd = state.allEnd;
+    return true;
   }
 
   function renderTimeline() {
@@ -3653,8 +3665,10 @@
       state.liveFollow = true;
       syncLiveTimelineBounds(state.playheadUnix || nowUnix(), true);
     } else if (state.timelineWindow === "all") {
-      state.viewStart = state.allStart;
-      state.viewEnd = state.allEnd;
+      if (!setFullArchiveTimelineView()) {
+        state.viewStart = state.allStart;
+        state.viewEnd = state.allEnd;
+      }
     } else {
       setFixedViewAround(state.playheadUnix || lastRangeEnd());
     }
@@ -3731,9 +3745,11 @@
     const safeSpan = Math.max(minSpan, Math.min(Math.round(span), maxSpan));
 
     if (safeSpan >= maxSpan) {
-      state.timelineWindow = "all";
-      state.viewStart = state.allStart;
-      state.viewEnd = state.allEnd;
+      if (!setFullArchiveTimelineView()) {
+        state.timelineWindow = "all";
+        state.viewStart = state.allStart;
+        state.viewEnd = state.allEnd;
+      }
       return;
     }
 
