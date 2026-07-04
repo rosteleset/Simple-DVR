@@ -29,6 +29,7 @@ defmodule SesameDvr.Storage.CatalogAudit do
   def audit(%Config{} = config, opts \\ []) do
     started_at = DateTime.utc_now()
     opts = Keyword.put_new(opts, :segment_duration, config.segment_duration)
+    opts = Keyword.put_new(opts, :catalog_config_camera_names, config_camera_names(config))
     storage = Config.storage(config)
 
     status_snapshot =
@@ -56,6 +57,7 @@ defmodule SesameDvr.Storage.CatalogAudit do
       when is_binary(volume_id) do
     started_at = DateTime.utc_now()
     opts = Keyword.put_new(opts, :segment_duration, config.segment_duration)
+    opts = Keyword.put_new(opts, :catalog_config_camera_names, config_camera_names(config))
     storage = Config.storage(config)
 
     case Enum.find(storage.volumes, &(&1.id == volume_id)) do
@@ -205,6 +207,12 @@ defmodule SesameDvr.Storage.CatalogAudit do
              {:ok, preview_report} <-
                preview_daily_index_repair(volume, opts, repair_report_camera_names(report)) do
           {:ok, merge_preview_daily_index_report(report, preview_report)}
+        end
+
+      "cidx-summary" ->
+        with {:ok, report} <- actual_index_repair(volume, opts),
+             {:ok, volume_index} <- replace_volume_index_from_cidx_report(volume, report, opts) do
+          {:ok, sync_cidx_summary_report_counts(report, volume_index)}
         end
 
       _other ->
@@ -454,6 +462,38 @@ defmodule SesameDvr.Storage.CatalogAudit do
 
   defp repair_report_camera_names(_report), do: []
 
+  defp replace_volume_index_from_cidx_report(%Volume{} = volume, report, opts) do
+    camera_names =
+      report
+      |> repair_report_camera_names()
+      |> filter_catalog_config_camera_names(opts)
+
+    VolumeIndex.replace_from_camera_indexes(volume, camera_names, opts)
+  end
+
+  defp filter_catalog_config_camera_names(camera_names, opts) do
+    allowed =
+      opts
+      |> Keyword.get(:catalog_config_camera_names, [])
+      |> MapSet.new()
+
+    camera_names
+    |> Enum.filter(&is_binary/1)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.uniq()
+    |> Enum.filter(fn camera_name ->
+      MapSet.size(allowed) == 0 or MapSet.member?(allowed, camera_name)
+    end)
+    |> Enum.sort()
+  end
+
+  defp sync_cidx_summary_report_counts(report, %{cameras: cameras}) when is_map(cameras) do
+    Map.put(report, :cameras, map_size(cameras))
+  end
+
+  defp sync_cidx_summary_report_counts(report, _volume_index), do: report
+
   defp catalog_camera_names(opts) do
     opts
     |> Keyword.take([:camera, :camera_name, :cameras, :camera_names])
@@ -462,6 +502,16 @@ defmodule SesameDvr.Storage.CatalogAudit do
     |> Enum.filter(&is_binary/1)
     |> Enum.reject(&(&1 == ""))
     |> Enum.uniq()
+  end
+
+  defp config_camera_names(%Config{} = config) do
+    config.cameras
+    |> Enum.map(& &1.name)
+    |> Enum.filter(&is_binary/1)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.uniq()
+    |> Enum.sort()
   end
 
   defp native_get(map, key, default) when is_map(map) do

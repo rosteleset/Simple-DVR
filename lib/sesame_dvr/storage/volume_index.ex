@@ -145,6 +145,39 @@ defmodule SesameDvr.Storage.VolumeIndex do
     save(volume, index, opts)
   end
 
+  def replace_from_camera_indexes(%Volume{} = volume, camera_names, opts \\ [])
+      when is_list(camera_names) do
+    camera_names =
+      camera_names
+      |> Enum.filter(&is_binary/1)
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    load_opts =
+      opts
+      |> Keyword.put(:read_from_actual_index?, true)
+      |> Keyword.put(:legacy_camera_index_read?, false)
+      |> Keyword.put(:force_camera_index_rebuild, false)
+      |> Keyword.put(:rebuild_camera_indexes, false)
+
+    cameras =
+      Enum.reduce(camera_names, %{}, fn camera_name, acc ->
+        case CameraIndex.load(volume, camera_name, load_opts) do
+          {:ok, camera_index} -> Map.put(acc, camera_name, camera_summary(camera_index))
+          :error -> acc
+        end
+      end)
+
+    index =
+      empty_index(volume, writer_id(volume, opts))
+      |> Map.put(:updated_at_unix, System.system_time(:second))
+      |> Map.put(:cameras, cameras)
+
+    save(volume, index, opts)
+  end
+
   def recover_camera(%Volume{} = volume, camera_name, opts \\ []) when is_binary(camera_name) do
     if RawFileIO.dir?(
          ArchiveStorage.camera_path(volume, camera_name),
