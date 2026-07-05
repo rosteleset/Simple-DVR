@@ -1,6 +1,6 @@
 use once_cell::sync::Lazy;
 use rustler::{Atom, Encoder, Env, NifResult, Term};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::hash::Hash;
 use std::io::ErrorKind;
@@ -208,6 +208,12 @@ struct PidxDayDiskMirror {
 struct PidxState {
     days: HashMap<DayKey, PidxDayState>,
     day_disk_mirror: HashMap<DayKey, PidxDayDiskMirror>,
+    // Day keys known to exist ON DISK per (volume, camera). The camera
+    // catalog snapshot is built from this union so evicting a resident day
+    // (a pure read-cache drop) cannot rewrite the on-disk catalog to a
+    // subset and lose day discovery. Maintained from catalog/day loads and
+    // materialization acks; removed when a day's disk content empties.
+    catalog_day_keys: HashMap<(String, String), BTreeSet<String>>,
     reads: u64,
     hits: u64,
     misses: u64,
@@ -1343,6 +1349,12 @@ pub(crate) fn materialize_pending(
     let started_ms = now_ms();
     let jobs = {
         let mut state = STATE.lock().unwrap();
+        // Under MATERIALIZE_LOCK and before job collection no day write is in
+        // flight, so this is the one safe point to evict: without it the days
+        // map only ever grew (TTLs were stamped on every touch but nothing
+        // read them) and converged toward the whole on-disk preview index
+        // resident in memory.
+        prune_pidx_days(&mut state, now_ms());
         state.materializer_reads = state.materializer_reads.saturating_add(1);
         collect_materialize_jobs(&state, limit)
     };
@@ -1733,12 +1745,18 @@ fn ack_materialized(
     let _pidx_guard = pidx_lock.lock().unwrap();
     let catalog = {
         let mut state = STATE.lock().unwrap();
+        let disk_present = !written_mirror.entries.is_empty();
+        if disk_present {
+            catalog_registry_insert(&mut state, &key.volume_id, &key.camera, &key.day_key);
+        } else {
+            catalog_registry_remove(&mut state, &key.volume_id, &key.camera, &key.day_key);
+        }
         if let Some(day) = state.days.get_mut(&key) {
             day.disk_generation = written_mirror.generation;
-            day.disk_baseline = if written_mirror.entries.is_empty() {
-                PidxDiskBaselineState::KnownMissing
-            } else {
+            day.disk_baseline = if disk_present {
                 PidxDiskBaselineState::Present
+            } else {
+                PidxDiskBaselineState::KnownMissing
             };
             day.expires_at_ms = expires_at(now, actual_ttl_ms);
             day.dirty = pidx_day_changed_from_mirror(day, Some(&written_mirror));
@@ -1769,6 +1787,28 @@ fn prepare_camera_catalog_snapshot(
     prepare_camera_catalog_snapshot_for_camera(state, &key.volume_id, &key.camera)
 }
 
+fn catalog_registry_insert(state: &mut PidxState, volume_id: &str, camera: &str, day_key: &str) {
+    state
+        .catalog_day_keys
+        .entry((volume_id.to_string(), camera.to_string()))
+        .or_default()
+        .insert(day_key.to_string());
+}
+
+fn catalog_registry_remove(state: &mut PidxState, volume_id: &str, camera: &str, day_key: &str) {
+    if let Some(day_keys) = state
+        .catalog_day_keys
+        .get_mut(&(volume_id.to_string(), camera.to_string()))
+    {
+        day_keys.remove(day_key);
+        if day_keys.is_empty() {
+            state
+                .catalog_day_keys
+                .remove(&(volume_id.to_string(), camera.to_string()));
+        }
+    }
+}
+
 fn prepare_camera_catalog_snapshot_for_camera(
     state: &PidxState,
     volume_id: &str,
@@ -1786,6 +1826,14 @@ fn prepare_camera_catalog_snapshot_for_camera(
         .filter(|day| !disk_entries(day).is_empty())
         .map(|day| day.day_key.clone())
         .collect::<Vec<_>>();
+    if let Some(registered) = state
+        .catalog_day_keys
+        .get(&(volume_id.to_string(), camera.to_string()))
+    {
+        // Evicted days are still on disk: the catalog must keep them
+        // discoverable.
+        day_keys.extend(registered.iter().cloned());
+    }
     day_keys.sort();
     day_keys.dedup();
 
@@ -1948,6 +1996,7 @@ fn ensure_day_loaded(
             merge_existing_day_overlay(state.days.remove(key), &mut day);
             day.expires_at_ms = expires_at(now, actual_ttl_ms);
             day.disk_baseline = PidxDiskBaselineState::Present;
+            catalog_registry_insert(state, volume_id, camera, day_key);
             day.disk_generation = header_generation;
             day.dirty = pidx_day_changed_from_mirror(&day, Some(&mirror));
             day.disk_synced = !day.dirty;
@@ -1977,6 +2026,7 @@ fn ensure_day_loaded(
         actual_ttl_ms,
     );
     day.disk_synced = true;
+    catalog_registry_remove(state, volume_id, camera, day_key);
     state.day_disk_mirror.remove(key);
     state.days.insert(key.clone(), day);
     true
@@ -2452,6 +2502,7 @@ fn load_camera_catalog_days_for_camera(
     match load_camera_day_keys_from_pidx(volume_id, &path) {
         Ok((_generation, loaded_day_keys, _bytes)) => {
             for day_key in loaded_day_keys {
+                catalog_registry_insert(state, volume_id, camera, &day_key);
                 push_unique(&mut day_keys, day_key);
             }
         }
@@ -4187,6 +4238,72 @@ fn hour_key_from_unix_ms(unix_ms: i64) -> String {
     }
 }
 
+// Evicts synced, clean days: first everything past its TTL, then — while the
+// preview-entry or byte budget is still exceeded — the stalest synced days.
+// Dirty or unsynced days are never touched (they are the write-ahead state);
+// evicted days reload from their .pidx on the next read.
+fn prune_pidx_days(state: &mut PidxState, now: i64) {
+    let expired = state
+        .days
+        .iter()
+        .filter(|(_key, day)| pidx_day_evictable(day) && pidx_day_expired(day, now))
+        .map(|(key, _day)| key.clone())
+        .collect::<Vec<_>>();
+    for key in &expired {
+        state.days.remove(key);
+        state.day_disk_mirror.remove(key);
+    }
+
+    // Mirrors are only meaningful next to their day.
+    let orphan_mirrors = state
+        .day_disk_mirror
+        .keys()
+        .filter(|key| !state.days.contains_key(*key))
+        .cloned()
+        .collect::<Vec<_>>();
+    for key in &orphan_mirrors {
+        state.day_disk_mirror.remove(key);
+    }
+
+    let mut entries = state
+        .days
+        .values()
+        .fold(0_u64, |acc, day| acc.saturating_add(day.entries.len() as u64));
+    let mut bytes = pidx_actual_memory_bytes(state);
+    if entries <= DEFAULT_PIDX_MAX_ENTRIES && bytes <= DEFAULT_PIDX_MAX_BYTES {
+        return;
+    }
+
+    // Oldest-touched synced days go first; recompute nothing, subtract what
+    // each eviction frees.
+    let mut candidates = state
+        .days
+        .iter()
+        .filter(|(_key, day)| pidx_day_evictable(day))
+        .map(|(key, day)| (day.updated_ms, key.clone()))
+        .collect::<Vec<_>>();
+    candidates.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+
+    for (_updated_ms, key) in candidates {
+        if entries <= DEFAULT_PIDX_MAX_ENTRIES && bytes <= DEFAULT_PIDX_MAX_BYTES {
+            break;
+        }
+        if let Some(day) = state.days.remove(&key) {
+            entries = entries.saturating_sub(day.entries.len() as u64);
+            bytes = bytes.saturating_sub(day_state_memory_bytes(&day));
+        }
+        state.day_disk_mirror.remove(&key);
+    }
+}
+
+fn pidx_day_evictable(day: &PidxDayState) -> bool {
+    !day.dirty && day.disk_synced
+}
+
+fn pidx_day_expired(day: &PidxDayState, now: i64) -> bool {
+    day.expires_at_ms > 0 && day.expires_at_ms <= now
+}
+
 fn expires_at(now: i64, ttl_ms: i64) -> i64 {
     if ttl_ms <= 0 {
         now
@@ -4321,4 +4438,107 @@ fn push_u64_be(body: &mut Vec<u8>, value: u64) {
 
 fn push_i64_be(body: &mut Vec<u8>, value: i64) {
     body.extend_from_slice(&value.to_be_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_day(day_key: &str, dirty: bool, expires_at_ms: i64, updated_ms: i64) -> PidxDayState {
+        PidxDayState {
+            volume_id: "test-volume".to_string(),
+            volume_root: "/tmp/test-volume".to_string(),
+            writer_id: "w".to_string(),
+            camera: "cam".to_string(),
+            day_key: day_key.to_string(),
+            day_pidx_path: format!("/tmp/test-volume/cam/{day_key}/.preview_index.pidx"),
+            entries: vec![PreviewEntry {
+                unix_ms: 1,
+                format: "jpg".to_string(),
+                path: format!("{day_key}/p.jpg"),
+                status: "ready".to_string(),
+                settings_hash: None,
+                size: Some(1),
+            }],
+            generation: 1,
+            disk_generation: 1,
+            dirty,
+            disk_synced: !dirty,
+            disk_baseline: PidxDiskBaselineState::Present,
+            updated_ms,
+            expires_at_ms,
+        }
+    }
+
+    fn day_key(day_key: &str) -> DayKey {
+        DayKey {
+            volume_id: "test-volume".to_string(),
+            camera: "cam".to_string(),
+            day_key: day_key.to_string(),
+        }
+    }
+
+    #[test]
+    fn prune_pidx_days_removes_expired_synced_days_and_orphan_mirrors() {
+        let mut state = PidxState::default();
+        let now = 1_000_000;
+
+        state.days.insert(day_key("2026/07/01"), test_day("2026/07/01", false, now - 1, 1));
+        state.days.insert(day_key("2026/07/02"), test_day("2026/07/02", false, now + 60_000, 2));
+        // Dirty day past its TTL must survive: it is the write-ahead state.
+        state.days.insert(day_key("2026/07/03"), test_day("2026/07/03", true, now - 1, 3));
+        // Pinned (expires 0) synced day survives the TTL arm.
+        state.days.insert(day_key("2026/07/04"), test_day("2026/07/04", false, 0, 4));
+        state.day_disk_mirror.insert(
+            day_key("2026/07/01"),
+            PidxDayDiskMirror {
+                generation: 1,
+                entries: Vec::new(),
+                bytes: 0,
+                loaded_at_ms: 0,
+                expires_at_ms: 0,
+            },
+        );
+
+        prune_pidx_days(&mut state, now);
+
+        assert!(!state.days.contains_key(&day_key("2026/07/01")));
+        assert!(state.days.contains_key(&day_key("2026/07/02")));
+        assert!(state.days.contains_key(&day_key("2026/07/03")));
+        assert!(state.days.contains_key(&day_key("2026/07/04")));
+        assert!(state.day_disk_mirror.is_empty());
+    }
+
+    #[test]
+    fn prune_pidx_days_enforces_entry_budget_evicting_stalest_synced_first() {
+        let mut state = PidxState::default();
+        let now = 1_000_000;
+
+        // Two synced days far over the entry budget; the stalest goes first.
+        let mut big_old = test_day("2026/07/01", false, now + 60_000, 1);
+        big_old.entries = (0..(DEFAULT_PIDX_MAX_ENTRIES as usize * 4 / 5))
+            .map(|index| PreviewEntry {
+                unix_ms: index as i64,
+                format: "jpg".to_string(),
+                path: format!("old/{index}.jpg"),
+                status: "ready".to_string(),
+                settings_hash: None,
+                size: Some(1),
+            })
+            .collect();
+        let mut big_new = test_day("2026/07/02", false, now + 60_000, 2);
+        big_new.entries = big_old.entries.clone();
+        let dirty = test_day("2026/07/03", true, now + 60_000, 0);
+
+        state.days.insert(day_key("2026/07/01"), big_old);
+        state.days.insert(day_key("2026/07/02"), big_new);
+        state.days.insert(day_key("2026/07/03"), dirty);
+
+        prune_pidx_days(&mut state, now);
+
+        assert!(!state.days.contains_key(&day_key("2026/07/01")));
+        assert!(state.days.contains_key(&day_key("2026/07/02")));
+        // Dirty day untouched even under pressure.
+        assert!(state.days.contains_key(&day_key("2026/07/03")));
+    }
 }

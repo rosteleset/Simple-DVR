@@ -1691,6 +1691,19 @@ static GENERATION: AtomicU64 = AtomicU64::new(1);
 // between take and ack (worker panic, poisoned entry), the flag would block selection
 // forever — after this window the entry is treated as NOT in flight again and the next
 // event/sweep re-takes it. Any pass slower than this is already pathological.
+const HIDX_DELETED_TOMBSTONE_DEFAULT_TTL_MS: i64 = 60 * 60_000;
+const HIDX_TAIL_READ_CACHE_DEFAULT_TTL_MS: i64 = 30 * 60_000;
+
+// Read-cache installs (retention plans, deferred baseline loads) must never
+// stamp expires 0 (= pinned): with the tail TTL unset they would only ever
+// leave memory through the expensive pressure-eviction path.
+fn hidx_tail_read_cache_ttl_ms(tail_ttl_ms: i64) -> i64 {
+    if tail_ttl_ms > 0 {
+        tail_ttl_ms
+    } else {
+        HIDX_TAIL_READ_CACHE_DEFAULT_TTL_MS
+    }
+}
 const ACTUAL_INDEX_INFLIGHT_RESCUE_MS: i64 = 10 * 60_000;
 // Belt-and-braces for the queue-only candidate selection: a low-frequency full sweep
 // re-publishes events for any ready entry the event stream missed (an uncovered
@@ -5081,7 +5094,18 @@ pub fn mark_hour_deleted(
                 hour.disk_synced = true;
                 hour.last_materialized_at_ms = now;
                 hour.loaded_from = "delete_done".to_string();
-                hour.expires_at_ms = expires_at(now, hidx_actual_tail_ttl_ms);
+                // A tombstone only needs to outlive in-flight delete acks and
+                // short-term negative-cache reads; with the tail TTL unset
+                // (0 = infinity) it must still expire or every retention-
+                // deleted hour leaves a permanent entry.
+                hour.expires_at_ms = expires_at(
+                    now,
+                    if hidx_actual_tail_ttl_ms > 0 {
+                        hidx_actual_tail_ttl_ms
+                    } else {
+                        HIDX_DELETED_TOMBSTONE_DEFAULT_TTL_MS
+                    },
+                );
                 hour.is_head = false;
                 hour.deleted = true;
                 hour.updated_ms = now;
@@ -9998,6 +10022,10 @@ fn install_loaded_hidx_hour(
     cidx_actual_ttl_ms: i64,
     now: i64,
 ) -> ActualHourState {
+    // Cold-loaded entries are read cache and must never be pinned (a TTL of
+    // 0 used to make them immortal — production accumulated 413k entries
+    // against a 100k limit).
+    let hidx_actual_ttl_ms = hidx_tail_read_cache_ttl_ms(hidx_actual_ttl_ms);
     let mut segments = HashMap::new();
     let mut layout = hidx_merge_layout(loaded.header.layout, loaded.metadata.layout);
     for segment in &loaded.segments {
@@ -10220,6 +10248,9 @@ fn install_known_absent_hidx_hour(
     now: i64,
     loaded_from: &str,
 ) {
+    // Negative-cache entries expire like any other read cache (see
+    // install_loaded_hidx_hour).
+    let hidx_actual_ttl_ms = hidx_tail_read_cache_ttl_ms(hidx_actual_ttl_ms);
     if HIDX_STATE
         .entry(&key)
         .is_some_and(|entry| !entry.lock().unwrap().deleted)
@@ -13074,10 +13105,23 @@ fn enforce_hidx_cache_limits(now: i64, config: ActualIndexTtlConfig) {
     let aggregates = collect_hidx_domain_aggregates(now);
     let mut entries = hidx_cache_entry_count(&aggregates);
     let mut bytes = hidx_cache_memory_bytes(&aggregates);
+    if !limit_exceeded(entries, bytes, max_entries, max_bytes) {
+        return;
+    }
+    // ONE ranked candidate walk per enforcement pass, bounded evictions: the
+    // caller is the (plain-scheduler) stats NIF, and a per-eviction full-map
+    // rescan against a six-digit backlog would pin a BEAM scheduler for
+    // hours. The remainder drains on subsequent polls.
+    let mut candidates = hidx_cache_evict_candidates(now, HIDX_CACHE_EVICT_BATCH_LIMIT);
+    let mut evicted_this_pass = 0_usize;
     while limit_exceeded(entries, bytes, max_entries, max_bytes) {
-        let Some(key) = hidx_cache_evict_candidate(now) else {
+        if evicted_this_pass >= HIDX_CACHE_EVICT_BATCH_LIMIT {
+            break;
+        }
+        let Some(key) = candidates.pop() else {
             break;
         };
+        evicted_this_pass += 1;
         // Drop the mirror first if there is one; only a mirror-less entry is evicted whole
         // (same two-step relief as the historical map pair). BOTH steps re-verify
         // evictability under the entry lock: a commit that dirtied the hour after the
@@ -13104,26 +13148,32 @@ fn enforce_hidx_cache_limits(now: i64, config: ActualIndexTtlConfig) {
                 hour_key_heap_bytes(&key).saturating_add(hour_state_heap_bytes(&hour))
             });
             let removed = HIDX_STATE.remove_if(&key, |hour| {
-                hour.disk_mirror.is_none() && hidx_actual_head_expired(hour, now)
+                hour.disk_mirror.is_none()
+                    && (hidx_actual_head_expired(hour, now)
+                        || hidx_actual_tail_cache_evictable(hour, now))
             });
             if !removed {
-                // The candidate stopped being evictable mid-flight; the rescan would pick
-                // it again only if it re-qualifies. Stop this round instead of spinning.
-                break;
+                // The candidate stopped being evictable mid-flight (a commit
+                // dirtied it after the ranked walk): skip to the next one.
+                continue;
             }
             freed_entries = 1;
             freed_bytes = estimate.unwrap_or(0);
         }
         if freed_entries == 0 && freed_bytes == 0 {
-            break;
+            continue;
         }
         entries = entries.saturating_sub(freed_entries);
         bytes = bytes.saturating_sub(freed_bytes);
     }
 }
 
-fn hidx_cache_evict_candidate(now: i64) -> Option<HourKey> {
-    let mut best: Option<(i64, i64, HourKey)> = None;
+const HIDX_CACHE_EVICT_BATCH_LIMIT: usize = 512;
+
+// One full walk collecting up to `limit` ranked eviction candidates,
+// best-first on pop().
+fn hidx_cache_evict_candidates(now: i64, limit: usize) -> Vec<HourKey> {
+    let mut ranked: Vec<(i64, i64, HourKey)> = Vec::new();
     for (key, entry) in HIDX_STATE.snapshot() {
         let hour = entry.lock().unwrap();
         let rank = if let Some(mirror) = hour
@@ -13132,23 +13182,27 @@ fn hidx_cache_evict_candidate(now: i64) -> Option<HourKey> {
             .filter(|mirror| hidx_disk_mirror_pair_evictable(&hour, mirror, now))
         {
             Some((mirror.loaded_at_ms, mirror.updated_ms))
-        } else if hidx_actual_head_expired(&hour, now) {
+        } else if hidx_actual_head_expired(&hour, now)
+            || hidx_actual_tail_cache_evictable(&hour, now)
+        {
             Some((hour.expires_at_ms, hour.updated_ms))
         } else {
             None
         };
-        let Some(rank) = rank else {
-            continue;
-        };
-        if best
-            .as_ref()
-            .map_or(true, |(first, second, _key)| rank < (*first, *second))
-        {
-            best = Some((rank.0, rank.1, key));
+        if let Some(rank) = rank {
+            ranked.push((rank.0, rank.1, key));
         }
     }
-    best.map(|(_first, _second, key)| key)
+    ranked.sort_unstable_by(|left, right| (left.0, left.1).cmp(&(right.0, right.1)));
+    ranked.truncate(limit);
+    // pop() must yield the best (lowest) rank first.
+    ranked.reverse();
+    ranked
+        .into_iter()
+        .map(|(_first, _second, key)| key)
+        .collect()
 }
+
 
 fn enforce_cidx_cache_limits(config: ActualIndexTtlConfig) {
     let max_entries = cidx_cache_max_entries(config);
@@ -13332,6 +13386,35 @@ fn hidx_actual_clean_evictable(hour: &ActualHourState, now: i64) -> bool {
             .all(|segment| segment.status == SegmentStatus::Present)
 }
 
+// Clean, synced, mirror-less, non-head entries are pure read cache: the
+// authoritative state is the .hidx file and dropping them costs one cold
+// load on the next access. Without this class in the prune/eviction paths
+// every cold-loaded hour (retention plans, catalog readers, repair) and
+// every once-dirty tail hour whose clean ack dropped the mirror stayed
+// resident FOREVER — production showed 413k entries against a 100k limit
+// growing ~150k/day with the enforcement loop unable to find a candidate.
+fn hidx_actual_tail_cache_evictable(hour: &ActualHourState, now: i64) -> bool {
+    !hour.is_head
+        && hour.disk_mirror.is_none()
+        && hour.disk_synced
+        && hidx_actual_clean_evictable(hour, now)
+        // Live-buffer hours never materialize a .hidx (non-durable segments
+        // are filtered from every write) yet still read as clean+synced: the
+        // entry is their ONLY index, not a cache — dropping it would orphan
+        // the buffered files and truncate live playback. Only hours whose
+        // every segment is durably on disk are reloadable.
+        && hour
+            .segments
+            .values()
+            .all(|segment| segment.durable_indexed)
+}
+
+// TTL arm for prune_state: same class, but only once its expires_at lapses
+// (expires_at == 0 means pinned-forever and is honored).
+fn hidx_actual_tail_expired(hour: &ActualHourState, now: i64) -> bool {
+    hidx_actual_tail_cache_evictable(hour, now) && is_expired(hour.expires_at_ms, now)
+}
+
 fn hidx_disk_mirror_pair_evictable(
     hour: &ActualHourState,
     mirror: &HidxDiskMirrorState,
@@ -13373,6 +13456,7 @@ fn prune_state(now: i64) {
     for (key, _entry) in HIDX_STATE.snapshot() {
         HIDX_STATE.remove_if(&key, |hour| {
             hidx_actual_head_expired(hour, now)
+                || hidx_actual_tail_expired(hour, now)
                 || (hour.deleted
                     && !hour.dirty_hidx
                     && hour.disk_synced
@@ -14621,6 +14705,104 @@ mod tests {
         remove_cidx_actual_and_mirror(&camera_key);
 
         let _ = std::fs::remove_dir_all(volume_root_path);
+    }
+
+    #[test]
+    fn prune_state_removes_expired_tail_hours_and_honors_pins() {
+        let _guard = ACTUAL_INDEX_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let suffix = next_generation();
+        let volume = format!("test-volume-{suffix}");
+        let camera = format!("tail-prune-camera-{suffix}");
+        let now = now_ms();
+
+        let make_key = |hour: &str| HourKey {
+            volume_id: volume.clone(),
+            camera: camera.clone(),
+            hour_key: hour.to_string(),
+        };
+        let make_hour = |hour: &str, expires: i64| {
+            let mut state = test_dirty_hidx_hour(&volume, &camera, hour, 1_000);
+            state.dirty_hidx = false;
+            state.disk_synced = true;
+            state.disk_baseline = DiskBaselineState::Present;
+            state.is_head = false;
+            state.disk_mirror = None;
+            state.expires_at_ms = expires;
+            state
+        };
+
+        // Expired synced tail hour: the formerly-immortal class.
+        test_insert_hidx_hour(&make_key("2026/07/01/10"), make_hour("2026/07/01/10", now - 1));
+        // Unexpired tail hour survives.
+        test_insert_hidx_hour(
+            &make_key("2026/07/01/11"),
+            make_hour("2026/07/01/11", now + 3_600_000),
+        );
+        // Pinned (expires 0) tail hour survives the TTL arm.
+        test_insert_hidx_hour(&make_key("2026/07/01/12"), make_hour("2026/07/01/12", 0));
+        // Expired but recently taken: the rescue hold keeps it.
+        let mut recently_taken = make_hour("2026/07/01/13", now - 1);
+        recently_taken.hidx_syncing_since_ms = now;
+        test_insert_hidx_hour(&make_key("2026/07/01/13"), recently_taken);
+
+        prune_state(now);
+
+        assert!(test_hidx_hour(&make_key("2026/07/01/10")).is_none());
+        assert!(test_hidx_hour(&make_key("2026/07/01/11")).is_some());
+        assert!(test_hidx_hour(&make_key("2026/07/01/12")).is_some());
+        assert!(test_hidx_hour(&make_key("2026/07/01/13")).is_some());
+
+        for hour in ["2026/07/01/11", "2026/07/01/12", "2026/07/01/13"] {
+            remove_hidx_actual_and_mirror(&make_key(hour));
+        }
+    }
+
+    #[test]
+    fn hidx_cache_evict_candidate_ranks_pinned_tail_hours_under_pressure() {
+        let _guard = ACTUAL_INDEX_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let suffix = next_generation();
+        let volume = format!("test-volume-{suffix}");
+        let camera = format!("tail-evict-camera-{suffix}");
+        let now = now_ms();
+
+        let key = HourKey {
+            volume_id: volume.clone(),
+            camera: camera.clone(),
+            hour_key: "2026/07/02/09".to_string(),
+        };
+        let mut hour = test_dirty_hidx_hour(&volume, &camera, &key.hour_key, 1_000);
+        hour.dirty_hidx = false;
+        hour.disk_synced = true;
+        hour.disk_baseline = DiskBaselineState::Present;
+        hour.is_head = false;
+        hour.disk_mirror = None;
+        hour.expires_at_ms = 0;
+        // Global-minimum rank so leftovers from other tests cannot outrank
+        // this entry in the shared map.
+        hour.updated_ms = i64::MIN + 1;
+        test_insert_hidx_hour(&key, hour.clone());
+
+        // Under limit pressure the pinned tail hour must be a candidate (it
+        // used to be invisible to the ranking, wedging enforcement forever).
+        let mut candidates = hidx_cache_evict_candidates(now, HIDX_CACHE_EVICT_BATCH_LIMIT);
+        assert_eq!(candidates.pop().as_ref(), Some(&key));
+
+        // A live-buffer hour (Present but non-durable segments, no .hidx on
+        // disk ever) is the sole index of its footage: never a candidate.
+        let mut live_hour = hour;
+        Arc::make_mut(&mut live_hour.segments).insert(
+            "live-seg".to_string(),
+            test_present_segment("live-seg", 1_000, 1_000, 10, false),
+        );
+        test_insert_hidx_hour(&key, live_hour);
+        assert!(!hidx_cache_evict_candidates(now, HIDX_CACHE_EVICT_BATCH_LIMIT)
+            .contains(&key));
+
+        remove_hidx_actual_and_mirror(&key);
     }
 
     #[test]
