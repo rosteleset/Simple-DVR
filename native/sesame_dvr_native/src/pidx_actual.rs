@@ -23,8 +23,10 @@ const PIDX_FORMAT_JPG: u8 = 2;
 const PIDX_STATUS_READY: u8 = 1;
 const DEFAULT_PIDX_ACTUAL_TTL_MS: i64 = 2 * 60 * 60 * 1000;
 const DEFAULT_PIDX_DISK_MIRROR_TTL_MS: i64 = 2 * 60 * 60 * 1000;
-const DEFAULT_PIDX_MAX_ENTRIES: u64 = 250_000;
-const DEFAULT_PIDX_MAX_BYTES: u64 = 256 * 1024 * 1024;
+const DEFAULT_PIDX_MAX_ENTRIES: u64 = 2_000_000;
+const DEFAULT_PIDX_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+const PIDX_MAX_ENTRIES_ENV: &str = "SESAME_DVR_PIDX_ACTUAL_MAX_ENTRIES";
+const PIDX_MAX_BYTES_ENV: &str = "SESAME_DVR_PIDX_ACTUAL_MAX_BYTES";
 const PIDX_MATERIALIZER_MAX_WORKERS: usize = 8;
 const PIDX_MATERIALIZER_MAX_WORKERS_PER_VOLUME: usize = 1;
 
@@ -331,6 +333,10 @@ static GENERATION: AtomicU64 = AtomicU64::new(1);
 static STATE: Lazy<Mutex<PidxState>> = Lazy::new(|| Mutex::new(PidxState::default()));
 static MATERIALIZE_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
 static PIDX_ACTUAL_LOCKS: Lazy<KeyLockPool<CameraKey>> = Lazy::new(KeyLockPool::new);
+static PIDX_MAX_ENTRIES: Lazy<u64> =
+    Lazy::new(|| env_u64(PIDX_MAX_ENTRIES_ENV, DEFAULT_PIDX_MAX_ENTRIES));
+static PIDX_MAX_BYTES: Lazy<u64> =
+    Lazy::new(|| env_u64(PIDX_MAX_BYTES_ENV, DEFAULT_PIDX_MAX_BYTES));
 
 struct KeyLockPool<K: Eq + Hash + Clone> {
     locks: Mutex<HashMap<K, std::sync::Weak<Mutex<()>>>>,
@@ -1484,8 +1490,8 @@ pub fn stats_term<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         .map_put("migratedLegacyCameras", state.migrated_legacy_cameras)?
         .map_put("migratedLegacyDays", state.migrated_legacy_days)?
         .map_put("memoryBytes", actual_memory)?
-        .map_put("maxEntries", DEFAULT_PIDX_MAX_ENTRIES)?
-        .map_put("maxBytes", DEFAULT_PIDX_MAX_BYTES)?
+        .map_put("maxEntries", pidx_max_entries())?
+        .map_put("maxBytes", pidx_max_bytes())?
         .map_put("ttlMs", DEFAULT_PIDX_ACTUAL_TTL_MS)?;
 
     let mirror_bytes = state
@@ -1499,8 +1505,8 @@ pub fn stats_term<'a>(env: Env<'a>) -> NifResult<Term<'a>> {
         .map_put("cameras", state.day_disk_mirror.len() as u64)?
         .map_put("bytes", mirror_bytes)?
         .map_put("memoryBytes", mirror_memory)?
-        .map_put("maxEntries", DEFAULT_PIDX_MAX_ENTRIES)?
-        .map_put("maxBytes", DEFAULT_PIDX_MAX_BYTES)?
+        .map_put("maxEntries", pidx_max_entries())?
+        .map_put("maxBytes", pidx_max_bytes())?
         .map_put("ttlMs", DEFAULT_PIDX_DISK_MIRROR_TTL_MS)?;
 
     let materializer = Term::map_new(env)
@@ -4243,6 +4249,10 @@ fn hour_key_from_unix_ms(unix_ms: i64) -> String {
 // Dirty or unsynced days are never touched (they are the write-ahead state);
 // evicted days reload from their .pidx on the next read.
 fn prune_pidx_days(state: &mut PidxState, now: i64) {
+    prune_pidx_days_with_limits(state, now, pidx_max_entries(), pidx_max_bytes());
+}
+
+fn prune_pidx_days_with_limits(state: &mut PidxState, now: i64, max_entries: u64, max_bytes: u64) {
     let expired = state
         .days
         .iter()
@@ -4265,12 +4275,11 @@ fn prune_pidx_days(state: &mut PidxState, now: i64) {
         state.day_disk_mirror.remove(key);
     }
 
-    let mut entries = state
-        .days
-        .values()
-        .fold(0_u64, |acc, day| acc.saturating_add(day.entries.len() as u64));
+    let mut entries = state.days.values().fold(0_u64, |acc, day| {
+        acc.saturating_add(day.entries.len() as u64)
+    });
     let mut bytes = pidx_actual_memory_bytes(state);
-    if entries <= DEFAULT_PIDX_MAX_ENTRIES && bytes <= DEFAULT_PIDX_MAX_BYTES {
+    if !pidx_budget_exceeded(entries, bytes, max_entries, max_bytes) {
         return;
     }
 
@@ -4285,7 +4294,7 @@ fn prune_pidx_days(state: &mut PidxState, now: i64) {
     candidates.sort_unstable_by(|left, right| left.0.cmp(&right.0));
 
     for (_updated_ms, key) in candidates {
-        if entries <= DEFAULT_PIDX_MAX_ENTRIES && bytes <= DEFAULT_PIDX_MAX_BYTES {
+        if !pidx_budget_exceeded(entries, bytes, max_entries, max_bytes) {
             break;
         }
         if let Some(day) = state.days.remove(&key) {
@@ -4294,6 +4303,25 @@ fn prune_pidx_days(state: &mut PidxState, now: i64) {
         }
         state.day_disk_mirror.remove(&key);
     }
+}
+
+fn pidx_budget_exceeded(entries: u64, bytes: u64, max_entries: u64, max_bytes: u64) -> bool {
+    (max_entries > 0 && entries > max_entries) || (max_bytes > 0 && bytes > max_bytes)
+}
+
+fn pidx_max_entries() -> u64 {
+    *PIDX_MAX_ENTRIES
+}
+
+fn pidx_max_bytes() -> u64 {
+    *PIDX_MAX_BYTES
+}
+
+fn env_u64(name: &str, default: u64) -> u64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(default)
 }
 
 fn pidx_day_evictable(day: &PidxDayState) -> bool {
@@ -4483,12 +4511,23 @@ mod tests {
         let mut state = PidxState::default();
         let now = 1_000_000;
 
-        state.days.insert(day_key("2026/07/01"), test_day("2026/07/01", false, now - 1, 1));
-        state.days.insert(day_key("2026/07/02"), test_day("2026/07/02", false, now + 60_000, 2));
+        state.days.insert(
+            day_key("2026/07/01"),
+            test_day("2026/07/01", false, now - 1, 1),
+        );
+        state.days.insert(
+            day_key("2026/07/02"),
+            test_day("2026/07/02", false, now + 60_000, 2),
+        );
         // Dirty day past its TTL must survive: it is the write-ahead state.
-        state.days.insert(day_key("2026/07/03"), test_day("2026/07/03", true, now - 1, 3));
+        state.days.insert(
+            day_key("2026/07/03"),
+            test_day("2026/07/03", true, now - 1, 3),
+        );
         // Pinned (expires 0) synced day survives the TTL arm.
-        state.days.insert(day_key("2026/07/04"), test_day("2026/07/04", false, 0, 4));
+        state
+            .days
+            .insert(day_key("2026/07/04"), test_day("2026/07/04", false, 0, 4));
         state.day_disk_mirror.insert(
             day_key("2026/07/01"),
             PidxDayDiskMirror {
@@ -4513,10 +4552,11 @@ mod tests {
     fn prune_pidx_days_enforces_entry_budget_evicting_stalest_synced_first() {
         let mut state = PidxState::default();
         let now = 1_000_000;
+        let max_entries = 10;
 
         // Two synced days far over the entry budget; the stalest goes first.
         let mut big_old = test_day("2026/07/01", false, now + 60_000, 1);
-        big_old.entries = (0..(DEFAULT_PIDX_MAX_ENTRIES as usize * 4 / 5))
+        big_old.entries = (0..8)
             .map(|index| PreviewEntry {
                 unix_ms: index as i64,
                 format: "jpg".to_string(),
@@ -4534,7 +4574,7 @@ mod tests {
         state.days.insert(day_key("2026/07/02"), big_new);
         state.days.insert(day_key("2026/07/03"), dirty);
 
-        prune_pidx_days(&mut state, now);
+        prune_pidx_days_with_limits(&mut state, now, max_entries, 0);
 
         assert!(!state.days.contains_key(&day_key("2026/07/01")));
         assert!(state.days.contains_key(&day_key("2026/07/02")));
