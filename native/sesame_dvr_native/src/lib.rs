@@ -9792,7 +9792,7 @@ fn nif_actual_index_pidx_rebuild_camera_from_daily_index<'a>(
     )
 }
 
-#[rustler::nif(schedule = "DirtyCpu")]
+#[rustler::nif(schedule = "DirtyIo")]
 fn nif_actual_index_pidx_latest_preview<'a>(
     env: Env<'a>,
     camera: String,
@@ -9801,7 +9801,7 @@ fn nif_actual_index_pidx_latest_preview<'a>(
     pidx_actual::latest_preview(env, camera, format)
 }
 
-#[rustler::nif(schedule = "DirtyCpu")]
+#[rustler::nif(schedule = "DirtyIo")]
 fn nif_actual_index_pidx_nearest_preview<'a>(
     env: Env<'a>,
     camera: String,

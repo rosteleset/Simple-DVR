@@ -210,12 +210,14 @@ struct PidxDayDiskMirror {
 struct PidxState {
     days: HashMap<DayKey, PidxDayState>,
     day_disk_mirror: HashMap<DayKey, PidxDayDiskMirror>,
-    // Day keys known to exist ON DISK per (volume, camera). The camera
-    // catalog snapshot is built from this union so evicting a resident day
-    // (a pure read-cache drop) cannot rewrite the on-disk catalog to a
-    // subset and lose day discovery. Maintained from catalog/day loads and
-    // materialization acks; removed when a day's disk content empties.
-    catalog_day_keys: HashMap<(String, String), BTreeSet<String>>,
+    // Days known to exist ON DISK per (volume, camera), plus the root and
+    // writer id a cold load needs. The camera catalog snapshot is built from
+    // this union so evicting a resident day (a pure read-cache drop) cannot
+    // rewrite the on-disk catalog to a subset, and the preview lookups use
+    // it to reload evicted days on demand. Maintained from catalog/day
+    // loads and materialization acks; a day is removed when its disk
+    // content empties.
+    catalog_day_keys: HashMap<(String, String), PidxCameraCatalogDays>,
     reads: u64,
     hits: u64,
     misses: u64,
@@ -1153,10 +1155,33 @@ pub fn migrate_legacy_camera_term<'a>(
 
 pub fn latest_preview<'a>(env: Env<'a>, camera: String, format: String) -> NifResult<Term<'a>> {
     let format = normalize_format(&format);
+    let now = now_ms();
     let result = {
         let mut state = STATE.lock().unwrap();
         state.reads = state.reads.saturating_add(1);
-        let result = latest_preview_from_actual(&state, &camera, &format);
+        let mut result = latest_preview_from_actual(&state, &camera, &format);
+        // The resident scan only sees loaded days. A registered day newer
+        // than the best resident hit may hold the true latest preview (the
+        // day was evicted, or this node restarted): reload it and rescan.
+        let resident_best_day = result
+            .as_ref()
+            .map(|preview| day_key_from_unix_ms(preview.unix_ms));
+        let specs =
+            missing_latest_day_candidates(&state, &camera, resident_best_day.as_deref());
+        if !specs.is_empty() && load_missing_days(&mut state, specs, now) {
+            let reloaded = latest_preview_from_actual(&state, &camera, &format);
+            if reloaded
+                .as_ref()
+                .map(|preview| preview.unix_ms)
+                .unwrap_or(i64::MIN)
+                >= result
+                    .as_ref()
+                    .map(|preview| preview.unix_ms)
+                    .unwrap_or(i64::MIN)
+            {
+                result = reloaded;
+            }
+        }
         if result.is_some() {
             state.hits = state.hits.saturating_add(1);
         } else {
@@ -1183,9 +1208,18 @@ pub fn nearest_preview<'a>(
 ) -> NifResult<Term<'a>> {
     let format = normalize_format(&format);
     let window_ms = window_ms.max(0);
+    let now = now_ms();
     let result = {
         let mut state = STATE.lock().unwrap();
         state.reads = state.reads.saturating_add(1);
+        // Reload any registered day the search window overlaps before
+        // scanning: a resident neighbor must not shadow a closer preview in
+        // an evicted day.
+        let specs =
+            missing_nearest_day_candidates(&state, &camera, requested_unix_ms, window_ms);
+        if !specs.is_empty() {
+            load_missing_days(&mut state, specs, now);
+        }
         let result =
             nearest_preview_from_actual(&state, &camera, requested_unix_ms, &format, window_ms);
         if result.is_some() {
@@ -1752,8 +1786,20 @@ fn ack_materialized(
     let catalog = {
         let mut state = STATE.lock().unwrap();
         let disk_present = !written_mirror.entries.is_empty();
+        let day_meta = state
+            .days
+            .get(&key)
+            .map(|day| (day.volume_root.clone(), day.writer_id.clone()));
         if disk_present {
-            catalog_registry_insert(&mut state, &key.volume_id, &key.camera, &key.day_key);
+            let (volume_root, writer_id) = day_meta.unwrap_or_default();
+            catalog_registry_insert(
+                &mut state,
+                &key.volume_id,
+                &key.camera,
+                &volume_root,
+                &writer_id,
+                &key.day_key,
+            );
         } else {
             catalog_registry_remove(&mut state, &key.volume_id, &key.camera, &key.day_key);
         }
@@ -1793,26 +1839,164 @@ fn prepare_camera_catalog_snapshot(
     prepare_camera_catalog_snapshot_for_camera(state, &key.volume_id, &key.camera)
 }
 
-fn catalog_registry_insert(state: &mut PidxState, volume_id: &str, camera: &str, day_key: &str) {
-    state
+fn catalog_registry_insert(
+    state: &mut PidxState,
+    volume_id: &str,
+    camera: &str,
+    volume_root: &str,
+    writer_id: &str,
+    day_key: &str,
+) {
+    let entry = state
         .catalog_day_keys
         .entry((volume_id.to_string(), camera.to_string()))
-        .or_default()
-        .insert(day_key.to_string());
+        .or_default();
+    if !volume_root.is_empty() {
+        entry.volume_root = volume_root.to_string();
+    }
+    if !writer_id.is_empty() {
+        entry.writer_id = writer_id.to_string();
+    }
+    entry.day_keys.insert(day_key.to_string());
 }
 
 fn catalog_registry_remove(state: &mut PidxState, volume_id: &str, camera: &str, day_key: &str) {
-    if let Some(day_keys) = state
+    if let Some(catalog) = state
         .catalog_day_keys
         .get_mut(&(volume_id.to_string(), camera.to_string()))
     {
-        day_keys.remove(day_key);
-        if day_keys.is_empty() {
+        catalog.day_keys.remove(day_key);
+        if catalog.day_keys.is_empty() {
             state
                 .catalog_day_keys
                 .remove(&(volume_id.to_string(), camera.to_string()));
         }
     }
+}
+
+#[derive(Default)]
+struct PidxCameraCatalogDays {
+    volume_root: String,
+    writer_id: String,
+    day_keys: BTreeSet<String>,
+}
+
+struct PidxDayLoadSpec {
+    key: DayKey,
+    volume_root: String,
+    writer_id: String,
+}
+
+// Registered-on-disk days a latest-preview lookup should load: per volume,
+// the newest days that are not resident and not older than the best day the
+// resident scan already found. Bounded so one lookup never replays a whole
+// catalog.
+const PIDX_LOOKUP_LOAD_LIMIT_PER_VOLUME: usize = 3;
+
+fn missing_latest_day_candidates(
+    state: &PidxState,
+    camera: &str,
+    resident_best_day: Option<&str>,
+) -> Vec<PidxDayLoadSpec> {
+    let mut specs = Vec::new();
+    for ((volume_id, registry_camera), catalog) in state.catalog_day_keys.iter() {
+        if registry_camera != camera || catalog.volume_root.is_empty() {
+            continue;
+        }
+        specs.extend(
+            catalog
+                .day_keys
+                .iter()
+                .rev()
+                .filter(|day_key| {
+                    resident_best_day.map_or(true, |best| day_key.as_str() > best)
+                })
+                .filter(|day_key| {
+                    !state.days.contains_key(&DayKey {
+                        volume_id: volume_id.clone(),
+                        camera: camera.to_string(),
+                        day_key: (*day_key).clone(),
+                    })
+                })
+                .take(PIDX_LOOKUP_LOAD_LIMIT_PER_VOLUME)
+                .map(|day_key| PidxDayLoadSpec {
+                    key: DayKey {
+                        volume_id: volume_id.clone(),
+                        camera: camera.to_string(),
+                        day_key: day_key.clone(),
+                    },
+                    volume_root: catalog.volume_root.clone(),
+                    writer_id: catalog.writer_id.clone(),
+                }),
+        );
+    }
+    specs
+}
+
+// Registered days overlapping the nearest-preview search window that are not
+// resident. The window is minutes-wide in practice, so this is 1-2 days.
+fn missing_nearest_day_candidates(
+    state: &PidxState,
+    camera: &str,
+    requested_unix_ms: i64,
+    window_ms: i64,
+) -> Vec<PidxDayLoadSpec> {
+    let window_ms = window_ms.max(0);
+    let from_day = day_key_from_unix_ms(requested_unix_ms.saturating_sub(window_ms));
+    let to_day = day_key_from_unix_ms(requested_unix_ms.saturating_add(window_ms));
+    let mut specs = Vec::new();
+    for ((volume_id, registry_camera), catalog) in state.catalog_day_keys.iter() {
+        if registry_camera != camera || catalog.volume_root.is_empty() {
+            continue;
+        }
+        specs.extend(
+            catalog
+                .day_keys
+                .range(from_day.clone()..=to_day.clone())
+                .filter(|day_key| {
+                    !state.days.contains_key(&DayKey {
+                        volume_id: volume_id.clone(),
+                        camera: camera.to_string(),
+                        day_key: (*day_key).clone(),
+                    })
+                })
+                .map(|day_key| PidxDayLoadSpec {
+                    key: DayKey {
+                        volume_id: volume_id.clone(),
+                        camera: camera.to_string(),
+                        day_key: day_key.clone(),
+                    },
+                    volume_root: catalog.volume_root.clone(),
+                    writer_id: catalog.writer_id.clone(),
+                }),
+        );
+    }
+    specs
+}
+
+fn load_missing_days(
+    state: &mut PidxState,
+    specs: Vec<PidxDayLoadSpec>,
+    now: i64,
+) -> bool {
+    let mut loaded_any = false;
+    for spec in specs {
+        if ensure_day_loaded(
+            state,
+            &spec.key,
+            &spec.key.volume_id,
+            &spec.volume_root,
+            &spec.writer_id,
+            &spec.key.camera,
+            &spec.key.day_key,
+            now,
+            DEFAULT_PIDX_ACTUAL_TTL_MS,
+            DEFAULT_PIDX_DISK_MIRROR_TTL_MS,
+        ) {
+            loaded_any = true;
+        }
+    }
+    loaded_any
 }
 
 fn prepare_camera_catalog_snapshot_for_camera(
@@ -1838,7 +2022,7 @@ fn prepare_camera_catalog_snapshot_for_camera(
     {
         // Evicted days are still on disk: the catalog must keep them
         // discoverable.
-        day_keys.extend(registered.iter().cloned());
+        day_keys.extend(registered.day_keys.iter().cloned());
     }
     day_keys.sort();
     day_keys.dedup();
@@ -2002,7 +2186,7 @@ fn ensure_day_loaded(
             merge_existing_day_overlay(state.days.remove(key), &mut day);
             day.expires_at_ms = expires_at(now, actual_ttl_ms);
             day.disk_baseline = PidxDiskBaselineState::Present;
-            catalog_registry_insert(state, volume_id, camera, day_key);
+            catalog_registry_insert(state, volume_id, camera, volume_root, writer_id, day_key);
             day.disk_generation = header_generation;
             day.dirty = pidx_day_changed_from_mirror(&day, Some(&mirror));
             day.disk_synced = !day.dirty;
@@ -2508,7 +2692,7 @@ fn load_camera_catalog_days_for_camera(
     match load_camera_day_keys_from_pidx(volume_id, &path) {
         Ok((_generation, loaded_day_keys, _bytes)) => {
             for day_key in loaded_day_keys {
-                catalog_registry_insert(state, volume_id, camera, &day_key);
+                catalog_registry_insert(state, volume_id, camera, volume_root, writer_id, &day_key);
                 push_unique(&mut day_keys, day_key);
             }
         }
@@ -4504,6 +4688,62 @@ mod tests {
             camera: "cam".to_string(),
             day_key: day_key.to_string(),
         }
+    }
+
+    fn test_registry(state: &mut PidxState, days: &[&str]) {
+        for day in days {
+            catalog_registry_insert(
+                state,
+                "test-volume",
+                "cam",
+                "/tmp/test-volume",
+                "w",
+                day,
+            );
+        }
+    }
+
+    #[test]
+    fn missing_latest_day_candidates_prefers_newest_nonresident_days() {
+        let mut state = PidxState::default();
+        test_registry(&mut state, &["2026/07/01", "2026/07/02", "2026/07/03", "2026/07/04"]);
+        // 07/03 is resident: not a candidate.
+        state
+            .days
+            .insert(day_key("2026/07/03"), test_day("2026/07/03", false, 0, 1));
+
+        let specs = missing_latest_day_candidates(&state, "cam", None);
+        let days: Vec<&str> = specs.iter().map(|spec| spec.key.day_key.as_str()).collect();
+        assert_eq!(days, vec!["2026/07/04", "2026/07/02", "2026/07/01"]);
+
+        // A resident best hit bounds the reload to strictly newer days.
+        let specs = missing_latest_day_candidates(&state, "cam", Some("2026/07/03"));
+        let days: Vec<&str> = specs.iter().map(|spec| spec.key.day_key.as_str()).collect();
+        assert_eq!(days, vec!["2026/07/04"]);
+
+        // Registry entries without a root cannot be loaded and are skipped.
+        state.catalog_day_keys.get_mut(&("test-volume".to_string(), "cam".to_string()))
+            .unwrap()
+            .volume_root
+            .clear();
+        assert!(missing_latest_day_candidates(&state, "cam", None).is_empty());
+    }
+
+    #[test]
+    fn missing_nearest_day_candidates_covers_the_search_window() {
+        let mut state = PidxState::default();
+        test_registry(&mut state, &["2026/07/01", "2026/07/02", "2026/07/03"]);
+
+        // Requested time inside 07/02 with a small window: only that day.
+        let requested = 1_782_988_200_000; // 2026-07-02T??:??Z — mid-day
+        let day_of_requested = day_key_from_unix_ms(requested);
+        let specs = missing_nearest_day_candidates(&state, "cam", requested, 60_000);
+        let days: Vec<&str> = specs.iter().map(|spec| spec.key.day_key.as_str()).collect();
+        assert_eq!(days, vec![day_of_requested.as_str()]);
+
+        // A window spanning midnight pulls the neighbor day too.
+        let specs = missing_nearest_day_candidates(&state, "cam", requested, 24 * 3_600_000);
+        assert!(specs.len() >= 2);
     }
 
     #[test]
