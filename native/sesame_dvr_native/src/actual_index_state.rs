@@ -7917,6 +7917,12 @@ fn hidx_materialize_job(
         .map(|segment| segment.segment_id.clone())
         .collect::<Vec<_>>();
     let materialized_segments = segments[deleted_count..].to_vec();
+    let deleted_count = deleted_count as u64;
+    let live_count = materialized_segments.len() as u64;
+    if hidx_prefix_trim_validation_error(&disk_header, deleted_count, live_count).is_some() {
+        return hidx_full_materialize_job(key, hour);
+    }
+
     let coverage_bitmap =
         hidx_coverage_bitmap_for_segments(&hour.hour_key, &materialized_segments)?;
     let disk_segments = materialized_segments
@@ -7942,8 +7948,8 @@ fn hidx_materialize_job(
         hidx_path: hour.hidx_path.clone(),
         generation: hour.generation,
         disk_header,
-        deleted_count: deleted_count as u64,
-        live_count: materialized_segments.len() as u64,
+        deleted_count,
+        live_count,
         bytes_total: materialized_segments
             .iter()
             .fold(0_u64, |acc, segment| acc.saturating_add(segment.bytes)),
@@ -7956,6 +7962,29 @@ fn hidx_materialize_job(
         is_head: hour.is_head,
         expires_at_ms: hour.expires_at_ms,
     })))
+}
+
+fn hidx_prefix_trim_validation_error(
+    previous: &HidxHeader,
+    deleted_count: u64,
+    live_count: u64,
+) -> Option<&'static str> {
+    if (previous.flags & HIDX_HEADER_FLAG_HAS_DELETED_FILENAMES) != 0 {
+        return Some("hidx_materialize_deleted_filenames_present");
+    }
+    if deleted_count == 0 {
+        return Some("hidx_materialize_no_prefix");
+    }
+    if deleted_count > previous.live_count {
+        return Some("hidx_materialize_deleted_count_overflow");
+    }
+
+    let expected_live = previous.live_count.saturating_sub(deleted_count);
+    if live_count != expected_live {
+        return Some("hidx_materialize_live_count_mismatch");
+    }
+
+    None
 }
 
 fn hidx_append_segments_are_contiguous(
@@ -8149,19 +8178,10 @@ fn materialize_hidx_prefix_trim(
 ) -> Result<HidxMaterializedOutput, String> {
     let previous = &job.disk_header;
 
-    if (previous.flags & HIDX_HEADER_FLAG_HAS_DELETED_FILENAMES) != 0 {
-        return Err("hidx_materialize_deleted_filenames_present".to_string());
-    }
-    if job.deleted_count == 0 {
-        return Err("hidx_materialize_no_prefix".to_string());
-    }
-    if job.deleted_count > previous.live_count {
-        return Err("hidx_materialize_deleted_count_overflow".to_string());
-    }
-
-    let expected_live = previous.live_count.saturating_sub(job.deleted_count);
-    if job.live_count != expected_live {
-        return Err("hidx_materialize_live_count_mismatch".to_string());
+    if let Some(reason) =
+        hidx_prefix_trim_validation_error(previous, job.deleted_count, job.live_count)
+    {
+        return Err(reason.to_string());
     }
 
     let deleted_through_seq = hidx_prefix_trim_deleted_through_seq(previous, job.deleted_count)?;
@@ -14488,6 +14508,70 @@ mod tests {
         match hidx_materialize_job(&key, &hour, None) {
             Err(reason) => assert_eq!(reason, "hidx_materialize_missing_mirror"),
             Ok(_) => panic!("expected missing mirror error"),
+        }
+    }
+
+    #[test]
+    fn hidx_materialize_job_falls_back_to_full_rewrite_when_prefix_trim_mismatches_header() {
+        let suffix = next_generation();
+        let key = HourKey {
+            volume_id: format!("test-volume-{suffix}"),
+            camera: format!("test-camera-{suffix}"),
+            hour_key: "2026/06/26/12".to_string(),
+        };
+
+        let mut deleted = test_present_segment("first.fmp4", 1_782_475_200_000, 4_000, 100, true);
+        deleted.status = SegmentStatus::Deleted;
+        deleted.hidx_seq = 2;
+        let mut present = test_present_segment("second.fmp4", 1_782_475_204_000, 4_000, 100, true);
+        present.hidx_seq = 3;
+
+        let mut header = test_hidx_header(42);
+        header.record_count = 3;
+        header.live_count = 3;
+        header.committed_offset = HIDX_RECORDS_OFFSET as u64 + 256;
+
+        let hour = ActualHourState {
+            volume_id: key.volume_id.clone(),
+            camera: key.camera.clone(),
+            hour_key: key.hour_key.clone(),
+            volume_root: "/tmp/test".to_string(),
+            hour_path: "/tmp/test/cam/2026/06/26/12".to_string(),
+            hidx_path: "/tmp/test/cam/2026/06/26/12/.hour_index.hidx".to_string(),
+            layout: HIDX_LAYOUT_ARCHIVE_FMP4,
+            segments: Arc::new(HashMap::from([
+                (deleted.segment_id.clone(), deleted),
+                (present.segment_id.clone(), present),
+            ])),
+            generation: 43,
+            dirty_hidx: true,
+            disk_generation: 42,
+            disk_header: Some(header),
+            disk_synced: false,
+            hidx_syncing: false,
+            hidx_syncing_since_ms: 0,
+            hidx_disk_contested: false,
+            hidx_updated_while_sync: false,
+            disk_baseline: DiskBaselineState::Present,
+            last_materialized_at_ms: 0,
+            loaded_from: "test".to_string(),
+            expires_at_ms: TTL_INFINITY_MS,
+            is_head: false,
+            deleted: false,
+            updated_ms: 0,
+            evicted: false,
+            disk_mirror: None,
+            summary_cache: None,
+        };
+
+        match hidx_materialize_job(&key, &hour, None).unwrap().unwrap() {
+            HidxMaterializePlan::FullRewrite(job) => {
+                assert_eq!(job.segments.len(), 1);
+                assert_eq!(job.segments[0].segment_id, "second.fmp4");
+                assert_eq!(job.segments[0].seq, 2);
+                assert_eq!(job.bytes_total, 100);
+            }
+            _other => panic!("expected full rewrite materialization plan"),
         }
     }
 
