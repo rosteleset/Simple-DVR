@@ -69,7 +69,12 @@ defmodule SesameDvr.Web.PlayerController do
     case ControllerHelpers.fetch_camera(camera_name) do
       {:ok, config, camera} ->
         with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "player", false) do
-          ControllerHelpers.send_json(conn, 200, playback_info_payload(config, camera))
+          payload =
+            config
+            |> playback_info_payload(camera)
+            |> maybe_disable_archive_for_playback_auth(conn)
+
+          ControllerHelpers.send_json(conn, 200, payload)
         else
           {:error, conn, status, body} -> send_resp(conn, status, body)
         end
@@ -149,6 +154,16 @@ defmodule SesameDvr.Web.PlayerController do
       }
     }
     |> maybe_put_display_name(camera)
+  end
+
+  defp maybe_disable_archive_for_playback_auth(payload, conn) do
+    if PlaybackAuth.archive_allowed?(conn) do
+      payload
+    else
+      payload
+      |> Map.put(:archiveEnabled, false)
+      |> Map.update(:archive, %{enabled: false}, &Map.put(&1, :enabled, false))
+    end
   end
 
   defp maybe_put_display_name(payload, %{display_name: display_name})

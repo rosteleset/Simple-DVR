@@ -29,14 +29,18 @@ defmodule SesameDvr.Web.StatusController do
           with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "player", true) do
             conn = Plug.Conn.fetch_query_params(conn)
 
-            case archive_status(config, camera_name, camera, conn.params) do
-              nil ->
-                conn
-                |> no_store()
-                |> Plug.Conn.send_resp(404, "No segments")
+            if PlaybackAuth.archive_allowed?(conn) do
+              case archive_status(config, camera_name, camera, conn.params) do
+                nil ->
+                  conn
+                  |> no_store()
+                  |> Plug.Conn.send_resp(404, "No segments")
 
-              status ->
-                send_no_store_json(conn, 200, [status])
+                status ->
+                  send_no_store_json(conn, 200, [status])
+              end
+            else
+              send_no_store_json(conn, 200, [archive_disabled_status(camera_name)])
             end
           else
             {:error, conn, status, body} ->
@@ -317,9 +321,13 @@ defmodule SesameDvr.Web.StatusController do
           with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "player", true) do
             conn = Plug.Conn.fetch_query_params(conn)
 
-            case timeline_archive_status(config, camera_name, camera, conn.params) do
-              nil -> send_no_store_json(conn, 200, empty_timeline_ranges(camera_name))
-              status -> send_no_store_json(conn, 200, status)
+            if PlaybackAuth.archive_allowed?(conn) do
+              case timeline_archive_status(config, camera_name, camera, conn.params) do
+                nil -> send_no_store_json(conn, 200, empty_timeline_ranges(camera_name))
+                status -> send_no_store_json(conn, 200, status)
+              end
+            else
+              send_no_store_json(conn, 200, empty_timeline_ranges(camera_name, false))
             end
           else
             {:error, conn, status, body} ->
@@ -800,11 +808,19 @@ defmodule SesameDvr.Web.StatusController do
             conn =
               Plug.Conn.fetch_query_params(conn)
 
-            ControllerHelpers.send_json(
-              conn,
-              200,
-              Onvif.motion_timeline_for_stream(camera_name, conn.params)
-            )
+            if PlaybackAuth.archive_allowed?(conn) do
+              ControllerHelpers.send_json(
+                conn,
+                200,
+                Onvif.motion_timeline_for_stream(camera_name, conn.params)
+              )
+            else
+              send_no_store_json(conn, 200, %{
+                stream: camera_name,
+                archiveEnabled: false,
+                intervals: []
+              })
+            end
           else
             {:error, conn, status, body} -> Plug.Conn.send_resp(conn, status, body)
           end
@@ -822,11 +838,19 @@ defmodule SesameDvr.Web.StatusController do
           with {:ok, conn} <- PlaybackAuth.authorize(conn, camera, "player", true) do
             conn = Plug.Conn.fetch_query_params(conn)
 
-            send_no_store_json(
-              conn,
-              200,
-              timelapse_segments_status(config, camera_name, camera, conn.params)
-            )
+            if PlaybackAuth.archive_allowed?(conn) do
+              send_no_store_json(
+                conn,
+                200,
+                timelapse_segments_status(config, camera_name, camera, conn.params)
+              )
+            else
+              send_no_store_json(
+                conn,
+                200,
+                timelapse_segments_disabled_status(camera_name, conn.params)
+              )
+            end
           else
             {:error, conn, status, body} ->
               conn
@@ -846,6 +870,27 @@ defmodule SesameDvr.Web.StatusController do
     TimelapseSegmentsCache.get(camera_name, from_unix, to_unix, fn ->
       build_timelapse_segments_status(config, camera_name, camera, from_unix, to_unix)
     end)
+  end
+
+  defp timelapse_segments_disabled_status(camera_name, params) do
+    {from_unix, to_unix} = timelapse_segments_window(params)
+
+    %{
+      stream: camera_name,
+      archiveEnabled: false,
+      timelapseEnabled: false,
+      from: from_unix,
+      to: to_unix,
+      chunks: [],
+      raw: [],
+      chunkCount: 0,
+      rawCount: 0,
+      rawPendingCount: 0,
+      scanComplete: true,
+      framesPerHour: nil,
+      playbackFps: nil,
+      chunkFrameCount: 0
+    }
   end
 
   defp build_timelapse_segments_status(config, camera_name, camera, from_unix, to_unix) do

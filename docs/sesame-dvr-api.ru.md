@@ -21,6 +21,12 @@
 - Playback endpoints, включая player, playlists, archive metadata, previews,
   MP4 export и WebRTC, авторизуются настройками конкретного потока:
   `authMode=none`, `static` или `authBackend`.
+- Для `authMode=authBackend` обычный `2xx` ответ backend считается разрешением.
+  Дополнительно backend может вернуть JSON `2xx` с Flussonic-совместимым
+  `allowed_dvr_ranges: []`: live/player остаются доступны, но `playback_info`,
+  `recording_status`, `timeline_ranges`, motion/timelapse archive metadata
+  возвращают отключённый/пустой архив, а archive HLS/media с `dvr=true`
+  запрещается.
 - `/dvr/...` segment URLs внутри HLS playlists остаются прямыми immutable media
   URL. В текущей модели stream token защищает получение playlist, а не каждый
   segment URL отдельно.

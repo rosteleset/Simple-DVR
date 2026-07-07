@@ -37,8 +37,20 @@ defmodule SesameDvr.Web.PlaybackAuth do
 
           authorize_with_backend_cache(url, params)
           |> case do
-            :ok -> {:ok, conn}
-            {:error, _reason} -> {:error, conn, 403, "Forbidden"}
+            :ok ->
+              {:ok, conn}
+
+            {:ok, capabilities} when is_map(capabilities) ->
+              conn = Plug.Conn.put_private(conn, :sesame_dvr_playback_auth, capabilities)
+
+              if dvr == true and proto != "player" and archive_allowed?(conn) == false do
+                {:error, conn, 403, "Forbidden"}
+              else
+                {:ok, conn}
+              end
+
+            {:error, _reason} ->
+              {:error, conn, 403, "Forbidden"}
           end
 
         _other ->
@@ -48,6 +60,13 @@ defmodule SesameDvr.Web.PlaybackAuth do
   end
 
   def authorize(%Plug.Conn{} = conn, _camera, _proto, _dvr), do: {:error, conn, 403, "Forbidden"}
+
+  def archive_allowed?(%Plug.Conn{} = conn) do
+    case conn.private[:sesame_dvr_playback_auth] do
+      %{archive_allowed: false} -> false
+      _other -> true
+    end
+  end
 
   def auth_backend_params(%Plug.Conn{} = conn, %Camera{} = camera, proto, dvr) do
     conn = Plug.Conn.fetch_query_params(conn)
@@ -98,8 +117,8 @@ defmodule SesameDvr.Web.PlaybackAuth do
       options = [body_format: :binary]
 
       case :httpc.request(:get, request, http_options, options) do
-        {:ok, {{_version, status, _reason}, _headers, _body}} when status in 200..299 ->
-          :ok
+        {:ok, {{_version, status, _reason}, _headers, body}} when status in 200..299 ->
+          parse_auth_backend_body(body)
 
         {:ok, {{_version, status, reason}, _headers, _body}} ->
           {:error, {:http_status, status, reason}}
@@ -117,6 +136,30 @@ defmodule SesameDvr.Web.PlaybackAuth do
     PlaybackAuthCache.get_or_authorize(key, ttl_ms, fn ->
       call_auth_backend(url, params)
     end)
+  end
+
+  defp parse_auth_backend_body(body) when is_binary(body) do
+    trimmed = String.trim(body)
+
+    cond do
+      trimmed in ["", "ok", "OK"] ->
+        :ok
+
+      true ->
+        case Jason.decode(trimmed) do
+          {:ok, %{} = payload} -> normalize_auth_backend_payload(payload)
+          _other -> :ok
+        end
+    end
+  end
+
+  defp parse_auth_backend_body(_body), do: :ok
+
+  defp normalize_auth_backend_payload(payload) do
+    case Map.get(payload, "allowed_dvr_ranges", :not_set) do
+      [] -> {:ok, %{archive_allowed: false}}
+      _other -> :ok
+    end
   end
 
   defp auth_backend_cache_key(url, params) do

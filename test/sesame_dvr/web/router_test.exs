@@ -1941,6 +1941,31 @@ defmodule SesameDvr.Web.RouterTest do
     assert archive_end > archive_start
   end
 
+  test "auth backend archive capability hides timeline ranges", %{camera_name: camera_name} do
+    url = start_auth_backend_response(~s({"allowed_dvr_ranges":[]}))
+
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: ^camera_name} = camera -> %{camera | auth_mode: "authBackend"}
+          camera -> camera
+        end)
+
+      %{config | auth_backend_url: url, cameras: updated_cameras}
+    end)
+
+    conn = conn(:get, "/#{camera_name}/timeline_ranges.json?token=user-token") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "archiveEnabled" => false,
+             "ranges" => [],
+             "archiveStart" => nil,
+             "archiveEnd" => nil
+           } = Jason.decode!(conn.resp_body)
+  end
+
   test "timeline ranges visually merge segment boundary micro gaps", %{
     camera_name: camera_name,
     dvr_root: dvr_root
@@ -4238,6 +4263,37 @@ defmodule SesameDvr.Web.RouterTest do
       pid when is_pid(pid) -> pid
       _other -> start_supervised!({module, []})
     end
+  end
+
+  defp start_auth_backend_response(body) do
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true])
+    {:ok, {_addr, port}} = :inet.sockname(listener)
+
+    spawn_link(fn ->
+      {:ok, socket} = :gen_tcp.accept(listener)
+      _request = :gen_tcp.recv(socket, 0, 2_000)
+      response = http_response(body)
+      :ok = :gen_tcp.send(socket, response)
+      :gen_tcp.close(socket)
+      :gen_tcp.close(listener)
+    end)
+
+    on_exit(fn ->
+      :gen_tcp.close(listener)
+    end)
+
+    "http://127.0.0.1:#{port}/auth"
+  end
+
+  defp http_response(body) do
+    [
+      "HTTP/1.1 200 OK\r\n",
+      "content-type: application/json\r\n",
+      "content-length: #{byte_size(body)}\r\n",
+      "connection: close\r\n",
+      "\r\n",
+      body
+    ]
   end
 
   defp rsa_key_pair do

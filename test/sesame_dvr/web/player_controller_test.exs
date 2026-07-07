@@ -452,6 +452,29 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     refute Enum.any?(intervals, &(&1["state"] == "motion"))
   end
 
+  test "auth backend archive capability hides archive in playback info" do
+    url = start_auth_backend_response(~s({"allowed_dvr_ranges":[]}))
+
+    :sys.replace_state(Store, fn config ->
+      updated_cameras =
+        Enum.map(config.cameras, fn
+          %{name: "cam1"} = camera -> %{camera | auth_mode: "authBackend"}
+          camera -> camera
+        end)
+
+      %{config | auth_backend_url: url, cameras: updated_cameras}
+    end)
+
+    conn = conn(:get, "/cam1/playback_info.json?token=user-token") |> Router.call([])
+
+    assert conn.status == 200
+
+    assert %{
+             "archiveEnabled" => false,
+             "archive" => %{"enabled" => false}
+           } = Jason.decode!(conn.resp_body)
+  end
+
   test "requires playback auth for static-token embed player" do
     :sys.replace_state(Store, fn config ->
       updated_cameras =
@@ -501,5 +524,36 @@ defmodule SesameDvr.Web.PlayerControllerTest do
     conn = conn(:get, "/missing/embed.html") |> Router.call([])
 
     assert conn.status == 404
+  end
+
+  defp start_auth_backend_response(body) do
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, active: false, reuseaddr: true])
+    {:ok, {_addr, port}} = :inet.sockname(listener)
+
+    spawn_link(fn ->
+      {:ok, socket} = :gen_tcp.accept(listener)
+      _request = :gen_tcp.recv(socket, 0, 2_000)
+      response = http_response(body)
+      :ok = :gen_tcp.send(socket, response)
+      :gen_tcp.close(socket)
+      :gen_tcp.close(listener)
+    end)
+
+    on_exit(fn ->
+      :gen_tcp.close(listener)
+    end)
+
+    "http://127.0.0.1:#{port}/auth"
+  end
+
+  defp http_response(body) do
+    [
+      "HTTP/1.1 200 OK\r\n",
+      "content-type: application/json\r\n",
+      "content-length: #{byte_size(body)}\r\n",
+      "connection: close\r\n",
+      "\r\n",
+      body
+    ]
   end
 end
